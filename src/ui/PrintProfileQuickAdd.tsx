@@ -105,6 +105,12 @@ export function PrintProfileQuickAdd({
   const [layerHeightMm, setLayerHeightMm] = useState<number>(() =>
     editProfile ? effectiveLayerHeightMm(editProfile) : 0.2,
   );
+  const [showOverhangWarnings, setShowOverhangWarnings] = useState<boolean>(() =>
+    editProfile ? editProfile.showOverhangWarnings !== false : true,
+  );
+  const [alwaysShowOverhangs, setAlwaysShowOverhangs] = useState<boolean>(() =>
+    editProfile ? editProfile.alwaysShowOverhangs !== false : true,
+  );
   const [applyColor, setApplyColor] = useState<boolean>(false);
 
   const prevPrinterIdsRef = useRef<string[]>(savedPrinters.map((p) => p.id));
@@ -294,6 +300,8 @@ export function PrintProfileQuickAdd({
             materials: finalMaterials,
             nozzleMm,
             layerHeightMm,
+            showOverhangWarnings,
+            alwaysShowOverhangs,
           },
           meta: {
             source: 'ui',
@@ -306,6 +314,8 @@ export function PrintProfileQuickAdd({
           ...(finalMaterials.length > 0 ? { materialId: primaryMaterial.id } : {}),
           material: primaryMaterial,
           ...(finalMaterials.length !== 1 ? { materials: finalMaterials } : {}),
+          showOverhangWarnings,
+          alwaysShowOverhangs,
         };
         useDocumentStore.getState().dispatch({
           type: 'doc.addPrintProfile',
@@ -721,6 +731,54 @@ export function PrintProfileQuickAdd({
                 ))}
               </div>
             </div>
+          </div>
+        ) : null}
+
+        {/* Per-design overhang warning settings */}
+        {selectedPrinter ? (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingTop: 2 }}>
+            <label
+              title="Show automatic 3D-print overhang heatmap warnings for this design"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 11.5,
+                color: cssVar('text-muted'),
+                cursor: 'pointer',
+                userSelect: 'none',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={showOverhangWarnings}
+                onChange={(e) => setShowOverhangWarnings(e.target.checked)}
+                style={{ margin: 0, cursor: 'pointer', accentColor: cssVar('accent') }}
+              />
+              <span>Show overhang warnings</span>
+            </label>
+            <label
+              title="Keep overhang warnings visible on printed parts all the time (uncheck to show only during live tool previews)"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                fontSize: 11.5,
+                color: showOverhangWarnings ? cssVar('text-muted') : cssVar('text-faint'),
+                opacity: showOverhangWarnings ? 1 : 0.55,
+                cursor: showOverhangWarnings ? 'pointer' : 'not-allowed',
+                userSelect: 'none',
+              }}
+            >
+              <input
+                type="checkbox"
+                disabled={!showOverhangWarnings}
+                checked={alwaysShowOverhangs}
+                onChange={(e) => setAlwaysShowOverhangs(e.target.checked)}
+                style={{ margin: 0, cursor: showOverhangWarnings ? 'pointer' : 'not-allowed', accentColor: cssVar('accent') }}
+              />
+              <span>Always show</span>
+            </label>
           </div>
         ) : null}
 

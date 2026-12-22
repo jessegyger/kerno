@@ -55,7 +55,7 @@ export interface VertexTargetRef {
 }
 
 export type VertexFilletStyle = 'dome' | 'smooth';
-export type FilletType = 'constant' | 'chordLength' | 'variable';
+export type FilletType = 'constant' | 'twoDistances' | 'chordLength' | 'variable';
 export type FilletContinuity = 'circular' | 'G2' | 'G3' | 'custom' | 'print';
 export type FilletCornerFlavor = 'patch' | 'mitre' | 'setback';
 export type ConcentricWallRef = 'outer' | 'inner';
@@ -65,12 +65,15 @@ const FilletSchema = z
     id: z.string().optional(),
     name: z.string().optional(),
     radius: ExprInputSchema,
-    filletType: z.enum(['constant', 'chordLength', 'variable']).optional(),
+    filletType: z.enum(['constant', 'twoDistances', 'chordLength', 'variable']).optional(),
+    distance2: ExprInputSchema.optional(),
+    swapped: z.boolean().optional(),
     radiusEnd: ExprInputSchema.optional(),
     continuity: z.enum(['circular', 'G2', 'G3', 'custom', 'print']).optional(),
     printFlip: z.boolean().optional(),
     printAngle: z.number().min(15).max(75).optional(),
     fullness: z.number().min(0.1).max(2.5).optional(),
+    skew: z.number().min(-0.85).max(0.85).optional(),
     cornerFlavor: z.enum(['patch', 'mitre', 'setback']).optional(),
     concentricWall: z.boolean().optional(),
     concentricWallRef: z.enum(['outer', 'inner']).optional(),
@@ -104,6 +107,12 @@ globalCommandRegistry.register({
     if (params.filletType && params.filletType !== 'constant') {
       featParams.filletType = params.filletType;
     }
+    if (params.filletType === 'twoDistances' && params.distance2 !== undefined) {
+      featParams.distance2 = toExpression(params.distance2, 'length');
+    }
+    if (params.filletType === 'twoDistances' && params.swapped) {
+      featParams.swapped = true;
+    }
     if (params.filletType === 'variable' && params.radiusEnd !== undefined) {
       featParams.radiusEnd = toExpression(params.radiusEnd, 'length');
     }
@@ -118,6 +127,9 @@ globalCommandRegistry.register({
     }
     if (params.continuity === 'custom' && typeof params.fullness === 'number' && Number.isFinite(params.fullness)) {
       featParams.fullness = params.fullness;
+    }
+    if (params.continuity === 'custom' && typeof params.skew === 'number' && Number.isFinite(params.skew) && Math.abs(params.skew) > 1e-3) {
+      featParams.skew = params.skew;
     }
     if (params.cornerFlavor && params.cornerFlavor !== 'patch') {
       featParams.cornerFlavor = params.cornerFlavor;

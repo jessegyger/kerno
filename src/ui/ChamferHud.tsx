@@ -11,6 +11,7 @@ import type { ConcentricWallRef, VertexTargetRef } from '../solid/fillet';
 import {
   type ConcentricWallInfo,
   detectConcentricWallPairs,
+  estimateEdgeFaceSetbackLimitMm,
   filletCornerAvailability,
 } from '../solid/filletGizmo';
 import { switchChamferToFillet } from '../solid/filletChamferSwitch';
@@ -53,6 +54,10 @@ export function ChamferHud() {
   const doc = useDocumentStore((s) => s.document);
   const { canMitre, canSetback } = useMemo(() => filletCornerAvailability(edges, solids), [edges, solids]);
   const wallInfo = useMemo(() => detectConcentricWallPairs(edges, solids), [edges, solids]);
+  const faceSetbackLimitMm = useMemo(
+    () => (edges.length > 0 ? estimateEdgeFaceSetbackLimitMm(edges, solids) : null),
+    [edges, solids],
+  );
   const error = useChamferStore((s) => s.error);
   const setMode = useChamferStore((s) => s.setMode);
   const setDistance1 = useChamferStore((s) => s.setDistance1);
@@ -142,6 +147,7 @@ export function ChamferHud() {
         concentricWall={concentricWall}
         concentricWallRef={concentricWallRef}
         wallInfo={wallInfo}
+        faceSetbackLimitMm={faceSetbackLimitMm}
         canMitre={canMitre}
         canSetback={canSetback}
         distance1={distance1}
@@ -179,6 +185,7 @@ function ChamferHudBody({
   concentricWall,
   concentricWallRef,
   wallInfo,
+  faceSetbackLimitMm,
   canMitre,
   canSetback,
   distance1,
@@ -208,6 +215,7 @@ function ChamferHudBody({
   concentricWall: boolean;
   concentricWallRef: ConcentricWallRef;
   wallInfo: ConcentricWallInfo;
+  faceSetbackLimitMm: number | null;
   canMitre: boolean;
   canSetback: boolean;
   distance1: string;
@@ -371,6 +379,43 @@ function ChamferHudBody({
             <LengthUnitLabel style={unitStyle} />
           </label>
           {effectiveMode === 'twoDistance' ? swapButton : null}
+          {!vertexOnly && faceSetbackLimitMm !== null && faceSetbackLimitMm > 0 ? (() => {
+            const isAtLimit = baseD1Mm > 0 && Math.abs(baseD1Mm - faceSetbackLimitMm) < 0.015;
+            const limitNum = formatLength(faceSetbackLimitMm, displayUnit).replace(/\s*(mm|cm|in)$/i, '');
+            return (
+              <button
+                type="button"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setDistance1(String(Math.round(faceSetbackLimitMm * 100) / 100), 'type')}
+                title={
+                  isAtLimit
+                    ? `At clean face setback limit (${formatLength(faceSetbackLimitMm, displayUnit)})`
+                    : `Click to snap to max (${formatLength(faceSetbackLimitMm, displayUnit)})`
+                }
+                style={{
+                  display: 'inline-flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 0,
+                  padding: '2px 6px',
+                  minHeight: 26,
+                  borderRadius: 5,
+                  background: isAtLimit ? 'rgba(245, 158, 11, 0.2)' : cssVar('section-bg'),
+                  border: isAtLimit
+                    ? '1px solid rgba(245, 158, 11, 0.5)'
+                    : `1px solid ${cssVar('border-strong')}`,
+                  color: isAtLimit ? '#f59e0b' : cssVar('text-muted'),
+                  flexShrink: 0,
+                  cursor: isAtLimit ? 'default' : 'pointer',
+                  lineHeight: 1.05,
+                }}
+              >
+                <span style={{ fontSize: 9.5, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{limitNum}</span>
+                <span style={{ fontSize: 7.5, fontWeight: 700, letterSpacing: '0.06em' }}>MAX</span>
+              </button>
+            );
+          })() : null}
         </HudPair>
       </HudField>
 

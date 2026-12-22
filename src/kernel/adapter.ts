@@ -5429,13 +5429,15 @@ export class SMLibKernelAdapter {
     edgeNames: string[],
     featureId?: string,
     options?: {
-      filletType?: 'constant' | 'chordLength' | 'variable';
+      filletType?: 'constant' | 'twoDistances' | 'chordLength' | 'variable';
+      distance2?: number;
       radiusEnd?: number;
       continuity?: 'circular' | 'G2' | 'G3' | 'custom' | 'print';
       printFlip?: boolean;
       printAngle?: number;
       printUpAxis?: readonly [number, number, number];
       fullness?: number;
+      skew?: number;
       cornerFlavor?: 'patch' | 'mitre' | 'setback';
       concentricWall?: boolean;
       concentricWallRef?: 'outer' | 'inner';
@@ -5605,9 +5607,14 @@ export class SMLibKernelAdapter {
     edgeNames: string[],
     budgetMs = 1200,
     options?: {
-      filletType?: 'constant' | 'chordLength' | 'variable';
+      filletType?: 'constant' | 'twoDistances' | 'chordLength' | 'variable';
+      distance2?: number;
       continuity?: 'circular' | 'G2' | 'G3' | 'custom' | 'print';
+      printFlip?: boolean;
+      printAngle?: number;
+      printUpAxis?: readonly [number, number, number];
       fullness?: number;
+      skew?: number;
       cornerFlavor?: 'patch' | 'mitre' | 'setback';
       concentricWall?: boolean;
       concentricWallRef?: 'outer' | 'inner';
@@ -5718,10 +5725,31 @@ export class SMLibKernelAdapter {
       let smallestFailed = hiHint ?? Infinity;
 
       if (hasTightBracket) {
-        // Caller already proved `loHint` succeeds and `hiHint` fails for this exact selection/mode:
-        // skip exponential probing entirely and bisect [loHint, hiHint] immediately.
-        lo = loHint!;
-        hi = hiHint!;
+        // Verify loHint actually succeeds (a setback-derived loHint might still fail on tighter
+        // non-adjacent geometry); if it fails, step down cleanly instead of trusting it blindly.
+        const loCheck = tryRadius(loHint!);
+        if (loCheck.ok) {
+          lo = loHint!;
+          hi = hiHint!;
+        } else {
+          hi = loHint!;
+          smallestFailed = Math.min(smallestFailed, loHint!);
+          lastError = loCheck.err;
+          let probe = loCheck.hint !== null && loCheck.hint > 0 && loCheck.hint < hi ? loCheck.hint * 0.9 : hi * 0.25;
+          for (let i = 0; i < 5 && performance.now() - startedAt < budgetMs; i += 1) {
+            if (probe <= 0.01) break;
+            const res = tryRadius(probe);
+            if (res.ok) {
+              lo = probe;
+              break;
+            }
+            hi = probe;
+            smallestFailed = Math.min(smallestFailed, probe);
+            lastError = res.err;
+            probe = res.hint !== null && res.hint > 0 && res.hint < hi ? res.hint * 0.9 : probe * 0.25;
+          }
+          if (lo === 0) return { maxRadiusMm: 0 };
+        }
       } else {
         const first = tryRadius(r0);
         if (first.ok) {
@@ -5817,8 +5845,8 @@ export class SMLibKernelAdapter {
       let hiBound: number = hi;
 
       // Deterministic bisection of [lo, hiBound] to nail the true max radius cleanly.
-      const maxBisectIters = hasTightBracket ? 7 : 6;
-      const stopTol = Math.max(0.02, hiBound * (hasTightBracket ? 0.005 : 0.015));
+      const maxBisectIters = hasTightBracket ? 10 : 8;
+      const stopTol = Math.max(0.005, hiBound * (hasTightBracket ? 0.0008 : 0.002));
       for (let i = 0; i < maxBisectIters && performance.now() - startedAt < budgetMs; i += 1) {
         if (hiBound - lo <= stopTol) break;
         const mid = (lo + hiBound) / 2;
@@ -5826,13 +5854,13 @@ export class SMLibKernelAdapter {
         if (res.ok) {
           lo = mid;
         } else {
-          hiBound = mid;
+          hiBound = res.hint !== null && res.hint > lo && res.hint < mid ? res.hint : mid;
           lastError = res.err;
         }
       }
 
       // Step back a tiny margin and floor to 0.01mm so committing the max detent always succeeds.
-      const margin = Math.min(0.01, lo * 0.004);
+      const margin = Math.min(0.005, lo * 0.001);
       const safeMax = Math.max(0.01, Math.floor((lo - margin) * 100) / 100);
       return { maxRadiusMm: safeMax };
     });
@@ -18946,13 +18974,15 @@ function filletWithOverlapRetry(
   selected: Edge[],
   radius: number,
   options?: {
-    filletType?: 'constant' | 'chordLength' | 'variable';
+    filletType?: 'constant' | 'twoDistances' | 'chordLength' | 'variable';
+    distance2?: number;
     radiusEnd?: number;
     continuity?: 'circular' | 'G2' | 'G3' | 'custom' | 'print';
     printFlip?: boolean;
     printAngle?: number;
     printUpAxis?: readonly [number, number, number];
     fullness?: number;
+    skew?: number;
     cornerFlavor?: 'patch' | 'mitre' | 'setback';
     concentricWall?: boolean;
     concentricWallRef?: 'outer' | 'inner';
@@ -18983,13 +19013,52 @@ function filletWithOverlapRetry(
       : null;
   const activeSelected = concentric ? concentric.edges : selected;
   const activeWallPairs = concentric ? findWallCornerPairs(activeSelected) : initialWallPairs;
+  const isTwoDist =
+    !isVariable &&
+    filletType === 'twoDistances' &&
+    typeof options?.distance2 === 'number' &&
+    Number.isFinite(options.distance2) &&
+    options.distance2 > 0;
+  // Align two-distance (d1, d2) with the alphabetical face order [faceA, faceB] used by
+  // `chamferGizmoFrame` in the viewport so Arrow 1 (Dist 1) always drives Face A and Arrow 2 (Dist 2) always drives Face B.
+  let twoDistD1 = radius;
+  let twoDistD2 = isTwoDist ? options!.distance2! : undefined;
+  if (isTwoDist && activeSelected.length > 0) {
+    const e0 = activeSelected[0]!;
+    const fs = [...e0.faces()];
+    if (fs.length === 2) {
+      const n0 = fs[0]!.name ?? '';
+      const n1 = fs[1]!.name ?? '';
+      const isCircCylPlane =
+        e0.geomType === 'circle' ||
+        (fs.some((f) => f.isPlanar) && fs.some((f) => f.geomType === 'cylinder'));
+      let kernelFace0IsFaceB = false;
+      if (isCircCylPlane) {
+        // Forge's buildCircularEdgeFilletFromSpec applies `radius` radially on fPlane and `distance2` axially on fCyl.
+        const fPlane = fs.find((f) => f.isPlanar);
+        const fCyl = fs.find((f) => f !== fPlane);
+        if (fPlane && fCyl && (fCyl.name ?? '') < (fPlane.name ?? '')) {
+          kernelFace0IsFaceB = true;
+        }
+      } else if (n0 > n1) {
+        // Forge's planar fillet applies `radius` to fs[0] and `distance2` to fs[1].
+        kernelFace0IsFaceB = true;
+      }
+      if (kernelFace0IsFaceB) {
+        twoDistD1 = options!.distance2!;
+        twoDistD2 = radius;
+      }
+    }
+  }
   const radiusArg: number | number[] | { start: number; end: number } = isVariable
     ? { start: radius, end: options!.radiusEnd! }
     : concentric
       ? concentric.radii
       : filletType === 'chordLength'
         ? activeSelected.map((e) => chordLengthToRadius(e, radius))
-        : radius;
+        : isTwoDist
+          ? twoDistD1
+          : radius;
   const radiusForEdge = Array.isArray(radiusArg)
     ? (e: Edge) => {
         const idx = activeSelected.findIndex((se) => se.equals(e));
@@ -19001,11 +19070,17 @@ function filletWithOverlapRetry(
     if (options?.propagate === false) {
       opts.propagate = false;
     }
+    if (isTwoDist && twoDistD2 !== undefined) {
+      opts.distance2 = twoDistD2;
+    }
     if (!isVariable && options?.continuity && options.continuity !== 'circular') {
       if (options.continuity === 'custom') {
         opts.continuity = 'G1';
         if (typeof options.fullness === 'number' && Number.isFinite(options.fullness)) {
           opts.fullness = options.fullness;
+        }
+        if (typeof options.skew === 'number' && Number.isFinite(options.skew) && Math.abs(options.skew) > 1e-3) {
+          opts.skew = options.skew;
         }
       } else {
         opts.continuity = options.continuity;

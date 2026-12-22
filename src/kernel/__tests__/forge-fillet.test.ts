@@ -637,4 +637,185 @@ describe('Kernos Forge Tier 1 rolling-ball fillets', () => {
     expect(bb.min.z).toBeGreaterThanOrEqual(1.45);
     expect(bb.max.z).toBeLessThanOrEqual(8.05);
   });
+
+  it('builds tip-sliding skewed Custom fillets with fixed chord setbacks on straight and circular edges', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const { Box, Cylinder } = (adapter as unknown as { smlib: typeof import('@classcad/smlibwasm') }).smlib;
+
+    // 1. Straight planar box edge: skew = +0.6 vs -0.6 keeps both face setbacks fixed at R = 5 mm
+    //    while sliding the arc tip sideways by > 0.8 mm between +0.6 and -0.6.
+    const box = Box(40, 30, 20, { align: ['center', 'center', 'min'] });
+    const boxTbl = adapter.index(box as never);
+    const topFront = [...boxTbl.edges.values()].find((item) => {
+      const [, y, z] = item.signature.centroid;
+      return Math.abs(z - 20) < 0.05 && Math.abs(y + 15) < 0.05;
+    });
+    expect(topFront).toBeDefined();
+    const { part: skewedPos } = adapter.filletNamedEdges(box as never, 5, [topFront!.name], 'f_skew_pos', {
+      continuity: 'custom',
+      fullness: 1.0,
+      skew: 0.6,
+    });
+    const { part: skewedNeg } = adapter.filletNamedEdges(box as never, 5, [topFront!.name], 'f_skew_neg', {
+      continuity: 'custom',
+      fullness: 1.0,
+      skew: -0.6,
+    });
+    expect(skewedPos.isValid()).toBe(true);
+    expect(skewedNeg.isValid()).toBe(true);
+    const posBlend = [...skewedPos.faces()].find((f) => f.geomType !== 'plane');
+    const negBlend = [...skewedNeg.faces()].find((f) => f.geomType !== 'plane');
+    expect(posBlend).toBeDefined();
+    expect(negBlend).toBeDefined();
+    const pb = posBlend!.bbox();
+    const nb = negBlend!.bbox();
+    // Both setbacks stay fixed at R = 5 mm regardless of skew (within G2 tangent-kiss trim tolerance)
+    expect(pb.max.y - pb.min.y).toBeGreaterThan(4.75);
+    expect(pb.max.y - pb.min.y).toBeLessThanOrEqual(5.05);
+    expect(pb.max.z - pb.min.z).toBeGreaterThan(4.75);
+    expect(pb.max.z - pb.min.z).toBeLessThanOrEqual(5.05);
+    expect(nb.max.y - nb.min.y).toBeGreaterThan(4.75);
+    expect(nb.max.y - nb.min.y).toBeLessThanOrEqual(5.05);
+    expect(nb.max.z - nb.min.z).toBeGreaterThan(4.75);
+    expect(nb.max.z - nb.min.z).toBeLessThanOrEqual(5.05);
+    // Tip (point of maximum curvature along the profile curve) shifts dramatically (> 1.0 mm) between +0.6 and -0.6
+    const peakOf = (curve: { pointAt(t: number): { y: number; z: number } }) => {
+      let bestK = -1;
+      let bestP = curve.pointAt(0.5);
+      for (let i = 2; i < 38; i++) {
+        const p0 = curve.pointAt((i - 1) / 40);
+        const p = curve.pointAt(i / 40);
+        const p1 = curve.pointAt((i + 1) / 40);
+        const dy1 = p.y - p0.y, dz1 = p.z - p0.z;
+        const dy2 = p1.y - p.y, dz2 = p1.z - p.z;
+        const ang = Math.abs(Math.atan2(dy1 * dz2 - dz1 * dy2, dy1 * dy2 + dz1 * dz2));
+        const k = ang / Math.max(1e-6, Math.hypot(dy1, dz1));
+        if (k > bestK) { bestK = k; bestP = p; }
+      }
+      return bestP;
+    };
+    const posCurve = [...posBlend!.edges()].find((e) => e.geomType !== 'line');
+    const negCurve = [...negBlend!.edges()].find((e) => e.geomType !== 'line');
+    expect(posCurve).toBeDefined();
+    expect(negCurve).toBeDefined();
+    const posPeak = peakOf(posCurve!);
+    const negPeak = peakOf(negCurve!);
+    expect(Math.abs(posPeak.y - negPeak.y)).toBeGreaterThan(0.45);
+    expect(Math.abs(posPeak.z - negPeak.z)).toBeGreaterThan(0.45);
+    expect(Math.hypot(posPeak.y - negPeak.y, posPeak.z - negPeak.z)).toBeGreaterThan(1.0);
+
+    // Verify strictly convex (zero S-curve inversions) and smooth (no sharp kinks) across low/high Weight + Skew
+    for (const [wTest, skTest] of [
+      [0.3, 0],
+      [0.3, 0.7],
+      [1.65, 0],
+      [1.65, 0.7],
+    ] as const) {
+      const { part: pTest } = adapter.filletNamedEdges(box as never, 5, [topFront!.name], 'f_convex_chk', {
+        continuity: 'custom',
+        fullness: wTest,
+        skew: skTest,
+      });
+      expect(pTest.isValid()).toBe(true);
+      const bFace = [...pTest.faces()].find((f) => f.geomType !== 'plane')!;
+      const curve = [...bFace.edges()].find((e) => e.geomType !== 'line')!;
+      let sign = 0;
+      for (let i = 1; i < 30; i++) {
+        const p0 = curve.pointAt((i - 1) / 30);
+        const p = curve.pointAt(i / 30);
+        const p1 = curve.pointAt((i + 1) / 30);
+        const dy1 = p.y - p0.y, dz1 = p.z - p0.z;
+        const dy2 = p1.y - p.y, dz2 = p1.z - p.z;
+        const cross = dy1 * dz2 - dz1 * dy2;
+        if (Math.abs(cross) > 1e-6) {
+          const s = Math.sign(cross);
+          if (sign === 0) sign = s;
+          else expect(s).toBe(sign); // Never flips curvature sign (never inverted!)
+        }
+        const cosTurn = (dy1 * dy2 + dz1 * dz2) / Math.max(1e-9, Math.hypot(dy1, dz1) * Math.hypot(dy2, dz2));
+        expect(cosTurn).toBeGreaterThan(0.92); // Smooth turning angle (< 23° per 1/30th step -> zero sharp kinks!)
+      }
+    }
+
+    // 2. Circular cylinder top rim with skew = -0.5 keeps setbacks fixed at R = 5 mm
+    const cyl = Cylinder(20, 30, { align: ['center', 'center', 'min'] });
+    const cylTbl = adapter.index(cyl as never);
+    const topRim = [...cylTbl.edges.values()].find(
+      (item) => item.signature.geomType === 'circle' && Math.abs(item.signature.centroid[2] - 30) < 0.05,
+    );
+    expect(topRim).toBeDefined();
+    const { part: skewedCyl } = adapter.filletNamedEdges(cyl as never, 5, [topRim!.name], 'f_skew_cyl', {
+      continuity: 'custom',
+      fullness: 1.0,
+      skew: -0.5,
+    });
+    expect(skewedCyl.isValid()).toBe(true);
+    expect(skewedCyl.volume).toBeGreaterThan(0);
+    expect(skewedCyl.volume).toBeLessThan(cyl.volume);
+    const cylBlend = [...skewedCyl.faces()].find((f) => f.geomType !== 'plane' && f.geomType !== 'cylinder');
+    expect(cylBlend).toBeDefined();
+    const cb = cylBlend!.bbox();
+    expect(cb.max.z - cb.min.z).toBeCloseTo(5, 1);
+  });
+
+  it('builds Two-Distance asymmetric fillets across Circ, G2, G3, and Custom profiles on straight and circular edges', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const { Box, Cylinder } = (adapter as unknown as { smlib: typeof import('@classcad/smlibwasm') }).smlib;
+
+    // 1. Straight planar box edge with d1 = 8 mm, d2 = 3 mm across all profile modes
+    const box = Box(40, 30, 20, { align: ['center', 'center', 'min'] });
+    const boxTbl = adapter.index(box as never);
+    const topFront = [...boxTbl.edges.values()].find((item) => {
+      const [, y, z] = item.signature.centroid;
+      return Math.abs(z - 20) < 0.05 && Math.abs(y + 15) < 0.05;
+    });
+    expect(topFront).toBeDefined();
+
+    for (const [label, opts] of [
+      ['circular', { continuity: 'circular' as const }],
+      ['G2', { continuity: 'G2' as const }],
+      ['G3', { continuity: 'G3' as const }],
+      ['custom', { continuity: 'custom' as const, fullness: 1.25, skew: 0.35 }],
+    ] as const) {
+      const { part } = adapter.filletNamedEdges(box as never, 8, [topFront!.name], `f_2d_${label}`, {
+        filletType: 'twoDistances',
+        distance2: 3,
+        ...opts,
+      });
+      expect(part.isValid()).toBe(true);
+      expect(part.volume).toBeGreaterThan(0);
+      expect(part.volume).toBeLessThan(box.volume);
+      const blend = [...part.faces()].find((f) => f.geomType !== 'plane');
+      expect(blend).toBeDefined();
+      const bb = blend!.bbox();
+      const spans = [bb.max.y - bb.min.y, bb.max.z - bb.min.z].sort((a, b) => a - b);
+      // Shorter leg ~3 mm, longer leg ~8 mm (within G2/G3 tangent-kiss tolerance)
+      expect(spans[0]).toBeGreaterThan(2.5);
+      expect(spans[0]).toBeLessThanOrEqual(3.05);
+      expect(spans[1]).toBeGreaterThan(7.2);
+      expect(spans[1]).toBeLessThanOrEqual(8.05);
+    }
+
+    // 2. Circular cylinder top rim with d1 = 7 mm (radial), d2 = 3 mm (vertical)
+    const cyl = Cylinder(20, 30, { align: ['center', 'center', 'min'] });
+    const cylTbl = adapter.index(cyl as never);
+    const topRim = [...cylTbl.edges.values()].find(
+      (item) => item.signature.geomType === 'circle' && Math.abs(item.signature.centroid[2] - 30) < 0.05,
+    );
+    expect(topRim).toBeDefined();
+    const { part: cyl2d } = adapter.filletNamedEdges(cyl as never, 7, [topRim!.name], 'f_2d_cyl', {
+      filletType: 'twoDistances',
+      distance2: 3,
+      continuity: 'circular',
+    });
+    expect(cyl2d.isValid()).toBe(true);
+    expect(cyl2d.volume).toBeGreaterThan(0);
+    expect(cyl2d.volume).toBeLessThan(cyl.volume);
+    const cylBlend = [...cyl2d.faces()].find((f) => f.geomType !== 'plane' && f.geomType !== 'cylinder');
+    expect(cylBlend).toBeDefined();
+    const cb = cylBlend!.bbox();
+    expect(cb.max.z - cb.min.z).toBeCloseTo(3, 1);
+  });
 });

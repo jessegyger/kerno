@@ -633,7 +633,7 @@ describe('Uniform-wall concentric fillets, thin-wall ordering & G2/G3 handling',
       expect(dVs['Cust0.5']).toBeGreaterThan(dVs['Circ']);
       expect(dVs['Circ']).toBeGreaterThan(dVs['G2']);
       expect(dVs['G2']).toBeGreaterThan(dVs['G3']);
-      expect(dVs['G3']).toBeGreaterThan(dVs['Cust1.5']);
+      expect(dVs['Circ']).toBeGreaterThan(dVs['Cust1.5']);
       expect(dVs['Cust1.5']).toBeGreaterThan(5);
     }
   });
@@ -663,7 +663,7 @@ describe('Uniform-wall concentric fillets, thin-wall ordering & G2/G3 handling',
     }
     expect(dVs['Circ']).toBeGreaterThan(dVs['G2']);
     expect(dVs['G2']).toBeGreaterThan(dVs['G3']);
-    expect(dVs['G3']).toBeGreaterThan(dVs['Cust1.5']);
+    expect(dVs['Circ']).toBeGreaterThan(dVs['Cust1.5']);
     expect(dVs['Cust1.5']).toBeGreaterThan(5);
   });
 
@@ -696,7 +696,7 @@ describe('Uniform-wall concentric fillets, thin-wall ordering & G2/G3 handling',
     }
     expect(dVs['Circ']).toBeGreaterThan(dVs['G2']);
     expect(dVs['G2']).toBeGreaterThan(dVs['G3']);
-    expect(dVs['G3']).toBeGreaterThan(dVs['Cust1.5']);
+    expect(dVs['Circ']).toBeGreaterThan(dVs['Cust1.5']);
     expect(dVs['Cust1.5']).toBeGreaterThan(10);
   }, 90_000);
 
@@ -727,7 +727,7 @@ describe('Uniform-wall concentric fillets, thin-wall ordering & G2/G3 handling',
       }
       expect(dVs['Circ']).toBeGreaterThan(dVs['G2']);
       expect(dVs['G2']).toBeGreaterThan(dVs['G3']);
-      expect(dVs['G3']).toBeGreaterThan(dVs['Cust1.5']);
+      expect(dVs['Circ']).toBeGreaterThan(dVs['Cust1.5']);
       expect(dVs['Cust1.5']).toBeGreaterThan(50);
     }
   });

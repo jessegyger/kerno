@@ -130,6 +130,10 @@ export interface DocumentPrintProfile {
   nozzleMm?: number;
   layerHeightMm?: number;
   lineWidthMm?: number;
+  /** Per-design toggle: show automatic overhang warnings/heatmap for this profile (default true). */
+  showOverhangWarnings?: boolean;
+  /** Per-design toggle: keep overhang heatmap visible outside tool previews (default true). */
+  alwaysShowOverhangs?: boolean;
   isDefault?: boolean;
 }
 

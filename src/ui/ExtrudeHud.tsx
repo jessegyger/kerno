@@ -239,15 +239,14 @@ export function ExtrudeHud() {
     return { check, setMaxDistMm };
   }, [active, previewSolids, solids, face, doc, selectedKeys, currentDistanceMm, span]);
 
-  const overhangWarningsEnabled = useOverhangStore((s) => s.warningsEnabled);
   const extrudePreviewWarn = useOverhangStore((s) => s.extrudePreviewWarn);
 
   const extrudeOverhangWarn = useMemo(() => {
-    if (!active || !overhangWarningsEnabled || operation === 'new') return null;
+    if (!active || operation === 'new') return null;
     if (previewSolids && previewSolids.length > 0) {
       const bodyId = face?.bodyId ?? previewSolids[0]?.bodyId ?? null;
       const ctx = resolveToolPrintContext(doc, bodyId);
-      if (!ctx) return null;
+      if (!ctx || ctx.profile.showOverhangWarnings === false) return null;
       const target = bodyId ? previewSolids.filter((s) => s.bodyId === bodyId) : previewSolids;
       if (target.length === 0) return null;
       const res = computeOverhangOverlay(target, doc, null);
@@ -260,10 +259,13 @@ export function ExtrudeHud() {
       return null;
     }
     if ((operation === 'join' || operation === 'cut') && extrudePreviewWarn) {
+      const bodyId = face?.bodyId ?? null;
+      const ctx = resolveToolPrintContext(doc, bodyId);
+      if (ctx && ctx.profile.showOverhangWarnings === false) return null;
       return extrudePreviewWarn;
     }
     return null;
-  }, [active, overhangWarningsEnabled, operation, previewSolids, extrudePreviewWarn, face, doc]);
+  }, [active, operation, previewSolids, extrudePreviewWarn, face, doc]);
 
   if (!active) return null;
 

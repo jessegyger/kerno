@@ -160,4 +160,120 @@ describe('3D-print support-free hybrid chamfer-to-fillet', () => {
     });
     expect(chamferPlane).toBeDefined();
   });
+
+  it('mixes a bottom overhang edge with a non-overhang top edge without erroring', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = (adapter as unknown as { smlib: typeof import('@classcad/smlibwasm') }).smlib;
+
+    const box = smlib.Box(40, 30, 20, { align: ['center', 'center', 'min'] });
+    const bottomFront = [...box.edges()].find((e) => {
+      const m = e.pointAt(0.5);
+      return Math.abs(m.z) < 0.01 && Math.abs(m.y + 15) < 0.01;
+    });
+    const topBack = [...box.edges()].find((e) => {
+      const m = e.pointAt(0.5);
+      return Math.abs(m.z - 20) < 0.01 && Math.abs(m.y - 15) < 0.01;
+    });
+    expect(bottomFront).toBeDefined();
+    expect(topBack).toBeDefined();
+
+    const R = 4;
+    const res = buildPrintHybridFillet(box, [bottomFront!, topBack!], R);
+    expect(res.isValid()).toBe(true);
+    expect(res.volume).toBeGreaterThan(0);
+    expect(res.volume).toBeLessThan(box.volume);
+
+    const faces = [...res.faces()];
+    // Exactly ONE 45° chamfer plane (only the bottom edge, NOT the top edge)
+    const chamferPlanes = faces.filter((f) => {
+      if (f.geomType !== 'plane') return false;
+      const n = f.normalAt();
+      return Math.abs(Math.abs(n.z) - Math.SQRT1_2) < 0.025;
+    });
+    expect(chamferPlanes.length).toBe(1);
+    // Two circular fillet cylinders (one on the bottom chamfer-to-wall, one plain on the top edge)
+    expect(faces.filter((f) => f.geomType === 'cylinder').length).toBe(2);
+  });
+
+  it('mixes a bottom overhang edge with a vertical corner edge without erroring', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = (adapter as unknown as { smlib: typeof import('@classcad/smlibwasm') }).smlib;
+
+    const box = smlib.Box(40, 30, 20, { align: ['center', 'center', 'min'] });
+    const bottomFront = [...box.edges()].find((e) => {
+      const m = e.pointAt(0.5);
+      return Math.abs(m.z) < 0.01 && Math.abs(m.y + 15) < 0.01;
+    });
+    const backRightVertical = [...box.edges()].find((e) => {
+      const m = e.pointAt(0.5);
+      return Math.abs(m.x - 20) < 0.01 && Math.abs(m.y - 15) < 0.01 && Math.abs(m.z - 10) < 0.01;
+    });
+    expect(bottomFront).toBeDefined();
+    expect(backRightVertical).toBeDefined();
+
+    const res = buildPrintHybridFillet(box, [bottomFront!, backRightVertical!], 4);
+    expect(res.isValid()).toBe(true);
+    const faces = [...res.faces()];
+    const chamferPlanes = faces.filter((f) => {
+      if (f.geomType !== 'plane') return false;
+      const n = f.normalAt();
+      return Math.abs(Math.abs(n.z) - Math.SQRT1_2) < 0.025;
+    });
+    expect(chamferPlanes.length).toBe(1);
+    expect(faces.filter((f) => f.geomType === 'cylinder').length).toBe(2);
+  });
+
+  it('applies hybrid chamfer-to-fillet to an elevated downward-facing overhang ledge (z > 0)', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = (adapter as unknown as { smlib: typeof import('@classcad/smlibwasm') }).smlib;
+
+    // Build an inverted L-shape: vertical stem plus an overhanging top arm at z = 20..30, x = 0..25
+    const stem = smlib.Box(15, 20, 30, { align: ['min', 'center', 'min'] });
+    const arm = smlib.Box(30, 20, 10, { align: ['min', 'center', 'min'] }).moved(smlib.Pos(0, 0, 20));
+    const shape = stem.fuse(arm);
+    // Outer bottom edge of the overhanging arm: x = 30, z = 20 (downward-facing face at z = 20, NOT on floor)
+    const overhangEdge = [...shape.edges()].find((e) => {
+      const m = e.pointAt(0.5);
+      return Math.abs(m.x - 30) < 0.05 && Math.abs(m.z - 20) < 0.05;
+    });
+    expect(overhangEdge).toBeDefined();
+
+    const res = buildPrintHybridFillet(shape, [overhangEdge!], 3);
+    expect(res.isValid()).toBe(true);
+    const faces = [...res.faces()];
+    const chamferPlanes = faces.filter((f) => {
+      if (f.geomType !== 'plane') return false;
+      const n = f.normalAt();
+      return Math.abs(Math.abs(n.z) - Math.SQRT1_2) < 0.025;
+    });
+    expect(chamferPlanes.length).toBe(1);
+    expect(faces.filter((f) => f.geomType === 'cylinder').length).toBe(1);
+  });
+
+  it('applies a plain circular fillet when only non-overhang top edges are selected in Print mode', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = (adapter as unknown as { smlib: typeof import('@classcad/smlibwasm') }).smlib;
+
+    const box = smlib.Box(40, 30, 20, { align: ['center', 'center', 'min'] });
+    const topFront = [...box.edges()].find((e) => {
+      const m = e.pointAt(0.5);
+      return Math.abs(m.z - 20) < 0.01 && Math.abs(m.y + 15) < 0.01;
+    });
+    expect(topFront).toBeDefined();
+
+    const res = buildPrintHybridFillet(box, [topFront!], 4);
+    expect(res.isValid()).toBe(true);
+    const faces = [...res.faces()];
+    const chamferPlanes = faces.filter((f) => {
+      if (f.geomType !== 'plane') return false;
+      const n = f.normalAt();
+      return Math.abs(Math.abs(n.z) - Math.SQRT1_2) < 0.025;
+    });
+    expect(chamferPlanes.length).toBe(0);
+    expect(faces.filter((f) => f.geomType === 'cylinder').length).toBe(1);
+  });
 });

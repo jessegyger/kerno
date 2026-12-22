@@ -2052,7 +2052,7 @@ export function Browser() {
                   ...(isDragSource ? { opacity: 0.45 } : {}),
                   ...(isWorkspaceBodyHovered
                     ? {
-                        background: cssVar('hover-fill'),
+                        background: `linear-gradient(${cssVar('hover-fill')}, ${cssVar('hover-fill')}), ${cssVar('chrome-inset')}`,
                         boxShadow: `inset 0 0 0 1px ${cssVar('accent-border')}`,
                       }
                     : {}),

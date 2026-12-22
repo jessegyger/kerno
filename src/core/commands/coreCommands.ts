@@ -965,6 +965,8 @@ const DocumentPrintProfileSchema = z.object({
   materials: z.array(FilamentSnapshotSchema).optional(),
   nozzleMm: z.number().positive().optional(),
   layerHeightMm: z.number().positive().optional(),
+  showOverhangWarnings: z.boolean().optional(),
+  alwaysShowOverhangs: z.boolean().optional(),
   isDefault: z.boolean().optional(),
 });
 
@@ -1029,6 +1031,8 @@ globalCommandRegistry.register({
     label: z.string().nullable().optional(),
     nozzleMm: z.number().positive().nullable().optional(),
     layerHeightMm: z.number().positive().nullable().optional(),
+    showOverhangWarnings: z.boolean().optional(),
+    alwaysShowOverhangs: z.boolean().optional(),
     isDefault: z.boolean().optional(),
     printerId: z.string().optional(),
     materialId: z.string().optional(),
@@ -1073,6 +1077,8 @@ globalCommandRegistry.register({
       else if (params.nozzleMm !== undefined) updated.nozzleMm = params.nozzleMm;
       if (params.layerHeightMm === null) delete updated.layerHeightMm;
       else if (params.layerHeightMm !== undefined) updated.layerHeightMm = params.layerHeightMm;
+      if (params.showOverhangWarnings !== undefined) updated.showOverhangWarnings = params.showOverhangWarnings;
+      if (params.alwaysShowOverhangs !== undefined) updated.alwaysShowOverhangs = params.alwaysShowOverhangs;
       return updated;
     });
     return {

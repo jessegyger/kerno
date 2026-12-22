@@ -42,11 +42,14 @@ export function filletPreviewDocument(
   vertexStyle: VertexFilletStyle = 'dome',
   opts?: {
     filletType?: FilletType;
+    distance2Mm?: number;
+    swapped?: boolean;
     radiusEndMm?: number;
     continuity?: FilletContinuity;
     printFlip?: boolean;
     printAngle?: number;
     fullness?: number;
+    skew?: number;
     cornerFlavor?: FilletCornerFlavor;
     concentricWall?: boolean;
     concentricWallRef?: ConcentricWallRef;
@@ -69,6 +72,10 @@ export function filletPreviewDocument(
         params: {
           radius: `${radiusMm}mm`,
           ...(opts?.filletType && opts.filletType !== 'constant' ? { filletType: opts.filletType } : {}),
+          ...(opts?.filletType === 'twoDistances' && opts.distance2Mm && opts.distance2Mm > 0
+            ? { distance2: `${opts.distance2Mm}mm` }
+            : {}),
+          ...(opts?.filletType === 'twoDistances' && opts.swapped ? { swapped: true } : {}),
           ...(opts?.filletType === 'variable' && opts.radiusEndMm && opts.radiusEndMm > 0
             ? { radiusEnd: `${opts.radiusEndMm}mm` }
             : {}),
@@ -79,6 +86,9 @@ export function filletPreviewDocument(
             : {}),
           ...(opts?.continuity === 'custom' && typeof opts.fullness === 'number' && Number.isFinite(opts.fullness)
             ? { fullness: opts.fullness }
+            : {}),
+          ...(opts?.continuity === 'custom' && typeof opts.skew === 'number' && Number.isFinite(opts.skew) && Math.abs(opts.skew) > 1e-3
+            ? { skew: opts.skew }
             : {}),
           ...(opts?.cornerFlavor && opts.cornerFlavor !== 'patch' ? { cornerFlavor: opts.cornerFlavor } : {}),
           ...(opts?.concentricWall ? { concentricWall: true } : {}),

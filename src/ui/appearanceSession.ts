@@ -155,6 +155,49 @@ interface AppearanceSessionState {
 }
 
 const defaultPreset = MATERIAL_PRESET_BY_ID['solid'];
+const APPEARANCE_VISIBILITY_KEY_PREFIX = 'kerno.appearanceVisibility.v1:';
+
+function readAppearanceVisibility(docId: string | undefined): {
+  hideAllAppearances: boolean;
+  hiddenGroupIds: string[];
+} {
+  if (!docId || typeof localStorage === 'undefined') {
+    return { hideAllAppearances: false, hiddenGroupIds: [] };
+  }
+  try {
+    const raw = localStorage.getItem(APPEARANCE_VISIBILITY_KEY_PREFIX + docId);
+    if (!raw) return { hideAllAppearances: false, hiddenGroupIds: [] };
+    const parsed = JSON.parse(raw) as { hideAllAppearances?: unknown; hiddenGroupIds?: unknown };
+    return {
+      hideAllAppearances: parsed.hideAllAppearances === true,
+      hiddenGroupIds: Array.isArray(parsed.hiddenGroupIds)
+        ? parsed.hiddenGroupIds.filter((id): id is string => typeof id === 'string')
+        : [],
+    };
+  } catch {
+    return { hideAllAppearances: false, hiddenGroupIds: [] };
+  }
+}
+
+function writeAppearanceVisibility(
+  docId: string | undefined,
+  hideAllAppearances: boolean,
+  hiddenGroupIds: string[],
+): void {
+  if (!docId || typeof localStorage === 'undefined') return;
+  try {
+    if (!hideAllAppearances && hiddenGroupIds.length === 0) {
+      localStorage.removeItem(APPEARANCE_VISIBILITY_KEY_PREFIX + docId);
+    } else {
+      localStorage.setItem(
+        APPEARANCE_VISIBILITY_KEY_PREFIX + docId,
+        JSON.stringify({ hideAllAppearances, hiddenGroupIds }),
+      );
+    }
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
 
 function hasActiveTargets(
   s: Pick<AppearanceSessionState, 'targetMode' | 'selectedBodyIds' | 'selectedFaces'>,
@@ -263,8 +306,8 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
   selectedGroupIds: [],
   hoveredGroupId: null,
   browserSelectedGroupId: null,
-  hideAllAppearances: false,
-  hiddenGroupIds: [],
+  hideAllAppearances: readAppearanceVisibility(useDocumentStore.getState().document.id).hideAllAppearances,
+  hiddenGroupIds: readAppearanceVisibility(useDocumentStore.getState().document.id).hiddenGroupIds,
   selectedBodyIds: [],
   selectedFaces: [],
   bodyClickedFaceKeys: {},
@@ -282,17 +325,21 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
   },
 
   toggleHideAllAppearances: () => {
-    set((s) => ({ hideAllAppearances: !s.hideAllAppearances }));
+    set((s) => {
+      const next = !s.hideAllAppearances;
+      writeAppearanceVisibility(useDocumentStore.getState().document.id, next, s.hiddenGroupIds);
+      return { hideAllAppearances: next };
+    });
   },
 
   toggleGroupHidden: (groupId) => {
     set((s) => {
       const exists = s.hiddenGroupIds.includes(groupId);
-      return {
-        hiddenGroupIds: exists
-          ? s.hiddenGroupIds.filter((id) => id !== groupId)
-          : [...s.hiddenGroupIds, groupId],
-      };
+      const nextIds = exists
+        ? s.hiddenGroupIds.filter((id) => id !== groupId)
+        : [...s.hiddenGroupIds, groupId];
+      writeAppearanceVisibility(useDocumentStore.getState().document.id, s.hideAllAppearances, nextIds);
+      return { hiddenGroupIds: nextIds };
     });
   },
 
@@ -1477,6 +1524,18 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
     });
   },
 }));
+
+let lastAppearanceDocId = useDocumentStore.getState().document.id;
+useDocumentStore.subscribe((state) => {
+  const docId = state.document.id;
+  if (docId === lastAppearanceDocId) return;
+  lastAppearanceDocId = docId;
+  const vis = readAppearanceVisibility(docId);
+  useAppearanceStore.setState({
+    hideAllAppearances: vis.hideAllAppearances,
+    hiddenGroupIds: vis.hiddenGroupIds,
+  });
+});
 
 registerToolSession({
   id: 'appearance',

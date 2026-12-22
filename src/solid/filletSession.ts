@@ -28,8 +28,13 @@ const TYPE_SETTLE_MS = 90;
 
 export type MaxFilletFinderOptions = {
   filletType?: FilletType;
+  distance2?: number;
   continuity?: FilletContinuity;
+  printFlip?: boolean;
+  printAngle?: number;
+  printUpAxis?: readonly [number, number, number];
   fullness?: number;
+  skew?: number;
   cornerFlavor?: FilletCornerFlavor;
   concentricWall?: boolean;
   concentricWallRef?: ConcentricWallRef;
@@ -53,6 +58,7 @@ let maxSearchInFlightVer = -1;
 let lastGoodDragRadiusMm: number | null = null;
 let highestGoodRadiusMm: number | null = null;
 let overshotDragRadiusMm: number | null = null;
+let lastRadiusSource: 'drag' | 'type' | 'snap' = 'drag';
 let requestedPreview: { ver: number; radiusMm: number } | null = null;
 /** Snapshot of the already-rendered solid held across rollback when entering Edit mode (zero flash, zero recompute). */
 let heldEditSolids: ReturnType<typeof useKernelStore.getState>['solids'] | null = null;
@@ -135,7 +141,8 @@ function startMaxRadiusSearch(
   // Instead, run lazily on-demand (`force = true`) only when the user actually pushes past a failing
   // radius (or when a unit test injects `maxFilletFinderOverride`).
   if (!force && !maxFilletFinderOverride) return;
-  if (force && maxSearchLaunchedVer === selectionVersion) return;
+  if (maxSearchInFlightVer === selectionVersion) return;
+  if (force && maxSearchLaunchedVer === selectionVersion && useFilletStore.getState().maxRadiusMm !== null) return;
   const finder = activeMaxFinder();
   if (!finder) return;
   const ver = selectionVersion;
@@ -150,8 +157,15 @@ function startMaxRadiusSearch(
     const baseDoc = baseDocumentForFillet(useDocumentStore.getState().document);
     const maxOpts: MaxFilletFinderOptions = {
       filletType: current.filletType,
+      distance2:
+        current.filletType === 'twoDistances' && parseRadiusMm(current.distance2) > 0
+          ? parseRadiusMm(current.distance2)
+          : undefined,
       continuity: current.continuity,
+      printFlip: current.continuity === 'print' ? current.printFlip : undefined,
+      printAngle: current.continuity === 'print' ? current.printAngle : undefined,
       fullness: current.continuity === 'custom' ? current.fullness : undefined,
+      skew: current.continuity === 'custom' && Math.abs(current.skew) > 1e-3 ? current.skew : undefined,
       cornerFlavor: current.cornerFlavor,
       concentricWall: current.concentricWall,
       concentricWallRef: current.concentricWallRef,
@@ -168,6 +182,7 @@ function startMaxRadiusSearch(
 
       const maxR = Number.isFinite(res.maxRadiusMm) && res.maxRadiusMm > 0 ? res.maxRadiusMm : 0;
       if (maxR <= 0) {
+        const hadOvershoot = overshotDragRadiusMm !== null;
         overshotDragRadiusMm = null;
         if (res.error) {
           useFilletStore.setState({
@@ -177,6 +192,25 @@ function startMaxRadiusSearch(
             limitWarning: res.error,
             settledRadiusMm: null,
           });
+        } else if (hadOvershoot && !state.radiusTyped && lastGoodDragRadiusMm !== null && lastGoodDragRadiusMm > 0) {
+          const fallbackR = lastGoodDragRadiusMm;
+          useFilletStore.setState({
+            radius: formatUserLength(fallbackR),
+            atMaxLimit: false,
+            previewSuppressed: false,
+            limitWarning: null,
+            settledRadiusMm: null,
+          });
+          scheduleSettlePreview(fallbackR, 0);
+        } else if (hadOvershoot && !state.radiusTyped) {
+          useFilletStore.setState({
+            atMaxLimit: false,
+            previewSuppressed: true,
+            limitWarning: 'Fillet radius is too large for the selected edge(s).',
+            settledRadiusMm: null,
+          });
+        } else if (state.atMaxLimit) {
+          useFilletStore.setState({ atMaxLimit: false });
         }
         return;
       }
@@ -247,7 +281,10 @@ function scheduleSettlePreview(radiusMm: number, delayMs: number): void {
   if (!(radiusMm > 0)) return;
   const state = useFilletStore.getState();
   if (!state.active || (state.edges.length === 0 && state.vertices.length === 0)) return;
-  if (state.edges.length > 0 && state.maxRadiusMm !== null && radiusMm > state.maxRadiusMm + 1e-4) return;
+  if (state.edges.length > 0 && state.maxRadiusMm !== null) {
+    const limit = state.radiusTyped ? state.maxRadiusMm * 1.05 + 0.25 : state.maxRadiusMm + 1e-4;
+    if (radiusMm > limit) return;
+  }
   if (typeof Worker === 'undefined' && !maxFilletFinderOverride) return;
 
   const ver = selectionVersion;
@@ -258,10 +295,14 @@ function scheduleSettlePreview(radiusMm: number, delayMs: number): void {
     if (!latest.active || (latest.edges.length === 0 && latest.vertices.length === 0)) return;
     const curR = parseRadiusMm(latest.radius);
     if (!(curR > 0)) return;
-    if (latest.edges.length > 0 && latest.maxRadiusMm !== null && curR > latest.maxRadiusMm + 1e-4) return;
+    if (latest.edges.length > 0 && latest.maxRadiusMm !== null) {
+      const limit = latest.radiusTyped ? latest.maxRadiusMm * 1.05 + 0.25 : latest.maxRadiusMm + 1e-4;
+      if (curR > limit) return;
+    }
     if (latest.settledRadiusMm !== null && Math.abs(latest.settledRadiusMm - curR) < 1e-4) return;
 
     const radiusEndMm = latest.filletType === 'variable' ? parseRadiusMm(latest.radiusEnd) : undefined;
+    const distance2Mm = latest.filletType === 'twoDistances' ? parseRadiusMm(latest.distance2) : undefined;
     requestedPreview = { ver, radiusMm: curR };
     useKernelStore
       .getState()
@@ -274,11 +315,14 @@ function scheduleSettlePreview(radiusMm: number, delayMs: number): void {
           latest.vertexStyle,
           {
             filletType: latest.filletType,
+            distance2Mm,
+            swapped: latest.filletType === 'twoDistances' ? latest.swapped : undefined,
             radiusEndMm,
             continuity: latest.continuity,
             printFlip: latest.continuity === 'print' ? latest.printFlip : undefined,
             printAngle: latest.continuity === 'print' ? latest.printAngle : undefined,
             fullness: latest.continuity === 'custom' ? latest.fullness : undefined,
+            skew: latest.continuity === 'custom' && Math.abs(latest.skew) > 1e-3 ? latest.skew : undefined,
             cornerFlavor: latest.cornerFlavor,
             concentricWall: latest.concentricWall,
             concentricWallRef: latest.concentricWallRef,
@@ -433,8 +477,11 @@ interface FilletSession {
   /** Millimetres, as typed. Starts at 0. A fillet is drawn only after a drag or a typed radius. */
   radius: string;
   radiusTyped: boolean;
+  distance2Typed: boolean;
   radiusEndTyped: boolean;
   filletType: FilletType;
+  distance2: string;
+  swapped: boolean;
   radiusEnd: string;
   continuity: FilletContinuity;
   /** When `continuity === 'print'`, flips which adjacent face gets the 45° chamfer. */
@@ -443,6 +490,8 @@ interface FilletSession {
   printAngle: number;
   /** Custom profile tangency weight / fullness (0.25 = flatter, 1.0 = standard, 2.0 = fuller). */
   fullness: number;
+  /** Custom profile crown skew in [-0.85, 0.85] (0 = symmetric; shifts the arc peak left/right with fixed edge setbacks). */
+  skew: number;
   cornerFlavor: FilletCornerFlavor;
   concentricWall: boolean;
   concentricWallRef: ConcentricWallRef;
@@ -491,17 +540,21 @@ interface FilletSession {
   endDrag: () => void;
   setRadius: (radius: string, source?: 'drag' | 'type' | 'snap') => void;
   setFilletType: (filletType: FilletType) => void;
+  setDistance2: (distance2: string, source?: 'drag' | 'type') => void;
+  swapDistances: () => void;
   setRadiusEnd: (radiusEnd: string, source?: 'drag' | 'type') => void;
   setContinuity: (continuity: FilletContinuity) => void;
   togglePrintFlip: () => void;
   setPrintAngle: (angleDeg: number) => void;
   setFullness: (fullness: number) => void;
+  setSkew: (skew: number) => void;
   setCornerFlavor: (cornerFlavor: FilletCornerFlavor) => void;
   setConcentricWall: (on: boolean) => void;
   swapConcentricWallRef: () => void;
   setTangentChain: (on: boolean) => void;
   clearEdges: () => void;
   armRadius: () => void;
+  armDistance2: () => void;
   armRadiusEnd: () => void;
   toggleEdge: (edge: FilletEdgeRef, anchor?: [number, number, number]) => void;
   toggleEdgeChain: (chain: FilletEdgeRef[], anchor?: [number, number, number]) => void;
@@ -522,13 +575,17 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
   editingId: null,
   radius: '0',
   radiusTyped: false,
+  distance2Typed: false,
   radiusEndTyped: false,
   filletType: 'constant',
+  distance2: '2',
+  swapped: false,
   radiusEnd: '2',
   continuity: 'circular',
   printFlip: false,
   printAngle: 45,
   fullness: 1.0,
+  skew: 0,
   cornerFlavor: 'patch',
   concentricWall: false,
   concentricWallRef: 'outer',
@@ -637,13 +694,17 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       editingId: null,
       radius: '0',
       radiusTyped: false,
+      distance2Typed: false,
       radiusEndTyped: false,
       filletType: 'constant',
+      distance2: '2',
+      swapped: false,
       radiusEnd: '2',
       continuity: 'circular',
       printFlip: false,
       printAngle: 45,
       fullness: 1.0,
+      skew: 0,
       cornerFlavor: 'patch',
       concentricWall: false,
       concentricWallRef: 'outer',
@@ -688,12 +749,16 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       editingId,
       radius: radiusStr,
       radiusTyped: false,
+      distance2Typed: false,
       filletType: 'constant',
+      distance2: radiusStr !== '0' ? radiusStr : '2',
+      swapped: false,
       radiusEnd: '2',
       continuity: 'circular',
       printFlip: false,
       printAngle: 45,
       fullness: 1.0,
+      skew: 0,
       cornerFlavor,
       concentricWall,
       concentricWallRef,
@@ -733,9 +798,13 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     resetPreviewTracking(false);
     const radius = asExprString((feature.params.radius as ExpressionInput | undefined) ?? '0');
     const filletType: FilletType =
-      feature.params.filletType === 'chordLength' || feature.params.filletType === 'variable'
+      feature.params.filletType === 'twoDistances' ||
+      feature.params.filletType === 'chordLength' ||
+      feature.params.filletType === 'variable'
         ? feature.params.filletType
         : 'constant';
+    const distance2 = asExprString((feature.params.distance2 as ExpressionInput | undefined) ?? radius);
+    const swapped = feature.params.swapped === true;
     const radiusEnd = asExprString((feature.params.radiusEnd as ExpressionInput | undefined) ?? '2');
     const continuity: FilletContinuity =
       feature.params.continuity === 'G2' ||
@@ -785,16 +854,29 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       resumeFeatureTip();
       return;
     }
+    const fullness =
+      typeof feature.params.fullness === 'number' && Number.isFinite(feature.params.fullness)
+        ? feature.params.fullness
+        : 1.0;
+    const skew =
+      typeof feature.params.skew === 'number' && Number.isFinite(feature.params.skew)
+        ? Math.max(-0.85, Math.min(0.85, feature.params.skew))
+        : 0;
     set({
       active: true,
       editingId: feature.id,
       radius,
       radiusTyped: false,
+      distance2Typed: false,
       filletType,
+      distance2,
+      swapped,
       radiusEnd,
       continuity,
       printFlip,
       printAngle,
+      fullness,
+      skew,
       cornerFlavor,
       concentricWall,
       concentricWallRef,
@@ -872,12 +954,16 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     const radiusMm = parseRadiusMm(state.radius);
     if (!(radiusMm > 0)) return;
     if (maxSearchInFlightVer === selectionVersion && overshotDragRadiusMm !== null) return;
-    if (state.edges.length > 0 && state.maxRadiusMm !== null && radiusMm > state.maxRadiusMm + 1e-4) return;
+    if (state.edges.length > 0 && state.maxRadiusMm !== null) {
+    const limit = state.radiusTyped ? state.maxRadiusMm * 1.05 + 0.25 : state.maxRadiusMm + 1e-4;
+    if (radiusMm > limit) return;
+  }
     if (state.settledRadiusMm !== null && Math.abs(state.settledRadiusMm - radiusMm) < 1e-4) return;
     scheduleSettlePreview(radiusMm, 0);
   },
 
   armRadius: () => set({ radiusTyped: false }),
+  armDistance2: () => set({ distance2Typed: false }),
   armRadiusEnd: () => set({ radiusEndTyped: false }),
 
   setRadius: (radius, source = 'drag') => {
@@ -885,6 +971,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
 
     const prev = get();
+    lastRadiusSource = source;
     let effectiveRadiusStr = radius;
     let radiusMm = parseRadiusMm(radius);
     const maxR = prev.maxRadiusMm;
@@ -963,8 +1050,9 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       return;
     }
 
-    // Explicit typed/snapped value past the known max: don't overwrite the user's text, just warn immediately.
-    if (source !== 'drag' && maxR !== null && radiusMm > maxR + 1e-4) {
+    // Explicit typed/snapped value far past the known max: warn immediately without wasting a kernel call.
+    // Values within ~5% + 0.25mm of maxR still try the real kernel so rounding/bisection slack never blocks valid inputs.
+    if (source !== 'drag' && maxR !== null && radiusMm > maxR * 1.05 + 0.25) {
       clearSettleTimer();
       set({
         radius: effectiveRadiusStr,
@@ -1171,8 +1259,18 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     const nextContinuity = filletType === 'variable' ? 'circular' : get().continuity;
     const nextCorner = filletType === 'variable' && get().cornerFlavor === 'setback' ? 'patch' : get().cornerFlavor;
     const nextConcentric = filletType === 'constant' ? get().concentricWall : false;
+    const curRadiusMm = parseRadiusMm(get().radius);
+    const nextDistance2 =
+      filletType === 'twoDistances' && parseRadiusMm(get().distance2) <= 0
+        ? curRadiusMm > 0
+          ? get().radius
+          : '2'
+        : filletType === 'twoDistances' && curRadiusMm > 0 && !get().distance2Typed
+          ? get().radius
+          : get().distance2;
     set({
       filletType,
+      distance2: nextDistance2,
       continuity: nextContinuity,
       cornerFlavor: nextCorner,
       concentricWall: nextConcentric,
@@ -1183,6 +1281,47 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       previewSuppressed: false,
       settledRadiusMm: null,
     });
+    const radiusMm = parseRadiusMm(get().radius);
+    if (radiusMm > 0 && get().edges.length > 0) {
+      scheduleSettlePreview(radiusMm, 0);
+    }
+  },
+
+  setDistance2: (distance2, source = 'type') => {
+    if (source === 'drag' && get().distance2Typed) return;
+    if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
+    resetPreviewTracking(false);
+    if (useKernelStore.getState().previewError !== null) useKernelStore.setState({ previewError: null });
+    set({
+      distance2,
+      distance2Typed: source === 'type',
+      maxRadiusMm: null,
+      atMaxLimit: false,
+      error: null,
+      limitWarning: null,
+      previewSuppressed: false,
+      settledRadiusMm: null,
+    });
+    const radiusMm = parseRadiusMm(get().radius);
+    const d2Mm = parseRadiusMm(distance2);
+    if (radiusMm > 0 && d2Mm > 0 && get().edges.length > 0) {
+      scheduleSettlePreview(radiusMm, source === 'drag' ? 0 : TYPE_SETTLE_MS);
+    }
+  },
+
+  swapDistances: () => {
+    if (get().filletType !== 'twoDistances') return;
+    resetPreviewTracking(false);
+    if (useKernelStore.getState().previewError !== null) useKernelStore.setState({ previewError: null });
+    set((prev) => ({
+      swapped: !prev.swapped,
+      maxRadiusMm: null,
+      atMaxLimit: false,
+      error: null,
+      limitWarning: null,
+      previewSuppressed: false,
+      settledRadiusMm: null,
+    }));
     const radiusMm = parseRadiusMm(get().radius);
     if (radiusMm > 0 && get().edges.length > 0) {
       scheduleSettlePreview(radiusMm, 0);
@@ -1242,6 +1381,8 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     if (useKernelStore.getState().previewError !== null) useKernelStore.setState({ previewError: null });
     set((prev) => ({
       printFlip: !prev.printFlip,
+      maxRadiusMm: null,
+      atMaxLimit: false,
       error: null,
       limitWarning: null,
       previewSuppressed: false,
@@ -1260,6 +1401,8 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     if (useKernelStore.getState().previewError !== null) useKernelStore.setState({ previewError: null });
     set({
       printAngle: next,
+      maxRadiusMm: null,
+      atMaxLimit: false,
       error: null,
       limitWarning: null,
       previewSuppressed: false,
@@ -1281,6 +1424,30 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     }
     set({
       fullness,
+      maxRadiusMm: null,
+      atMaxLimit: false,
+      error: null,
+      limitWarning: null,
+      previewSuppressed: false,
+      settledRadiusMm: null,
+    });
+    const radiusMm = parseRadiusMm(get().radius);
+    if (radiusMm > 0 && get().edges.length > 0) {
+      scheduleSettlePreview(radiusMm, 0);
+    }
+  },
+
+  setSkew: (rawSkew) => {
+    const clamped = Math.round(Math.min(0.85, Math.max(-0.85, rawSkew)) * 100) / 100;
+    const skew = Math.abs(clamped) < 0.015 ? 0 : clamped;
+    if (get().skew === skew) return;
+    resetPreviewTracking(false);
+    const ks = useKernelStore.getState();
+    if (ks.previewError !== null || ks.commitError !== null) {
+      useKernelStore.setState({ previewError: null, commitError: null });
+    }
+    set({
+      skew,
       maxRadiusMm: null,
       atMaxLimit: false,
       error: null,
@@ -1488,6 +1655,21 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     const cornerFlavor = state.cornerFlavor;
     const concentricWall = filletType === 'constant' && state.concentricWall;
     const concentricWallRef = state.concentricWallRef;
+    let distance2Expr: ReturnType<typeof toLengthExpression> | undefined;
+    if (filletType === 'twoDistances') {
+      let d2Mm = 0;
+      try {
+        d2Mm = userLengthMm(state.distance2 || '0', ctx);
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+      if (d2Mm <= 0) {
+        set({ error: 'Second distance must be greater than zero.' });
+        return;
+      }
+      distance2Expr = toLengthExpression(state.distance2, ctx);
+    }
     let radiusEndExpr: ReturnType<typeof toLengthExpression> | undefined;
     if (filletType === 'variable') {
       let endMm = 0;
@@ -1510,11 +1692,14 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     const editParams: Record<string, unknown> = {
       radius: radiusExpr,
       filletType: filletType !== 'constant' ? filletType : undefined,
+      distance2: filletType === 'twoDistances' ? distance2Expr : undefined,
+      swapped: filletType === 'twoDistances' && state.swapped ? true : undefined,
       radiusEnd: filletType === 'variable' ? radiusEndExpr : undefined,
       continuity: continuity !== 'circular' ? continuity : undefined,
       printFlip: continuity === 'print' && get().printFlip ? true : undefined,
       printAngle: continuity === 'print' && Math.abs(get().printAngle - 45) > 0.05 ? get().printAngle : undefined,
       fullness: continuity === 'custom' ? get().fullness : undefined,
+      skew: continuity === 'custom' && Math.abs(get().skew) > 1e-3 ? get().skew : undefined,
       cornerFlavor: cornerFlavor !== 'patch' ? cornerFlavor : undefined,
       concentricWall: concentricWall ? true : undefined,
       concentricWallRef: concentricWall && concentricWallRef === 'inner' ? 'inner' : undefined,
@@ -1522,8 +1707,6 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       // Clear chamfer-only params if converting a chamfer feature into a fillet in-place
       mode: undefined,
       distance1: undefined,
-      distance2: undefined,
-      swapped: undefined,
     };
     if (vertices.length > 0) {
       editParams.vertices = vertices;
@@ -1545,9 +1728,12 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
           params: {
             radius,
             ...(filletType !== 'constant' ? { filletType } : {}),
+            ...(filletType === 'twoDistances' && distance2Expr ? { distance2: distance2Expr.expr } : {}),
+            ...(filletType === 'twoDistances' && state.swapped ? { swapped: true } : {}),
             ...(filletType === 'variable' && radiusEndExpr ? { radiusEnd: radiusEndExpr.expr } : {}),
             ...(continuity !== 'circular' ? { continuity } : {}),
             ...(continuity === 'custom' ? { fullness: get().fullness } : {}),
+            ...(continuity === 'custom' && Math.abs(get().skew) > 1e-3 ? { skew: get().skew } : {}),
             ...(cornerFlavor !== 'patch' ? { cornerFlavor } : {}),
             ...(concentricWall ? { concentricWall: true } : {}),
             ...(concentricWall && concentricWallRef === 'inner' ? { concentricWallRef: 'inner' } : {}),
@@ -1645,15 +1831,43 @@ useKernelStore.subscribe((state, prev) => {
   const needsBrepPreview = curR > 0 && (fillet.edges.length > 0 || fillet.vertices.length > 0);
 
   if (state.previewError) {
+    const errText = state.previewError;
     requestedPreview = null;
+    const setbackMatch = errText.match(/largest possible setback here:\s*([0-9.eE+-]+)/i);
+    const setbackHint =
+      setbackMatch && Number.isFinite(Number(setbackMatch[1])) && Number(setbackMatch[1]) > 0.02
+        ? Number(setbackMatch[1])
+        : undefined;
     const loHint =
       highestGoodRadiusMm !== null && highestGoodRadiusMm > 0 && highestGoodRadiusMm < req.radiusMm - 1e-4
         ? highestGoodRadiusMm
+        : setbackHint !== undefined && setbackHint < req.radiusMm
+          ? Math.max(0.05, setbackHint * 0.85)
+          : undefined;
+    const hiHint =
+      req.radiusMm > 0
+        ? setbackHint !== undefined && setbackHint < req.radiusMm && (loHint === undefined || setbackHint > loHint + 0.01)
+          ? setbackHint + 0.02
+          : req.radiusMm
         : undefined;
-    const hiHint = req.radiusMm > 0 ? req.radiusMm : undefined;
-    if (fillet.dragging) {
+    const isDragOvershoot = fillet.dragging || (!fillet.radiusTyped && lastRadiusSource === 'drag');
+    if (isDragOvershoot) {
       useKernelStore.setState({ previewError: null });
       overshotDragRadiusMm = Math.max(overshotDragRadiusMm ?? 0, curR, req.radiusMm);
+      // If the true max is already known and the drag overshot it, snap straight onto max cleanly.
+      if (fillet.maxRadiusMm !== null && fillet.maxRadiusMm > 0 && curR > fillet.maxRadiusMm + 1e-4) {
+        const targetR = fillet.maxRadiusMm;
+        overshotDragRadiusMm = null;
+        useFilletStore.setState({
+          radius: formatUserLength(targetR),
+          atMaxLimit: true,
+          previewSuppressed: false,
+          limitWarning: null,
+          settledRadiusMm: null,
+        });
+        scheduleSettlePreview(targetR, 0);
+        return;
+      }
       // Immediately bump the radius input back to the last valid preview so pressing Enter
       // commits cleanly instead of failing, and refine [loHint, hiHint] in the worker to land
       // on the exact true max radius instead of stopping early at lastGoodDragRadiusMm.
@@ -1690,10 +1904,15 @@ useKernelStore.subscribe((state, prev) => {
       highestGoodRadiusMm = highestGoodRadiusMm === null ? req.radiusMm : Math.max(highestGoodRadiusMm, req.radiusMm);
     }
     if (Math.abs(curR - req.radiusMm) < 1e-4) {
+      const raisedMax =
+        fillet.maxRadiusMm !== null && fillet.maxRadiusMm > 0 && req.radiusMm > fillet.maxRadiusMm + 1e-4
+          ? req.radiusMm
+          : undefined;
       useFilletStore.setState({
         previewSuppressed: false,
         limitWarning: null,
         settledRadiusMm: req.radiusMm,
+        ...(raisedMax !== undefined ? { maxRadiusMm: raisedMax } : {}),
       });
     } else if (needsBrepPreview) {
       // Keep the latest B-Rep preview steady while catching up to the current drag radius.

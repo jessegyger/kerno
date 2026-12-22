@@ -132,7 +132,13 @@ function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
   useFilletStore.getState().beginDrag();
   let value = 0;
   try {
-    const raw = side === 2 ? useFilletStore.getState().radiusEnd : useFilletStore.getState().radius;
+    const cur = useFilletStore.getState();
+    const raw =
+      side === 2
+        ? cur.filletType === 'twoDistances'
+          ? cur.distance2
+          : cur.radiusEnd
+        : cur.radius;
     value = userLengthMm(raw || '0', parameterContext(useDocumentStore.getState().document));
   } catch {
     value = 0;
@@ -225,7 +231,8 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
         ? along - drag.grabAlong
         : ((event.clientX - drag.x) * drag.screenX + (event.clientY - drag.y) * drag.screenY) * drag.wpp;
     const rawR = drag.startRadius + travel;
-    const maxR = useFilletStore.getState().maxRadiusMm;
+    const storeState = useFilletStore.getState();
+    const maxR = storeState.filletType === 'twoDistances' ? null : storeState.maxRadiusMm;
     let nextR = rawR;
 
     // Physical hard stop at 0 and at maxRadiusMm with zero dead zone when pulling back.
@@ -247,7 +254,12 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
       requestDragFocus('fillet-radius-end');
       drag.arrow.travel = nextR;
       host.poseArrow?.(drag.arrow);
-      useFilletStore.getState().setRadiusEnd(formatUserLength(nextR), 'drag');
+      const curStore = useFilletStore.getState();
+      if (curStore.filletType === 'twoDistances') {
+        curStore.setDistance2(formatUserLength(nextR), 'drag');
+      } else {
+        curStore.setRadiusEnd(formatUserLength(nextR), 'drag');
+      }
     } else {
       requestDragFocus('fillet-radius');
       drag.arrow.travel = nextR;

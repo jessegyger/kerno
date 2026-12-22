@@ -13,6 +13,226 @@ export interface FilletGizmoFrame {
   convex: boolean;
 }
 
+function pointToSegmentDistSq(
+  px: number, py: number, pz: number,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const dz = bz - az;
+  const lenSq = dx * dx + dy * dy + dz * dz;
+  if (lenSq < 1e-12) return (px - ax) ** 2 + (py - ay) ** 2 + (pz - az) ** 2;
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy + (pz - az) * dz) / lenSq));
+  const qx = ax + dx * t;
+  const qy = ay + dy * t;
+  const qz = az + dz * t;
+  return (px - qx) ** 2 + (py - qy) ** 2 + (pz - qz) ** 2;
+}
+
+/**
+ * Fast, zero-WASM estimate of the clean face-edge setback limit for the selected edges:
+ * measures the minimum distance from each selected edge across its two adjacent faces to
+ * any non-incident opposing boundary edge on those faces (e.g. an inner neck or opposite wall).
+ * Returns `null` if no opposing edge limit is found.
+ */
+export function estimateEdgeFaceSetbackLimitMm(
+  edges: readonly { body: string; name: string }[],
+  solids: readonly Pick<TessellatedSolid, 'bodyId' | 'edges'>[],
+): number | null {
+  if (edges.length === 0) return null;
+  let minDist = Infinity;
+
+  const wireEndpoints = (w: TessellatedEdgeWire): [number, number, number, number, number, number] | null => {
+    if (w.points.length < 6) return null;
+    const n = w.points.length;
+    return [w.points[0]!, w.points[1]!, w.points[2]!, w.points[n - 3]!, w.points[n - 2]!, w.points[n - 1]!];
+  };
+  const sharesEnd = (
+    a: [number, number, number, number, number, number],
+    b: [number, number, number, number, number, number],
+  ): boolean => {
+    const tol = 0.08;
+    const d = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) =>
+      Math.hypot(x1 - x0, y1 - y0, z1 - z0) < tol;
+    return (
+      d(a[0], a[1], a[2], b[0], b[1], b[2]) ||
+      d(a[0], a[1], a[2], b[3], b[4], b[5]) ||
+      d(a[3], a[4], a[5], b[0], b[1], b[2]) ||
+      d(a[3], a[4], a[5], b[3], b[4], b[5])
+    );
+  };
+
+  const edgeFaceNames = (edgeName: string): [string, string] | null => {
+    const m = edgeName.match(/^E\{(.+?) \| (.+?)\}(?:~.*)?$/);
+    return m ? [m[1]!, m[2]!] : null;
+  };
+
+  for (const ref of edges) {
+    const solid = solids.find((s) => s.bodyId === ref.body);
+    if (!solid) continue;
+    const wire = solid.edges.find((w) => w.edgeName === ref.name);
+    if (!wire || wire.points.length < 6) continue;
+    const wireFaces = edgeFaceNames(wire.edgeName);
+    if (!wireFaces) continue;
+    const selEnds = wireEndpoints(wire);
+    if (!selEnds) continue;
+
+    // Sample 3 interior points along the selected edge (25%, 50%, 75%)
+    const numPts = Math.floor(wire.points.length / 3);
+    const sampleIdxs = [
+      Math.max(0, Math.min(numPts - 1, Math.floor((numPts - 1) * 0.25))),
+      Math.max(0, Math.min(numPts - 1, Math.floor((numPts - 1) * 0.5))),
+      Math.max(0, Math.min(numPts - 1, Math.floor((numPts - 1) * 0.75))),
+    ];
+    const samples: [number, number, number][] = sampleIdxs.map((idx) => [
+      wire.points[idx * 3]!,
+      wire.points[idx * 3 + 1]!,
+      wire.points[idx * 3 + 2]!,
+    ]);
+
+    const adjFaceSet = new Set<string>(wireFaces);
+    for (const other of solid.edges) {
+      if (other.isSeam || other.edgeName === wire.edgeName || other.points.length < 6) continue;
+      const otherFaces = edgeFaceNames(other.edgeName);
+      if (!otherFaces || (!adjFaceSet.has(otherFaces[0]) && !adjFaceSet.has(otherFaces[1]))) continue;
+      const otherEnds = wireEndpoints(other);
+      if (!otherEnds) continue;
+      // Ignore adjacent side edges that meet `wire` at its start/end vertices unless `other` is a closed loop.
+      const isClosedLoop =
+        Math.hypot(otherEnds[3] - otherEnds[0], otherEnds[4] - otherEnds[1], otherEnds[5] - otherEnds[2]) < 0.05;
+      if (!isClosedLoop && sharesEnd(selEnds, otherEnds)) continue;
+
+      const op = other.points;
+      let edgeMinSq = Infinity;
+      for (const [sx, sy, sz] of samples) {
+        for (let k = 0; k + 5 < op.length; k += 3) {
+          const dSq = pointToSegmentDistSq(
+            sx, sy, sz,
+            op[k]!, op[k + 1]!, op[k + 2]!,
+            op[k + 3]!, op[k + 4]!, op[k + 5]!,
+          );
+          if (dSq < edgeMinSq) edgeMinSq = dSq;
+        }
+      }
+      const d = Math.sqrt(edgeMinSq);
+      if (d > 0.05 && d < minDist) {
+        minDist = d;
+      }
+    }
+  }
+
+  if (!Number.isFinite(minDist) || minDist <= 0.05) return null;
+  // Account for circular/arc chord tessellation sag (~0.02 mm) so the one-click Fit value
+  // stays safely inside the true analytic face width instead of overshooting by 0.01 mm.
+  const safe = Math.floor((minDist - 0.025) * 100) / 100;
+  return safe > 0.01 ? safe : null;
+}
+
+/**
+ * Fast, zero-WASM estimate of the per-face setback limits `(limitA, limitB)` for Two-Distance
+ * fillets/chamfers. Face A and Face B are ordered alphabetically by topological face name to
+ * match `chamferGizmoFrame` and `adapter.ts` (`Dist 1` = Face A, `Dist 2` = Face B when not swapped).
+ */
+export function estimateTwoDistanceFaceLimitsMm(
+  edges: readonly { body: string; name: string }[],
+  solids: readonly Pick<TessellatedSolid, 'bodyId' | 'edges'>[],
+): { limitA: number | null; limitB: number | null } {
+  if (edges.length === 0) return { limitA: null, limitB: null };
+  let minDistA = Infinity;
+  let minDistB = Infinity;
+
+  const wireEndpoints = (w: TessellatedEdgeWire): [number, number, number, number, number, number] | null => {
+    if (w.points.length < 6) return null;
+    const n = w.points.length;
+    return [w.points[0]!, w.points[1]!, w.points[2]!, w.points[n - 3]!, w.points[n - 2]!, w.points[n - 1]!];
+  };
+  const sharesEnd = (
+    a: [number, number, number, number, number, number],
+    b: [number, number, number, number, number, number],
+  ): boolean => {
+    const tol = 0.08;
+    const d = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) =>
+      Math.hypot(x1 - x0, y1 - y0, z1 - z0) < tol;
+    return (
+      d(a[0], a[1], a[2], b[0], b[1], b[2]) ||
+      d(a[0], a[1], a[2], b[3], b[4], b[5]) ||
+      d(a[3], a[4], a[5], b[0], b[1], b[2]) ||
+      d(a[3], a[4], a[5], b[3], b[4], b[5])
+    );
+  };
+  const edgeFaceNames = (edgeName: string): [string, string] | null => {
+    const m = edgeName.match(/^E\{(.+?) \| (.+?)\}(?:~.*)?$/);
+    return m ? [m[1]!, m[2]!] : null;
+  };
+
+  for (const ref of edges) {
+    const solid = solids.find((s) => s.bodyId === ref.body);
+    if (!solid) continue;
+    const wire = solid.edges.find((w) => w.edgeName === ref.name);
+    if (!wire || wire.points.length < 6) continue;
+    const wireFaces = edgeFaceNames(wire.edgeName);
+    if (!wireFaces) continue;
+    const selEnds = wireEndpoints(wire);
+    if (!selEnds) continue;
+
+    // Alphabetical face order matches chamferGizmoFrame and adapter.ts
+    const [faceA, faceB] = wireFaces[0] <= wireFaces[1] ? [wireFaces[0], wireFaces[1]] : [wireFaces[1], wireFaces[0]];
+
+    const numPts = Math.floor(wire.points.length / 3);
+    const sampleIdxs = [
+      Math.max(0, Math.min(numPts - 1, Math.floor((numPts - 1) * 0.25))),
+      Math.max(0, Math.min(numPts - 1, Math.floor((numPts - 1) * 0.5))),
+      Math.max(0, Math.min(numPts - 1, Math.floor((numPts - 1) * 0.75))),
+    ];
+    const samples: [number, number, number][] = sampleIdxs.map((idx) => [
+      wire.points[idx * 3]!,
+      wire.points[idx * 3 + 1]!,
+      wire.points[idx * 3 + 2]!,
+    ]);
+
+    for (const other of solid.edges) {
+      if (other.isSeam || other.edgeName === wire.edgeName || other.points.length < 6) continue;
+      const otherFaces = edgeFaceNames(other.edgeName);
+      if (!otherFaces) continue;
+      const onA = otherFaces[0] === faceA || otherFaces[1] === faceA;
+      const onB = otherFaces[0] === faceB || otherFaces[1] === faceB;
+      if (!onA && !onB) continue;
+
+      const otherEnds = wireEndpoints(other);
+      if (!otherEnds) continue;
+      const isClosedLoop =
+        Math.hypot(otherEnds[3] - otherEnds[0], otherEnds[4] - otherEnds[1], otherEnds[5] - otherEnds[2]) < 0.05;
+      if (!isClosedLoop && sharesEnd(selEnds, otherEnds)) continue;
+
+      const op = other.points;
+      let edgeMinSq = Infinity;
+      for (const [sx, sy, sz] of samples) {
+        for (let k = 0; k + 5 < op.length; k += 3) {
+          const dSq = pointToSegmentDistSq(
+            sx, sy, sz,
+            op[k]!, op[k + 1]!, op[k + 2]!,
+            op[k + 3]!, op[k + 4]!, op[k + 5]!,
+          );
+          if (dSq < edgeMinSq) edgeMinSq = dSq;
+        }
+      }
+      const d = Math.sqrt(edgeMinSq);
+      if (d > 0.05) {
+        if (onA && d < minDistA) minDistA = d;
+        if (onB && d < minDistB) minDistB = d;
+      }
+    }
+  }
+
+  const finalize = (raw: number): number | null => {
+    if (!Number.isFinite(raw) || raw <= 0.05) return null;
+    const safe = Math.floor((raw - 0.025) * 100) / 100;
+    return safe > 0.01 ? safe : null;
+  };
+  return { limitA: finalize(minDistA), limitB: finalize(minDistB) };
+}
+
 /**
  * Determine whether the selected fillet edges form at least one full 3-edge corner
  * (eligible for Mitre) or 3+-edge corner (eligible for Setback) with no unrounded edge

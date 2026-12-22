@@ -68,9 +68,26 @@ registerFeatureEvaluator('solid.fillet', (adapter, doc, feature, bodies, ctx) =>
   const refs = topoEdgeRefs(feature);
   if (refs.length === 0) throw new Error('Fillet needs an edge.');
   const filletType: FilletType =
-    feature.params.filletType === 'chordLength' || feature.params.filletType === 'variable'
+    feature.params.filletType === 'twoDistances' ||
+    feature.params.filletType === 'chordLength' ||
+    feature.params.filletType === 'variable'
       ? feature.params.filletType
       : 'constant';
+  const rawDistance2 =
+    filletType === 'twoDistances' && feature.params.distance2 !== undefined
+      ? lengthMm(feature.params.distance2 as ExpressionInput, ctx)
+      : undefined;
+  const swapped = filletType === 'twoDistances' && feature.params.swapped === true;
+  const effectiveRadius =
+    filletType === 'twoDistances' && rawDistance2 !== undefined && rawDistance2 > 0 && swapped
+      ? rawDistance2
+      : radius;
+  const effectiveDistance2 =
+    filletType === 'twoDistances' && rawDistance2 !== undefined && rawDistance2 > 0
+      ? swapped
+        ? radius
+        : rawDistance2
+      : undefined;
   const radiusEnd =
     filletType === 'variable' && feature.params.radiusEnd !== undefined
       ? lengthMm(feature.params.radiusEnd as ExpressionInput, ctx)
@@ -87,6 +104,13 @@ registerFeatureEvaluator('solid.fillet', (adapter, doc, feature, bodies, ctx) =>
     typeof feature.params.fullness === 'number' &&
     Number.isFinite(feature.params.fullness)
       ? feature.params.fullness
+      : undefined;
+  const skew =
+    continuity === 'custom' &&
+    typeof feature.params.skew === 'number' &&
+    Number.isFinite(feature.params.skew) &&
+    Math.abs(feature.params.skew) > 1e-3
+      ? feature.params.skew
       : undefined;
   const cornerFlavor: FilletCornerFlavor =
     feature.params.cornerFlavor === 'mitre' || feature.params.cornerFlavor === 'setback'
@@ -114,8 +138,9 @@ registerFeatureEvaluator('solid.fillet', (adapter, doc, feature, bodies, ctx) =>
     const host = next[index]!;
     const resolved = resolveFilletEdges(host, group);
     if (resolved.warning) warning = resolved.warning;
-    const built = adapter.filletNamedEdges(host.shape, radius, resolved.names, feature.id, {
+    const built = adapter.filletNamedEdges(host.shape, effectiveRadius, resolved.names, feature.id, {
       filletType,
+      distance2: effectiveDistance2,
       radiusEnd,
       continuity,
       printFlip: feature.params.printFlip === true,
@@ -125,6 +150,7 @@ registerFeatureEvaluator('solid.fillet', (adapter, doc, feature, bodies, ctx) =>
           ? feature.params.printAngle
           : 45,
       fullness,
+      skew,
       cornerFlavor,
       concentricWall,
       concentricWallRef,

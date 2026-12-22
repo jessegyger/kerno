@@ -23,6 +23,10 @@ const TYPE_SETTLE_MS = 120;
 let selectionVersion = 0;
 let settlePreviewTimer: ReturnType<typeof setTimeout> | null = null;
 let requestedChamferPreview: { ver: number; key: string } | null = null;
+let lastChamferSource: 'drag' | 'type' | 'snap' = 'drag';
+let lastChamferField: 'd1' | 'd2' = 'd1';
+let lastGoodD1Mm: number | null = null;
+let lastGoodD2Mm: number | null = null;
 /** Snapshot of the already-rendered solid held across rollback when entering Edit mode (zero flash, zero recompute). */
 let heldEditSolids: ReturnType<typeof useKernelStore.getState>['solids'] | null = null;
 
@@ -711,6 +715,8 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
 
   setDistance1: (distance, source = 'drag') => {
     if (source === 'drag' && get().d1Typed) return;
+    lastChamferSource = source;
+    lastChamferField = 'd1';
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     const prev = get();
     const prevD = parseDistanceMm(prev.distance1);
@@ -733,6 +739,8 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
 
   setDistance2: (distance, source = 'drag') => {
     if (source === 'drag' && get().d2Typed) return;
+    lastChamferSource = source;
+    lastChamferField = 'd2';
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     set({ distance2: distance, error: null, d2Typed: source === 'type' });
     refreshChamferPreview(source);
@@ -1092,15 +1100,48 @@ useKernelStore.subscribe((state, prev) => {
       : '';
 
   if (state.previewError) {
+    const errText = state.previewError;
     requestedChamferPreview = null;
+    const isDragOvershoot =
+      chamfer.dragging ||
+      (lastChamferSource === 'drag' && (lastChamferField === 'd1' ? !chamfer.d1Typed : !chamfer.d2Typed));
+    if (isDragOvershoot && chamfer.edges.length > 0) {
+      const setbackMatch = errText.match(/largest possible setback here:\s*([0-9.eE+-]+)/i);
+      const setbackHint =
+        setbackMatch && Number.isFinite(Number(setbackMatch[1])) && Number(setbackMatch[1]) > 0.02
+          ? Number(setbackMatch[1])
+          : null;
+      const curFieldMm = lastChamferField === 'd2' && chamfer.mode === 'twoDistance' ? d2Mm : d1Mm;
+      const lastGoodMm = lastChamferField === 'd2' && chamfer.mode === 'twoDistance' ? lastGoodD2Mm : lastGoodD1Mm;
+      const hintTarget = setbackHint !== null ? Math.max(0.01, Math.floor((setbackHint - 0.01) * 100) / 100) : null;
+      const snapTarget =
+        hintTarget !== null && hintTarget < curFieldMm - 1e-4
+          ? hintTarget
+          : lastGoodMm !== null && lastGoodMm > 0 && lastGoodMm < curFieldMm - 1e-4
+            ? lastGoodMm
+            : null;
+      if (snapTarget !== null) {
+        useKernelStore.setState({ previewError: null });
+        const formatted = formatSketchMm(snapTarget);
+        if (lastChamferField === 'd2' && chamfer.mode === 'twoDistance') {
+          useChamferStore.setState({ distance2: formatted, error: null, settledKey: null });
+        } else {
+          useChamferStore.setState({ distance1: formatted, error: null, settledKey: null });
+        }
+        scheduleChamferPreview(0);
+        return;
+      }
+    }
     if (curKey === req.key) {
-      useChamferStore.setState({ error: state.previewError, settledKey: null });
+      useChamferStore.setState({ error: errText, settledKey: null });
     }
     return;
   }
 
   if (state.previewSolids && state.previewSolids.length > 0) {
     requestedChamferPreview = null;
+    if (d1Mm > 0) lastGoodD1Mm = d1Mm;
+    if (d2Mm > 0) lastGoodD2Mm = d2Mm;
     if (curKey === req.key) {
       useChamferStore.setState({ error: null, settledKey: req.key });
     } else if (d1Mm > 0 && d2Mm > 0 && (chamfer.edges.length > 0 || chamfer.vertices.length > 0)) {

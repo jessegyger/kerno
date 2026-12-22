@@ -236,7 +236,7 @@ import {
 import { createMoveGizmo, type MoveGizmoHandle } from '../solid/moveGizmo';
 import { useSectionAnalysisStore, parseSectionOffsetMm } from '../solid/sectionAnalysisSession';
 import { usePrintOrientationStore } from '../print/printOrientationSession';
-import { computeOverhangOverlay, useOverhangStore } from '../print/overhangAnalysis';
+import { computeOverhangOverlay, filterSupportedJoinTriangles, useOverhangStore } from '../print/overhangAnalysis';
 import { bodyPrintUpAxis, effectiveLayerHeightMm, resolveBodyPrintProfile } from '../print/printProfiles';
 import { usePhysicsStore } from '../physics/physicsSession';
 import { usePhysicsViewport } from '../physics/usePhysicsViewport';
@@ -974,8 +974,6 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const printOrientShowOrigin = usePrintOrientationStore((s) => s.showOrigin);
   const printOrientHoveredOriginPlane = usePrintOrientationStore((s) => s.hoveredOriginPlane);
   const overhangActive = useOverhangStore((s) => s.active);
-  const overhangWarningsEnabled = useOverhangStore((s) => s.warningsEnabled);
-  const overhangAlwaysShow = useOverhangStore((s) => s.alwaysShowWarnings);
   const overhangThresholdDeg = useOverhangStore((s) => s.thresholdOverrideDeg);
   const measureActive = useMeasureStore((s) => s.active);
   const measureSelections = useMeasureStore((s) => s.selections);
@@ -1688,6 +1686,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const filletAnchorEdge = useFilletStore((s) => s.anchorEdge);
   const filletRadius = useFilletStore((s) => s.radius);
   const filletType = useFilletStore((s) => s.filletType);
+  const filletDistance2 = useFilletStore((s) => s.distance2);
+  const filletSwapped = useFilletStore((s) => s.swapped);
   const filletRadiusEnd = useFilletStore((s) => s.radiusEnd);
   const filletDragging = useFilletStore((s) => s.dragging);
   const filletPreviewSuppressed = useFilletStore((s) => s.previewSuppressed);
@@ -9004,6 +9004,34 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       return;
     }
 
+    if (filletType === 'twoDistances') {
+      let d2Mm = 0;
+      try {
+        d2Mm = userLengthMm(filletDistance2 || '0', parameterContext(document));
+      } catch {}
+      const anchorVec = filletAnchor ? new THREE.Vector3(...filletAnchor) : null;
+      const cFrame = chamferGizmoFrame(edgeWire, solid, anchorVec);
+      if (!cFrame) {
+        filletArrowRef.current = null;
+        return;
+      }
+      const dir1 = filletSwapped ? cFrame.uB : cFrame.uA;
+      const n1 = filletSwapped ? cFrame.nB : cFrame.nA;
+      const dir2 = filletSwapped ? cFrame.uA : cFrame.uB;
+      const n2 = filletSwapped ? cFrame.nA : cFrame.nB;
+      const specs = [
+        { origin: cFrame.origin, direction: dir1, normal: n1, convex: cFrame.convex, travel: travelMm, side: 1 as const },
+        { origin: cFrame.origin, direction: dir2, normal: n2, convex: cFrame.convex, travel: d2Mm, side: 2 as const },
+      ];
+      const arrows = syncFilletArrows(group, specs);
+      const baseFrame: FilletGizmoFrame = { origin: cFrame.origin, direction: dir1, air: cFrame.air, convex: cFrame.convex };
+      filletArrowRef.current = { arrow: arrows[0]!, arrows, frame: baseFrame };
+      if (cameraController) {
+        poseExtrudeArrows(arrows, cameraController.camera, containerRef.current?.clientHeight ?? 720);
+      }
+      return;
+    }
+
     const anchorVec = filletAnchor ? new THREE.Vector3(...filletAnchor) : null;
     const frame = filletGizmoFrame(edgeWire, solid, anchorVec);
     if (!frame) {
@@ -9016,7 +9044,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     if (cameraController) {
       poseExtrudeArrows([arrow], cameraController.camera, containerRef.current?.clientHeight ?? 720);
     }
-  }, [filletActive, filletEdges, filletVertices, filletAnchor, filletAnchorEdge, solids, filletRadius, filletType, filletRadiusEnd, document, cameraController]);
+  }, [filletActive, filletEdges, filletVertices, filletAnchor, filletAnchorEdge, solids, filletRadius, filletType, filletDistance2, filletSwapped, filletRadiusEnd, document, cameraController]);
 
   useEffect(() => {
     const group = chamferPreviewRef.current;
@@ -11307,10 +11335,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           (!previewSolids || previewSolids.length === 0) &&
           previewRef.current.children.length > 0,
       );
+      const docProfiles = document.printProfiles ?? [];
+      const activeDocProfile = docProfiles.find((p) => p.isDefault) ?? docProfiles[0] ?? null;
+      const docOverhangWarningsEnabled = activeDocProfile ? activeDocProfile.showOverhangWarnings !== false : false;
+      const docOverhangAlwaysShow = activeDocProfile ? activeDocProfile.alwaysShowOverhangs !== false : false;
       const autoOverhang =
         hasPrintProfile &&
-        overhangWarningsEnabled &&
-        (overhangAlwaysShow ||
+        docOverhangWarningsEnabled &&
+        (docOverhangAlwaysShow ||
           Boolean(previewSolids && previewSolids.length > 0) ||
           draftHasPreview ||
           holeHasDragMesh ||
@@ -11470,19 +11502,24 @@ function disposeThreeObject(obj: THREE.Object3D): void {
                 if (h < hostMinAlongUp) hostMinAlongUp = h;
               }
             }
-            solidsForOverhang = solidsForOverhang.map((s, idx) =>
-              idx === targetIdx ? { ...s, faces: [...s.faces, ...previewFaces] } : s,
-            );
-            const joinRes = computeOverhangOverlay(
-              [{ bodyId: hostSolid.bodyId, minAlongUpOverride: hostMinAlongUp, faces: previewFaces }],
-              document,
-              null,
-            );
-            if (joinRes.stats.maxAngleDeg >= joinRes.stats.effectiveThresholdDeg + 0.5) {
-              extrudeWarnUpdate = {
-                maxDeg: Math.round(joinRes.stats.maxAngleDeg),
-                limitDeg: Math.round(joinRes.stats.effectiveThresholdDeg),
-              };
+            // Strip downward-facing cap triangles that sit flush against the host body's upward face:
+            // once joined, those interface faces disappear inside the solid and are NOT real overhangs.
+            const unsupportedJoinFaces = filterSupportedJoinTriangles(previewFaces, hostSolid.faces, up);
+            if (unsupportedJoinFaces.length > 0) {
+              solidsForOverhang = solidsForOverhang.map((s, idx) =>
+                idx === targetIdx ? { ...s, faces: [...s.faces, ...unsupportedJoinFaces] } : s,
+              );
+              const joinRes = computeOverhangOverlay(
+                [{ bodyId: hostSolid.bodyId, minAlongUpOverride: hostMinAlongUp, faces: unsupportedJoinFaces }],
+                document,
+                null,
+              );
+              if (joinRes.stats.maxAngleDeg >= joinRes.stats.effectiveThresholdDeg + 0.5) {
+                extrudeWarnUpdate = {
+                  maxDeg: Math.round(joinRes.stats.maxAngleDeg),
+                  limitDeg: Math.round(joinRes.stats.effectiveThresholdDeg),
+                };
+              }
             }
           } else if (extrudeCutPreviewActive && Number.isFinite(hostMinAlongUp) && Number.isFinite(hostMaxAlongUp)) {
             // A subtracted cut prism leaves cavity walls with INVERTED normals inside the host body.
@@ -11576,8 +11613,6 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     return clear;
   }, [
     overhangActive,
-    overhangWarningsEnabled,
-    overhangAlwaysShow,
     overhangThresholdDeg,
     displaySolids,
     previewSolids,

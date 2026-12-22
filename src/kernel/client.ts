@@ -1418,9 +1418,14 @@ export function findMaxFilletRadius(
   doc: DocumentModel,
   edges: FilletEdgeRef[],
   options?: {
-    filletType?: 'constant' | 'chordLength' | 'variable';
+    filletType?: 'constant' | 'twoDistances' | 'chordLength' | 'variable';
+    distance2?: number;
     continuity?: 'circular' | 'G2' | 'G3' | 'custom' | 'print';
+    printFlip?: boolean;
+    printAngle?: number;
+    printUpAxis?: readonly [number, number, number];
     fullness?: number;
+    skew?: number;
     cornerFlavor?: 'patch' | 'mitre' | 'setback';
     concentricWall?: boolean;
     concentricWallRef?: 'outer' | 'inner';

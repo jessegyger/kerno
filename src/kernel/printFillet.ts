@@ -18,6 +18,13 @@ export const PRINT_HYBRID_CHAMFER_FACTOR = 2 - Math.SQRT2;
 
 export const PRINT_HYBRID_DEFAULT_ANGLE_DEG = 45;
 
+/**
+ * Maximum `faceNormal · printUpAxis` for an adjacent face to count as downward-facing
+ * (an overhang that needs a support-free chamfer-to-fillet, whether on the bed z = 0 or elevated).
+ * `-0.2` ≈ 11.5° below horizontal: excludes vertical walls (`dot ≈ 0`) and top/upward faces (`dot > 0`).
+ */
+export const PRINT_OVERHANG_FACE_DOT_LIMIT = -0.2;
+
 export function printHybridChamferDistance(radius: number): number {
   return radius * PRINT_HYBRID_CHAMFER_FACTOR;
 }
@@ -105,6 +112,7 @@ function isFlatOrConvexCorner(e: Edge, mid: Vector): number | null {
 interface PrintEdgePlan {
   edge: Edge;
   mid: Vector;
+  dir: Vector | null;
   bedFace: Face;
   dBed: number;
   dWall: number;
@@ -114,10 +122,27 @@ interface PrintEdgePlan {
   length: number;
 }
 
+function edgeDirectionAtMid(e: Edge): Vector | null {
+  try {
+    const t = e.tangentAt(0.5);
+    return t.length > 1e-6 ? t.normalized() : null;
+  } catch {
+    try {
+      const d = e.end.sub(e.start);
+      return d.length > 1e-6 ? d.normalized() : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
 /**
  * Measure the true dihedral angle on edge `e`, identify which adjacent face is the print bottom
  * (using `upAxis`), and compute the exact asymmetric chamfer distances `(dBed, dWall)` and
- * upper chamfer-to-wall target midpoint for ANY convex wall angle.
+ * upper chamfer-to-wall target midpoint for ANY convex downward-facing edge.
+ *
+ * Non-overhang edges (vertical, top, upward-facing) and non-convex (concave/smooth) edges are
+ * marked `skipChamfer: true` so they receive a normal circular fillet instead of erroring.
  */
 function planPrintEdge(
   e: Edge,
@@ -127,11 +152,20 @@ function planPrintEdge(
   upAxis: readonly [number, number, number] = [0, 0, 1],
 ): PrintEdgePlan | null {
   const mid = edgeMidpoint(e);
+  const dir = edgeDirectionAtMid(e);
   const faces = e.faces();
   if (faces.length < 2) return null;
   const n0 = faceNormalAt(faces[0]!, mid);
   const n1 = faceNormalAt(faces[1]!, mid);
   if (!n0 || !n1) return null;
+
+  let convexity: string | undefined;
+  try {
+    convexity = (e as { convexity?: string }).convexity;
+  } catch {
+    convexity = undefined;
+  }
+  const isConvex = convexity === undefined || convexity === 'convex';
 
   const uLen = Math.hypot(upAxis[0], upAxis[1], upAxis[2]) || 1;
   const ux = upAxis[0] / uLen;
@@ -141,10 +175,28 @@ function planPrintEdge(
   // Pick whichever adjacent face faces more downward along `upAxis` (more negative dot) as the bed face.
   const dot0 = n0.x * ux + n0.y * uy + n0.z * uz;
   const dot1 = n1.x * ux + n1.y * uy + n1.z * uz;
+  const minDot = Math.min(dot0, dot1);
+  const hasDownwardFace = minDot < PRINT_OVERHANG_FACE_DOT_LIMIT;
+
   const firstIsBed = dot0 <= dot1;
   const bedFace = flip ? (firstIsBed ? faces[1]! : faces[0]!) : (firstIsBed ? faces[0]! : faces[1]!);
   const bedNormal = flip ? (firstIsBed ? n1 : n0) : (firstIsBed ? n0 : n1);
   const wallNormal = flip ? (firstIsBed ? n0 : n1) : (firstIsBed ? n1 : n0);
+
+  if (!isConvex || !hasDownwardFace) {
+    return {
+      edge: e,
+      mid,
+      dir,
+      bedFace,
+      dBed: 0,
+      dWall: 0,
+      skipChamfer: true,
+      upperTarget: mid,
+      lowerTarget: mid,
+      length: e.length,
+    };
+  }
 
   const cosBeta = Math.max(-1, Math.min(1, bedNormal.dot(wallNormal)));
   const beta = Math.acos(cosBeta);
@@ -160,6 +212,7 @@ function planPrintEdge(
   return {
     edge: e,
     mid,
+    dir,
     bedFace,
     dBed,
     dWall,
@@ -271,7 +324,9 @@ export function buildPrintHybridFillet(
     throw new Error('3D-print fillet chamfer step failed — try a smaller radius or different angle.');
   }
 
-  // Step 2: Find the newly created upper chamfer-to-wall edges on `chamfered`.
+  // Step 2: Find the newly created upper chamfer-to-wall edges on `chamfered`,
+  // and relocate any non-overhang / non-convex edges so they receive a normal circular fillet.
+  const plainPlans = plans.filter((p) => p.skipChamfer);
   const allEdges = [...chamfered.edges()];
   const upperEdges: Edge[] = [];
   const used = new Set<number>();
@@ -306,10 +361,109 @@ export function buildPrintHybridFillet(
     throw new Error('Could not locate upper chamfer edge for 3D-print hybrid fillet — try a smaller radius.');
   }
 
-  // Step 3: Tangent circular fillet of radius `R` along the upper chamfer-to-wall edges.
-  const result = propagate
-    ? chamfered.fillet(upperEdges, radius)
-    : chamfered.fillet(upperEdges, radius, { propagate: false } as never);
+  const maxChamferShift = chamferPlans.reduce((acc, p) => Math.max(acc, p.dBed, p.dWall), 0);
+  const plainEdges: Edge[] = [];
+  if (plainPlans.length > 0) {
+    for (const tgt of plainPlans) {
+      let bestIdx = -1;
+      let bestScore = Infinity;
+      const maxMidShift = Math.max(0.75, maxChamferShift * 0.85);
+      for (let i = 0; i < allEdges.length; i += 1) {
+        if (used.has(i)) continue;
+        const cand = allEdges[i]!;
+        if (cand.length < 1e-4) continue;
+        const candMid = edgeMidpoint(cand);
+        const delta = candMid.sub(tgt.mid);
+        const dist = delta.length;
+        if (dist > maxMidShift) continue;
+        // Require roughly matching direction when available so shortened edges still match cleanly
+        // without grabbing a nearby chamfer transition edge.
+        if (tgt.dir) {
+          const candDir = edgeDirectionAtMid(cand);
+          if (candDir && Math.abs(candDir.dot(tgt.dir)) < 0.92) continue;
+          const proj = tgt.dir.mul(delta.dot(tgt.dir));
+          const perp = delta.sub(proj).length;
+          if (perp > 0.25) continue;
+          const score = perp * 10 + dist;
+          if (score < bestScore) {
+            bestScore = score;
+            bestIdx = i;
+          }
+        } else if (dist < bestScore) {
+          bestScore = dist;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0) {
+        used.add(bestIdx);
+        plainEdges.push(allEdges[bestIdx]!);
+      }
+    }
+  }
+
+  // Step 3: Tangent circular fillet of radius `R` along the upper chamfer-to-wall edges
+  // (plus any non-overhang / non-convex edges mixed into the selection).
+  const allFilletEdges = [...upperEdges, ...plainEdges];
+  let result: SmlibPart;
+  try {
+    result = propagate
+      ? chamfered.fillet(allFilletEdges, radius)
+      : chamfered.fillet(allFilletEdges, radius, { propagate: false } as never);
+    if (!result.isValid()) throw new Error('Invalid combined fillet result.');
+  } catch (combinedErr) {
+    if (plainEdges.length === 0) {
+      throw combinedErr instanceof Error
+        ? combinedErr
+        : new Error('3D-print hybrid fillet failed at this radius — try a smaller radius.');
+    }
+    // Fallback: apply hybrid upper-edge fillet first, then relocate and fillet the plain edges.
+    const hybridOnly = propagate
+      ? chamfered.fillet(upperEdges, radius)
+      : chamfered.fillet(upperEdges, radius, { propagate: false } as never);
+    if (!hybridOnly.isValid()) {
+      throw new Error('3D-print hybrid fillet failed at this radius — try a smaller radius.');
+    }
+    const postEdges = [...hybridOnly.edges()];
+    const postPlain: Edge[] = [];
+    const postUsed = new Set<number>();
+    for (const tgt of plainPlans) {
+      let bestIdx = -1;
+      let bestScore = Infinity;
+      const maxMidShift = Math.max(0.75, Math.max(maxChamferShift, radius) * 1.1);
+      for (let i = 0; i < postEdges.length; i += 1) {
+        if (postUsed.has(i)) continue;
+        const cand = postEdges[i]!;
+        if (cand.length < 1e-4) continue;
+        const candMid = edgeMidpoint(cand);
+        const delta = candMid.sub(tgt.mid);
+        const dist = delta.length;
+        if (dist > maxMidShift) continue;
+        if (tgt.dir) {
+          const candDir = edgeDirectionAtMid(cand);
+          if (candDir && Math.abs(candDir.dot(tgt.dir)) < 0.92) continue;
+          const perp = delta.sub(tgt.dir.mul(delta.dot(tgt.dir))).length;
+          if (perp > 0.25) continue;
+          const score = perp * 10 + dist;
+          if (score < bestScore) {
+            bestScore = score;
+            bestIdx = i;
+          }
+        } else if (dist < bestScore) {
+          bestScore = dist;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0) {
+        postUsed.add(bestIdx);
+        postPlain.push(postEdges[bestIdx]!);
+      }
+    }
+    result = postPlain.length > 0
+      ? (propagate
+          ? hybridOnly.fillet(postPlain, radius)
+          : hybridOnly.fillet(postPlain, radius, { propagate: false } as never))
+      : hybridOnly;
+  }
   if (!result.isValid()) {
     throw new Error('3D-print hybrid fillet failed at this radius — try a smaller radius.');
   }

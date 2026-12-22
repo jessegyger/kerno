@@ -28,6 +28,7 @@ import {
   regenerateDocument,
 } from './regen';
 import { ensureSketchSolver } from '../sketch/solver';
+import { bodyPrintUpAxis } from '../print/printProfiles';
 import {
   applyMeshFeaturesToSolids,
   ensureManifold,
@@ -132,9 +133,14 @@ export interface WorkerExportImportedBodyRequest {
 }
 
 export interface WorkerFindMaxFilletOptions {
-  filletType?: 'constant' | 'chordLength' | 'variable';
+  filletType?: 'constant' | 'twoDistances' | 'chordLength' | 'variable';
+  distance2?: number;
   continuity?: 'circular' | 'G2' | 'G3' | 'custom' | 'print';
+  printFlip?: boolean;
+  printAngle?: number;
+  printUpAxis?: readonly [number, number, number];
   fullness?: number;
+  skew?: number;
   cornerFlavor?: 'patch' | 'mitre' | 'setback';
   concentricWall?: boolean;
   concentricWallRef?: 'outer' | 'inner';
@@ -746,7 +752,11 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           data.options?.loHintMm && data.options?.hiHintMm && data.options.hiHintMm > data.options.loHintMm
             ? 900
             : 450;
-        const found = adapter.findMaxFilletRadius(host.shape, resolved.names, budgetMs, data.options);
+        const printUpAxis = bodyPrintUpAxis(data.document.bodies[bodyId]);
+        const found = adapter.findMaxFilletRadius(host.shape, resolved.names, budgetMs, {
+          ...data.options,
+          ...(data.options?.continuity === 'print' ? { printUpAxis: data.options.printUpAxis ?? printUpAxis } : {}),
+        });
         if (found.error && !firstError) firstError = found.error;
         if (found.maxRadiusMm < minMaxRadius) minMaxRadius = found.maxRadiusMm;
       }
