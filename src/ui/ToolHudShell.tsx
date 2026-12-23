@@ -660,6 +660,7 @@ export function ToolHudShell({
         display: 'flex',
         flexWrap: 'wrap',
         alignItems: 'center',
+        alignContent: 'flex-start',
         justifyContent: 'flex-start',
         gap: isPhoneHorizontal ? '5px 6px' : 6,
         padding: isPhoneHorizontal ? '0 7px' : 0,

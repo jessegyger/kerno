@@ -84,6 +84,7 @@ export function PhysicsHud() {
       category="analysis"
       toolId="physics"
       title="Simulate"
+      autoHeight
       onSubmit={() => {
         if (mode === 'weld') {
           if (weldDraftIds.length >= 2) commitWeld();
@@ -140,8 +141,8 @@ export function PhysicsHud() {
 const sectionCardStyle = {
   display: 'flex',
   flexDirection: 'column' as const,
-  gap: 5,
-  padding: '6px 8px',
+  gap: 3,
+  padding: '4px 6px',
   borderRadius: 7,
   background: 'rgba(255,255,255,0.03)',
   border: '1px solid rgba(255,255,255,0.07)',
@@ -240,23 +241,19 @@ function PhysicsHudBody({
   if (mode === 'weld') {
     statusText =
       weldDraftIds.length >= 2
-        ? `${weldDraftIds.length} bodies picked · hit OK or Simulate`
-        : `Click 2+ bodies to lock together (${weldDraftIds.length})`;
+        ? `${weldDraftIds.length} picked · hit OK`
+        : `Tap 2+ bodies to weld (${weldDraftIds.length})`;
   } else if (mode === 'motor') {
-    statusText = 'Click any body (or gear face) to attach a spin motor';
+    statusText = 'Tap body to add motor';
   } else if (mode === 'floor') {
-    statusText = hasCustomFloor
-      ? 'Bottom face set · click another planar face'
-      : 'Click a planar bottom face for gravity';
+    statusText = hasCustomFloor ? 'Floor set · tap face' : 'Tap planar floor face';
   } else if (running && mode === 'grab') {
     statusText = isBinding
-      ? `Tight fit / Overlap (${Math.round(maxStress * 100)}%)`
-      : 'Drag any part to move, spin, or shake';
+      ? `Binding (${Math.round(maxStress * 100)}%)`
+      : 'Drag parts to test';
   } else {
     statusText =
-      pinnedBodyIds.length > 0
-        ? 'Click more bases or hit Simulate'
-        : 'Click base body(ies), then hit Simulate';
+      pinnedBodyIds.length > 0 ? 'Tap base or Play' : 'Tap base, then Play';
   }
 
   return (
@@ -578,7 +575,7 @@ function PhysicsHudBody({
             title="Pick a planar bottom face to orient gravity and floor"
           >
             <ArrowDownToLine size={13} />
-            {hasCustomFloor ? 'Bottom Face (Set)' : 'Pick Bottom Face'}
+            {hasCustomFloor ? 'Floor (Set)' : 'Floor Face'}
           </button>
           {hasCustomFloor ? (
             <button
