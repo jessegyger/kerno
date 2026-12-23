@@ -121,6 +121,22 @@ interface PhysicsState {
   requestShake: () => void;
 }
 
+function mergeWeldDraft(weldGroups: string[][], weldDraftIds: string[]): string[][] {
+  if (weldDraftIds.length < 2) return weldGroups;
+  const pickedSet = new Set(weldDraftIds);
+  const merged = new Set<string>(weldDraftIds);
+  const remaining: string[][] = [];
+  for (const grp of weldGroups) {
+    if (grp.some((id) => pickedSet.has(id))) {
+      for (const id of grp) merged.add(id);
+    } else {
+      remaining.push(grp);
+    }
+  }
+  remaining.push(Array.from(merged));
+  return remaining;
+}
+
 export const usePhysicsStore = create<PhysicsState>((set, get) => ({
   active: false,
   running: false,
@@ -188,26 +204,12 @@ export const usePhysicsStore = create<PhysicsState>((set, get) => ({
   setRunning: (running) => {
     activeBridge?.unlockAudio();
     set((state) => {
-      // If the user picked 2+ parts in Weld mode and hits Simulate, auto-commit the weld!
-      let weldGroups = state.weldGroups;
-      let weldDraftIds = state.weldDraftIds;
-      if (running && state.mode === 'weld') {
-        if (state.weldDraftIds.length >= 2) {
-          const pickedSet = new Set(state.weldDraftIds);
-          const merged = new Set<string>(state.weldDraftIds);
-          const remaining: string[][] = [];
-          for (const grp of state.weldGroups) {
-            if (grp.some((id) => pickedSet.has(id))) {
-              for (const id of grp) merged.add(id);
-            } else {
-              remaining.push(grp);
-            }
-          }
-          remaining.push(Array.from(merged));
-          weldGroups = remaining;
-        }
-        weldDraftIds = [];
-      }
+      // Auto-commit any pending 2+ body weld draft whenever the user hits Play.
+      const shouldCommit = running && state.weldDraftIds.length >= 2;
+      const weldGroups = shouldCommit
+        ? mergeWeldDraft(state.weldGroups, state.weldDraftIds)
+        : state.weldGroups;
+      const weldDraftIds = running ? [] : state.weldDraftIds;
       return {
         running,
         weldGroups,
@@ -225,7 +227,20 @@ export const usePhysicsStore = create<PhysicsState>((set, get) => ({
 
   setMode: (mode) => {
     activeBridge?.unlockAudio();
-    set({ mode, hoveredBodyId: null, hoveredFloorFace: null });
+    set((state) => {
+      const leavingWeld = state.mode === 'weld' && mode !== 'weld';
+      const weldGroups =
+        leavingWeld && state.weldDraftIds.length >= 2
+          ? mergeWeldDraft(state.weldGroups, state.weldDraftIds)
+          : state.weldGroups;
+      return {
+        mode,
+        weldGroups,
+        weldDraftIds: leavingWeld ? [] : state.weldDraftIds,
+        hoveredBodyId: null,
+        hoveredFloorFace: null,
+      };
+    });
   },
 
   togglePinnedBody: (bodyId) => {
@@ -243,7 +258,15 @@ export const usePhysicsStore = create<PhysicsState>((set, get) => ({
 
   startWeld: () => {
     activeBridge?.unlockAudio();
-    set({ mode: 'weld', weldDraftIds: [], hoveredBodyId: null });
+    set((state) => ({
+      mode: 'weld',
+      weldGroups:
+        state.weldDraftIds.length >= 2
+          ? mergeWeldDraft(state.weldGroups, state.weldDraftIds)
+          : state.weldGroups,
+      weldDraftIds: [],
+      hoveredBodyId: null,
+    }));
   },
 
   toggleWeldDraftBody: (bodyId) => {
@@ -259,19 +282,8 @@ export const usePhysicsStore = create<PhysicsState>((set, get) => ({
   commitWeld: () => {
     set((state) => {
       if (state.weldDraftIds.length < 2) return state;
-      const pickedSet = new Set(state.weldDraftIds);
-      const merged = new Set<string>(state.weldDraftIds);
-      const remaining: string[][] = [];
-      for (const grp of state.weldGroups) {
-        if (grp.some((id) => pickedSet.has(id))) {
-          for (const id of grp) merged.add(id);
-        } else {
-          remaining.push(grp);
-        }
-      }
-      remaining.push(Array.from(merged));
       return {
-        weldGroups: remaining,
+        weldGroups: mergeWeldDraft(state.weldGroups, state.weldDraftIds),
         weldDraftIds: [],
         mode: state.running ? 'grab' : 'pin',
       };

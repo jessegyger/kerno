@@ -248,6 +248,37 @@ function PatternBrowserRow({
   );
 }
 
+const BROWSER_OPEN_STORAGE_KEY = 'kerno:browser-open:';
+const DEFAULT_BROWSER_OPEN = {
+  settings: true,
+  sketches: true,
+  bodies: true,
+  construction: true,
+  analysis: true,
+};
+type BrowserOpenState = typeof DEFAULT_BROWSER_OPEN;
+
+function loadBrowserOpenState(docId: string | undefined): BrowserOpenState {
+  if (!docId || typeof window === 'undefined') return DEFAULT_BROWSER_OPEN;
+  try {
+    const raw = window.localStorage.getItem(`${BROWSER_OPEN_STORAGE_KEY}${docId}`);
+    if (!raw) return DEFAULT_BROWSER_OPEN;
+    const parsed = JSON.parse(raw) as Partial<BrowserOpenState>;
+    return { ...DEFAULT_BROWSER_OPEN, ...parsed };
+  } catch {
+    return DEFAULT_BROWSER_OPEN;
+  }
+}
+
+function saveBrowserOpenState(docId: string | undefined, state: BrowserOpenState): void {
+  if (!docId || typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(`${BROWSER_OPEN_STORAGE_KEY}${docId}`, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota / privacy mode errors.
+  }
+}
+
 export function Browser() {
   const surfaceId = 'chrome:browser';
   const surfaceZ = useSurfaceZIndex(surfaceId);
@@ -369,7 +400,17 @@ export function Browser() {
   const patPathHoveredFace = usePatternPathStore((s) => s.hoveredFace);
   const patPathToggleBodyPick = usePatternPathStore((s) => s.toggleBodyPick);
   const patPathSetHoveredBody = usePatternPathStore((s) => s.setHoveredBody);
-  const [open, setOpen] = useState({ settings: true, sketches: true, bodies: true, construction: true, analysis: true });
+  const docId = document.id;
+  const [open, setOpen] = useState<BrowserOpenState>(() => loadBrowserOpenState(docId));
+  const prevDocIdRef = useRef<string | undefined>(docId);
+  useEffect(() => {
+    if (prevDocIdRef.current !== docId) {
+      prevDocIdRef.current = docId;
+      setOpen(loadBrowserOpenState(docId));
+      return;
+    }
+    saveBrowserOpenState(docId, open);
+  }, [docId, open]);
   const [expandedPrintProfiles, setExpandedPrintProfiles] = useState<Record<string, boolean>>({});
   const [expandedPrinterBodyGroups, setExpandedPrinterBodyGroups] = useState<Record<string, boolean>>({});
   const [expandedSketches, setExpandedSketches] = useState<Record<string, boolean>>({});

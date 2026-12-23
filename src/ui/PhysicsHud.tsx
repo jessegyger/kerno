@@ -236,7 +236,7 @@ function PhysicsHudBody({
   if (mode === 'weld') {
     statusText =
       weldDraftIds.length >= 2
-        ? `${weldDraftIds.length} picked · hit OK`
+        ? `${weldDraftIds.length} picked · Play or + set`
         : `Tap 2+ bodies to weld (${weldDraftIds.length})`;
   } else if (mode === 'motor') {
     statusText = 'Tap body to add motor';
@@ -303,7 +303,17 @@ function PhysicsHudBody({
         </button>
         <button
           type="button"
-          onClick={() => (mode === 'weld' ? cancelWeld() : startWeld())}
+          onClick={() => {
+            if (mode === 'weld') {
+              if (weldDraftIds.length >= 2) {
+                commitWeld();
+              } else {
+                cancelWeld();
+              }
+            } else {
+              startWeld();
+            }
+          }}
           style={{
             ...hudModeBtnStyle('analysis', mode === 'weld'),
             display: 'inline-flex',
@@ -383,7 +393,7 @@ function PhysicsHudBody({
               <button
                 type="button"
                 disabled={weldDraftIds.length < 2}
-                onClick={commitWeld}
+                onClick={startWeld}
                 style={{
                   ...hudCommitBtnStyle('analysis', weldDraftIds.length < 2),
                   display: 'inline-flex',
@@ -393,10 +403,10 @@ function PhysicsHudBody({
                   fontSize: 11,
                   flexShrink: 0,
                 }}
-                title="Confirm weld"
+                title="Save this weld group and start another"
               >
                 <Check size={11} />
-                OK
+                + Set
               </button>
               <button
                 type="button"
