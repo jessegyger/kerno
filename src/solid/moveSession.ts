@@ -253,7 +253,13 @@ export const useMoveStore = create<MoveSession>((set, get) => ({
   open: () => {
     activateTool('move', 'Solid');
     const solids = useKernelStore.getState().solids;
-    const preselected = bodyIdsOf(useSelectionStore.getState().items).filter((id) =>
+    const selItems = useSelectionStore.getState().items;
+    const explicitBodies = bodyIdsOf(selItems);
+    const derivedBodies =
+      explicitBodies.length > 0
+        ? explicitBodies
+        : Array.from(new Set(selItems.flatMap((item) => (item.kind === 'topo' ? [item.ref.body] : []))));
+    const preselected = derivedBodies.filter((id) =>
       solids.some((solid) => solid.bodyId === id),
     );
     const centers = preselected.map((id) => {
