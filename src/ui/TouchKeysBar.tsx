@@ -194,7 +194,6 @@ export function TouchKeysBar({
   const removeTouchKeyItem = useTouchKeysStore((s) => s.removeItem);
   const reorderTouchKeyItem = useTouchKeysStore((s) => s.reorderItem);
   const togglePinTool = useTouchKeysStore((s) => s.togglePinTool);
-  const resetTouchKeysLayout = useTouchKeysStore((s) => s.resetLayout);
   const numpadOpen = useTouchKeysStore((s) => s.numpadOpen);
   const setNumpadOpen = useTouchKeysStore((s) => s.setNumpadOpen);
   const externalDropIndex = useTouchKeysStore((s) => s.externalDropIndex);
@@ -1410,7 +1409,7 @@ export function TouchKeysBar({
             left: contextMenu.x,
             top: contextMenu.y,
             minWidth: 185,
-            zIndex: 118,
+            zIndex: 220,
             padding: 4,
             borderRadius: 9,
             background: cssVar('chrome'),
@@ -1426,12 +1425,12 @@ export function TouchKeysBar({
             role="menuitem"
             onClick={() => {
               setContextMenu(null);
-              setToolPickerOpen(true);
+              setCustomizing(!customizing);
             }}
             style={ctxItemStyle}
           >
-            <Plus size={13} />
-            <span>Pin / Unpin Tool Icons…</span>
+            <SlidersHorizontal size={13} />
+            <span>{customizing ? 'Finish Customizing' : 'Customize Toolbars…'}</span>
           </button>
           <button
             type="button"
@@ -1451,30 +1450,6 @@ export function TouchKeysBar({
           >
             <RotateCw size={13} />
             <span>{isVertical ? 'Flip to Horizontal' : 'Flip to Vertical'}</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setContextMenu(null);
-              setCustomizing(!customizing);
-            }}
-            style={ctxItemStyle}
-          >
-            <SlidersHorizontal size={13} />
-            <span>{customizing ? 'Finish Customizing' : 'Customize Toolbars…'}</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setContextMenu(null);
-              resetTouchKeysLayout();
-            }}
-            style={ctxItemStyle}
-          >
-            <RotateCcw size={13} />
-            <span>Reset Bar Position &amp; Order</span>
           </button>
           <button
             type="button"
