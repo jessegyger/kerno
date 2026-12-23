@@ -1,12 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeQuickActionsPosition,
+  quickActionGroupsFor,
   quickActionToolIdsFor,
   useQuickActionsStore,
 } from './quickActionsStore';
 
 describe('quickActionsStore', () => {
-  it('maps each selection kind to the expected quick action tools', () => {
+  it('maps each selection kind to the expected quick action tools and groups', () => {
+    expect(quickActionGroupsFor('face')).toEqual({
+      primary: ['pushPull'],
+      more: ['extrude', 'move', 'createSketch'],
+    });
+    expect(quickActionGroupsFor('edge')).toEqual({
+      primary: ['fillet', 'chamfer3d'],
+      more: [],
+    });
+    expect(quickActionGroupsFor('region')).toEqual({
+      primary: ['extrude'],
+      more: [],
+    });
+    expect(quickActionGroupsFor('sketchLine')).toEqual({
+      primary: ['sketchFillet', 'chamfer'],
+      more: ['offset'],
+    });
     expect(quickActionToolIdsFor('face')).toEqual(['pushPull', 'extrude', 'move', 'createSketch']);
     expect(quickActionToolIdsFor('edge')).toEqual(['fillet', 'chamfer3d']);
     expect(quickActionToolIdsFor('region')).toEqual(['extrude']);
