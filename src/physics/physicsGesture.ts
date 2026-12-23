@@ -118,8 +118,9 @@ function inferSpinAxisFromHit(hit: THREE.Intersection, host: ToolGestureHost): [
 function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
   const store = usePhysicsStore.getState();
   if (!store.active || event.shiftKey) return false;
-  // Only claim left-button presses — never interfere with middle/right orbit or pan
-  if (event.buttons !== undefined && (event.buttons & 1) === 0) return false;
+  // Only claim left-button presses on mouse — touch/pen browsers frequently report buttons === 0.
+  const isMouse = event.pointerType === 'mouse' || event.pointerType === undefined;
+  if (isMouse && event.buttons !== undefined && (event.buttons & 1) === 0) return false;
 
   const bridge = getPhysicsRuntimeBridge();
   bridge?.unlockAudio();
@@ -199,8 +200,10 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
   }
 
   if (activeDrag) {
-    // Hard safety guard: if left button is no longer held or sim paused, release immediately so grab can NEVER stick
-    if (!store.running || (event.buttons !== undefined && (event.buttons & 1) === 0)) {
+    // Hard safety guard: if sim paused or left mouse button is no longer held, release immediately so grab can NEVER stick.
+    // Touch/pen browsers frequently report buttons === 0 during pointermove, so only check buttons for mouse.
+    const isMouse = event.pointerType === 'mouse' || event.pointerType === undefined;
+    if (!store.running || (isMouse && event.buttons !== undefined && (event.buttons & 1) === 0)) {
       releaseActivePhysicsDrag();
       host.setCursor('default');
       return false;

@@ -20,6 +20,7 @@ export interface ToolPointer {
   altKey?: boolean;
   buttons?: number;
   pointerId?: number;
+  pointerType?: string;
 }
 
 /** A construction-plane quad the viewport is already drawing. Edge resize reads this picture. */

@@ -239,6 +239,7 @@ import { usePrintOrientationStore } from '../print/printOrientationSession';
 import { computeOverhangOverlay, filterSupportedJoinTriangles, useOverhangStore } from '../print/overhangAnalysis';
 import { bodyPrintUpAxis, effectiveLayerHeightMm, resolveBodyPrintProfile } from '../print/printProfiles';
 import { usePhysicsStore } from '../physics/physicsSession';
+import { releaseActivePhysicsDrag } from '../physics/physicsGesture';
 import { usePhysicsViewport } from '../physics/usePhysicsViewport';
 import { PhysicsViewportOverlay } from './physicsOverlay';
 import { useMeasureStore } from '../measure/measureSession';
@@ -15151,6 +15152,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     altKey?: boolean;
     buttons?: number;
     pointerId?: number;
+    pointerType?: string;
   }): ToolPointer => ({
     clientX: e.clientX,
     clientY: e.clientY,
@@ -15160,6 +15162,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     altKey: e.altKey,
     buttons: e.buttons,
     pointerId: e.pointerId,
+    pointerType: e.pointerType,
   });
 
   const gestureHost = (
@@ -15857,6 +15860,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       if (activeTouchesRef.current.size >= 2) {
         multiTouchRef.current = true;
         touchGestureRef.current = null;
+        releaseActivePhysicsDrag();
         if (fingerTimerRef.current) {
           clearTimeout(fingerTimerRef.current);
           fingerTimerRef.current = null;
@@ -15987,7 +15991,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         toolRunning &&
         !useFilletStore.getState().active &&
         !useChamferStore.getState().active &&
-        !usePhysicsStore.getState().active &&
+        !(usePhysicsStore.getState().active && usePhysicsStore.getState().mode === 'grab') &&
         !(useExtrudeStore.getState().active && loops.length > 0) &&
         !(textNow.active && (textNow.mode === 'sketch' || Boolean(textNow.solidTarget))) &&
         !(assetPlaceNow.active && assetPlaceNow.step === 'adjust') &&
