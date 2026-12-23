@@ -1441,10 +1441,10 @@ export function TouchKeysBar({
               setContextMenu(null);
               updateLayout({
                 ...layout,
-                dock: 'float',
-                x: left,
-                y: top,
-                centered: false,
+                dock: isVertical ? 'bottom' : 'right',
+                x: 0,
+                y: 0,
+                centered: true,
                 orientation: isVertical ? 'horizontal' : 'vertical',
               });
             }}

@@ -84,6 +84,8 @@ export function PhysicsHud() {
       category="analysis"
       toolId="physics"
       title="Simulate"
+      forceVertical
+      verticalWidth={284}
       autoHeight
       onSubmit={() => {
         if (mode === 'weld') {
@@ -276,39 +278,97 @@ function PhysicsHudBody({
         </span>
       </HudStatusPill>
 
-      {/* 1. Base section — button + clear X + selected base chips right underneath */}
-      <div style={sectionCardStyle}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-          <button
-            type="button"
-            onClick={() => setMode(mode === 'pin' && running ? 'grab' : 'pin')}
-            style={{
-              ...hudModeBtnStyle('analysis', mode === 'pin'),
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 5,
-              flex: 1,
-              justifyContent: 'center',
-            }}
-            title="Click bodies in the viewport to pin/unpin as stationary base"
-          >
-            <Anchor size={13} />
-            Base {pinnedBodyIds.length > 0 ? `(${pinnedBodyIds.length})` : ''}
-          </button>
-          {pinnedBodyIds.length > 0 ? (
-            <button
-              type="button"
-              onClick={clearPinnedBodies}
-              style={clearXBtnStyle}
-              title="Clear all pinned bases"
-              aria-label="Clear all pinned bases"
-            >
-              <X size={13} />
-            </button>
-          ) : null}
-        </div>
-        {pinnedBodyIds.length > 0 ? (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+      <div
+        style={{
+          width: '100%',
+          display: 'grid',
+          gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+          gap: 4,
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => setMode(mode === 'pin' && running ? 'grab' : 'pin')}
+          style={{
+            ...hudModeBtnStyle('analysis', mode === 'pin'),
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 4,
+            padding: '5px 4px',
+            minWidth: 0,
+            whiteSpace: 'nowrap',
+            fontSize: 11.5,
+          }}
+          title="Click bodies in the viewport to pin/unpin as stationary base"
+        >
+          <Anchor size={12} />
+          <span>Base{pinnedBodyIds.length > 0 ? ` (${pinnedBodyIds.length})` : ''}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => (mode === 'weld' ? cancelWeld() : startWeld())}
+          style={{
+            ...hudModeBtnStyle('analysis', mode === 'weld'),
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 4,
+            padding: '5px 4px',
+            minWidth: 0,
+            whiteSpace: 'nowrap',
+            fontSize: 11.5,
+          }}
+          title="Lock 2 or more bodies rigidly together in the simulation"
+        >
+          <Link2 size={12} />
+          <span>Weld{weldGroups.length > 0 ? ` (${weldGroups.length})` : ''}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setMode(mode === 'motor' ? (running ? 'grab' : 'pin') : 'motor')}
+          style={{
+            ...hudModeBtnStyle('analysis', mode === 'motor'),
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 4,
+            padding: '5px 4px',
+            minWidth: 0,
+            whiteSpace: 'nowrap',
+            fontSize: 11.5,
+          }}
+          title="Click a gear or rotating part to attach a live RPM spin motor"
+        >
+          <RotateCw size={12} />
+          <span>Motor{motors.length > 0 ? ` (${motors.length})` : ''}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setMode(mode === 'floor' ? (running ? 'grab' : 'pin') : 'floor')}
+          style={{
+            ...hudModeBtnStyle('analysis', mode === 'floor'),
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 4,
+            padding: '5px 4px',
+            minWidth: 0,
+            whiteSpace: 'nowrap',
+            fontSize: 11.5,
+          }}
+          title="Pick a planar bottom face to orient gravity and floor"
+        >
+          <ArrowDownToLine size={12} />
+          <span>{hasCustomFloor ? 'Floor*' : 'Floor'}</span>
+        </button>
+      </div>
+
+      {/* Dynamic selection details sit below the fixed row so buttons never jump */}
+      {pinnedBodyIds.length > 0 ? (
+        <div style={{ ...sectionCardStyle, width: '100%' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4 }}>
+            <span style={{ fontSize: 10.5, color: cssVar('text-muted'), marginRight: 2 }}>Base:</span>
             {pinnedBodyIds.map((id) => (
               <button
                 key={`pin-${id}`}
@@ -318,7 +378,7 @@ function PhysicsHudBody({
                 style={{
                   ...hudModeBtnStyle('analysis', false),
                   fontSize: 11,
-                  padding: '2px 7px',
+                  padding: '2px 6px',
                   borderColor: 'rgba(56, 189, 248, 0.45)',
                   color: '#bae6fd',
                 }}
@@ -326,31 +386,38 @@ function PhysicsHudBody({
                 {bodyLabel(id)} ×
               </button>
             ))}
+            <button
+              type="button"
+              onClick={clearPinnedBodies}
+              style={{ ...clearXBtnStyle, width: 20, height: 20, marginLeft: 'auto' }}
+              title="Clear all pinned bases"
+              aria-label="Clear all pinned bases"
+            >
+              <X size={11} />
+            </button>
           </div>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
 
-      {/* 2. Weld section — button + inline OK/Cancel when picking + welded groups right underneath */}
-      <div style={sectionCardStyle}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-          <button
-            type="button"
-            onClick={() => (mode === 'weld' ? cancelWeld() : startWeld())}
-            style={{
-              ...hudModeBtnStyle('analysis', mode === 'weld'),
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 5,
-              flex: 1,
-              justifyContent: 'center',
-            }}
-            title="Lock 2 or more bodies rigidly together in the simulation"
-          >
-            <Link2 size={13} />
-            Weld {weldGroups.length > 0 ? `(${weldGroups.length})` : ''}
-          </button>
+      {mode === 'weld' || weldGroups.length > 0 ? (
+        <div style={{ ...sectionCardStyle, width: '100%' }}>
           {mode === 'weld' ? (
-            <>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+              <span
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  fontSize: 11,
+                  color: '#6ee7b7',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {weldDraftIds.length > 0
+                  ? `Weld: ${weldDraftIds.map((id) => bodyLabel(id)).join(' + ')}`
+                  : 'Tap 2+ bodies to weld'}
+              </span>
               <button
                 type="button"
                 disabled={weldDraftIds.length < 2}
@@ -361,6 +428,7 @@ function PhysicsHudBody({
                   alignItems: 'center',
                   gap: 3,
                   padding: '3px 8px',
+                  flexShrink: 0,
                 }}
                 title="Confirm weld"
               >
@@ -370,65 +438,41 @@ function PhysicsHudBody({
               <button
                 type="button"
                 onClick={cancelWeld}
-                style={clearXBtnStyle}
+                style={{ ...clearXBtnStyle, width: 22, height: 22 }}
                 title="Cancel weld"
                 aria-label="Cancel weld"
               >
-                <X size={13} />
+                <X size={12} />
               </button>
-            </>
+            </div>
+          ) : null}
+          {weldGroups.length > 0 ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+              {weldGroups.map((grp, idx) => (
+                <button
+                  key={`weld-${idx}`}
+                  type="button"
+                  onClick={() => removeWeldGroup(idx)}
+                  title="Click to unweld"
+                  style={{
+                    ...hudModeBtnStyle('analysis', false),
+                    fontSize: 11,
+                    padding: '2px 6px',
+                    borderColor: 'rgba(52, 211, 153, 0.5)',
+                    color: '#a7f3d0',
+                  }}
+                >
+                  {grp.map((id) => bodyLabel(id)).join(' + ')} ×
+                </button>
+              ))}
+            </div>
           ) : null}
         </div>
-        {mode === 'weld' && weldDraftIds.length > 0 ? (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, fontSize: 11, color: '#6ee7b7' }}>
-            Picking: {weldDraftIds.map((id) => bodyLabel(id)).join(' + ')}
-          </div>
-        ) : null}
-        {weldGroups.length > 0 ? (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-            {weldGroups.map((grp, idx) => (
-              <button
-                key={`weld-${idx}`}
-                type="button"
-                onClick={() => removeWeldGroup(idx)}
-                title="Click to unweld"
-                style={{
-                  ...hudModeBtnStyle('analysis', false),
-                  fontSize: 11,
-                  padding: '2px 7px',
-                  borderColor: 'rgba(52, 211, 153, 0.5)',
-                  color: '#a7f3d0',
-                }}
-              >
-                {grp.map((id) => bodyLabel(id)).join(' + ')} ×
-              </button>
-            ))}
-          </div>
-        ) : null}
-      </div>
+      ) : null}
 
-      {/* 3. Motor / Auto-Spin section */}
-      <div style={sectionCardStyle}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-          <button
-            type="button"
-            onClick={() => setMode(mode === 'motor' ? (running ? 'grab' : 'pin') : 'motor')}
-            style={{
-              ...hudModeBtnStyle('analysis', mode === 'motor'),
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 5,
-              flex: 1,
-              justifyContent: 'center',
-            }}
-            title="Click a gear or rotating part to attach a live RPM spin motor"
-          >
-            <RotateCw size={13} />
-            Motor {motors.length > 0 ? `(${motors.length})` : ''}
-          </button>
-        </div>
-        {motors.length > 0 ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 2 }}>
+      {motors.length > 0 ? (
+        <div style={{ ...sectionCardStyle, width: '100%' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
             {motors.map((motor) => (
               <div
                 key={`motor-${motor.bodyId}`}
@@ -436,7 +480,7 @@ function PhysicsHudBody({
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 4,
-                  padding: '5px 6px',
+                  padding: '4px 6px',
                   borderRadius: 6,
                   background: 'rgba(34, 197, 94, 0.08)',
                   border: '1px solid rgba(34, 197, 94, 0.3)',
@@ -555,44 +599,26 @@ function PhysicsHudBody({
               </div>
             ))}
           </div>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
 
-      {/* 4. Bottom / Gravity direction section */}
-      <div style={sectionCardStyle}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+      {hasCustomFloor ? (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', fontSize: 11, color: cssVar('text-muted') }}>
+          <span>Custom floor plane active</span>
           <button
             type="button"
-            onClick={() => setMode(mode === 'floor' ? (running ? 'grab' : 'pin') : 'floor')}
-            style={{
-              ...hudModeBtnStyle('analysis', mode === 'floor'),
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 5,
-              flex: 1,
-              justifyContent: 'center',
-            }}
-            title="Pick a planar bottom face to orient gravity and floor"
+            onClick={clearBottomFace}
+            style={{ ...clearXBtnStyle, width: 20, height: 20, marginLeft: 'auto' }}
+            title="Reset gravity & floor to default"
+            aria-label="Reset bottom face"
           >
-            <ArrowDownToLine size={13} />
-            {hasCustomFloor ? 'Floor (Set)' : 'Floor Face'}
+            <X size={11} />
           </button>
-          {hasCustomFloor ? (
-            <button
-              type="button"
-              onClick={clearBottomFace}
-              style={clearXBtnStyle}
-              title="Reset gravity & floor to default"
-              aria-label="Reset bottom face"
-            >
-              <X size={13} />
-            </button>
-          ) : null}
         </div>
-      </div>
+      ) : null}
 
       {/* 4. Friction override (0.00 = frictionless sliding for threads & gears) */}
-      <div style={sectionCardStyle}>
+      <div style={{ ...sectionCardStyle, width: '100%' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11 }}>
           <span style={{ color: cssVar('text-muted'), minWidth: 44 }}>Friction</span>
           <input
@@ -631,7 +657,7 @@ function PhysicsHudBody({
       </div>
 
       {/* 5. Options row cleanly at the bottom */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', paddingTop: 2 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', width: '100%', paddingTop: 2 }}>
         <button
           type="button"
           onClick={() => setGravityEnabled(!gravityEnabled)}
