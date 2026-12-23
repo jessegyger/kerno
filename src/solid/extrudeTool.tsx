@@ -43,40 +43,34 @@ function ExtrudeIcon() {
   );
 }
 
-/** Isometric solid block with highlighted side face and bidirectional push/pull arrow. */
+/** Clear vertical face slab with widely separated opposing push (←) and pull (→) arrows. */
 function PushPullIcon() {
   return (
     <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
-      {/* Main block */}
+      {/* Center sky-blue face slab being pushed or pulled */}
       <path
-        d="M1.8 5.2 5.8 3.0 9.8 5.2 V10.8 L5.8 13.0 L1.8 10.8 Z"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.2"
-        strokeLinejoin="round"
-      />
-      {/* Highlighted right face being pushed/pulled */}
-      <path
-        d="M5.8 7.4 9.8 5.2 V10.8 L5.8 13.0 Z"
+        d="M6.4 3.4 9.6 2.0 V12.6 L6.4 14.0 Z"
         fill="#60a5fa"
-        fillOpacity="0.82"
+        fillOpacity="0.88"
         stroke="currentColor"
         strokeWidth="1.2"
         strokeLinejoin="round"
       />
+      {/* Left push arrow (←) */}
       <path
-        d="M1.8 5.2 5.8 7.4"
+        d="M4.8 8.0 H1.4 M3.0 6.2 1.2 8.0 3.0 9.8"
         fill="none"
         stroke="currentColor"
-        strokeWidth="1.15"
+        strokeWidth="1.35"
+        strokeLinecap="round"
         strokeLinejoin="round"
       />
-      {/* Bidirectional horizontal arrow */}
+      {/* Right pull arrow (→) */}
       <path
-        d="M10.4 8.0 H14.8 M13.2 6.4 14.9 8.0 13.2 9.6 M11.9 6.4 10.2 8.0 11.9 9.6"
+        d="M11.2 8.0 H14.6 M13.0 6.2 14.8 8.0 13.0 9.8"
         fill="none"
         stroke="currentColor"
-        strokeWidth="1.25"
+        strokeWidth="1.35"
         strokeLinecap="round"
         strokeLinejoin="round"
       />

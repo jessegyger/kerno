@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
 import { usePrintStore } from '../print/printStore';
 import { useAssetStore } from '../session/assetStore';
-import { useSelectionStore } from '../session/selection';
+import { pickedFacesOf, useSelectionStore } from '../session/selection';
 import { useToolCoordinator } from '../session/toolCoordinator';
 import { sketchTools, startRegisteredTool, type SketchToolDef } from '../sketch/registry';
+import { useSketchStore } from '../sketch/store';
 import { useChromeInsets } from './chromeLayout';
 import { useDeviceKind } from './deviceLayout';
+import { SketchMark } from './marks';
 import {
   computeQuickActionsPosition,
   quickActionToolIdsFor,
@@ -19,12 +21,21 @@ const SHORT_LABELS: Record<string, string> = {
   pushPull: 'Push/Pull',
   extrude: 'Extrude',
   move: 'Move',
+  createSketch: 'Create Sketch',
   fillet: 'Fillet',
   chamfer3d: 'Chamfer',
   sketchFillet: 'Fillet',
   chamfer: 'Chamfer',
   offset: 'Offset',
 };
+
+interface QuickActionEntry {
+  id: string;
+  label: string;
+  icon: ReactNode;
+  color: string;
+  run: () => void;
+}
 
 function toolTint(tool: SketchToolDef): string {
   const sec = (tool.section ?? '').toLowerCase();
@@ -118,20 +129,50 @@ export function QuickActionsPopup() {
     };
   }, [anchor, selectionCount, activeToolId, hide]);
 
-  const actions = useMemo(() => {
+  const actions = useMemo<QuickActionEntry[]>(() => {
     if (!anchor) return [];
     const byId = new Map(sketchTools().map((t) => [t.id, t]));
-    return quickActionToolIdsFor(anchor.kind)
-      .map((id) => byId.get(id))
-      .filter((t): t is SketchToolDef => Boolean(t));
+    const out: QuickActionEntry[] = [];
+    for (const id of quickActionToolIdsFor(anchor.kind)) {
+      if (id === 'createSketch') {
+        out.push({
+          id: 'createSketch',
+          label: SHORT_LABELS.createSketch,
+          icon: <SketchMark size={16} />,
+          color: cssVar('palette-sketch'),
+          run: () => {
+            const faces = pickedFacesOf(useSelectionStore.getState().items);
+            const face = faces[faces.length - 1];
+            if (!face) return;
+            useSketchStore
+              .getState()
+              .createSketchOnFace(face.origin, face.normal, face.outline ?? [], face.ref);
+          },
+        });
+        continue;
+      }
+      const tool = byId.get(id);
+      if (!tool) continue;
+      out.push({
+        id: tool.id,
+        label: SHORT_LABELS[tool.id] ?? tool.label,
+        icon: tool.icon,
+        color: toolTint(tool),
+        run: () => startRegisteredTool(tool.id),
+      });
+    }
+    return out;
   }, [anchor]);
 
   if (!visible || !anchor || actions.length === 0) return null;
 
   const isTouch = device !== 'desktop';
   const btnSize = isTouch ? 36 : 32;
-  const estWidth = actions.length * (btnSize + 2) + (actions.length - 1) * 5 + 10;
-  const estHeight = btnSize + 10;
+  const isGrid = anchor.kind === 'face' && actions.length === 4;
+  const estWidth = isGrid
+    ? btnSize * 2 + 4 + 10
+    : actions.length * (btnSize + 2) + (actions.length - 1) * 5 + 10;
+  const estHeight = isGrid ? btnSize * 2 + 4 + 10 : btnSize + 10;
   const pos = computeQuickActionsPosition(
     anchor,
     { width: estWidth, height: estHeight },
@@ -159,7 +200,8 @@ export function QuickActionsPopup() {
           left: pos.left,
           top: pos.top,
           zIndex: 920,
-          display: 'inline-flex',
+          display: isGrid ? 'grid' : 'inline-flex',
+          gridTemplateColumns: isGrid ? `repeat(2, ${btnSize}px)` : undefined,
           alignItems: 'center',
           gap: 4,
           padding: 4,
@@ -176,12 +218,11 @@ export function QuickActionsPopup() {
           animation: 'gcad-qa-in 130ms ease-out',
         }}
       >
-        {actions.map((tool, idx) => {
-          const hovered = hoveredId === tool.id;
-          const label = SHORT_LABELS[tool.id] ?? tool.label;
+        {actions.map((action, idx) => {
+          const hovered = hoveredId === action.id;
           return (
-            <div key={tool.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              {idx > 0 ? (
+            <div key={action.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              {!isGrid && idx > 0 ? (
                 <div
                   aria-hidden="true"
                   style={{
@@ -194,14 +235,14 @@ export function QuickActionsPopup() {
               ) : null}
               <button
                 type="button"
-                aria-label={label}
-                title={label}
-                onMouseEnter={() => setHoveredId(tool.id)}
+                aria-label={action.label}
+                title={action.label}
+                onMouseEnter={() => setHoveredId(action.id)}
                 onMouseLeave={() => setHoveredId(null)}
                 onClick={(e) => {
                   e.stopPropagation();
                   hide();
-                  startRegisteredTool(tool.id);
+                  action.run();
                 }}
                 style={{
                   display: 'inline-flex',
@@ -213,13 +254,13 @@ export function QuickActionsPopup() {
                   borderRadius: 8,
                   border: `1px solid ${hovered ? cssVar('accent-border') : 'transparent'}`,
                   background: hovered ? cssVar('accent-soft') : 'transparent',
-                  color: toolTint(tool),
+                  color: action.color,
                   cursor: 'pointer',
                   transition: 'background 100ms ease, border-color 100ms ease, transform 100ms ease',
                   WebkitTapHighlightColor: 'transparent',
                 }}
               >
-                {tool.icon}
+                {action.icon}
               </button>
             </div>
           );

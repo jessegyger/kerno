@@ -28,7 +28,7 @@ export const useQuickActionsStore = create<QuickActionsState>((set) => ({
 export function quickActionToolIdsFor(kind: QuickActionKind): readonly string[] {
   switch (kind) {
     case 'face':
-      return ['pushPull', 'extrude', 'move'];
+      return ['pushPull', 'extrude', 'move', 'createSketch'];
     case 'edge':
       return ['fillet', 'chamfer3d'];
     case 'region':

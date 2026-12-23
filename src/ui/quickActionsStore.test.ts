@@ -7,7 +7,7 @@ import {
 
 describe('quickActionsStore', () => {
   it('maps each selection kind to the expected quick action tools', () => {
-    expect(quickActionToolIdsFor('face')).toEqual(['pushPull', 'extrude', 'move']);
+    expect(quickActionToolIdsFor('face')).toEqual(['pushPull', 'extrude', 'move', 'createSketch']);
     expect(quickActionToolIdsFor('edge')).toEqual(['fillet', 'chamfer3d']);
     expect(quickActionToolIdsFor('region')).toEqual(['extrude']);
     expect(quickActionToolIdsFor('sketchLine')).toEqual(['sketchFillet', 'chamfer', 'offset']);
