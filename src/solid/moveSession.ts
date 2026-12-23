@@ -262,18 +262,41 @@ export const useMoveStore = create<MoveSession>((set, get) => ({
     const preselected = derivedBodies.filter((id) =>
       solids.some((solid) => solid.bodyId === id),
     );
+    const lastTopo =
+      explicitBodies.length === 0
+        ? [...selItems]
+            .reverse()
+            .find((item) => item.kind === 'topo' && preselected.includes(item.ref.body))
+        : undefined;
+    const sourceFace: FacePlaneInfo | null =
+      lastTopo?.kind === 'topo' && lastTopo.face
+        ? {
+            bodyId: lastTopo.ref.body,
+            faceName: lastTopo.ref.name,
+            ...(lastTopo.face.pickToken ? { pickToken: lastTopo.face.pickToken } : {}),
+            origin: [lastTopo.face.origin[0], lastTopo.face.origin[1], lastTopo.face.origin[2]],
+            normal: [lastTopo.face.normal[0], lastTopo.face.normal[1], lastTopo.face.normal[2]],
+          }
+        : null;
+    const clickedPivot: [number, number, number] | null =
+      sourceFace
+        ? [sourceFace.origin[0], sourceFace.origin[1], sourceFace.origin[2]]
+        : lastTopo?.kind === 'topo' && lastTopo.pick
+          ? [lastTopo.pick[0], lastTopo.pick[1], lastTopo.pick[2]]
+          : null;
     const centers = preselected.map((id) => {
       const solid = solids.find((item) => item.bodyId === id);
       return solid ? bodyCenterOf(solid) : ([0, 0, 0] as [number, number, number]);
     });
     const pivot: [number, number, number] | null =
-      centers.length > 0
+      clickedPivot ??
+      (centers.length > 0
         ? [
             centers.reduce((sum, c) => sum + c[0], 0) / centers.length,
             centers.reduce((sum, c) => sum + c[1], 0) / centers.length,
             centers.reduce((sum, c) => sum + c[2], 0) / centers.length,
           ]
-        : null;
+        : null);
     set({
       active: true,
       editingId: null,
@@ -289,9 +312,9 @@ export const useMoveStore = create<MoveSession>((set, get) => ({
       copy: false,
       copyBody: null,
       copyBodies: [],
-      sourceFace: null,
+      sourceFace,
       sourceEdge: null,
-      sourceHit: null,
+      sourceHit: clickedPivot,
       sourceSnapKind: 'free',
       ...emptyTransformState(),
     });
