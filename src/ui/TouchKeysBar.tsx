@@ -34,6 +34,7 @@ import { useChromeInsets } from './chromeLayout';
 import { useDeviceKind } from './deviceLayout';
 import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
+import { Z_MENU, Z_SURFACE_BASE } from './windowFocus';
 import {
   resolveToolbarPosition,
   snapToolbarDrag,
@@ -174,6 +175,7 @@ export function TouchKeysBar({
   const touchKeys = useSettingsStore((s) => s.touchKeys);
   const setTouchKeys = useSettingsStore((s) => s.setTouchKeys);
   const resetAllToolbars = useToolbarStore((s) => s.resetToolbars);
+  const buttonSize = useToolbarStore((s) => s.buttonSize);
   const device = useDeviceKind();
   const chrome = useChromeInsets();
   const settingsOpen = useSettingsStore((s) => s.open);
@@ -835,7 +837,7 @@ export function TouchKeysBar({
           position: 'fixed',
           left,
           top,
-          zIndex: dragState ? 207 : 206,
+          zIndex: dragState ? Z_SURFACE_BASE - 5 : Z_SURFACE_BASE - 6,
           display: 'inline-flex',
           flexDirection: isVertical ? 'column' : 'row',
           alignItems: 'center',
@@ -867,8 +869,8 @@ export function TouchKeysBar({
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
-            width: isVertical ? 34 : 24,
-            height: isVertical ? 24 : 34,
+            width: isVertical ? Math.max(24, buttonSize - 4) : 24,
+            height: isVertical ? 24 : Math.max(24, buttonSize - 4),
             color: cssVar('text-faint'),
             cursor: dragState ? 'grabbing' : 'grab',
             borderRadius: 5,
@@ -940,8 +942,8 @@ export function TouchKeysBar({
                   aria-hidden
                   style={
                     isVertical
-                      ? { width: 24, height: 1, background: cssVar('divider'), flex: 'none' }
-                      : { width: 1, height: 24, background: cssVar('divider'), flex: 'none' }
+                      ? { width: Math.max(14, Math.round(buttonSize * 0.62)), height: 1, background: cssVar('divider'), flex: 'none' }
+                      : { width: 1, height: Math.max(14, Math.round(buttonSize * 0.62)), background: cssVar('divider'), flex: 'none' }
                   }
                 />
               </div>
@@ -981,7 +983,7 @@ export function TouchKeysBar({
                     triggerKey(spec);
                   }}
                   style={{
-                    ...keyBtnStyle({ active, isEsc, isPalette, isEnter, isVertical }),
+                    ...keyBtnStyle({ active, isEsc, isPalette, isEnter, isVertical, buttonSize }),
                     touchAction: 'none',
                   }}
                 >
@@ -1028,7 +1030,7 @@ export function TouchKeysBar({
                   tool.start();
                 }}
                 style={{
-                  ...keyBtnStyle({ active, isEsc: false, isPalette: false, isEnter: false, isVertical }),
+                  ...keyBtnStyle({ active, isEsc: false, isPalette: false, isEnter: false, isVertical, buttonSize }),
                   touchAction: 'none',
                 }}
               >
@@ -1106,7 +1108,7 @@ export function TouchKeysBar({
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setToolPickerOpen((v) => !v)}
             style={{
-              ...keyBtnStyle({ active: toolPickerOpen, isEsc: false, isPalette: false, isEnter: false, isVertical }),
+              ...keyBtnStyle({ active: toolPickerOpen, isEsc: false, isPalette: false, isEnter: false, isVertical, buttonSize }),
               borderStyle: 'dashed',
             }}
           >
@@ -1409,7 +1411,7 @@ export function TouchKeysBar({
             left: contextMenu.x,
             top: contextMenu.y,
             minWidth: 185,
-            zIndex: 220,
+            zIndex: Z_MENU,
             padding: 4,
             borderRadius: 9,
             background: cssVar('chrome'),
@@ -1487,16 +1489,22 @@ function keyBtnStyle({
   isPalette,
   isEnter,
   isVertical,
+  buttonSize,
 }: {
   active: boolean;
   isEsc: boolean;
   isPalette: boolean;
   isEnter: boolean;
   isVertical: boolean;
+  buttonSize: number;
 }): CSSProperties {
+  const scale = buttonSize / 38;
+  const side = Math.max(24, Math.round(34 * scale));
+  const wide = Math.max(28, Math.round(38 * scale));
+  const enterLen = Math.max(40, Math.round(54 * scale));
   return {
-    width: isEnter && !isVertical ? 56 : 38,
-    height: isEnter && isVertical ? 54 : 34,
+    width: isEnter && !isVertical ? enterLen : wide,
+    height: isEnter && isVertical ? enterLen : side,
     padding: 0,
     flex: 'none',
     display: 'inline-flex',

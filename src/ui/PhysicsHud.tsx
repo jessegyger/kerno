@@ -240,38 +240,82 @@ function PhysicsHudBody({
   if (mode === 'weld') {
     statusText =
       weldDraftIds.length >= 2
-        ? `${weldDraftIds.length} bodies picked · hit OK or Simulate`
-        : `Click 2+ bodies to lock together (${weldDraftIds.length})`;
+        ? `${weldDraftIds.length} picked · hit OK`
+        : `Tap 2+ bodies to weld (${weldDraftIds.length})`;
   } else if (mode === 'motor') {
-    statusText = 'Click any body (or gear face) to attach a spin motor';
+    statusText = 'Tap body to add motor';
   } else if (mode === 'floor') {
-    statusText = hasCustomFloor
-      ? 'Bottom face set · click another planar face'
-      : 'Click a planar bottom face for gravity';
+    statusText = hasCustomFloor ? 'Floor set · tap face to change' : 'Tap planar floor face';
   } else if (running && mode === 'grab') {
     statusText = isBinding
-      ? `Tight fit / Overlap (${Math.round(maxStress * 100)}%)`
-      : 'Drag any part to move, spin, or shake';
+      ? `Binding (${Math.round(maxStress * 100)}%)`
+      : 'Drag parts to test';
   } else {
     statusText =
-      pinnedBodyIds.length > 0
-        ? 'Click more bases or hit Simulate'
-        : 'Click base body(ies), then hit Simulate';
+      pinnedBodyIds.length > 0 ? 'Tap more bases or Play' : 'Tap base, then Play';
   }
 
   return (
     <>
+      <HudActions>
+        <button
+          type="button"
+          onClick={onClose}
+          style={{ ...hudCancelBtnStyle, marginRight: 'auto' }}
+          title="Exit Simulate and return all bodies to CAD"
+        >
+          Close
+        </button>
+        <button
+          type="button"
+          onClick={onStop}
+          aria-label="Stop and reset"
+          title="Stop and reset all bodies to their CAD positions"
+          style={{
+            ...hudModeBtnStyle('analysis', false),
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            width: 34,
+            height: 30,
+            padding: 0,
+          }}
+        >
+          <Square size={13} fill="currentColor" />
+        </button>
+        <button
+          type="button"
+          onClick={toggleRunning}
+          aria-label={running ? 'Pause' : 'Play'}
+          title={running ? 'Pause simulation' : 'Play simulation'}
+          style={{
+            ...hudCommitBtnStyle('analysis', false),
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            width: 38,
+            height: 30,
+            padding: 0,
+          }}
+        >
+          {running ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
+        </button>
+      </HudActions>
+
       <HudStatusPill filled={running || pinnedBodyIds.length > 0 || weldDraftIds.length > 0}>
         <span
           style={{
-            padding: layout === 'vertical' ? 0 : '0 6px',
-            fontSize: 12,
+            padding: layout === 'vertical' ? 0 : '0 4px',
+            fontSize: 11,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
             color:
               mode === 'weld' || mode === 'motor'
                 ? '#34d399'
                 : running && isBinding
                   ? '#f87171'
-                  : cssVar('text'),
+                  : cssVar('text-muted'),
             fontWeight: mode === 'weld' || mode === 'motor' || (running && isBinding) ? 600 : 400,
           }}
         >
@@ -680,51 +724,6 @@ function PhysicsHudBody({
           Sound
         </button>
       </div>
-
-      <HudActions>
-        <button
-          type="button"
-          onClick={onClose}
-          style={{ ...hudCancelBtnStyle, marginRight: 'auto' }}
-          title="Exit Simulate and return all bodies to CAD"
-        >
-          Close
-        </button>
-        <button
-          type="button"
-          onClick={onStop}
-          aria-label="Stop and reset"
-          title="Stop and reset all bodies to their CAD positions"
-          style={{
-            ...hudModeBtnStyle('analysis', false),
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            width: 34,
-            height: 30,
-            padding: 0,
-          }}
-        >
-          <Square size={13} fill="currentColor" />
-        </button>
-        <button
-          type="button"
-          onClick={toggleRunning}
-          aria-label={running ? 'Pause' : 'Play'}
-          title={running ? 'Pause simulation' : 'Play simulation'}
-          style={{
-            ...hudCommitBtnStyle('analysis', false),
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            width: 38,
-            height: 30,
-            padding: 0,
-          }}
-        >
-          {running ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
-        </button>
-      </HudActions>
     </>
   );
 }
