@@ -612,7 +612,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
    * the stack may open, and the tool gets the click on release either way.
    */
   const withheldRef = useRef<{
-    pointer: { clientX: number; clientY: number; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; altKey?: boolean; buttons?: number };
+    pointer: { clientX: number; clientY: number; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; altKey?: boolean; buttons?: number; pointerType?: string };
     el: HTMLDivElement;
   } | null>(null);
   /** Where the open stack came from, so a row click can be delivered to the tool. */
@@ -15860,7 +15860,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       if (activeTouchesRef.current.size >= 2) {
         multiTouchRef.current = true;
         touchGestureRef.current = null;
+        withheldRef.current = null;
         releaseActivePhysicsDrag();
+        setHoveredFace(null);
+        useSelectionStore.getState().hoverFaceBody(null);
+        useSelectionStore.getState().hoverCurve(null);
+        useSelectionStore.getState().hoverRegion(null);
+        usePhysicsStore.getState().setHoveredBodyId(null);
+        usePhysicsStore.getState().setHoveredFloorFace(null);
         if (fingerTimerRef.current) {
           clearTimeout(fingerTimerRef.current);
           fingerTimerRef.current = null;
@@ -17119,6 +17126,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           fingerTimerRef.current = null;
         }
         pressRef.current = null;
+        withheldRef.current = null;
         setMarquee(null);
         lassoRef.current = null;
         setLasso(null);
@@ -17638,6 +17646,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     if (e.pointerType === 'touch' && penPointersRef.current.size > 0) return;
     if (e.pointerType === 'touch' && (activeTouchesRef.current.size >= 2 || multiTouchRef.current)) {
       touchGestureRef.current = null;
+      withheldRef.current = null;
+      setHoveredFace(null);
+      useSelectionStore.getState().hoverFaceBody(null);
+      useSelectionStore.getState().hoverCurve(null);
+      useSelectionStore.getState().hoverRegion(null);
+      usePhysicsStore.getState().setHoveredBodyId(null);
+      usePhysicsStore.getState().setHoveredFloorFace(null);
       if (fingerTimerRef.current) {
         clearTimeout(fingerTimerRef.current);
         fingerTimerRef.current = null;
@@ -17657,6 +17672,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       touchGestureRef.current = stepped.gesture;
       if (stepped.gesture.mode === 'pan' && cameraController) {
         cameraController.pan(stepped.panDx, stepped.panDy);
+        withheldRef.current = null;
+        setHoveredFace(null);
+        useSelectionStore.getState().hoverFaceBody(null);
+        usePhysicsStore.getState().setHoveredBodyId(null);
+        usePhysicsStore.getState().setHoveredFloorFace(null);
         const held = pressRef.current;
         if (held) {
           held.orbit = true;
@@ -17702,9 +17722,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     }
     // A held press only becomes a drag once it has clearly travelled. A stiff click moves
     // a few pixels, and handing that to the tool would skip the stack entirely.
+    // On touch, dragging is panning/orbiting/zooming — never replay a held tool click on drag.
     const heldForTool = withheldRef.current;
     if (
       heldForTool &&
+      heldForTool.pointer.pointerType !== 'touch' &&
+      !orbitingNow &&
       Math.hypot(e.clientX - heldForTool.pointer.clientX, e.clientY - heldForTool.pointer.clientY) >
         FACE_HOLD_DRAG_SLOP
     ) {
@@ -17715,6 +17738,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       }
       replayClickOnFace(null, heldForTool.pointer, heldForTool.el, false);
       pressRef.current = null;
+    } else if (
+      heldForTool &&
+      (heldForTool.pointer.pointerType === 'touch' || orbitingNow) &&
+      Math.hypot(e.clientX - heldForTool.pointer.clientX, e.clientY - heldForTool.pointer.clientY) > 10
+    ) {
+      withheldRef.current = null;
     }
     // Moving off the spot before the hold lands means this was a click or an orbit, not a stack.
     const heldPress = pressRef.current;
@@ -18433,8 +18462,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       nextHoveredFace && typeof resolvedHover?.bodyId === 'string' && resolvedHover.bodyId
         ? resolvedHover.bodyId
         : null;
-    setHoveredFace(orbitingNow ? null : nextHoveredFace);
-    useSelectionStore.getState().hoverFaceBody(orbitingNow ? null : faceBodyId);
+    const suppressHover = orbitingNow || e.pointerType === 'touch';
+    setHoveredFace(suppressHover ? null : nextHoveredFace);
+    useSelectionStore.getState().hoverFaceBody(suppressHover ? null : faceBodyId);
   };
 
   const onDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {

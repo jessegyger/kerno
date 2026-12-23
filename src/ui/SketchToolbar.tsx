@@ -90,6 +90,8 @@ import {
 } from './chromeLayout';
 import { FusionRibbon } from './FusionRibbon';
 import {
+  MAX_TOOLBAR_BUTTON_SIZE,
+  MIN_TOOLBAR_BUTTON_SIZE,
   resolveToolbarPosition,
   snapToolbarDrag,
   useToolbarStore,
@@ -151,6 +153,7 @@ interface ItemDragState {
 export function SketchToolbar() {
   const toolbars = useToolbarStore((s) => s.toolbars);
   const storedButtonSize = useToolbarStore((s) => s.buttonSize);
+  const setButtonSize = useToolbarStore((s) => s.setButtonSize);
   const workflowPreset = useToolbarStore((s) => s.workflowPreset);
   const customizing = useToolbarStore((s) => s.customizing);
   const setCustomizing = useToolbarStore((s) => s.setCustomizing);
@@ -172,6 +175,7 @@ export function SketchToolbar() {
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [hoveredItemId, setHoveredItemId] = useState<string | null>(null);
   const [hoveredCustomizeKey, setHoveredCustomizeKey] = useState<string | null>(null);
+  const [sizeOpen, setSizeOpen] = useState(false);
   const [barDrag, setBarDrag] = useState<BarDragState | null>(null);
   const [itemDrag, setItemDrag] = useState<ItemDragState | null>(null);
 
@@ -201,7 +205,7 @@ export function SketchToolbar() {
 
   const openSettings = useSettingsStore((s) => s.openSettings);
   const chrome = useChromeInsets();
-  const buttonSize = chrome.phone ? Math.min(storedButtonSize, 32) : storedButtonSize;
+  const buttonSize = storedButtonSize;
   const designBarBounds = useDesignBarBounds();
   const settingsOpen = useSettingsStore((s) => s.open);
   const settingsSection = useSettingsStore((s) => s.section);
@@ -2138,10 +2142,20 @@ export function SketchToolbar() {
           </button>
           <button
             type="button"
-            onClick={() => openSettings('toolbars')}
-            style={customizePillBtn}
+            aria-expanded={sizeOpen}
+            onClick={() => setSizeOpen((v) => !v)}
+            style={{
+              ...customizePillBtn,
+              ...(sizeOpen
+                ? {
+                    background: cssVar('accent-soft'),
+                    borderColor: cssVar('accent-border'),
+                    color: cssVar('accent'),
+                  }
+                : null),
+            }}
           >
-            {chrome.phone ? 'Size' : 'Layout & Size'}
+            {chrome.phone ? 'Size' : 'Size'}
           </button>
           <button
             type="button"
@@ -2153,7 +2167,10 @@ export function SketchToolbar() {
           </button>
           <button
             type="button"
-            onClick={() => setCustomizing(false)}
+            onClick={() => {
+              setSizeOpen(false);
+              setCustomizing(false);
+            }}
             style={{
               ...customizePillBtn,
               background: cssVar('accent'),
@@ -2164,6 +2181,55 @@ export function SketchToolbar() {
           >
             Done
           </button>
+          {sizeOpen ? (
+            <div
+              style={{
+                width: '100%',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                paddingTop: 6,
+                marginTop: 2,
+                borderTop: `1px solid ${cssVar('divider')}`,
+              }}
+            >
+              <span style={{ fontSize: 11, color: cssVar('text-muted'), whiteSpace: 'nowrap' }}>
+                Size
+              </span>
+              <input
+                type="range"
+                aria-label="Toolbar button size"
+                min={MIN_TOOLBAR_BUTTON_SIZE}
+                max={MAX_TOOLBAR_BUTTON_SIZE}
+                step={1}
+                value={storedButtonSize}
+                onChange={(e) => setButtonSize(Number(e.target.value))}
+                style={{ flex: 1, minWidth: 120, accentColor: cssVar('accent'), cursor: 'pointer' }}
+              />
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 600,
+                  color: cssVar('text'),
+                  fontVariantNumeric: 'tabular-nums',
+                  minWidth: 34,
+                  textAlign: 'right',
+                }}
+              >
+                {storedButtonSize} px
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSizeOpen(false);
+                  openSettings('toolbars');
+                }}
+                style={{ ...customizePillBtn, padding: '2px 6px', fontSize: 11 }}
+              >
+                More…
+              </button>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
