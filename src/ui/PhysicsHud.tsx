@@ -22,12 +22,11 @@ import {
   type PhysicsMotorSpec,
 } from '../physics/physicsSession';
 import {
-  HudActions,
   HudStatusPill,
   ToolHudShell,
   useHudLayout,
 } from './ToolHudShell';
-import { hudCancelBtnStyle, hudCommitBtnStyle, hudModeBtnStyle } from './hudStyles';
+import { hudCommitBtnStyle, hudModeBtnStyle } from './hudStyles';
 import { cssVar } from './theme';
 
 export function PhysicsHud() {
@@ -52,7 +51,6 @@ export function PhysicsHud() {
   const setRunning = usePhysicsStore((s) => s.setRunning);
   const setMode = usePhysicsStore((s) => s.setMode);
   const togglePinnedBody = usePhysicsStore((s) => s.togglePinnedBody);
-  const clearPinnedBodies = usePhysicsStore((s) => s.clearPinnedBodies);
   const startWeld = usePhysicsStore((s) => s.startWeld);
   const commitWeld = usePhysicsStore((s) => s.commitWeld);
   const cancelWeld = usePhysicsStore((s) => s.cancelWeld);
@@ -84,9 +82,10 @@ export function PhysicsHud() {
       category="analysis"
       toolId="physics"
       title="Simulate"
-      forceVertical
+      variant="panel"
       verticalWidth={284}
       autoHeight
+      minimizedSummary={running ? 'Running' : 'Paused'}
       onSubmit={() => {
         if (mode === 'weld') {
           if (weldDraftIds.length >= 2) commitWeld();
@@ -121,7 +120,6 @@ export function PhysicsHud() {
         }}
         setMode={setMode}
         togglePinnedBody={togglePinnedBody}
-        clearPinnedBodies={clearPinnedBodies}
         startWeld={startWeld}
         commitWeld={commitWeld}
         cancelWeld={cancelWeld}
@@ -134,7 +132,6 @@ export function PhysicsHud() {
         setSoundEnabled={setSoundEnabled}
         setStressEnabled={setStressEnabled}
         setFrictionOverride={setFrictionOverride}
-        onClose={close}
       />
     </ToolHudShell>
   );
@@ -185,7 +182,6 @@ function PhysicsHudBody({
   onStop,
   setMode,
   togglePinnedBody,
-  clearPinnedBodies,
   startWeld,
   commitWeld,
   cancelWeld,
@@ -198,7 +194,6 @@ function PhysicsHudBody({
   setSoundEnabled,
   setStressEnabled,
   setFrictionOverride,
-  onClose,
 }: {
   running: boolean;
   mode: PhysicsInteractMode;
@@ -219,7 +214,6 @@ function PhysicsHudBody({
   onStop: () => void;
   setMode: (mode: PhysicsInteractMode) => void;
   togglePinnedBody: (id: string) => void;
-  clearPinnedBodies: () => void;
   startWeld: () => void;
   commitWeld: () => void;
   cancelWeld: () => void;
@@ -235,11 +229,10 @@ function PhysicsHudBody({
   setSoundEnabled: (enabled: boolean) => void;
   setStressEnabled: (enabled: boolean) => void;
   setFrictionOverride: (friction: number | null) => void;
-  onClose: () => void;
 }) {
   const layout = useHudLayout();
 
-  let statusText: string;
+  let statusText: string | null = null;
   if (mode === 'weld') {
     statusText =
       weldDraftIds.length >= 2
@@ -249,34 +242,37 @@ function PhysicsHudBody({
     statusText = 'Tap body to add motor';
   } else if (mode === 'floor') {
     statusText = hasCustomFloor ? 'Floor set · tap face' : 'Tap planar floor face';
-  } else if (running && mode === 'grab') {
-    statusText = isBinding
-      ? `Binding (${Math.round(maxStress * 100)}%)`
-      : 'Drag parts to test';
-  } else {
-    statusText =
-      pinnedBodyIds.length > 0 ? 'Tap base or Play' : 'Tap base, then Play';
+  } else if (running && isBinding) {
+    statusText = `Binding (${Math.round(maxStress * 100)}%)`;
   }
+
+  const hasChips =
+    pinnedBodyIds.length > 0 ||
+    weldGroups.length > 0 ||
+    hasCustomFloor ||
+    mode === 'weld';
 
   return (
     <>
-      <HudStatusPill filled={running || pinnedBodyIds.length > 0 || weldDraftIds.length > 0}>
-        <span
-          style={{
-            padding: layout === 'vertical' ? 0 : '0 6px',
-            fontSize: 12,
-            color:
-              mode === 'weld' || mode === 'motor'
-                ? '#34d399'
-                : running && isBinding
-                  ? '#f87171'
-                  : cssVar('text'),
-            fontWeight: mode === 'weld' || mode === 'motor' || (running && isBinding) ? 600 : 400,
-          }}
-        >
-          {statusText}
-        </span>
-      </HudStatusPill>
+      {statusText ? (
+        <HudStatusPill filled={mode === 'weld' || mode === 'motor' || mode === 'floor' || isBinding}>
+          <span
+            style={{
+              padding: layout === 'vertical' ? 0 : '0 6px',
+              fontSize: 11.5,
+              color:
+                mode === 'weld' || mode === 'motor'
+                  ? '#34d399'
+                  : running && isBinding
+                    ? '#f87171'
+                    : cssVar('text'),
+              fontWeight: 600,
+            }}
+          >
+            {statusText}
+          </span>
+        </HudStatusPill>
+      ) : null}
 
       <div
         style={{
@@ -294,15 +290,15 @@ function PhysicsHudBody({
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
-            gap: 4,
-            padding: '5px 4px',
+            gap: 3,
+            padding: '5px 3px',
             minWidth: 0,
             whiteSpace: 'nowrap',
-            fontSize: 11.5,
+            fontSize: 11,
           }}
           title="Click bodies in the viewport to pin/unpin as stationary base"
         >
-          <Anchor size={12} />
+          <Anchor size={11} />
           <span>Base{pinnedBodyIds.length > 0 ? ` (${pinnedBodyIds.length})` : ''}</span>
         </button>
         <button
@@ -313,15 +309,15 @@ function PhysicsHudBody({
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
-            gap: 4,
-            padding: '5px 4px',
+            gap: 3,
+            padding: '5px 3px',
             minWidth: 0,
             whiteSpace: 'nowrap',
-            fontSize: 11.5,
+            fontSize: 11,
           }}
           title="Lock 2 or more bodies rigidly together in the simulation"
         >
-          <Link2 size={12} />
+          <Link2 size={11} />
           <span>Weld{weldGroups.length > 0 ? ` (${weldGroups.length})` : ''}</span>
         </button>
         <button
@@ -332,15 +328,15 @@ function PhysicsHudBody({
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
-            gap: 4,
-            padding: '5px 4px',
+            gap: 3,
+            padding: '5px 3px',
             minWidth: 0,
             whiteSpace: 'nowrap',
-            fontSize: 11.5,
+            fontSize: 11,
           }}
           title="Click a gear or rotating part to attach a live RPM spin motor"
         >
-          <RotateCw size={12} />
+          <RotateCw size={11} />
           <span>Motor{motors.length > 0 ? ` (${motors.length})` : ''}</span>
         </button>
         <button
@@ -351,55 +347,21 @@ function PhysicsHudBody({
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
-            gap: 4,
-            padding: '5px 4px',
+            gap: 3,
+            padding: '5px 3px',
             minWidth: 0,
             whiteSpace: 'nowrap',
-            fontSize: 11.5,
+            fontSize: 11,
           }}
           title="Pick a planar bottom face to orient gravity and floor"
         >
-          <ArrowDownToLine size={12} />
+          <ArrowDownToLine size={11} />
           <span>{hasCustomFloor ? 'Floor*' : 'Floor'}</span>
         </button>
       </div>
 
-      {/* Dynamic selection details sit below the fixed row so buttons never jump */}
-      {pinnedBodyIds.length > 0 ? (
-        <div style={{ ...sectionCardStyle, width: '100%' }}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4 }}>
-            <span style={{ fontSize: 10.5, color: cssVar('text-muted'), marginRight: 2 }}>Base:</span>
-            {pinnedBodyIds.map((id) => (
-              <button
-                key={`pin-${id}`}
-                type="button"
-                onClick={() => togglePinnedBody(id)}
-                title="Click to remove from Base"
-                style={{
-                  ...hudModeBtnStyle('analysis', false),
-                  fontSize: 11,
-                  padding: '2px 6px',
-                  borderColor: 'rgba(56, 189, 248, 0.45)',
-                  color: '#bae6fd',
-                }}
-              >
-                {bodyLabel(id)} ×
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={clearPinnedBodies}
-              style={{ ...clearXBtnStyle, width: 20, height: 20, marginLeft: 'auto' }}
-              title="Clear all pinned bases"
-              aria-label="Clear all pinned bases"
-            >
-              <X size={11} />
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      {mode === 'weld' || weldGroups.length > 0 ? (
+      {/* Unified chip strip for pinned bases, weld groups, custom floor, and active weld draft */}
+      {hasChips ? (
         <div style={{ ...sectionCardStyle, width: '100%' }}>
           {mode === 'weld' ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
@@ -427,44 +389,93 @@ function PhysicsHudBody({
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 3,
-                  padding: '3px 8px',
+                  padding: '2px 7px',
+                  fontSize: 11,
                   flexShrink: 0,
                 }}
                 title="Confirm weld"
               >
-                <Check size={12} />
+                <Check size={11} />
                 OK
               </button>
               <button
                 type="button"
                 onClick={cancelWeld}
-                style={{ ...clearXBtnStyle, width: 22, height: 22 }}
+                style={{ ...clearXBtnStyle, width: 20, height: 20 }}
                 title="Cancel weld"
                 aria-label="Cancel weld"
               >
-                <X size={12} />
+                <X size={11} />
               </button>
             </div>
           ) : null}
-          {weldGroups.length > 0 ? (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+          {pinnedBodyIds.length > 0 || weldGroups.length > 0 || hasCustomFloor ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 3 }}>
+              {pinnedBodyIds.map((id) => (
+                <button
+                  key={`pin-${id}`}
+                  type="button"
+                  onClick={() => togglePinnedBody(id)}
+                  title="Remove from Base"
+                  style={{
+                    ...hudModeBtnStyle('analysis', false),
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    fontSize: 10.5,
+                    padding: '2px 5px',
+                    borderColor: 'rgba(56, 189, 248, 0.45)',
+                    color: '#bae6fd',
+                    maxWidth: '100%',
+                  }}
+                >
+                  <Anchor size={9} />
+                  <span>{bodyLabel(id)} ×</span>
+                </button>
+              ))}
               {weldGroups.map((grp, idx) => (
                 <button
                   key={`weld-${idx}`}
                   type="button"
                   onClick={() => removeWeldGroup(idx)}
-                  title="Click to unweld"
+                  title="Remove weld"
                   style={{
                     ...hudModeBtnStyle('analysis', false),
-                    fontSize: 11,
-                    padding: '2px 6px',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    fontSize: 10.5,
+                    padding: '2px 5px',
                     borderColor: 'rgba(52, 211, 153, 0.5)',
                     color: '#a7f3d0',
+                    maxWidth: '100%',
                   }}
                 >
-                  {grp.map((id) => bodyLabel(id)).join(' + ')} ×
+                  <Link2 size={9} />
+                  <span>{grp.map((id) => bodyLabel(id)).join(' + ')} ×</span>
                 </button>
               ))}
+              {hasCustomFloor ? (
+                <button
+                  type="button"
+                  onClick={clearBottomFace}
+                  title="Reset gravity & floor to default"
+                  aria-label="Reset bottom face"
+                  style={{
+                    ...hudModeBtnStyle('analysis', false),
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    fontSize: 10.5,
+                    padding: '2px 5px',
+                    borderColor: 'rgba(251, 191, 36, 0.45)',
+                    color: '#fde68a',
+                  }}
+                >
+                  <ArrowDownToLine size={9} />
+                  <span>Floor ×</span>
+                </button>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -472,14 +483,14 @@ function PhysicsHudBody({
 
       {motors.length > 0 ? (
         <div style={{ ...sectionCardStyle, width: '100%' }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             {motors.map((motor) => (
               <div
                 key={`motor-${motor.bodyId}`}
                 style={{
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 4,
+                  gap: 3,
                   padding: '4px 6px',
                   borderRadius: 6,
                   background: 'rgba(34, 197, 94, 0.08)',
@@ -487,7 +498,7 @@ function PhysicsHudBody({
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-                  <span style={{ fontSize: 11.5, fontWeight: 600, color: '#86efac', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <span style={{ fontSize: 11, fontWeight: 600, color: '#86efac', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {bodyLabel(motor.bodyId)}
                   </span>
                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
@@ -497,8 +508,8 @@ function PhysicsHudBody({
                       title="Reverse spin direction"
                       style={{
                         ...hudModeBtnStyle('analysis', false),
-                        fontSize: 10.5,
-                        padding: '1px 6px',
+                        fontSize: 10,
+                        padding: '1px 5px',
                         display: 'inline-flex',
                         alignItems: 'center',
                         gap: 3,
@@ -518,8 +529,8 @@ function PhysicsHudBody({
                     </button>
                   </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: cssVar('text-muted') }}>
-                  <span style={{ minWidth: 26 }}>RPM</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 10.5, color: cssVar('text-muted') }}>
+                  <span style={{ minWidth: 24 }}>RPM</span>
                   <input
                     type="range"
                     aria-label={`${bodyLabel(motor.bodyId)} RPM`}
@@ -532,7 +543,7 @@ function PhysicsHudBody({
                   />
                   <span
                     style={{
-                      minWidth: motor.turbo ? 38 : 28,
+                      minWidth: motor.turbo ? 36 : 26,
                       textAlign: 'right',
                       color: motor.turbo ? '#f87171' : cssVar('text'),
                       fontVariantNumeric: 'tabular-nums',
@@ -566,7 +577,7 @@ function PhysicsHudBody({
                     🧨
                   </button>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10.5 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10 }}>
                   <span style={{ color: cssVar('text-muted') }}>Axis</span>
                   {(['auto', 'x', 'y', 'z'] as MotorAxisMode[]).map((ax) => (
                     <button
@@ -575,8 +586,8 @@ function PhysicsHudBody({
                       onClick={() => updateMotor(motor.bodyId, { axisMode: ax })}
                       style={{
                         ...hudModeBtnStyle('analysis', motor.axisMode === ax),
-                        fontSize: 10,
-                        padding: '1px 5px',
+                        fontSize: 9.5,
+                        padding: '1px 4px',
                         textTransform: 'uppercase',
                       }}
                     >
@@ -592,7 +603,7 @@ function PhysicsHudBody({
                     step={0.1}
                     value={motor.torqueScale}
                     onChange={(e) => updateMotor(motor.bodyId, { torqueScale: Number(e.target.value) })}
-                    style={{ width: 48, accentColor: '#22c55e' }}
+                    style={{ width: 46, accentColor: '#22c55e' }}
                     title={`Torque ${motor.torqueScale.toFixed(1)}×`}
                   />
                 </div>
@@ -602,74 +613,77 @@ function PhysicsHudBody({
         </div>
       ) : null}
 
-      {hasCustomFloor ? (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', fontSize: 11, color: cssVar('text-muted') }}>
-          <span>Custom floor plane active</span>
+      {/* Compact single-line friction slider */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', fontSize: 11, padding: '1px 2px' }}>
+        <span style={{ color: cssVar('text-muted'), minWidth: 42 }}>Friction</span>
+        <input
+          type="range"
+          aria-label="Part friction"
+          min={0}
+          max={1}
+          step={0.01}
+          value={frictionOverride ?? 0.03}
+          onChange={(e) => setFrictionOverride(Number(e.target.value))}
+          style={{ flex: 1, minWidth: 0, accentColor: '#22c55e' }}
+          title="Override part-on-part friction (0.00 = frictionless)"
+        />
+        <span
+          style={{
+            minWidth: 28,
+            textAlign: 'right',
+            color: cssVar('text'),
+            fontVariantNumeric: 'tabular-nums',
+            fontSize: 10.5,
+          }}
+        >
+          {frictionOverride === null ? 'Auto' : frictionOverride.toFixed(2)}
+        </span>
+        {frictionOverride !== null ? (
           <button
             type="button"
-            onClick={clearBottomFace}
-            style={{ ...clearXBtnStyle, width: 20, height: 20, marginLeft: 'auto' }}
-            title="Reset gravity & floor to default"
-            aria-label="Reset bottom face"
+            onClick={() => setFrictionOverride(null)}
+            style={{ ...clearXBtnStyle, width: 18, height: 18 }}
+            title="Restore per-material friction"
+            aria-label="Reset friction to material default"
           >
-            <X size={11} />
+            <X size={10} />
           </button>
-        </div>
-      ) : null}
-
-      {/* 4. Friction override (0.00 = frictionless sliding for threads & gears) */}
-      <div style={{ ...sectionCardStyle, width: '100%' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11 }}>
-          <span style={{ color: cssVar('text-muted'), minWidth: 44 }}>Friction</span>
-          <input
-            type="range"
-            aria-label="Part friction"
-            min={0}
-            max={1}
-            step={0.01}
-            value={frictionOverride ?? 0.03}
-            onChange={(e) => setFrictionOverride(Number(e.target.value))}
-            style={{ flex: 1, accentColor: '#22c55e' }}
-            title="Override part-on-part friction (0.00 = frictionless)"
-          />
-          <span
-            style={{
-              minWidth: 32,
-              textAlign: 'right',
-              color: cssVar('text'),
-              fontVariantNumeric: 'tabular-nums',
-            }}
-          >
-            {frictionOverride === null ? 'Auto' : frictionOverride.toFixed(2)}
-          </span>
-          {frictionOverride !== null ? (
-            <button
-              type="button"
-              onClick={() => setFrictionOverride(null)}
-              style={{ ...clearXBtnStyle, width: 20, height: 20 }}
-              title="Restore per-material friction"
-              aria-label="Reset friction to material default"
-            >
-              <X size={11} />
-            </button>
-          ) : null}
-        </div>
+        ) : null}
       </div>
 
-      {/* 5. Options row cleanly at the bottom */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', width: '100%', paddingTop: 2 }}>
+      {/* Combined bottom row: toggles + Stop + Play (no redundant Close button; header has ×) */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 3,
+          width: '100%',
+          paddingTop: 5,
+          borderTop: '1px solid rgba(255,255,255,0.08)',
+        }}
+      >
         <button
           type="button"
           onClick={() => setGravityEnabled(!gravityEnabled)}
-          style={hudModeBtnStyle('analysis', gravityEnabled)}
+          style={{
+            ...hudModeBtnStyle('analysis', gravityEnabled),
+            padding: '4px 6px',
+            fontSize: 10.5,
+            whiteSpace: 'nowrap',
+          }}
           title="Toggle gravity"
         >
-          Gravity
+          Grav
         </button>
         <button
           type="button"
           onClick={() => setFloorEnabled(!floorEnabled)}
-          style={hudModeBtnStyle('analysis', floorEnabled)}
+          style={{
+            ...hudModeBtnStyle('analysis', floorEnabled),
+            padding: '4px 6px',
+            fontSize: 10.5,
+            whiteSpace: 'nowrap',
+          }}
           title="Toggle floor collider"
         >
           Floor
@@ -681,38 +695,35 @@ function PhysicsHudBody({
             ...hudModeBtnStyle('analysis', stressEnabled),
             display: 'inline-flex',
             alignItems: 'center',
-            gap: 4,
+            gap: 2,
+            padding: '4px 6px',
+            fontSize: 10.5,
+            whiteSpace: 'nowrap',
           }}
           title="Highlight rubbing & overlap zones in red"
         >
-          <Flame size={12} />
+          <Flame size={11} />
           Stress
         </button>
         <button
           type="button"
           onClick={() => setSoundEnabled(!soundEnabled)}
+          aria-label={soundEnabled ? 'Mute sound' : 'Enable sound'}
           style={{
             ...hudModeBtnStyle('analysis', soundEnabled),
             display: 'inline-flex',
             alignItems: 'center',
-            gap: 4,
+            justifyContent: 'center',
+            width: 26,
+            height: 24,
+            padding: 0,
+            flexShrink: 0,
           }}
           title="Smooth slide & impact sound"
         >
           {soundEnabled ? <Volume2 size={12} /> : <VolumeX size={12} />}
-          Sound
         </button>
-      </div>
-
-      <HudActions>
-        <button
-          type="button"
-          onClick={onClose}
-          style={{ ...hudCancelBtnStyle, marginRight: 'auto' }}
-          title="Exit Simulate and return all bodies to CAD"
-        >
-          Close
-        </button>
+        <div style={{ flex: 1, minWidth: 2 }} />
         <button
           type="button"
           onClick={onStop}
@@ -723,12 +734,13 @@ function PhysicsHudBody({
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
-            width: 34,
-            height: 30,
+            width: 30,
+            height: 26,
             padding: 0,
+            flexShrink: 0,
           }}
         >
-          <Square size={13} fill="currentColor" />
+          <Square size={12} fill="currentColor" />
         </button>
         <button
           type="button"
@@ -740,14 +752,15 @@ function PhysicsHudBody({
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
-            width: 38,
-            height: 30,
+            width: 34,
+            height: 26,
             padding: 0,
+            flexShrink: 0,
           }}
         >
-          {running ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
+          {running ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" />}
         </button>
-      </HudActions>
+      </div>
     </>
   );
 }

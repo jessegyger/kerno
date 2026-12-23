@@ -44,6 +44,7 @@ import { FeatureMenu, featureForFace } from './featureMenu';
 import { cssVar } from './theme';
 import { TIMELINE_BOTTOM, TIMELINE_HEIGHT_PX } from './chromeLayout';
 import { RebuildButton } from './RebuildButton';
+import { useDeviceKind } from './deviceLayout';
 
 /** Painted thumb. Thinner than the rejected 12px rail, thicker than the native 4px edge bar. */
 export const TIMELINE_THUMB_PX = 6;
@@ -170,6 +171,8 @@ export const Timeline: React.FC = () => {
   const [metrics, setMetrics] = useState({ scrollLeft: 0, scrollWidth: 0, clientWidth: 0 });
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [playing, setPlaying] = useState(false);
+  const device = useDeviceKind();
+  const [playbackOpen, setPlaybackOpen] = useState(() => device === 'desktop');
 
   const count = document.features.length;
   const playIndex = document.rollbackIndex ?? count;
@@ -537,60 +540,88 @@ export const Timeline: React.FC = () => {
         .gcad-timeline-thumb:active { cursor: grabbing; }
       `}</style>
       <div style={{ display: 'inline-flex', alignItems: 'center', gap: 1, flex: 'none' }}>
-        <button
-          type="button"
-          aria-label="Move to beginning"
-          onClick={jumpStart}
-          disabled={waiting || count === 0 || playIndex === 0}
-          title={waiting ? 'Waiting for the model' : 'Move to beginning'}
-          style={navBtn(!waiting && count > 0 && playIndex > 0)}
-        >
-          <SkipBack size={12} />
-        </button>
-        <button
-          type="button"
-          aria-label="Previous step"
-          onClick={stepBack}
-          disabled={waiting || count === 0 || playIndex === 0}
-          title={waiting ? 'Waiting for the model' : 'Previous step'}
-          style={navBtn(!waiting && count > 0 && playIndex > 0)}
-        >
-          <ChevronLeft size={13} />
-        </button>
-        <button
-          type="button"
-          aria-label={playing ? 'Pause timeline' : 'Play timeline'}
-          aria-pressed={playing}
-          onClick={togglePlay}
-          disabled={waiting || count === 0}
-          title={waiting ? 'Waiting for the model' : playing ? 'Pause' : 'Play timeline'}
-          style={{
-            ...navBtn(!waiting && count > 0),
-            ...(playing ? { color: cssVar('accent') } : {}),
-          }}
-        >
-          {playing ? <Pause size={12} /> : <Play size={12} />}
-        </button>
-        <button
-          type="button"
-          aria-label="Next step"
-          onClick={stepForward}
-          disabled={waiting || count === 0 || playIndex >= count}
-          title={waiting ? 'Waiting for the model' : 'Next step'}
-          style={navBtn(!waiting && count > 0 && playIndex < count)}
-        >
-          <ChevronRight size={13} />
-        </button>
-        <button
-          type="button"
-          aria-label="Move to end"
-          onClick={jumpEnd}
-          disabled={waiting || count === 0 || playIndex >= count}
-          title={waiting ? 'Waiting for the model' : 'Move to end'}
-          style={navBtn(!waiting && count > 0 && playIndex < count)}
-        >
-          <SkipForward size={12} />
-        </button>
+        {playbackOpen ? (
+          <>
+            <button
+              type="button"
+              aria-label="Move to beginning"
+              onClick={jumpStart}
+              disabled={waiting || count === 0 || playIndex === 0}
+              title={waiting ? 'Waiting for the model' : 'Move to beginning'}
+              style={navBtn(!waiting && count > 0 && playIndex > 0)}
+            >
+              <SkipBack size={12} />
+            </button>
+            <button
+              type="button"
+              aria-label="Previous step"
+              onClick={stepBack}
+              disabled={waiting || count === 0 || playIndex === 0}
+              title={waiting ? 'Waiting for the model' : 'Previous step'}
+              style={navBtn(!waiting && count > 0 && playIndex > 0)}
+            >
+              <ChevronLeft size={13} />
+            </button>
+            <button
+              type="button"
+              aria-label={playing ? 'Pause timeline' : 'Play timeline'}
+              aria-pressed={playing}
+              onClick={togglePlay}
+              disabled={waiting || count === 0}
+              title={waiting ? 'Waiting for the model' : playing ? 'Pause' : 'Play timeline'}
+              style={{
+                ...navBtn(!waiting && count > 0),
+                ...(playing ? { color: cssVar('accent') } : {}),
+              }}
+            >
+              {playing ? <Pause size={12} /> : <Play size={12} />}
+            </button>
+            <button
+              type="button"
+              aria-label="Next step"
+              onClick={stepForward}
+              disabled={waiting || count === 0 || playIndex >= count}
+              title={waiting ? 'Waiting for the model' : 'Next step'}
+              style={navBtn(!waiting && count > 0 && playIndex < count)}
+            >
+              <ChevronRight size={13} />
+            </button>
+            <button
+              type="button"
+              aria-label="Move to end"
+              onClick={jumpEnd}
+              disabled={waiting || count === 0 || playIndex >= count}
+              title={waiting ? 'Waiting for the model' : 'Move to end'}
+              style={navBtn(!waiting && count > 0 && playIndex < count)}
+            >
+              <SkipForward size={12} />
+            </button>
+            <button
+              type="button"
+              aria-label="Hide playback controls"
+              aria-expanded={true}
+              onClick={() => setPlaybackOpen(false)}
+              title="Hide playback controls"
+              style={navBtn(true)}
+            >
+              <ChevronLeft size={12} />
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            aria-label="Show playback controls"
+            aria-expanded={false}
+            onClick={() => setPlaybackOpen(true)}
+            title="Show playback controls"
+            style={{
+              ...navBtn(!waiting),
+              ...(playing ? { color: cssVar('accent') } : {}),
+            }}
+          >
+            {playing ? <Pause size={12} /> : <Play size={12} />}
+          </button>
+        )}
       </div>
       <div style={{ width: 1, height: 16, background: cssVar('divider'), margin: '0 2px', flex: 'none' }} />
       <RebuildButton />
