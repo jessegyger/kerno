@@ -279,10 +279,12 @@ export function resolveToolbarPosition(
     return { left: clampX(left), top: maxTop, orientation: 'horizontal' };
   }
   if (bar.dock === 'left') {
-    return { left: VIEWPORT_PAD, top: clampY(bar.y), orientation: 'vertical' };
+    const top = bar.centered ? Math.round((vh - size.height) / 2) : bar.y;
+    return { left: VIEWPORT_PAD, top: clampY(top), orientation: 'vertical' };
   }
   if (bar.dock === 'right') {
-    return { left: maxLeft, top: clampY(bar.y), orientation: 'vertical' };
+    const top = bar.centered ? Math.round((vh - size.height) / 2) : bar.y;
+    return { left: maxLeft, top: clampY(top), orientation: 'vertical' };
   }
   const floatLeft = clampX(bar.x);
   const floatTop = clampY(bar.y);

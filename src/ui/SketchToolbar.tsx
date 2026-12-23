@@ -2099,9 +2099,13 @@ export function SketchToolbar() {
             transform: 'translateX(-50%)',
             zIndex: surfaceZ,
             display: 'inline-flex',
+            flexWrap: 'wrap',
             alignItems: 'center',
-            gap: 8,
-            padding: '6px 10px',
+            justifyContent: 'center',
+            gap: chrome.phone ? 6 : 8,
+            padding: chrome.phone ? '6px 8px' : '6px 10px',
+            maxWidth: 'calc(100vw - 16px)',
+            boxSizing: 'border-box',
             borderRadius: 10,
             background: cssVar('surface'),
             border: `1px solid ${cssVar('accent-border')}`,
@@ -2109,14 +2113,17 @@ export function SketchToolbar() {
             color: cssVar('text'),
             fontSize: 12,
             fontFamily: 'system-ui, -apple-system, sans-serif',
-            whiteSpace: 'nowrap',
           }}
         >
-          <SlidersHorizontal size={14} style={{ color: cssVar('accent') }} />
-          <span style={{ fontWeight: 600 }}>Customize Toolbars</span>
-          <span style={{ color: cssVar('text-muted'), fontSize: 11.5 }}>
-            Drag tools, dropdowns, or dividers
+          <SlidersHorizontal size={14} style={{ color: cssVar('accent'), flexShrink: 0 }} />
+          <span style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>
+            {chrome.phone ? 'Customize' : 'Customize Toolbars'}
           </span>
+          {!chrome.phone ? (
+            <span style={{ color: cssVar('text-muted'), fontSize: 11.5, whiteSpace: 'nowrap' }}>
+              Drag tools, dropdowns, or dividers
+            </span>
+          ) : null}
           <button
             type="button"
             title="Click to add divider or drag onto a toolbar"
@@ -2134,7 +2141,7 @@ export function SketchToolbar() {
             onClick={() => openSettings('toolbars')}
             style={customizePillBtn}
           >
-            Layout &amp; Size
+            {chrome.phone ? 'Size' : 'Layout & Size'}
           </button>
           <button
             type="button"
