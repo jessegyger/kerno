@@ -240,19 +240,23 @@ function PhysicsHudBody({
   if (mode === 'weld') {
     statusText =
       weldDraftIds.length >= 2
-        ? `${weldDraftIds.length} picked · hit OK`
-        : `Tap 2+ bodies to weld (${weldDraftIds.length})`;
+        ? `${weldDraftIds.length} bodies picked · hit OK or Simulate`
+        : `Click 2+ bodies to lock together (${weldDraftIds.length})`;
   } else if (mode === 'motor') {
-    statusText = 'Tap body to add motor';
+    statusText = 'Click any body (or gear face) to attach a spin motor';
   } else if (mode === 'floor') {
-    statusText = hasCustomFloor ? 'Floor set · tap face to change' : 'Tap planar floor face';
+    statusText = hasCustomFloor
+      ? 'Bottom face set · click another planar face'
+      : 'Click a planar bottom face for gravity';
   } else if (running && mode === 'grab') {
     statusText = isBinding
-      ? `Binding (${Math.round(maxStress * 100)}%)`
-      : 'Drag parts to test';
+      ? `Tight fit / Overlap (${Math.round(maxStress * 100)}%)`
+      : 'Drag any part to move, spin, or shake';
   } else {
     statusText =
-      pinnedBodyIds.length > 0 ? 'Tap more bases or Play' : 'Tap base, then Play';
+      pinnedBodyIds.length > 0
+        ? 'Click more bases or hit Simulate'
+        : 'Click base body(ies), then hit Simulate';
   }
 
   return (
@@ -260,17 +264,14 @@ function PhysicsHudBody({
       <HudStatusPill filled={running || pinnedBodyIds.length > 0 || weldDraftIds.length > 0}>
         <span
           style={{
-            padding: layout === 'vertical' ? 0 : '0 4px',
-            fontSize: 11,
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
+            padding: layout === 'vertical' ? 0 : '0 6px',
+            fontSize: 12,
             color:
               mode === 'weld' || mode === 'motor'
                 ? '#34d399'
                 : running && isBinding
                   ? '#f87171'
-                  : cssVar('text-muted'),
+                  : cssVar('text'),
             fontWeight: mode === 'weld' || mode === 'motor' || (running && isBinding) ? 600 : 400,
           }}
         >

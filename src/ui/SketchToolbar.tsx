@@ -82,8 +82,8 @@ import { AssetsIcon, FusionLibraryIcon, PrintIcon, PrintProfilesIcon } from './m
 import { MenuItem, menuDividerStyle, menuItemStyle, menuPanelStyle } from './Menu';
 import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
+import { ToolHudShell } from './ToolHudShell';
 import {
-  TIMELINE_HEIGHT_PX,
   publishToolbarBottom,
   useChromeInsets,
   useDesignBarBounds,
@@ -2091,146 +2091,130 @@ export function SketchToolbar() {
         />
       ) : null}
 
-      {/* Customize Mode floating control pill */}
+      {/* Customize Mode moveable tool window */}
       {customizing ? (
-        <div
-          role="region"
-          aria-label="Customize toolbars"
-          style={{
-            position: 'fixed',
-            bottom: TIMELINE_HEIGHT_PX + 14,
-            left: '50%',
-            transform: 'translateX(-50%)',
-            zIndex: surfaceZ,
-            display: 'inline-flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: chrome.phone ? 6 : 8,
-            padding: chrome.phone ? '6px 8px' : '6px 10px',
-            maxWidth: 'calc(100vw - 16px)',
-            boxSizing: 'border-box',
-            borderRadius: 10,
-            background: cssVar('surface'),
-            border: `1px solid ${cssVar('accent-border')}`,
-            boxShadow: cssVar('shadow'),
-            color: cssVar('text'),
-            fontSize: 12,
-            fontFamily: 'system-ui, -apple-system, sans-serif',
+        <ToolHudShell
+          category="solid"
+          toolId="customize-toolbars"
+          title="Customize Toolbars"
+          autoHeight
+          onClose={() => {
+            setSizeOpen(false);
+            setCustomizing(false);
           }}
+          closeLabel="Done customizing"
         >
-          <SlidersHorizontal size={14} style={{ color: cssVar('accent'), flexShrink: 0 }} />
-          <span style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>
-            {chrome.phone ? 'Customize' : 'Customize Toolbars'}
-          </span>
-          {!chrome.phone ? (
-            <span style={{ color: cssVar('text-muted'), fontSize: 11.5, whiteSpace: 'nowrap' }}>
-              Drag tools, dropdowns, or dividers
-            </span>
-          ) : null}
-          <button
-            type="button"
-            title="Click to add divider or drag onto a toolbar"
-            onPointerDown={(ev) => beginItemDrag({ kind: 'catalog-divider', label: 'Divider' }, ev)}
-            onClick={() => {
-              if (primaryBarId) addDivider(primaryBarId);
-            }}
-            style={customizePillBtn}
-          >
-            <Plus size={12} />
-            <span>Divider</span>
-          </button>
-          <button
-            type="button"
-            aria-expanded={sizeOpen}
-            onClick={() => setSizeOpen((v) => !v)}
+          <div
             style={{
-              ...customizePillBtn,
-              ...(sizeOpen
-                ? {
-                    background: cssVar('accent-soft'),
-                    borderColor: cssVar('accent-border'),
-                    color: cssVar('accent'),
-                  }
-                : null),
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+              padding: '2px 2px 0',
+              minWidth: chrome.phone ? 210 : 250,
             }}
           >
-            {chrome.phone ? 'Size' : 'Size'}
-          </button>
-          <button
-            type="button"
-            onClick={() => resetToolbars()}
-            style={customizePillBtn}
-          >
-            <RotateCcw size={12} />
-            <span>Reset</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setSizeOpen(false);
-              setCustomizing(false);
-            }}
-            style={{
-              ...customizePillBtn,
-              background: cssVar('accent'),
-              color: cssVar('accent-contrast'),
-              borderColor: cssVar('accent'),
-              fontWeight: 600,
-            }}
-          >
-            Done
-          </button>
-          {sizeOpen ? (
-            <div
-              style={{
-                width: '100%',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                paddingTop: 6,
-                marginTop: 2,
-                borderTop: `1px solid ${cssVar('divider')}`,
-              }}
-            >
-              <span style={{ fontSize: 11, color: cssVar('text-muted'), whiteSpace: 'nowrap' }}>
-                Size
-              </span>
-              <input
-                type="range"
-                aria-label="Toolbar button size"
-                min={MIN_TOOLBAR_BUTTON_SIZE}
-                max={MAX_TOOLBAR_BUTTON_SIZE}
-                step={1}
-                value={storedButtonSize}
-                onChange={(e) => setButtonSize(Number(e.target.value))}
-                style={{ flex: 1, minWidth: 120, accentColor: cssVar('accent'), cursor: 'pointer' }}
-              />
-              <span
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                title="Click to add divider or drag onto a toolbar"
+                onPointerDown={(ev) => beginItemDrag({ kind: 'catalog-divider', label: 'Divider' }, ev)}
+                onClick={() => {
+                  if (primaryBarId) addDivider(primaryBarId);
+                }}
+                style={customizePillBtn}
+              >
+                <Plus size={12} />
+                <span>Divider</span>
+              </button>
+              <button
+                type="button"
+                aria-expanded={sizeOpen}
+                onClick={() => setSizeOpen((v) => !v)}
                 style={{
-                  fontSize: 11,
-                  fontWeight: 600,
-                  color: cssVar('text'),
-                  fontVariantNumeric: 'tabular-nums',
-                  minWidth: 34,
-                  textAlign: 'right',
+                  ...customizePillBtn,
+                  ...(sizeOpen
+                    ? {
+                        background: cssVar('accent-soft'),
+                        borderColor: cssVar('accent-border'),
+                        color: cssVar('accent'),
+                      }
+                    : null),
                 }}
               >
-                {storedButtonSize} px
-              </span>
+                Size
+              </button>
+              <button
+                type="button"
+                onClick={() => resetToolbars()}
+                style={customizePillBtn}
+              >
+                <RotateCcw size={12} />
+                <span>Reset</span>
+              </button>
               <button
                 type="button"
                 onClick={() => {
                   setSizeOpen(false);
-                  openSettings('toolbars');
+                  setCustomizing(false);
                 }}
-                style={{ ...customizePillBtn, padding: '2px 6px', fontSize: 11 }}
+                style={{
+                  ...customizePillBtn,
+                  marginLeft: 'auto',
+                  background: cssVar('accent'),
+                  color: cssVar('accent-contrast'),
+                  borderColor: cssVar('accent'),
+                  fontWeight: 600,
+                }}
               >
-                More…
+                Done
               </button>
             </div>
-          ) : null}
-        </div>
+            {sizeOpen ? (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  paddingTop: 6,
+                  borderTop: `1px solid ${cssVar('divider')}`,
+                }}
+              >
+                <input
+                  type="range"
+                  aria-label="Toolbar button size"
+                  min={MIN_TOOLBAR_BUTTON_SIZE}
+                  max={MAX_TOOLBAR_BUTTON_SIZE}
+                  step={1}
+                  value={storedButtonSize}
+                  onChange={(e) => setButtonSize(Number(e.target.value))}
+                  style={{ flex: 1, minWidth: 110, accentColor: cssVar('accent'), cursor: 'pointer' }}
+                />
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 600,
+                    color: cssVar('text'),
+                    fontVariantNumeric: 'tabular-nums',
+                    minWidth: 34,
+                    textAlign: 'right',
+                  }}
+                >
+                  {storedButtonSize} px
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSizeOpen(false);
+                    openSettings('toolbars');
+                  }}
+                  style={{ ...customizePillBtn, padding: '2px 6px', fontSize: 11 }}
+                >
+                  More…
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </ToolHudShell>
       ) : null}
 
       {/* Floating ghost while dragging an item in Customize Mode */}

@@ -596,11 +596,9 @@ export function ToolHudShell({
       : isVertical
         ? 'min(296px, calc(100vw - 16px))'
         : 'calc(100vw - 16px)',
-    maxHeight: 'calc(100dvh - 56px)',
+    maxHeight: 'calc(100vh - 56px)',
     overflowX: 'hidden',
-    overflowY: isVertical && !explicitHeight ? (needsYScroll ? 'auto' : 'hidden') : needsYScroll ? 'auto' : 'auto',
-    scrollbarWidth: 'thin',
-    scrollbarColor: `${cssVar('border-strong')} transparent`,
+    overflowY: isVertical && !explicitHeight && needsYScroll ? 'auto' : 'hidden',
     padding: isVertical ? '0 0 10px 0' : isPhoneHorizontal ? '0 0 6px 0' : '6px 8px 6px 10px',
     background: cssVar('chrome-inset'),
     border: `1px solid ${cssVar('border')}`,
