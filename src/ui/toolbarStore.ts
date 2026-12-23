@@ -11,6 +11,8 @@ import {
   type ChromeInsets,
   type DesignBarBounds,
 } from './chromeLayout';
+import { useSettingsStore } from './settingsStore';
+import { useTouchKeysStore } from './touchKeysStore';
 
 export type ToolbarMenuId = 'sketch' | 'constraints' | 'solid' | 'primitives' | 'construction' | 'file';
 export type TouchKeyId = 'esc' | 'x' | 'del' | 'numpad' | 'enter' | 's';
@@ -859,6 +861,8 @@ export const useToolbarStore = create<ToolbarStoreState>((set, get) => ({
       workflowPreset: def.workflowPreset,
     });
     persistLocal({ ...get(), toolbars: def.toolbars, buttonSize: def.buttonSize, workflowPreset: def.workflowPreset });
+    useSettingsStore.getState().setTouchKeys('auto');
+    useTouchKeysStore.getState().resetLayout();
   },
 
   exportWorkspaceProfile: () => {

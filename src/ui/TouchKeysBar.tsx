@@ -21,6 +21,7 @@ import {
   RotateCcw,
   RotateCw,
   SlidersHorizontal,
+  Trash2,
   X,
 } from 'lucide-react';
 import { usePrintStore } from '../print/printStore';
@@ -171,6 +172,8 @@ export function TouchKeysBar({
   onTogglePalette: () => void;
 }) {
   const touchKeys = useSettingsStore((s) => s.touchKeys);
+  const setTouchKeys = useSettingsStore((s) => s.setTouchKeys);
+  const resetAllToolbars = useToolbarStore((s) => s.resetToolbars);
   const device = useDeviceKind();
   const chrome = useChromeInsets();
   const settingsOpen = useSettingsStore((s) => s.open);
@@ -361,18 +364,24 @@ export function TouchKeysBar({
     isItemReorderingRef.current ||
     performance.now() < suppressContextUntilRef.current;
 
-  const beginDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+  const beginDrag = (
+    event: ReactPointerEvent<HTMLDivElement>,
+    options?: { openMenuOnTap?: boolean },
+  ) => {
     if (event.button !== 0 && event.pointerType === 'mouse') return;
     event.preventDefault();
     event.stopPropagation();
     const captureEl = event.currentTarget;
     const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const dragThreshold = event.pointerType === 'mouse' ? 6 : 8;
+    let moved = false;
     try {
       captureEl.setPointerCapture(pointerId);
     } catch {
       // ignore
     }
-    isBarDraggingRef.current = true;
     suppressContextUntilRef.current = performance.now() + 800;
     setContextMenu(null);
     setToolPickerOpen(false);
@@ -421,6 +430,11 @@ export function TouchKeysBar({
 
     const onMove = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
+      if (!moved) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < dragThreshold) return;
+        moved = true;
+        isBarDraggingRef.current = true;
+      }
       suppressContextUntilRef.current = performance.now() + 800;
       const curSize = activeOrientation === orientation ? initialSize : swappedSize;
       const flippedSize = activeOrientation === orientation ? swappedSize : initialSize;
@@ -467,14 +481,21 @@ export function TouchKeysBar({
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
       setDragState(null);
-      updateLayout({
-        ...layout,
-        dock: lastSnapped.dock,
-        x: lastSnapped.x,
-        y: lastSnapped.y,
-        centered: lastSnapped.centered,
-        orientation: lastSnapped.orientation,
-      });
+      if (moved) {
+        updateLayout({
+          ...layout,
+          dock: lastSnapped.dock,
+          x: lastSnapped.x,
+          y: lastSnapped.y,
+          centered: lastSnapped.centered,
+          orientation: lastSnapped.orientation,
+        });
+      } else if (options?.openMenuOnTap && ev.type !== 'pointercancel') {
+        setContextMenu({
+          x: Math.min(viewport.vw - 200, Math.max(8, ev.clientX)),
+          y: Math.min(viewport.vh - 200, Math.max(8, ev.clientY)),
+        });
+      }
     };
 
     window.addEventListener('pointermove', onMove);
@@ -840,15 +861,15 @@ export function TouchKeysBar({
         <div
           role="button"
           tabIndex={-1}
-          aria-label="Move shortcut keys toolbar"
-          title="Drag to move or dock shortcut bar (right-click for options)"
-          onPointerDown={beginDrag}
+          aria-label="Move shortcut keys toolbar or open toolbar menu"
+          title="Drag to move or dock shortcut bar · Tap for menu"
+          onPointerDown={(event) => beginDrag(event, { openMenuOnTap: true })}
           style={{
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
-            width: isVertical ? 34 : 20,
-            height: isVertical ? 20 : 34,
+            width: isVertical ? 34 : 24,
+            height: isVertical ? 24 : 34,
             color: cssVar('text-faint'),
             cursor: dragState ? 'grabbing' : 'grab',
             borderRadius: 5,
@@ -1454,6 +1475,30 @@ export function TouchKeysBar({
           >
             <RotateCcw size={13} />
             <span>Reset Bar Position &amp; Order</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setContextMenu(null);
+              setTouchKeys('off');
+            }}
+            style={{ ...ctxItemStyle, color: '#ef4444' }}
+          >
+            <Trash2 size={13} />
+            <span>Remove Toolbar</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setContextMenu(null);
+              resetAllToolbars();
+            }}
+            style={ctxItemStyle}
+          >
+            <RotateCcw size={13} />
+            <span>Reset All Toolbars</span>
           </button>
         </div>
       ) : null}
