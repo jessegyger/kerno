@@ -2,16 +2,17 @@
  * Shared "+" toolbar button picker used in Customize Toolbars mode by both
  * SketchToolbar (all toolbars) and TouchKeysBar.
  *
- * Includes:
- * - Recommended Keys (Shift, Esc, Enter, Del, 123, S, X)
- * - Keyboard Letters (single-letter CAD tool shortcuts as compact keycaps)
- * - Tool icon categories (Draw, Constraints, Solid, Primitives, Construction)
+ * Order:
+ * 1. Tool icon categories (Draw, Constraints, Solid, Primitives, Construction)
+ * 2. Recommended Keys (Shift, Esc, Enter, Del, 123, S, X)
+ * 3. Mapped Keyboard Shortcuts (dynamically linked to Settings -> Keybindings)
  */
 import { useEffect, useMemo, useRef } from 'react';
 import { ArrowBigUp, Calculator, CornerDownLeft, X } from 'lucide-react';
 import { sketchSections, type SketchToolDef } from '../sketch/registry';
+import { effectiveToolShortcut } from './keybindings';
 import { TOUCH_KEY_SPECS } from './touchKeysStore';
-import type { TouchKeyId } from './toolbarStore';
+import { useToolbarStore, type TouchKeyId } from './toolbarStore';
 import { cssVar } from './theme';
 import { Z_MENU } from './windowFocus';
 
@@ -40,6 +41,7 @@ export function ToolbarAddPicker({
   onClose,
 }: ToolbarAddPickerProps) {
   const ref = useRef<HTMLDivElement>(null);
+  const keybindings = useToolbarStore((s) => s.keybindings);
 
   useEffect(() => {
     const onDown = (e: PointerEvent) => {
@@ -60,22 +62,28 @@ export function ToolbarAddPicker({
 
   const sections = useMemo(() => sketchSections(), []);
 
-  const letterShortcuts = useMemo(() => {
+  // Dynamically read effective keybindings (default + user overrides) so any remapped key updates live.
+  const mappedShortcuts = useMemo(() => {
     const seen = new Set<string>();
-    const list: { letter: string; tool: SketchToolDef }[] = [];
+    const list: { keyLabel: string; tool: SketchToolDef }[] = [];
     for (const sec of sections) {
       for (const tool of sec.tools) {
-        const sc = tool.shortcut?.trim();
-        if (!sc || sc.length !== 1 || !/^[a-zA-Z]$/.test(sc)) continue;
-        const upper = sc.toUpperCase();
-        if (seen.has(upper)) continue;
-        seen.add(upper);
-        list.push({ letter: upper, tool });
+        const eff = effectiveToolShortcut(tool, keybindings);
+        if (!eff) continue;
+        if (seen.has(eff)) continue;
+        seen.add(eff);
+        list.push({ keyLabel: eff, tool });
       }
     }
-    list.sort((a, b) => a.letter.localeCompare(b.letter));
+    list.sort((a, b) => {
+      // Single letters first alphabetically, then combo shortcuts
+      const aSingle = a.keyLabel.length === 1 ? 0 : 1;
+      const bSingle = b.keyLabel.length === 1 ? 0 : 1;
+      if (aSingle !== bSingle) return aSingle - bSingle;
+      return a.keyLabel.localeCompare(b.keyLabel);
+    });
     return list;
-  }, [sections]);
+  }, [sections, keybindings]);
 
   const width = 264;
   const maxHeight = Math.min(380, (typeof window !== 'undefined' ? window.innerHeight : 720) - 96);
@@ -96,6 +104,7 @@ export function ToolbarAddPicker({
       aria-label="Add buttons to toolbar"
       className="gcad-thin-scroll"
       onPointerDown={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
       style={{
         position: 'fixed',
         left,
@@ -103,6 +112,9 @@ export function ToolbarAddPicker({
         width,
         maxHeight,
         overflowY: 'auto',
+        overscrollBehavior: 'contain',
+        touchAction: 'pan-y',
+        WebkitOverflowScrolling: 'touch',
         zIndex: Z_MENU + 5,
         padding: 10,
         borderRadius: 11,
@@ -143,8 +155,44 @@ export function ToolbarAddPicker({
         </button>
       </div>
 
-      {/* 1. Recommended Keys (Shift, Esc, Enter, Del, 123, S, X) */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      {/* 1. Tool Icon Categories at the top */}
+      {sections.map((sec) => (
+        <div key={sec.section} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <span style={sectionHeaderStyle}>{sec.section}</span>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+            {sec.tools.map((tool) => {
+              const pinned = hasTool(tool.id);
+              const eff = effectiveToolShortcut(tool, keybindings);
+              return (
+                <button
+                  key={tool.id}
+                  type="button"
+                  title={eff ? `${tool.label} (${eff})` : tool.label}
+                  onClick={() => onToggleTool(tool.id)}
+                  style={{
+                    width: 32,
+                    height: 32,
+                    padding: 0,
+                    borderRadius: 6,
+                    border: `1px solid ${pinned ? cssVar('accent-border-strong') : cssVar('border')}`,
+                    background: pinned ? cssVar('accent-soft') : cssVar('section-bg'),
+                    color: pinned ? cssVar('accent') : cssVar('text'),
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {tool.icon}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+
+      {/* 2. Recommended Keys at the bottom */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingTop: 4, borderTop: `1px solid ${cssVar('border')}` }}>
         <span style={sectionHeaderStyle}>Recommended Keys</span>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
           {RECOMMENDED_KEY_IDS.map((keyId) => {
@@ -192,28 +240,28 @@ export function ToolbarAddPicker({
         </div>
       </div>
 
-      {/* 2. Keyboard Letter Shortcuts */}
-      {letterShortcuts.length > 0 ? (
+      {/* 3. Mapped Keyboard Shortcuts (linked live to Keybindings settings) */}
+      {mappedShortcuts.length > 0 ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          <span style={sectionHeaderStyle}>Keyboard Letters</span>
+          <span style={sectionHeaderStyle}>Keyboard Keys (Mapped)</span>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-            {letterShortcuts.map(({ letter, tool }) => {
+            {mappedShortcuts.map(({ keyLabel, tool }) => {
               const pinned = hasTool(tool.id);
               return (
                 <button
-                  key={`letter-${letter}-${tool.id}`}
+                  key={`key-${keyLabel}-${tool.id}`}
                   type="button"
-                  title={`${letter} — ${tool.label}`}
+                  title={`${keyLabel} — ${tool.label}`}
                   onClick={() => onToggleTool(tool.id)}
                   style={{
-                    width: 30,
+                    minWidth: 30,
                     height: 30,
-                    padding: 0,
+                    padding: keyLabel.length > 1 ? '0 6px' : 0,
                     borderRadius: 6,
                     border: `1px solid ${pinned ? cssVar('accent-border-strong') : cssVar('border')}`,
                     background: pinned ? cssVar('accent-soft') : cssVar('section-bg'),
                     color: pinned ? cssVar('accent') : cssVar('text'),
-                    fontSize: 12,
+                    fontSize: keyLabel.length > 1 ? 10 : 12,
                     fontWeight: 700,
                     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                     display: 'inline-flex',
@@ -222,48 +270,13 @@ export function ToolbarAddPicker({
                     cursor: 'pointer',
                   }}
                 >
-                  {letter}
+                  {keyLabel}
                 </button>
               );
             })}
           </div>
         </div>
       ) : null}
-
-      {/* 3. Tool Icon Categories */}
-      {sections.map((sec) => (
-        <div key={sec.section} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          <span style={sectionHeaderStyle}>{sec.section}</span>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-            {sec.tools.map((tool) => {
-              const pinned = hasTool(tool.id);
-              return (
-                <button
-                  key={tool.id}
-                  type="button"
-                  title={tool.shortcut ? `${tool.label} (${tool.shortcut})` : tool.label}
-                  onClick={() => onToggleTool(tool.id)}
-                  style={{
-                    width: 32,
-                    height: 32,
-                    padding: 0,
-                    borderRadius: 6,
-                    border: `1px solid ${pinned ? cssVar('accent-border-strong') : cssVar('border')}`,
-                    background: pinned ? cssVar('accent-soft') : cssVar('section-bg'),
-                    color: pinned ? cssVar('accent') : cssVar('text'),
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    cursor: 'pointer',
-                  }}
-                >
-                  {tool.icon}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      ))}
     </div>
   );
 }

@@ -633,6 +633,9 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const faceStackRef = useRef<typeof faceStack>(null);
   const stackHitsRef = useRef<Map<string, THREE.Intersection> | null>(null);
   const stackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const touchContextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const suppressTouchContextUntilRef = useRef<number>(0);
+  const openContextAtRef = useRef<((pos: { clientX: number; clientY: number }) => void) | null>(null);
   const rightPress = useRef<{ x: number; y: number; moved: boolean; releasedAt?: number } | null>(null);
   const selectionItems = useSelectionStore((s) => s.items);
   const pickedFace = useMemo(() => pickedFaceOf(selectionItems), [selectionItems]);
@@ -16425,6 +16428,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     // Holding on a solid opens the stack of faces under the pointer. A plain click on
     // the same spot still picks the nearest face, because the timer dies on pointer up.
     if (rendererRef.current && cameraController && !sketchNow.constraintTool && sketchNow.mode !== 'draw' && !useTextSession.getState().active) {
+      const isTouchHold = e.pointerType === 'touch';
       const stackEvent = {
         clientX: e.clientX,
         clientY: e.clientY,
@@ -16433,6 +16437,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         metaKey: e.metaKey,
       };
       if (stackTimerRef.current) clearTimeout(stackTimerRef.current);
+      if (touchContextTimerRef.current) {
+        clearTimeout(touchContextTimerRef.current);
+        touchContextTimerRef.current = null;
+      }
       stackTimerRef.current = setTimeout(() => {
         stackTimerRef.current = null;
         const now = useSketchStore.getState();
@@ -16450,6 +16458,17 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         // No tool is running on this path, so a row click is the selection itself.
         stackPressRef.current = null;
         openFaceStack(stackEvent);
+        if (isTouchHold && faceStackRef.current) {
+          // Block the browser's ~500ms native contextmenu so both menus never stack;
+          // if the user keeps holding still for 1 more second, replace Select Faces with the right-click menu.
+          suppressTouchContextUntilRef.current = performance.now() + 1500;
+          touchContextTimerRef.current = setTimeout(() => {
+            touchContextTimerRef.current = null;
+            if (!faceStackRef.current || activeTouchesRef.current.size !== 1) return;
+            closeFaceStack(false);
+            openContextAtRef.current?.({ clientX: stackEvent.clientX, clientY: stackEvent.clientY });
+          }, 1000);
+        }
       }, FACE_STACK_HOLD_MS);
     }
 
@@ -16947,6 +16966,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
   };
 
   const closeFaceStack = (commit: boolean) => {
+    if (touchContextTimerRef.current) {
+      clearTimeout(touchContextTimerRef.current);
+      touchContextTimerRef.current = null;
+    }
     const open = faceStackRef.current;
     faceStackRef.current = null;
     setFaceStack(null);
@@ -17271,6 +17294,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       clearTimeout(stackTimerRef.current);
       stackTimerRef.current = null;
     }
+    if (touchContextTimerRef.current) {
+      clearTimeout(touchContextTimerRef.current);
+      touchContextTimerRef.current = null;
+    }
     const swipeEnded = swipeSelectRef.current;
     if (swipeEnded && swipeEnded.pointerId === e.pointerId) {
       swipeSelectRef.current = null;
@@ -17592,44 +17619,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     selectAt(e);
   };
 
-  const onContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    if (!kernelAcceptsModelEdits()) {
-      setSolidMenu(null);
-      return;
-    }
-    if ((e.target as Element | null)?.closest?.('[role="menu"]')) return;
-    // Never pop up the right-click menu from a touch/pen long-press while a tool is active
-    // (e.g. touching or slowly dragging a Fillet, Chamfer, Extrude, or Move 3D arrow handle).
-    const isTouchOrPenContext =
-      !rightPress.current &&
-      (activeTouchesRef.current.size > 0 ||
-        penPointersRef.current.size > 0 ||
-        e.button === 0);
-    if (isTouchOrPenContext && anyToolRunning()) {
-      setSolidMenu(null);
-      return;
-    }
-    const drag = rightPress.current;
-    const dragDist = drag ? Math.hypot(e.clientX - drag.x, e.clientY - drag.y) : 0;
-    if (drag?.moved || dragDist > 5) {
-      rightPress.current = null;
-      setSolidMenu(null);
-      return;
-    }
-    // The chain was still open, or the capture listener just ended it. Either way
-    // this click does not open the menu. A Mac two-finger click arrives here too.
-    if (handleLineContextMenu(e, false)) {
-      rightPress.current = null;
-      setSolidMenu(null);
-      return;
-    }
-    if ((e.buttons & 2) === 0) rightPress.current = null;
-    const raycaster = pointerRay(e);
+  const openViewportContextAt = (pos: { clientX: number; clientY: number }) => {
+    const raycaster = pointerRay(pos);
     if (!raycaster) {
       setSolidMenu(null);
       return;
     }
+    closeFaceStack(false);
     const faceHit = intersectUnclipped(
       raycaster,
       solidGroupRef.current.children,
@@ -17720,8 +17716,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       .map((c) => ({ sketchId: c.sketchId, lineId: c.lineId }));
     if (rendererRef.current) {
       const rect = rendererRef.current.domElement.getBoundingClientRect();
-      const lx = e.clientX - rect.left;
-      const ly = e.clientY - rect.top;
+      const lx = pos.clientX - rect.left;
+      const ly = pos.clientY - rect.top;
       const strokes = screenStrokesAt(lx, ly, STROKE_PICK_PX, 'line');
       const hitCurve = nearestStroke(lx, ly, strokes, STROKE_PICK_PX);
       if (hitCurve && hitCurve.kind === 'line') {
@@ -17754,8 +17750,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     setSolidMenu({
       bodyId,
       featureId: feature?.id ?? null,
-      x: e.clientX,
-      y: e.clientY,
+      x: pos.clientX,
+      y: pos.clientY,
       point: faceHit
         ? [faceHit.point.x, faceHit.point.y, faceHit.point.z]
         : null,
@@ -17764,6 +17760,46 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       ...(loopSelection ? { loopSelection } : {}),
       ...(planeFaces ? { planeFaces } : {}),
     });
+  };
+  openContextAtRef.current = openViewportContextAt;
+
+  const onContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    if (!kernelAcceptsModelEdits()) {
+      setSolidMenu(null);
+      return;
+    }
+    if ((e.target as Element | null)?.closest?.('[role="menu"]')) return;
+    // Never pop up the right-click menu from a touch/pen long-press while a tool is active
+    // or while Select Faces is open / upgrading from a touch hold (the 1s timer handles that cleanly).
+    const isTouchOrPenContext =
+      !rightPress.current &&
+      (activeTouchesRef.current.size > 0 ||
+        penPointersRef.current.size > 0 ||
+        e.button === 0);
+    if (
+      isTouchOrPenContext &&
+      (anyToolRunning() || faceStackRef.current || performance.now() < suppressTouchContextUntilRef.current)
+    ) {
+      setSolidMenu(null);
+      return;
+    }
+    const drag = rightPress.current;
+    const dragDist = drag ? Math.hypot(e.clientX - drag.x, e.clientY - drag.y) : 0;
+    if (drag?.moved || dragDist > 5) {
+      rightPress.current = null;
+      setSolidMenu(null);
+      return;
+    }
+    // The chain was still open, or the capture listener just ended it. Either way
+    // this click does not open the menu. A Mac two-finger click arrives here too.
+    if (handleLineContextMenu(e, false)) {
+      rightPress.current = null;
+      setSolidMenu(null);
+      return;
+    }
+    if ((e.buttons & 2) === 0) rightPress.current = null;
+    openViewportContextAt({ clientX: e.clientX, clientY: e.clientY });
   };
 
   commitTouchAimRef.current = (aim) => {
@@ -17888,6 +17924,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       const rect = rendererRef.current.domElement.getBoundingClientRect();
       const lx = e.clientX - rect.left;
       const ly = e.clientY - rect.top;
+      if (touchContextTimerRef.current && Math.hypot(lx - stack.x, ly - stack.y) > 10) {
+        clearTimeout(touchContextTimerRef.current);
+        touchContextTimerRef.current = null;
+      }
       const hot = overStackClose(stack, lx, ly);
       if (hot !== stackCloseHot) setStackCloseHot(hot);
       const index = stackRowAt(ly, stackLayout(stack).rowsTop, FACE_STACK_ROW_H, stack.faces.length);

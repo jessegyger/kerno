@@ -754,6 +754,13 @@ export function SketchToolbar() {
     const captureEl = event.currentTarget as HTMLElement;
     const startX = event.clientX;
     const startY = event.clientY;
+    const isShiftItem =
+      source.kind === 'toolbar-item' && source.item.kind === 'key' && source.item.keyId === 'shift';
+    if (isShiftItem && !customizing) {
+      event.stopPropagation();
+      event.preventDefault();
+      useTouchShiftStore.getState().setHeld(true);
+    }
     let lastX = startX;
     let lastY = startY;
     let started = false;
@@ -796,6 +803,7 @@ export function SketchToolbar() {
 
     const activateDrag = (x: number, y: number) => {
       if (started) return;
+      if (isShiftItem) useTouchShiftStore.getState().setHeld(false);
       started = true;
       isItemDraggingRef.current = true;
       suppressClickUntilRef.current = performance.now() + 400;
@@ -812,7 +820,7 @@ export function SketchToolbar() {
 
     // Only use stationary hold-to-drag on mouse; on pen/touch, stationary hold opens the
     // right-click context menu while press-and-drag immediately starts reordering / tear-off.
-    if (isMouse && !customizing) {
+    if (isMouse && !customizing && !isShiftItem) {
       holdTimer = window.setTimeout(() => {
         holdTimer = null;
         activateDrag(lastX, lastY);
@@ -827,8 +835,9 @@ export function SketchToolbar() {
       const dy = ev.clientY - startY;
       const dist = Math.hypot(dx, dy);
       if (!started) {
-        const threshold = customizing ? 6 : isMouse ? 10 : 8;
+        const threshold = isShiftItem && !customizing ? 14 : customizing ? 6 : isMouse ? 10 : 8;
         if (dist < threshold) return;
+        if (isShiftItem && !customizing && useTouchShiftStore.getState().crosshair) return;
         if (holdTimer !== null) {
           window.clearTimeout(holdTimer);
           holdTimer = null;
@@ -843,6 +852,7 @@ export function SketchToolbar() {
 
     const onUp = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
+      if (isShiftItem) useTouchShiftStore.getState().setHeld(false);
       if (holdTimer !== null) window.clearTimeout(holdTimer);
       if (settleTimer !== null) window.clearTimeout(settleTimer);
       try {
@@ -1525,18 +1535,7 @@ export function SketchToolbar() {
                         aria-pressed={spec.kind === 'tool' || spec.kind === 'numpad' || isShift ? active : undefined}
                         title={spec.title}
                         onMouseDown={(e) => e.preventDefault()}
-                        onPointerDown={(ev) => {
-                          if (isShift && !customizing) {
-                            ev.stopPropagation();
-                            ev.preventDefault();
-                            try {
-                              ev.currentTarget.setPointerCapture(ev.pointerId);
-                            } catch {
-                              // ignore
-                            }
-                            useTouchShiftStore.getState().setHeld(true);
-                            return;
-                          }
+                        onPointerDown={(ev) =>
                           beginItemDrag(
                             {
                               kind: 'toolbar-item',
@@ -1547,41 +1546,7 @@ export function SketchToolbar() {
                               icon: keyIcon,
                             },
                             ev,
-                          );
-                        }}
-                        onPointerUp={
-                          isShift
-                            ? (ev) => {
-                                if (!customizing) {
-                                  ev.stopPropagation();
-                                  try {
-                                    if (ev.currentTarget.hasPointerCapture(ev.pointerId)) {
-                                      ev.currentTarget.releasePointerCapture(ev.pointerId);
-                                    }
-                                  } catch {
-                                    // ignore
-                                  }
-                                  useTouchShiftStore.getState().setHeld(false);
-                                }
-                              }
-                            : undefined
-                        }
-                        onPointerCancel={
-                          isShift
-                            ? (ev) => {
-                                if (!customizing) {
-                                  ev.stopPropagation();
-                                  useTouchShiftStore.getState().setHeld(false);
-                                }
-                              }
-                            : undefined
-                        }
-                        onLostPointerCapture={
-                          isShift
-                            ? () => {
-                                if (!customizing) useTouchShiftStore.getState().setHeld(false);
-                              }
-                            : undefined
+                          )
                         }
                         onClick={() => {
                           if (isShift) return;
@@ -1623,15 +1588,16 @@ export function SketchToolbar() {
                           display: 'inline-flex',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          minWidth: isEnter && !isVertical ? Math.round(buttonSize * 1.35) : buttonSize,
-                          height: isEnter && isVertical ? Math.round(buttonSize * 1.35) : buttonSize,
+                          minWidth: (isEnter || isShift) && !isVertical ? Math.round(buttonSize * 1.35) : buttonSize,
+                          height: (isEnter || isShift) && isVertical ? Math.round(buttonSize * 1.35) : buttonSize,
                           padding: '0 4px',
                           borderRadius: 7,
                           cursor: customizing ? 'grab' : 'pointer',
                           touchAction: 'none',
+                          WebkitTouchCallout: 'none',
                           color: active
                             ? cssVar('accent')
-                            : isEnter || isPalette
+                            : isEnter || isShift || isPalette
                               ? cssVar('accent')
                               : isEsc
                                 ? cssVar('danger')

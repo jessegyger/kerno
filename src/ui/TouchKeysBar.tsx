@@ -245,7 +245,6 @@ export function TouchKeysBar({
 
   const barRef = useRef<HTMLDivElement>(null);
   const numpadRef = useRef<HTMLDivElement>(null);
-  const pickerRef = useRef<HTMLDivElement>(null);
   const ctxRef = useRef<HTMLDivElement>(null);
   const lastFocusedInputRef = useRef<HTMLInputElement | null>(null);
   const freshTargetInputRef = useRef<HTMLInputElement | null>(null);
@@ -315,18 +314,14 @@ export function TouchKeysBar({
   }, [layout.orientation, layout.items.length, customizing]);
 
   useEffect(() => {
-    if (!contextMenu && !toolPickerOpen) return;
+    if (!contextMenu) return;
     const onDown = (e: PointerEvent) => {
       const t = e.target as Node;
       if (contextMenu && !ctxRef.current?.contains(t)) setContextMenu(null);
-      if (toolPickerOpen && !pickerRef.current?.contains(t) && !barRef.current?.contains(t)) {
-        setToolPickerOpen(false);
-      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setContextMenu(null);
-        setToolPickerOpen(false);
       }
     };
     window.addEventListener('pointerdown', onDown, true);
@@ -335,7 +330,7 @@ export function TouchKeysBar({
       window.removeEventListener('pointerdown', onDown, true);
       window.removeEventListener('keydown', onKey);
     };
-  }, [contextMenu, toolPickerOpen]);
+  }, [contextMenu]);
 
   const barVisible =
     (touchKeys === 'on' || (touchKeys === 'auto' && device !== 'desktop')) &&
@@ -516,6 +511,13 @@ export function TouchKeysBar({
     const startY = event.clientY;
     const sourceEntry = layout.items[fromIndex];
     if (!sourceEntry) return;
+    const isShiftEntry = sourceEntry.kind === 'key' && sourceEntry.id === 'shift';
+
+    if (isShiftEntry && !customizing) {
+      event.stopPropagation();
+      event.preventDefault();
+      useTouchShiftStore.getState().setHeld(true);
+    }
 
     let started = false;
     let targetToolbarId: string | null = 'touch-keys';
@@ -575,7 +577,11 @@ export function TouchKeysBar({
       if (ev.pointerId !== pointerId) return;
       if (!started) {
         const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
-        if (dist < (customizing ? 6 : 8)) return;
+        const threshold = isShiftEntry && !customizing ? 14 : customizing ? 6 : 8;
+        if (dist < threshold) return;
+        // If another finger is actively aiming with Shift, keep holding Shift instead of dragging the button.
+        if (isShiftEntry && !customizing && useTouchShiftStore.getState().crosshair) return;
+        if (isShiftEntry) useTouchShiftStore.getState().setHeld(false);
         started = true;
         isItemReorderingRef.current = true;
         suppressClickUntilRef.current = performance.now() + 400;
@@ -612,6 +618,7 @@ export function TouchKeysBar({
 
     const onUp = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
+      if (isShiftEntry) useTouchShiftStore.getState().setHeld(false);
       try {
         if (captureEl.hasPointerCapture(pointerId)) captureEl.releasePointerCapture(pointerId);
       } catch {
@@ -981,70 +988,23 @@ export function TouchKeysBar({
                   type="button"
                   aria-label={spec.title}
                   aria-pressed={spec.kind === 'tool' || spec.kind === 'numpad' || isShift ? active : undefined}
-                  title={`${spec.title} (customize to drag to another toolbar)`}
+                  title={`${spec.title} (drag to reorder or pop out to a new toolbar)`}
                   onMouseDown={(e) => e.preventDefault()}
                   onContextMenu={isShift ? (e) => e.preventDefault() : undefined}
-                  onPointerDown={(e) => {
-                    if (isShift && !customizing) {
-                      e.stopPropagation();
-                      e.preventDefault();
-                      try {
-                        e.currentTarget.setPointerCapture(e.pointerId);
-                      } catch {
-                        // ignore
-                      }
-                      useTouchShiftStore.getState().setHeld(true);
-                      return;
-                    }
-                    beginItemReorder(idx, e);
-                  }}
-                  onPointerUp={
-                    isShift
-                      ? (e) => {
-                          if (!customizing) {
-                            e.stopPropagation();
-                            try {
-                              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                                e.currentTarget.releasePointerCapture(e.pointerId);
-                              }
-                            } catch {
-                              // ignore
-                            }
-                            useTouchShiftStore.getState().setHeld(false);
-                          }
-                        }
-                      : undefined
-                  }
-                  onPointerCancel={
-                    isShift
-                      ? (e) => {
-                          if (!customizing) {
-                            e.stopPropagation();
-                            useTouchShiftStore.getState().setHeld(false);
-                          }
-                        }
-                      : undefined
-                  }
-                  onLostPointerCapture={
-                    isShift
-                      ? () => {
-                          if (!customizing) useTouchShiftStore.getState().setHeld(false);
-                        }
-                      : undefined
-                  }
+                  onPointerDown={(e) => beginItemReorder(idx, e)}
                   onClick={() => {
                     if (isShift) return;
                     if (performance.now() < suppressClickUntilRef.current) return;
                     triggerKey(spec);
                   }}
                   style={{
-                    ...keyBtnStyle({ active, isEsc, isPalette, isEnter, isVertical, buttonSize }),
+                    ...keyBtnStyle({ active, isEsc, isPalette, isEnter, isShift, isVertical, buttonSize }),
                     touchAction: 'none',
                     WebkitTouchCallout: 'none',
                   }}
                 >
                   {isShift ? (
-                    <ArrowBigUp size={17} strokeWidth={2} fill={active ? 'currentColor' : 'none'} />
+                    <ArrowBigUp size={19} strokeWidth={2.2} fill={active ? 'currentColor' : 'none'} />
                   ) : spec.kind === 'numpad' ? (
                     <Calculator size={16} strokeWidth={2} />
                   ) : isEnter ? (
@@ -1484,6 +1444,7 @@ function keyBtnStyle({
   isEsc,
   isPalette,
   isEnter,
+  isShift = false,
   isVertical,
   buttonSize,
 }: {
@@ -1491,16 +1452,18 @@ function keyBtnStyle({
   isEsc: boolean;
   isPalette: boolean;
   isEnter: boolean;
+  isShift?: boolean;
   isVertical: boolean;
   buttonSize: number;
 }): CSSProperties {
   const scale = buttonSize / 38;
   const side = Math.max(24, Math.round(34 * scale));
   const wide = Math.max(28, Math.round(38 * scale));
-  const enterLen = Math.max(40, Math.round(54 * scale));
+  const largeLen = Math.max(40, Math.round(54 * scale));
+  const isLarge = isEnter || isShift;
   return {
-    width: isEnter && !isVertical ? enterLen : wide,
-    height: isEnter && isVertical ? enterLen : side,
+    width: isLarge && !isVertical ? largeLen : wide,
+    height: isLarge && isVertical ? largeLen : side,
     padding: 0,
     flex: 'none',
     display: 'inline-flex',
@@ -1512,7 +1475,7 @@ function keyBtnStyle({
         ? cssVar('accent-border-strong')
         : isEnter
           ? cssVar('accent-border-strong')
-          : isPalette
+          : isShift || isPalette
             ? cssVar('accent-border')
             : isEsc
               ? cssVar('danger-border')
@@ -1522,7 +1485,7 @@ function keyBtnStyle({
       ? cssVar('accent-soft')
       : isEnter
         ? `color-mix(in srgb, ${cssVar('accent')} 18%, ${cssVar('section-bg')})`
-        : isPalette
+        : isShift || isPalette
           ? `color-mix(in srgb, ${cssVar('accent')} 10%, transparent)`
           : cssVar('section-bg'),
     color: active
@@ -1531,7 +1494,7 @@ function keyBtnStyle({
         ? cssVar('accent')
         : isEsc
           ? cssVar('danger')
-          : isPalette
+          : isShift || isPalette
             ? cssVar('accent')
             : cssVar('text'),
     fontSize: 12,
