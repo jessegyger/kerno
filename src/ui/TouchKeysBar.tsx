@@ -45,6 +45,8 @@ import {
   useSurfaceZIndex,
 } from './windowFocus';
 import {
+  MAX_TOOLBAR_BUTTON_SIZE,
+  MIN_TOOLBAR_BUTTON_SIZE,
   resolveToolbarPosition,
   snapToolbarDrag,
   useToolbarStore,
@@ -56,6 +58,7 @@ import {
 
 import {
   defaultTouchKeyItems,
+  findActiveToolForm,
   reorderTouchKeyItems,
   TOUCH_KEY_SPECS,
   triggerTouchKeyAction,
@@ -185,7 +188,7 @@ export function TouchKeysBar({
   const touchKeys = useSettingsStore((s) => s.touchKeys);
   const setTouchKeys = useSettingsStore((s) => s.setTouchKeys);
   const resetAllToolbars = useToolbarStore((s) => s.resetToolbars);
-  const buttonSize = useToolbarStore((s) => s.buttonSize);
+  const globalButtonSize = useToolbarStore((s) => s.buttonSize);
   const device = useDeviceKind();
   const chrome = useChromeInsets();
   const settingsOpen = useSettingsStore((s) => s.open);
@@ -203,6 +206,8 @@ export function TouchKeysBar({
 
   const layout = useTouchKeysStore((s) => s.layout);
   const updateLayout = useTouchKeysStore((s) => s.setLayout);
+  const setBarButtonSize = useTouchKeysStore((s) => s.setButtonSize);
+  const buttonSize = layout.buttonSize ?? globalButtonSize;
   const removeTouchKeyItem = useTouchKeysStore((s) => s.removeItem);
   const reorderTouchKeyItem = useTouchKeysStore((s) => s.reorderItem);
   const togglePinTool = useTouchKeysStore((s) => s.togglePinTool);
@@ -529,6 +534,7 @@ export function TouchKeysBar({
     if (!sourceEntry) return;
     const isShiftEntry = sourceEntry.kind === 'key' && sourceEntry.id === 'shift';
     const isPenPointer = event.pointerType === 'pen';
+    const pressStartMs = performance.now();
     let shiftWasLocked = false;
 
     if (isShiftEntry && !customizing) {
@@ -640,12 +646,16 @@ export function TouchKeysBar({
     const onUp = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
       if (isShiftEntry) {
+        const wasUsed = useTouchShiftStore.getState().usedWhileHeld;
+        const heldMs = performance.now() - pressStartMs;
         useTouchShiftStore.getState().setHeld(false);
         if (!started && !customizing && ev.type !== 'pointercancel') {
           if (isPenPointer) {
             useTouchShiftStore.getState().toggleLocked();
           } else if (shiftWasLocked) {
             useTouchShiftStore.getState().unlock();
+          } else if (!wasUsed && heldMs < 260) {
+            useTouchShiftStore.getState().setLocked(true);
           }
         }
       }
@@ -696,7 +706,7 @@ export function TouchKeysBar({
 
   const triggerEnter = () => {
     const target = resolveTargetInput(lastFocusedInputRef.current);
-    const form = target?.closest?.('form') as HTMLFormElement | null;
+    const form = (target?.closest?.('form') as HTMLFormElement | null) ?? findActiveToolForm();
     if (form) {
       form.requestSubmit();
       freshTargetInputRef.current = null;
@@ -1413,9 +1423,9 @@ export function TouchKeysBar({
           onPointerDown={(e) => e.stopPropagation()}
           style={{
             position: 'fixed',
-            left: contextMenu.x,
-            top: contextMenu.y,
-            minWidth: 185,
+            left: Math.min(viewport.vw - 224, Math.max(8, contextMenu.x)),
+            top: Math.min(viewport.vh - 240, Math.max(8, contextMenu.y)),
+            minWidth: 210,
             zIndex: Z_MENU,
             padding: 4,
             borderRadius: 9,
@@ -1427,6 +1437,58 @@ export function TouchKeysBar({
             gap: 2,
           }}
         >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '5px 8px 6px',
+              borderBottom: `1px solid ${cssVar('divider')}`,
+              marginBottom: 2,
+            }}
+          >
+            <span style={{ fontSize: 11, fontWeight: 600, color: cssVar('text-muted') }}>Size</span>
+            <input
+              type="range"
+              aria-label="This toolbar button size"
+              min={MIN_TOOLBAR_BUTTON_SIZE}
+              max={MAX_TOOLBAR_BUTTON_SIZE}
+              step={1}
+              value={buttonSize}
+              onChange={(e) => setBarButtonSize(Number(e.target.value))}
+              style={{ flex: 1, minWidth: 78, accentColor: cssVar('accent'), cursor: 'pointer' }}
+            />
+            <span
+              style={{
+                fontSize: 11,
+                fontWeight: 600,
+                color: cssVar('text'),
+                fontVariantNumeric: 'tabular-nums',
+                minWidth: 28,
+                textAlign: 'right',
+              }}
+            >
+              {buttonSize}
+            </span>
+            {layout.buttonSize !== undefined ? (
+              <button
+                type="button"
+                title="Follow global toolbar size"
+                onClick={() => setBarButtonSize(null)}
+                style={{
+                  padding: '2px 5px',
+                  borderRadius: 5,
+                  border: `1px solid ${cssVar('border')}`,
+                  background: cssVar('section-bg'),
+                  color: cssVar('text-muted'),
+                  fontSize: 10,
+                  cursor: 'pointer',
+                }}
+              >
+                Auto
+              </button>
+            ) : null}
+          </div>
           <button
             type="button"
             role="menuitem"

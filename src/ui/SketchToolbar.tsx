@@ -116,6 +116,7 @@ interface OpenMenuState {
 interface ContextMenuState {
   x: number;
   y: number;
+  toolbarSizeId?: string;
   items: { label: string; icon?: ReactNode; danger?: boolean; onClick: () => void }[];
 }
 
@@ -157,6 +158,7 @@ export function SketchToolbar() {
   const toolbars = useToolbarStore((s) => s.toolbars);
   const storedButtonSize = useToolbarStore((s) => s.buttonSize);
   const setButtonSize = useToolbarStore((s) => s.setButtonSize);
+  const setToolbarButtonSize = useToolbarStore((s) => s.setToolbarButtonSize);
   const workflowPreset = useToolbarStore((s) => s.workflowPreset);
   const customizing = useToolbarStore((s) => s.customizing);
   const setCustomizing = useToolbarStore((s) => s.setCustomizing);
@@ -506,8 +508,6 @@ export function SketchToolbar() {
 
   const iconScale = buttonSize / 38;
   const iconSize = Math.max(14, Math.round(18 * iconScale));
-  const menuPadX = Math.max(5, Math.round(8 * iconScale));
-  const dividerLen = Math.max(14, Math.round(buttonSize * 0.58));
 
   const runTool = (tool: SketchToolDef) => {
     setOpenMenu(null);
@@ -690,7 +690,7 @@ export function SketchToolbar() {
           centered: lastSnapped.centered,
         });
       } else if (options?.openMenuOnTap && ev.type !== 'pointercancel') {
-        openContextMenuAt(ev.clientX, ev.clientY, buildToolbarMenuItems(bar));
+        openContextMenuAt(ev.clientX, ev.clientY, buildToolbarMenuItems(bar), bar.id);
       }
     };
 
@@ -758,6 +758,7 @@ export function SketchToolbar() {
     const isShiftItem =
       source.kind === 'toolbar-item' && source.item.kind === 'key' && source.item.keyId === 'shift';
     const isPenPointer = event.pointerType === 'pen';
+    const pressStartMs = performance.now();
     let shiftWasLocked = false;
     if (isShiftItem && !customizing) {
       event.stopPropagation();
@@ -859,12 +860,16 @@ export function SketchToolbar() {
     const onUp = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
       if (isShiftItem) {
+        const wasUsed = useTouchShiftStore.getState().usedWhileHeld;
+        const heldMs = performance.now() - pressStartMs;
         useTouchShiftStore.getState().setHeld(false);
         if (!started && !customizing && ev.type !== 'pointercancel') {
           if (isPenPointer) {
             useTouchShiftStore.getState().toggleLocked();
           } else if (shiftWasLocked) {
             useTouchShiftStore.getState().unlock();
+          } else if (!wasUsed && heldMs < 260) {
+            useTouchShiftStore.getState().setLocked(true);
           }
         }
       }
@@ -944,26 +949,31 @@ export function SketchToolbar() {
     window.addEventListener('pointercancel', onUp);
   };
 
-  const openContextMenuAt = (x: number, y: number, items: ContextMenuState['items']) => {
-    const clampedX = Math.min(window.innerWidth - 220, Math.max(8, x));
-    const clampedY = Math.min(window.innerHeight - 240, Math.max(8, y));
-    setContextMenu({ x: clampedX, y: clampedY, items });
+  const openContextMenuAt = (
+    x: number,
+    y: number,
+    items: ContextMenuState['items'],
+    toolbarSizeId?: string,
+  ) => {
+    const clampedX = Math.min(window.innerWidth - 224, Math.max(8, x));
+    const clampedY = Math.min(window.innerHeight - (toolbarSizeId ? 280 : 240), Math.max(8, y));
+    setContextMenu({ x: clampedX, y: clampedY, toolbarSizeId, items });
   };
 
-  const renderMenuIcon = (menuId: ToolbarMenuId): ReactNode => {
+  const renderMenuIcon = (menuId: ToolbarMenuId, size = iconSize): ReactNode => {
     switch (menuId) {
       case 'sketch':
-        return <SketchMark size={iconSize} />;
+        return <SketchMark size={size} />;
       case 'constraints':
-        return <ConstraintsMark size={iconSize} />;
+        return <ConstraintsMark size={size} />;
       case 'solid':
-        return <SolidMark size={iconSize} />;
+        return <SolidMark size={size} />;
       case 'primitives':
-        return <PrimitivesMark size={iconSize} />;
+        return <PrimitivesMark size={size} />;
       case 'construction':
-        return <ToolsMark size={iconSize} />;
+        return <ToolsMark size={size} />;
       case 'file':
-        return <FileIcon size={iconSize} />;
+        return <FileIcon size={size} />;
     }
   };
 
@@ -1070,10 +1080,15 @@ export function SketchToolbar() {
       <style>{`.gcad-toolbar-menu::-webkit-scrollbar { display: none; }`}</style>
 
       {toolbars.map((bar) => {
+        const barButtonSize = bar.buttonSize ?? buttonSize;
+        const barIconScale = barButtonSize / 38;
+        const barIconSize = Math.max(14, Math.round(18 * barIconScale));
+        const barMenuPadX = Math.max(5, Math.round(8 * barIconScale));
+        const barDividerLen = Math.max(14, Math.round(barButtonSize * 0.58));
         const isDraggingThis = barDrag?.barId === bar.id;
         const measured = measuredSizes[bar.id] ?? {
-          width: bar.orientation === 'vertical' ? buttonSize + 14 : bar.items.length * (buttonSize + 8) + 28,
-          height: bar.orientation === 'vertical' ? bar.items.length * (buttonSize + 8) + 28 : buttonSize + 10,
+          width: bar.orientation === 'vertical' ? barButtonSize + 14 : bar.items.length * (barButtonSize + 8) + 28,
+          height: bar.orientation === 'vertical' ? bar.items.length * (barButtonSize + 8) + 28 : barButtonSize + 10,
         };
         const resolved = resolveToolbarPosition(
           bar,
@@ -1126,7 +1141,7 @@ export function SketchToolbar() {
               event.preventDefault();
               event.stopPropagation();
               if (isContextSuppressed()) return;
-              openContextMenuAt(event.clientX, event.clientY, buildToolbarMenuItems(bar));
+              openContextMenuAt(event.clientX, event.clientY, buildToolbarMenuItems(bar), bar.id);
             }}
           >
             <div
@@ -1144,7 +1159,7 @@ export function SketchToolbar() {
                 alignItems: 'center',
                 flexWrap: 'wrap',
                 justifyContent: 'flex-start',
-                gap: chrome.phone ? 3 : Math.max(4, Math.round(6 * iconScale)),
+                gap: chrome.phone ? 3 : Math.max(4, Math.round(6 * barIconScale)),
                 padding: chrome.phone ? 3 : 4,
                 boxSizing: 'border-box',
                 maxWidth: usePhoneFullWidth ? '100%' : 'calc(100vw - 12px)',
@@ -1169,8 +1184,8 @@ export function SketchToolbar() {
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  width: isVertical ? buttonSize - 4 : 24,
-                  height: isVertical ? 24 : buttonSize - 4,
+                  width: isVertical ? barButtonSize - 4 : 24,
+                  height: isVertical ? 24 : barButtonSize - 4,
                   color: cssVar('text-faint'),
                   cursor: isDraggingThis ? 'grabbing' : 'grab',
                   touchAction: 'none',
@@ -1207,8 +1222,8 @@ export function SketchToolbar() {
                       display: 'inline-flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      width: isVertical ? buttonSize - 4 : isDropReady ? 14 : 4,
-                      height: isVertical ? (isDropReady ? 14 : 4) : buttonSize - 4,
+                      width: isVertical ? barButtonSize - 4 : isDropReady ? 14 : 4,
+                      height: isVertical ? (isDropReady ? 14 : 4) : barButtonSize - 4,
                       transition: 'width 140ms ease, height 140ms ease, opacity 140ms ease',
                       opacity: isDropReady ? 1 : 0.45,
                       flexShrink: 0,
@@ -1216,8 +1231,8 @@ export function SketchToolbar() {
                   >
                     <div
                       style={{
-                        width: isVertical ? buttonSize - 6 : 3,
-                        height: isVertical ? 3 : buttonSize - 6,
+                        width: isVertical ? barButtonSize - 6 : 3,
+                        height: isVertical ? 3 : barButtonSize - 6,
                         borderRadius: 2,
                         background: cssVar('accent'),
                         boxShadow: isDropReady ? `0 0 8px ${cssVar('accent')}` : undefined,
@@ -1278,8 +1293,8 @@ export function SketchToolbar() {
                       <div
                         aria-hidden="true"
                         style={{
-                          width: isVertical ? dividerLen : 1,
-                          height: isVertical ? 1 : dividerLen,
+                          width: isVertical ? barDividerLen : 1,
+                          height: isVertical ? 1 : barDividerLen,
                           background: customizing ? cssVar('border-strong') : cssVar('border'),
                         }}
                       />
@@ -1403,8 +1418,8 @@ export function SketchToolbar() {
                           alignItems: 'center',
                           justifyContent: 'center',
                           gap: 4,
-                          height: buttonSize,
-                          padding: `0 ${menuPadX}px`,
+                          height: barButtonSize,
+                          padding: `0 ${barMenuPadX}px`,
                           borderRadius: 7,
                           cursor: customizing ? 'grab' : 'pointer',
                           touchAction: 'none',
@@ -1417,7 +1432,7 @@ export function SketchToolbar() {
                           border: `1px solid ${meta.active ? cssVar('accent-border') : cssVar('border')}`,
                         }}
                       >
-                        {renderMenuIcon(item.menuId)}
+                        {renderMenuIcon(item.menuId, barIconSize)}
                         <span
                           style={{
                             display: 'inline-flex',
@@ -1456,24 +1471,32 @@ export function SketchToolbar() {
                             onClick={finishSketch}
                             title="Finish sketch"
                             aria-label="Finish Sketch"
-                            style={{
-                              ...finishBtn,
-                              height: buttonSize,
-                              padding: chrome.phone ? '0 8px' : finishBtn.padding,
-                              fontSize: chrome.phone ? 11.5 : finishBtn.fontSize,
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 4,
-                              whiteSpace: 'nowrap',
-                            }}
+                            style={
+                              chrome.phone || isVertical
+                                ? {
+                                    ...finishBtn,
+                                    width: barButtonSize,
+                                    height: barButtonSize,
+                                    padding: 0,
+                                    color: '#22c55e',
+                                    background: 'rgba(34, 197, 94, 0.16)',
+                                    border: '1px solid rgba(34, 197, 94, 0.55)',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                  }
+                                : {
+                                    ...finishBtn,
+                                    height: barButtonSize,
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 4,
+                                    whiteSpace: 'nowrap',
+                                  }
+                            }
                           >
-                            {isVertical ? (
-                              <Check size={iconSize} />
-                            ) : chrome.phone ? (
-                              <>
-                                <Check size={13} strokeWidth={2.6} />
-                                <span>Finish</span>
-                              </>
+                            {chrome.phone || isVertical ? (
+                              <Check size={Math.max(15, barIconSize)} strokeWidth={2.8} />
                             ) : (
                               'Finish Sketch'
                             )}
@@ -1485,15 +1508,15 @@ export function SketchToolbar() {
                             onClick={() => window.dispatchEvent(new CustomEvent('gcad:look-at-sketch'))}
                             style={{
                               ...finishBtn,
-                              height: buttonSize,
-                              width: buttonSize,
+                              height: barButtonSize,
+                              width: barButtonSize,
                               padding: 0,
                               display: 'inline-flex',
                               alignItems: 'center',
                               justifyContent: 'center',
                             }}
                           >
-                            <Eye size={Math.max(14, Math.round(16 * iconScale))} />
+                            <Eye size={Math.max(14, Math.round(16 * barIconScale))} />
                           </button>
                         </div>
                       ) : null}
@@ -1519,7 +1542,7 @@ export function SketchToolbar() {
                   const isPalette = spec.kind === 'palette';
                   const keyIcon = isShift ? (
                     <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
-                      <ArrowBigUp size={iconSize} strokeWidth={2.2} fill={active ? 'currentColor' : 'none'} />
+                      <ArrowBigUp size={barIconSize} strokeWidth={2.2} fill={active ? 'currentColor' : 'none'} />
                       {touchShiftLocked ? (
                         <span
                           aria-hidden="true"
@@ -1537,13 +1560,13 @@ export function SketchToolbar() {
                       ) : null}
                     </span>
                   ) : spec.kind === 'numpad' ? (
-                    <Calculator size={iconSize} strokeWidth={2} />
+                    <Calculator size={barIconSize} strokeWidth={2} />
                   ) : isEnter ? (
-                    <CornerDownLeft size={iconSize} strokeWidth={2.4} />
+                    <CornerDownLeft size={barIconSize} strokeWidth={2.4} />
                   ) : (
                     <span
                       style={{
-                        fontSize: Math.max(10, Math.round(11.5 * iconScale)),
+                        fontSize: Math.max(10, Math.round(11.5 * barIconScale)),
                         fontWeight: 700,
                         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                         lineHeight: 1,
@@ -1620,8 +1643,8 @@ export function SketchToolbar() {
                           display: 'inline-flex',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          minWidth: (isEnter || isShift) && !isVertical ? Math.round(buttonSize * 1.35) : buttonSize,
-                          height: (isEnter || isShift) && isVertical ? Math.round(buttonSize * 1.35) : buttonSize,
+                          minWidth: (isEnter || isShift) && !isVertical ? Math.round(barButtonSize * 1.35) : barButtonSize,
+                          height: (isEnter || isShift) && isVertical ? Math.round(barButtonSize * 1.35) : barButtonSize,
                           padding: '0 4px',
                           borderRadius: 7,
                           cursor: customizing ? 'grab' : 'pointer',
@@ -1749,8 +1772,8 @@ export function SketchToolbar() {
                         display: 'inline-flex',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        width: buttonSize,
-                        height: buttonSize,
+                        width: barButtonSize,
+                        height: barButtonSize,
                         padding: 0,
                         borderRadius: 7,
                         cursor: customizing ? 'grab' : 'pointer',
@@ -1758,7 +1781,7 @@ export function SketchToolbar() {
                         color: active ? cssVar('accent') : mutedCategoryColor(color),
                         background: active ? cssVar('accent-soft') : 'transparent',
                         border: `1px solid ${active ? cssVar('accent-border') : cssVar('border')}`,
-                        transform: iconScale !== 1 ? `scale(1)` : undefined,
+                        transform: barIconScale !== 1 ? `scale(1)` : undefined,
                       }}
                     >
                       <span
@@ -1766,7 +1789,7 @@ export function SketchToolbar() {
                           display: 'inline-flex',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          transform: Math.abs(iconScale - 1) > 0.04 ? `scale(${iconScale.toFixed(2)})` : undefined,
+                          transform: Math.abs(barIconScale - 1) > 0.04 ? `scale(${barIconScale.toFixed(2)})` : undefined,
                         }}
                       >
                         {tool.icon}
@@ -1796,8 +1819,8 @@ export function SketchToolbar() {
                 <div
                   aria-hidden="true"
                   style={{
-                    width: isVertical ? buttonSize - 4 : 3,
-                    height: isVertical ? 3 : buttonSize - 4,
+                    width: isVertical ? barButtonSize - 4 : 3,
+                    height: isVertical ? 3 : barButtonSize - 4,
                     borderRadius: 2,
                     background: cssVar('accent'),
                     boxShadow: `0 0 8px ${cssVar('accent')}`,
@@ -1828,8 +1851,8 @@ export function SketchToolbar() {
                     );
                   }}
                   style={{
-                    width: buttonSize,
-                    height: buttonSize,
+                    width: barButtonSize,
+                    height: barButtonSize,
                     padding: 0,
                     borderRadius: 7,
                     border: `1px dashed ${addPicker?.toolbarId === bar.id ? cssVar('accent') : cssVar('border-strong')}`,
@@ -1898,8 +1921,29 @@ export function SketchToolbar() {
             boxShadow: cssVar('shadow'),
           }}
         >
-          <button type="button" onClick={finishSketch} title="Finish sketch" style={{ ...finishBtn, height: buttonSize }}>
-            Finish Sketch
+          <button
+            type="button"
+            onClick={finishSketch}
+            title="Finish sketch"
+            aria-label="Finish Sketch"
+            style={
+              chrome.phone
+                ? {
+                    ...finishBtn,
+                    width: buttonSize,
+                    height: buttonSize,
+                    padding: 0,
+                    color: '#22c55e',
+                    background: 'rgba(34, 197, 94, 0.16)',
+                    border: '1px solid rgba(34, 197, 94, 0.55)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }
+                : { ...finishBtn, height: buttonSize }
+            }
+          >
+            {chrome.phone ? <Check size={Math.max(15, iconSize)} strokeWidth={2.8} /> : 'Finish Sketch'}
           </button>
           <button
             type="button"
@@ -2388,37 +2432,98 @@ export function SketchToolbar() {
       ) : null}
 
       {/* Right-click context menu */}
-      {contextMenu ? (
-        <div
-          ref={contextMenuRef}
-          role="menu"
-          aria-label="Toolbar options"
-          onPointerDownCapture={raiseToolbar}
-          style={{
-            ...menuPanelStyle,
-            position: 'fixed',
-            left: contextMenu.x,
-            top: contextMenu.y,
-            minWidth: 200,
-            zIndex: surfaceZ,
-          }}
-        >
-          {contextMenu.items.map((item, idx) => (
-            <MenuItem
-              key={idx}
-              compact={false}
-              onClick={() => {
-                setContextMenu(null);
-                item.onClick();
-              }}
-              style={item.danger ? { color: cssVar('danger') } : undefined}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </MenuItem>
-          ))}
-        </div>
-      ) : null}
+      {contextMenu ? (() => {
+        const sizeBar = contextMenu.toolbarSizeId
+          ? toolbars.find((b) => b.id === contextMenu.toolbarSizeId)
+          : undefined;
+        const sizeBarVal = sizeBar ? sizeBar.buttonSize ?? buttonSize : buttonSize;
+        return (
+          <div
+            ref={contextMenuRef}
+            role="menu"
+            aria-label="Toolbar options"
+            onPointerDownCapture={raiseToolbar}
+            style={{
+              ...menuPanelStyle,
+              position: 'fixed',
+              left: contextMenu.x,
+              top: contextMenu.y,
+              minWidth: 210,
+              zIndex: surfaceZ,
+            }}
+          >
+            {sizeBar ? (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '5px 8px 6px',
+                  borderBottom: `1px solid ${cssVar('divider')}`,
+                  marginBottom: 2,
+                }}
+              >
+                <span style={{ fontSize: 11, fontWeight: 600, color: cssVar('text-muted') }}>Size</span>
+                <input
+                  type="range"
+                  aria-label="This toolbar button size"
+                  min={MIN_TOOLBAR_BUTTON_SIZE}
+                  max={MAX_TOOLBAR_BUTTON_SIZE}
+                  step={1}
+                  value={sizeBarVal}
+                  onChange={(e) => setToolbarButtonSize(sizeBar.id, Number(e.target.value))}
+                  style={{ flex: 1, minWidth: 78, accentColor: cssVar('accent'), cursor: 'pointer' }}
+                />
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 600,
+                    color: cssVar('text'),
+                    fontVariantNumeric: 'tabular-nums',
+                    minWidth: 26,
+                    textAlign: 'right',
+                  }}
+                >
+                  {sizeBarVal}
+                </span>
+                {sizeBar.buttonSize !== undefined ? (
+                  <button
+                    type="button"
+                    title="Follow global toolbar size"
+                    onClick={() => setToolbarButtonSize(sizeBar.id, null)}
+                    style={{
+                      padding: '2px 5px',
+                      borderRadius: 5,
+                      border: `1px solid ${cssVar('border')}`,
+                      background: cssVar('section-bg'),
+                      color: cssVar('text-muted'),
+                      fontSize: 10,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Auto
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            {contextMenu.items.map((item, idx) => (
+              <MenuItem
+                key={idx}
+                compact={false}
+                onClick={() => {
+                  setContextMenu(null);
+                  item.onClick();
+                }}
+                style={item.danger ? { color: cssVar('danger') } : undefined}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </MenuItem>
+            ))}
+          </div>
+        );
+      })() : null}
     </>
   );
 }

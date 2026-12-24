@@ -69,9 +69,16 @@ export interface TouchKeysLayout {
   centered: boolean;
   orientation: ToolbarOrientation;
   items: TouchKeyBarItem[];
+  /** Optional per-toolbar button size override (px); falls back to global toolbar size when unset. */
+  buttonSize?: number;
 }
 
 const STORAGE_KEY = 'gcad:touchKeysBar:v1';
+
+function clampTouchKeysButtonSize(size: number): number {
+  if (!Number.isFinite(size)) return 38;
+  return Math.round(Math.min(52, Math.max(28, size)));
+}
 
 export function defaultTouchKeysLayout(): TouchKeysLayout {
   return {
@@ -148,6 +155,9 @@ function loadTouchKeysLayout(): TouchKeysLayout {
       centered: typeof parsed.centered === 'boolean' ? parsed.centered : true,
       orientation: validOrient,
       items,
+      ...(typeof parsed.buttonSize === 'number' && Number.isFinite(parsed.buttonSize)
+        ? { buttonSize: clampTouchKeysButtonSize(parsed.buttonSize) }
+        : {}),
     };
   } catch {
     return defaultTouchKeysLayout();
@@ -172,6 +182,7 @@ export interface TouchKeysStoreState {
   externalToolbarDrop: { toolbarId: string; index: number } | null;
 
   setLayout: (next: TouchKeysLayout) => void;
+  setButtonSize: (size: number | null) => void;
   insertItem: (item: TouchKeyBarItem, index?: number) => void;
   removeItem: (index: number) => void;
   reorderItem: (fromIndex: number, toIndex: number) => void;
@@ -190,6 +201,18 @@ export const useTouchKeysStore = create<TouchKeysStoreState>((set, get) => ({
   externalToolbarDrop: null,
 
   setLayout: (next) => {
+    saveTouchKeysLayout(next);
+    set({ layout: next });
+  },
+
+  setButtonSize: (size) => {
+    const cur = get().layout;
+    const next: TouchKeysLayout = { ...cur };
+    if (size === null) {
+      delete next.buttonSize;
+    } else {
+      next.buttonSize = clampTouchKeysButtonSize(size);
+    }
     saveTouchKeysLayout(next);
     set({ layout: next });
   },
@@ -267,6 +290,29 @@ function blurNonFormInput(): void {
   }
 }
 
+/** Finds the topmost open CAD tool `<form>` so toolbar Enter submits even if no input is focused. */
+export function findActiveToolForm(): HTMLFormElement | null {
+  if (typeof document === 'undefined') return null;
+  const active = document.activeElement as HTMLElement | null;
+  const activeForm = active?.closest?.('form') as HTMLFormElement | null;
+  if (activeForm) return activeForm;
+  const forms = Array.from(
+    document.querySelectorAll<HTMLFormElement>('form[data-window-variant="tool"]'),
+  );
+  if (forms.length === 0) return null;
+  let best = forms[forms.length - 1]!;
+  let bestZ = -Infinity;
+  for (const f of forms) {
+    const z = Number.parseInt(window.getComputedStyle(f).zIndex || '0', 10);
+    const score = Number.isFinite(z) ? z : 0;
+    if (score >= bestZ) {
+      bestZ = score;
+      best = f;
+    }
+  }
+  return best;
+}
+
 /** Shared action runner for shortcut key buttons on ANY toolbar (TouchKeysBar or SketchToolbar). */
 export function triggerTouchKeyAction(
   keyId: TouchKeyId,
@@ -314,8 +360,7 @@ export function triggerTouchKeyAction(
       opts.onEnter();
       return;
     }
-    const active = document.activeElement as HTMLElement | null;
-    const form = active?.closest?.('form') as HTMLFormElement | null;
+    const form = findActiveToolForm();
     if (form) {
       form.requestSubmit();
       return;

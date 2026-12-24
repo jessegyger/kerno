@@ -198,7 +198,18 @@ function datumGridTarget(datumId: string): { plane: PlaneId; placement: SketchPl
   return { plane: built.plane, placement: built.placement };
 }
 
-function pickPlaneDown(host: ToolGestureHost): boolean {
+let touchPlanePick: { startX: number; startY: number; dragged: boolean; pointerId?: number } | null = null;
+
+function hasDirectPlaneHit(host: ToolGestureHost): boolean {
+  const sketch = useSketchStore.getState();
+  if (hitConstructionPlane(host)) return true;
+  if (sketch.showOrigin && host.originGroup && hitOriginPlane(host)) return true;
+  if (closedSketchPlane(host)) return true;
+  if (hitPlanarSolidFace(host)) return true;
+  return false;
+}
+
+function pickPlaneDown(host: ToolGestureHost, keepDefaultOnMiss = false): boolean {
   const sketch = useSketchStore.getState();
   const cpHit = hitConstructionPlane(host);
   const faceHit = hitPlanarSolidFace(host);
@@ -236,7 +247,9 @@ function pickPlaneDown(host: ToolGestureHost): boolean {
     return true;
   }
   if (sketch.showOrigin) {
-    const fallback = inferOriginPlaneForView(host.camera, host.raycaster);
+    // On a quick touch tap off to the side of the origin picker, confirm the default plane already showing
+    // instead of switching to whichever infinite quadrant the tap landed in.
+    const fallback = inferOriginPlaneForView(host.camera, keepDefaultOnMiss ? null : host.raycaster);
     host.hoverFace?.(null);
     host.setCursor('');
     sketch.pickPlane(fallback.plane);
@@ -797,16 +810,39 @@ function pickSketchMove(event: ToolPointer, host: ToolGestureHost): boolean {
 export function sketchPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
   ensureShiftSnapListener();
   const { mode, tool } = useSketchStore.getState();
-  if (mode === 'pick-plane') return pickPlaneDown(host);
+  if (mode === 'pick-plane') {
+    if (event.pointerType === 'touch') {
+      touchPlanePick = {
+        startX: event.clientX,
+        startY: event.clientY,
+        dragged: false,
+        pointerId: event.pointerId,
+      };
+      if (hasDirectPlaneHit(host)) {
+        pickPlaneMove(host);
+      }
+      return true;
+    }
+    touchPlanePick = null;
+    return pickPlaneDown(host);
+  }
+  touchPlanePick = null;
   if (mode === 'pick-sketch') return pickSketchDown(event, host);
   if (mode === 'draw' && !cornerTool(tool)) return drawDown(event, host);
   return false;
 }
 
-/** Releasing a click-hold tangent commits the line. Any other release is ignored. */
+/** Releasing a click-hold tangent commits the line; releasing a touch plane pick commits the plane. */
 export function sketchPointerUp(event: ToolPointer, host: ToolGestureHost): void {
-  void event;
-  void host;
+  if (useSketchStore.getState().mode === 'pick-plane' && touchPlanePick) {
+    const pick = touchPlanePick;
+    touchPlanePick = null;
+    if (event.pointerType === 'touch' || pick.pointerId == null || event.pointerId === pick.pointerId) {
+      pickPlaneDown(host, !pick.dragged);
+    }
+    return;
+  }
+  touchPlanePick = null;
   if (!tangentPress) return;
   if (useSketchStore.getState().tool !== 'line') {
     const press = tangentPress;
@@ -821,7 +857,22 @@ export function sketchPointerUp(event: ToolPointer, host: ToolGestureHost): void
 export function sketchPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
   ensureShiftSnapListener();
   const { mode, tool } = useSketchStore.getState();
-  if (mode === 'pick-plane') return pickPlaneMove(host);
+  if (mode === 'pick-plane') {
+    if (event.pointerType === 'touch') {
+      if (!touchPlanePick) return true;
+      if (
+        !touchPlanePick.dragged &&
+        Math.hypot(event.clientX - touchPlanePick.startX, event.clientY - touchPlanePick.startY) > 8
+      ) {
+        touchPlanePick.dragged = true;
+      }
+      if (touchPlanePick.dragged) {
+        pickPlaneMove(host);
+      }
+      return true;
+    }
+    return pickPlaneMove(host);
+  }
   if (mode === 'pick-sketch') return pickSketchMove(event, host);
   if (mode === 'draw' && !cornerTool(tool)) return drawMove(event, host);
   return false;

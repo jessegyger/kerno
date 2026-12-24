@@ -565,10 +565,14 @@ export function ToolHudShell({
     panelMaximized && maxRect
       ? maxRect.width
       : (resize?.width ?? savedSize?.width ?? (isVertical ? verticalWidth : undefined));
+  // Command tool bars (`variant="tool"`) grow and shrink dynamically with their options
+  // (e.g. Extrude Push/Pull vs Sketch Extrude vs 2-Sides), so never pin them to a stale
+  // saved height that clips the OK button when there is room below. Only `variant="panel"`
+  // windows remember a fixed height.
   const explicitHeight =
     panelMaximized && maxRect
       ? maxRect.height
-      : autoHeight
+      : autoHeight || !isPanel
         ? resize?.height
         : (resize?.height ?? savedSize?.height ?? (isVertical ? defaultHeight : undefined));
 
@@ -598,7 +602,7 @@ export function ToolHudShell({
         : 'calc(100vw - 16px)',
     maxHeight: 'calc(100vh - 56px)',
     overflowX: 'hidden',
-    overflowY: isVertical && !explicitHeight && needsYScroll ? 'auto' : 'hidden',
+    overflowY: !explicitHeight && needsYScroll ? 'auto' : 'hidden',
     padding: isVertical ? '0 0 10px 0' : isPhoneHorizontal ? '0 0 6px 0' : '6px 8px 6px 10px',
     background: cssVar('chrome-inset'),
     border: `1px solid ${cssVar('border')}`,
@@ -611,6 +615,10 @@ export function ToolHudShell({
 
   const headerStyle: React.CSSProperties = hasTopHeaderBar
     ? {
+        position: !explicitHeight && needsYScroll ? 'sticky' : undefined,
+        top: !explicitHeight && needsYScroll ? 0 : undefined,
+        zIndex: !explicitHeight && needsYScroll ? 3 : undefined,
+        background: !explicitHeight && needsYScroll ? cssVar('chrome-inset') : undefined,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
@@ -1177,11 +1185,16 @@ export function HudActions({ children }: { children: React.ReactNode }) {
       <div
         className="gcad-hud-actions"
         style={{
+          position: 'sticky',
+          bottom: 0,
+          zIndex: 2,
+          background: cssVar('chrome-inset'),
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'flex-end',
           gap: 6,
           paddingTop: 8,
+          paddingBottom: 2,
           marginTop: 2,
           borderTop: `1px solid ${cssVar('border')}`,
         }}

@@ -418,6 +418,7 @@ import {
 import { isOrthoFaceDirection, orthoViewHeight, orthoZoomForDistance, perspectiveReach } from './projection';
 import { useSettingsStore, type ProjectionMode } from '../ui/settingsStore';
 import { useQuickActionsStore } from '../ui/quickActionsStore';
+import { toolSessionActive } from '../session/toolCoordinator';
 import { useAiStore } from '../ui/ai/aiStore';
 import { marqueeAdds } from '../ui/ai/picker';
 import { facesInMarquee } from './aiMarqueeFaces';
@@ -15985,6 +15986,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       }
       // Shift + 1 finger: precision crosshair aim without clicking until either finger lifts.
       if (!replayingAimRef.current && useTouchShiftStore.getState().held) {
+        useTouchShiftStore.getState().markUsedWhileHeld();
         const aimX = Math.max(8, e.clientX + TOUCH_SHIFT_AIM_OFFSET_X);
         const aimY = Math.max(8, e.clientY - TOUCH_SHIFT_AIM_OFFSET_Y);
         touchAimRef.current = {
@@ -17060,6 +17062,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     const localX = e.clientX - rect.left;
     const localY = e.clientY - rect.top;
     const sketch = useSketchStore.getState();
+    if (useTouchShiftStore.getState().held) {
+      useTouchShiftStore.getState().markUsedWhileHeld();
+    }
     const additive = e.shiftKey || e.ctrlKey || e.metaKey || isTouchShiftActive();
 
     if (
@@ -17278,7 +17283,21 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       return;
     }
     useSelectionStore.getState().clear();
-    useQuickActionsStore.getState().hide();
+    const docNow = useDocumentStore.getState().document;
+    const isBrandNewBlank =
+      docNow.features.length === 0 &&
+      Object.keys(docNow.bodies).length === 0 &&
+      useSketchStore.getState().mode === 'idle' &&
+      !toolSessionActive();
+    if (isBrandNewBlank) {
+      if (useQuickActionsStore.getState().anchor?.kind === 'blank') {
+        useQuickActionsStore.getState().hide();
+      } else {
+        useQuickActionsStore.getState().show(e.clientX, e.clientY, 'blank');
+      }
+    } else {
+      useQuickActionsStore.getState().hide();
+    }
     if (onSelectFace) onSelectFace(null);
   };
 

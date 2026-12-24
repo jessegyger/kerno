@@ -255,4 +255,36 @@ describe('toolbarStore', () => {
     useToolbarStore.getState().resetAllKeybindings();
     expect(useToolbarStore.getState().keybindings).toEqual({});
   });
+
+  it('supports per-toolbar buttonSize override, clamping, export/import, and Auto reset', () => {
+    const store = useToolbarStore.getState();
+    const customId = store.popOutTool('line', { x: 100, y: 120 });
+
+    store.setToolbarButtonSize(customId, 46);
+    expect(useToolbarStore.getState().toolbars.find((b) => b.id === customId)?.buttonSize).toBe(46);
+    expect(useToolbarStore.getState().toolbars.find((b) => b.id === 'main')?.buttonSize).toBeUndefined();
+
+    // Clamps to allowed range
+    useToolbarStore.getState().setToolbarButtonSize(customId, 999);
+    expect(useToolbarStore.getState().toolbars.find((b) => b.id === customId)?.buttonSize).toBe(
+      MAX_TOOLBAR_BUTTON_SIZE,
+    );
+    useToolbarStore.getState().setToolbarButtonSize(customId, 5);
+    expect(useToolbarStore.getState().toolbars.find((b) => b.id === customId)?.buttonSize).toBe(
+      MIN_TOOLBAR_BUTTON_SIZE,
+    );
+
+    // Round-trips through workspace export/import
+    const exported = useToolbarStore.getState().exportWorkspaceProfile();
+    useToolbarStore.getState().resetToolbars();
+    const res = useToolbarStore.getState().importWorkspaceProfile(exported);
+    expect(res).toEqual({ ok: true });
+    expect(useToolbarStore.getState().toolbars.find((b) => b.id === customId)?.buttonSize).toBe(
+      MIN_TOOLBAR_BUTTON_SIZE,
+    );
+
+    // Passing null clears override back to Auto (follows global buttonSize)
+    useToolbarStore.getState().setToolbarButtonSize(customId, null);
+    expect(useToolbarStore.getState().toolbars.find((b) => b.id === customId)?.buttonSize).toBeUndefined();
+  });
 });

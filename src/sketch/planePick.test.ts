@@ -12,7 +12,7 @@ import { createOriginPlanes } from '../viewport/planes';
 import { useSelectionStore } from '../session/selection';
 import { assetPlaceGesture } from './assetPlaceGesture';
 import { useAssetPlaceStore } from './assetPlaceSession';
-import { inferOriginPlaneForView, sketchPointerDown, sketchPointerMove } from './drawGesture';
+import { inferOriginPlaneForView, sketchPointerDown, sketchPointerMove, sketchPointerUp } from './drawGesture';
 import type { ToolGestureHost, ToolPointer } from './gesture';
 import { sketchPlaneBeatsFace, sketchPlaneUnderRay } from './planePick';
 import { useSketchStore } from './store';
@@ -394,6 +394,34 @@ describe('Fusion-style pick-plane grid preview and straight-on click', () => {
     expect(useSketchStore.getState().mode).toBe('draw');
     expect(useSketchStore.getState().plane).toBe('xz');
     expect(useSketchStore.getState().placement).toBeNull();
+  });
+
+  it('on touch, quick-tapping off to the side confirms the default showing plane while touch-and-drag selects the previewed plane on release', () => {
+    const isoCam = cameraLookingFrom([100, -100, 100]);
+    const defaultPlane = inferOriginPlaneForView(isoCam, null).plane; // 'xy'
+    // Upper-left empty-space ray would map to 'yz' if mouse-clicked, NOT 'xy'.
+    const upperLeftRay = ray([100, -100, 100], [0 - 100, -60 - -100, 70 - 100]);
+    expect(inferOriginPlaneForView(isoCam, upperLeftRay).plane).toBe('yz');
+
+    // 1. Quick touch tap off to the side -> stays on pick-plane during down, confirms default showing plane on up.
+    useSketchStore.setState({ mode: 'pick-plane', showOrigin: true, plane: null, placement: null, tool: 'line' });
+    const touchDown: ToolPointer = { ...pointer, clientX: 200, clientY: 200, pointerType: 'touch' };
+    sketchPointerDown(touchDown, host(upperLeftRay, { camera: isoCam }));
+    expect(useSketchStore.getState().mode).toBe('pick-plane');
+    sketchPointerUp(touchDown, host(upperLeftRay, { camera: isoCam }));
+    expect(useSketchStore.getState().mode).toBe('draw');
+    expect(useSketchStore.getState().plane).toBe(defaultPlane);
+
+    // 2. Touch press + slide (>8px) onto upper-left wedge -> updates preview and commits 'yz' on release.
+    useSketchStore.setState({ mode: 'pick-plane', showOrigin: true, plane: null, placement: null, tool: 'line' });
+    const dragDown: ToolPointer = { ...pointer, clientX: 200, clientY: 200, pointerType: 'touch' };
+    const dragMoved: ToolPointer = { ...pointer, clientX: 240, clientY: 200, pointerType: 'touch' };
+    sketchPointerDown(dragDown, host(upperLeftRay, { camera: isoCam }));
+    sketchPointerMove(dragMoved, host(upperLeftRay, { camera: isoCam }));
+    expect(useSketchStore.getState().mode).toBe('pick-plane');
+    sketchPointerUp(dragMoved, host(upperLeftRay, { camera: isoCam }));
+    expect(useSketchStore.getState().mode).toBe('draw');
+    expect(useSketchStore.getState().plane).toBe('yz');
   });
 });
 

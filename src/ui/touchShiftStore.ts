@@ -18,11 +18,14 @@ export const TOUCH_SHIFT_AIM_OFFSET_Y = 48;
 interface TouchShiftState {
   /** True while the user is pressing and holding the Shift toolbar button (momentary). */
   held: boolean;
-  /** True when Shift was tapped with a pen to lock multi-selection until Esc, command completion, or another tap. */
+  /** True when Shift was quick-tapped (or tapped with pen) to lock multi-selection until Esc, command finish, or another tap. */
   locked: boolean;
+  /** True if another finger/pen actually used Shift during the current hold (prevents locking on release). */
+  usedWhileHeld: boolean;
   /** Live precision crosshair position while Shift is held and one finger is aiming. */
   crosshair: TouchShiftCrosshair | null;
   setHeld: (held: boolean) => void;
+  markUsedWhileHeld: () => void;
   setLocked: (locked: boolean) => void;
   toggleLocked: () => void;
   unlock: () => void;
@@ -32,9 +35,17 @@ interface TouchShiftState {
 export const useTouchShiftStore = create<TouchShiftState>((set) => ({
   held: false,
   locked: false,
+  usedWhileHeld: false,
   crosshair: null,
   setHeld: (held) =>
-    set((state) => (state.held === held ? state : { held, crosshair: held ? state.crosshair : null })),
+    set((state) => {
+      if (state.held === held) return state;
+      return held
+        ? { held: true, usedWhileHeld: false }
+        : { held: false, crosshair: null };
+    }),
+  markUsedWhileHeld: () =>
+    set((state) => (state.held && !state.usedWhileHeld ? { usedWhileHeld: true } : state)),
   setLocked: (locked) =>
     set((state) => (state.locked === locked ? state : { locked })),
   toggleLocked: () => set((state) => ({ locked: !state.locked })),
@@ -43,7 +54,7 @@ export const useTouchShiftStore = create<TouchShiftState>((set) => ({
   setCrosshair: (crosshair) => set({ crosshair }),
 }));
 
-/** True whenever Shift is either held by finger or locked by pen tap. */
+/** True whenever Shift is either held by finger or locked by quick-tap / pen tap. */
 export function isTouchShiftActive(): boolean {
   const s = useTouchShiftStore.getState();
   return s.held || s.locked;

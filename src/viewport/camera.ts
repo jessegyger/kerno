@@ -342,6 +342,7 @@ export class CadCameraController {
     if (touches.length === 2) {
       const shiftOrbit = useTouchShiftStore.getState().held || e.shiftKey;
       if (shiftOrbit) {
+        useTouchShiftStore.getState().markUsedWhileHeld();
         const stats = this.centroidOf(touches);
         this.orbiting = true;
         this.panning = false;

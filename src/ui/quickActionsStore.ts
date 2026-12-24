@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-export type QuickActionKind = 'face' | 'edge' | 'region' | 'sketchLine';
+export type QuickActionKind = 'face' | 'edge' | 'region' | 'sketchLine' | 'blank';
 
 export interface QuickActionsAnchor {
   x: number;
@@ -40,6 +40,8 @@ export function quickActionGroupsFor(kind: QuickActionKind): QuickActionGroups {
       return { primary: ['extrude'], more: [] };
     case 'sketchLine':
       return { primary: ['sketchFillet', 'chamfer'], more: ['offset'] };
+    case 'blank':
+      return { primary: ['line', 'rectangle', 'circle', 'arc'], more: ['box', 'cylinder', 'sphere'] };
   }
 }
 

@@ -13,6 +13,7 @@ import {
 } from './chromeLayout';
 import { useSettingsStore } from './settingsStore';
 import { useTouchKeysStore } from './touchKeysStore';
+import { detectDeviceKind } from './deviceLayout';
 
 export type ToolbarMenuId = 'sketch' | 'constraints' | 'solid' | 'primitives' | 'construction' | 'file';
 export type TouchKeyId = 'esc' | 'x' | 'del' | 'numpad' | 'enter' | 's' | 'shift';
@@ -35,6 +36,8 @@ export interface ToolbarInstance {
   y: number;
   centered?: boolean;
   orientation: ToolbarOrientation;
+  /** Optional per-toolbar button size override (px); falls back to global `buttonSize` when unset. */
+  buttonSize?: number;
 }
 
 export interface WorkspaceProfilePayload {
@@ -83,6 +86,11 @@ export interface SnappedToolbarResult {
 export const MIN_TOOLBAR_BUTTON_SIZE = 28;
 export const MAX_TOOLBAR_BUTTON_SIZE = 52;
 export const DEFAULT_TOOLBAR_BUTTON_SIZE = 38;
+export const DEFAULT_PHONE_TOOLBAR_BUTTON_SIZE = 34;
+
+export function defaultButtonSizeForDevice(): number {
+  return detectDeviceKind() === 'phone' ? DEFAULT_PHONE_TOOLBAR_BUTTON_SIZE : DEFAULT_TOOLBAR_BUTTON_SIZE;
+}
 
 const STORAGE_KEY = 'gcad:toolbars:v1';
 const PRIMITIVES_MIGRATION_KEY = 'gcad:toolbars:migratedPrimitives:v1';
@@ -129,7 +137,7 @@ export function defaultMainToolbar(): ToolbarInstance {
 export function defaultWorkspaceProfile(): WorkspaceProfilePayload {
   return {
     version: 1,
-    buttonSize: DEFAULT_TOOLBAR_BUTTON_SIZE,
+    buttonSize: defaultButtonSizeForDevice(),
     workflowPreset: 'minimal',
     toolbars: [defaultMainToolbar()],
     keybindings: {},
@@ -197,6 +205,9 @@ export function sanitizeWorkspaceProfile(raw: unknown): WorkspaceProfilePayload 
       y: typeof b.y === 'number' && Number.isFinite(b.y) ? Math.round(b.y) : 0,
       centered: Boolean(b.centered),
       orientation,
+      ...(typeof b.buttonSize === 'number' && Number.isFinite(b.buttonSize)
+        ? { buttonSize: clampButtonSize(b.buttonSize) }
+        : {}),
     });
   }
   if (toolbars.length === 0) return null;
@@ -525,6 +536,7 @@ interface ToolbarStoreState {
   setCustomizing: (on: boolean) => void;
   toggleCustomizing: () => void;
   setButtonSize: (size: number) => void;
+  setToolbarButtonSize: (toolbarId: string, size: number | null) => void;
   setWorkflowPreset: (preset: WorkflowPreset) => void;
   setKeybinding: (toolId: string, shortcut: string) => void;
   resetKeybinding: (toolId: string) => void;
@@ -619,6 +631,21 @@ export const useToolbarStore = create<ToolbarStoreState>((set, get) => ({
     const buttonSize = clampButtonSize(size);
     set({ buttonSize });
     persistLocal({ ...get(), buttonSize });
+  },
+
+  setToolbarButtonSize: (toolbarId, size) => {
+    const toolbars = get().toolbars.map((bar) => {
+      if (bar.id !== toolbarId) return bar;
+      const next: ToolbarInstance = { ...bar };
+      if (size === null) {
+        delete next.buttonSize;
+      } else {
+        next.buttonSize = clampButtonSize(size);
+      }
+      return next;
+    });
+    set({ toolbars });
+    persistLocal({ ...get(), toolbars });
   },
 
   setWorkflowPreset: (workflowPreset) => {

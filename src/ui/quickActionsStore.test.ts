@@ -24,10 +24,15 @@ describe('quickActionsStore', () => {
       primary: ['sketchFillet', 'chamfer'],
       more: ['offset'],
     });
+    expect(quickActionGroupsFor('blank')).toEqual({
+      primary: ['line', 'rectangle', 'circle', 'arc'],
+      more: ['box', 'cylinder', 'sphere'],
+    });
     expect(quickActionToolIdsFor('face')).toEqual(['pushPull', 'extrude', 'move', 'createSketch']);
     expect(quickActionToolIdsFor('edge')).toEqual(['fillet', 'chamfer3d']);
     expect(quickActionToolIdsFor('region')).toEqual(['extrude']);
     expect(quickActionToolIdsFor('sketchLine')).toEqual(['sketchFillet', 'chamfer', 'offset']);
+    expect(quickActionToolIdsFor('blank')).toEqual(['line', 'rectangle', 'circle', 'arc', 'box', 'cylinder', 'sphere']);
   });
 
   it('tracks anchor show and hide with incrementing nonce', () => {

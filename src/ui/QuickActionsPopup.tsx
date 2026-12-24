@@ -1,14 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { MoreHorizontal } from 'lucide-react';
+import { MoreHorizontal, Pencil } from 'lucide-react';
+import { useDocumentStore } from '../core/commands/store';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
+import { useKernelStore } from '../kernel/client';
 import { usePrintStore } from '../print/printStore';
 import { useAssetStore } from '../session/assetStore';
 import { pickedFacesOf, useSelectionStore } from '../session/selection';
 import { toolSessionActive, useToolCoordinator } from '../session/toolCoordinator';
-import { sketchTools, startRegisteredTool, type SketchToolDef } from '../sketch/registry';
+import { sketchTools, startRegisteredTool, toolForFeature, type SketchToolDef } from '../sketch/registry';
 import { useSketchStore } from '../sketch/store';
+import { isPlanarFace } from '../viewport/facePullMesh';
 import { useChromeInsets } from './chromeLayout';
 import { useDeviceKind } from './deviceLayout';
+import { featureForFace, runFeatureAction } from './featureMenu';
 import { SketchMark } from './marks';
 import {
   computeQuickActionsPosition,
@@ -28,6 +32,13 @@ const SHORT_LABELS: Record<string, string> = {
   sketchFillet: 'Fillet',
   chamfer: 'Chamfer',
   offset: 'Offset',
+  line: 'Line',
+  rectangle: 'Rectangle',
+  circle: 'Circle',
+  arc: 'Arc',
+  box: 'Box',
+  cylinder: 'Cylinder',
+  sphere: 'Sphere',
 };
 
 interface QuickActionEntry {
@@ -42,6 +53,9 @@ function toolTint(tool: SketchToolDef): string {
   const sec = (tool.section ?? '').toLowerCase();
   if (sec.includes('sketch') || sec.includes('draw') || sec.includes('modify')) {
     return cssVar('palette-sketch');
+  }
+  if (sec.includes('primitive')) {
+    return cssVar('palette-primitives');
   }
   return cssVar('palette-solid');
 }
@@ -85,7 +99,12 @@ export function QuickActionsPopup() {
 
   const anchor = useQuickActionsStore((s) => s.anchor);
   const hide = useQuickActionsStore((s) => s.hide);
-  const selectionCount = useSelectionStore((s) => s.items.length);
+  const selectionItems = useSelectionStore((s) => s.items);
+  const selectionCount = selectionItems.length;
+  const docFeatures = useDocumentStore((s) => s.document.features);
+  const featureCount = docFeatures.length;
+  const solids = useKernelStore((s) => s.solids);
+  const sketchMode = useSketchStore((s) => s.mode);
   // Subscribe so we re-render when tools start/stop, but check actual live session state.
   const activeToolId = useToolCoordinator((s) => s.activeToolId);
   const hasActiveTool = useMemo(() => toolSessionActive(), [activeToolId, anchor?.nonce]);
@@ -101,10 +120,13 @@ export function QuickActionsPopup() {
   const enabled =
     quickActions === 'on' || (quickActions === 'auto' && device !== 'desktop');
 
+  const isBlank = anchor?.kind === 'blank';
+  const contextValid = isBlank ? featureCount === 0 && sketchMode === 'idle' : selectionCount > 0;
+
   const visible =
     enabled &&
     anchor !== null &&
-    selectionCount > 0 &&
+    contextValid &&
     !hasActiveTool &&
     !settingsOpen &&
     !assetsOpen &&
@@ -124,7 +146,7 @@ export function QuickActionsPopup() {
   // Dismiss cleanly on Escape, wheel zoom, clearing selection, or a real camera drag.
   useEffect(() => {
     if (!anchor) return;
-    if (selectionCount === 0 || toolSessionActive()) {
+    if (!contextValid || toolSessionActive()) {
       hide();
       return;
     }
@@ -165,7 +187,7 @@ export function QuickActionsPopup() {
       window.removeEventListener('pointermove', onPointerMove, true);
       window.removeEventListener('pointerup', onPointerUp, true);
     };
-  }, [anchor, selectionCount, activeToolId, hide]);
+  }, [anchor, contextValid, activeToolId, hide]);
 
   const { primary, more } = useMemo<{
     primary: QuickActionEntry[];
@@ -174,31 +196,79 @@ export function QuickActionsPopup() {
     if (!anchor) return { primary: [], more: [] };
     const byId = new Map(sketchTools().map((t) => [t.id, t]));
     const groups = quickActionGroupsFor(anchor.kind);
-    return {
-      primary: groups.primary
-        .map((id) => buildEntry(id, byId))
-        .filter((e): e is QuickActionEntry => Boolean(e)),
-      more: groups.more
-        .map((id) => buildEntry(id, byId))
-        .filter((e): e is QuickActionEntry => Boolean(e)),
-    };
-  }, [anchor]);
+    let primaryEntries = groups.primary
+      .map((id) => buildEntry(id, byId))
+      .filter((e): e is QuickActionEntry => Boolean(e));
+    let moreEntries = groups.more
+      .map((id) => buildEntry(id, byId))
+      .filter((e): e is QuickActionEntry => Boolean(e));
+
+    if (anchor.kind === 'face') {
+      const faces = pickedFacesOf(selectionItems);
+      const lastFace = faces[faces.length - 1];
+      if (lastFace) {
+        const solid = solids.find((s) => s.bodyId === lastFace.bodyId);
+        const faceMesh = solid?.faces.find((f) =>
+          lastFace.pickToken && f.pickToken
+            ? f.pickToken === lastFace.pickToken
+            : f.faceName === lastFace.faceName,
+        );
+        const faceIsPlanar = faceMesh
+          ? faceMesh.geomType === 'plane' || isPlanarFace(faceMesh)
+          : true;
+        if (!faceIsPlanar) {
+          primaryEntries = primaryEntries.filter((e) => e.id !== 'createSketch');
+          moreEntries = moreEntries.filter((e) => e.id !== 'createSketch');
+        }
+        const owned = lastFace.faceName
+          ? featureForFace(lastFace.faceName, docFeatures, solids)
+          : undefined;
+        const canEdit =
+          owned && (owned.type === 'sketch' || Boolean(toolForFeature(owned.type)?.edit));
+        if (owned && canEdit) {
+          const editEntry: QuickActionEntry = {
+            id: 'editFeature',
+            label: owned.name ? `Edit ${owned.name}` : 'Edit Feature',
+            icon: <Pencil size={15} />,
+            color: cssVar('accent'),
+            run: () => runFeatureAction(owned, 'edit'),
+          };
+          if (owned.type === 'solid.fillet' || owned.type === 'solid.chamfer') {
+            primaryEntries = [editEntry];
+            moreEntries = [
+              ...groups.primary
+                .map((id) => buildEntry(id, byId))
+                .filter((e): e is QuickActionEntry => Boolean(e)),
+              ...moreEntries,
+            ];
+          } else {
+            moreEntries = [...moreEntries, editEntry];
+          }
+        }
+      }
+    }
+
+    return { primary: primaryEntries, more: moreEntries };
+  }, [anchor, selectionItems, docFeatures, solids]);
 
   if (!visible || !anchor || primary.length === 0) return null;
 
   const isPhone = device === 'phone';
-  const chipSize = isPhone ? 30 : 32;
+  const chipSize = isBlank ? (isPhone ? 36 : 38) : isPhone ? 30 : 32;
   const chipCount = primary.length + (more.length > 0 ? 1 : 0);
   const gap = 6;
-  const estWidth = chipCount * chipSize + (chipCount - 1) * gap;
-  const estHeight = chipSize;
+  const blankMoreHeight = 22;
+  const estWidth = isBlank ? chipSize * 2 + gap : chipCount * chipSize + (chipCount - 1) * gap;
+  const estHeight = isBlank
+    ? chipSize * 2 + gap + (more.length > 0 ? blankMoreHeight + gap : 0)
+    : chipSize;
   const pos = computeQuickActionsPosition(
     anchor,
     { width: estWidth, height: estHeight },
     viewport,
     chrome.toolbarTop + 8,
   );
-  const openMenuUp = pos.top + chipSize + 150 > viewport.vh;
+  const openMenuUp = pos.top + estHeight + 150 > viewport.vh;
   const alignRight = pos.left + 150 > viewport.vw;
 
   const chipStyle = (hovered: boolean, color: string): React.CSSProperties => ({
@@ -208,7 +278,7 @@ export function QuickActionsPopup() {
     width: chipSize,
     height: chipSize,
     padding: 0,
-    borderRadius: '50%',
+    borderRadius: isBlank ? 10 : '50%',
     border: `1px solid ${hovered ? cssVar('accent-border') : cssVar('border-strong')}`,
     background: hovered ? cssVar('accent-soft') : cssVar('chrome'),
     color,
@@ -233,7 +303,7 @@ export function QuickActionsPopup() {
         key={anchor.nonce}
         ref={containerRef}
         role="toolbar"
-        aria-label="Quick actions"
+        aria-label={isBlank ? 'Start sketching' : 'Quick actions'}
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
         style={{
@@ -241,8 +311,8 @@ export function QuickActionsPopup() {
           left: pos.left,
           top: pos.top,
           zIndex: 920,
-          display: 'inline-flex',
-          alignItems: 'center',
+          display: isBlank ? 'grid' : 'inline-flex',
+          ...(isBlank ? { gridTemplateColumns: `repeat(2, ${chipSize}px)` } : { alignItems: 'center' }),
           gap,
           pointerEvents: 'auto',
           touchAction: 'none',
@@ -274,19 +344,34 @@ export function QuickActionsPopup() {
         })}
 
         {more.length > 0 ? (
-          <div style={{ position: 'relative', display: 'inline-flex' }}>
+          <div
+            style={{
+              position: 'relative',
+              display: 'inline-flex',
+              ...(isBlank ? { gridColumn: '1 / -1' } : null),
+            }}
+          >
             <button
               type="button"
               aria-label="More actions"
               aria-expanded={expanded}
-              title="More actions"
+              title={isBlank ? 'Primitives (Box, Cylinder, Sphere)' : 'More actions'}
               onMouseEnter={() => setHoveredId('__more')}
               onMouseLeave={() => setHoveredId(null)}
               onClick={(e) => {
                 e.stopPropagation();
                 setExpanded((v) => !v);
               }}
-              style={chipStyle(hoveredId === '__more' || expanded, cssVar('text-muted'))}
+              style={
+                isBlank
+                  ? {
+                      ...chipStyle(hoveredId === '__more' || expanded, cssVar('text-muted')),
+                      width: '100%',
+                      height: blankMoreHeight,
+                      borderRadius: 8,
+                    }
+                  : chipStyle(hoveredId === '__more' || expanded, cssVar('text-muted'))
+              }
             >
               <MoreHorizontal size={15} />
             </button>
@@ -297,7 +382,9 @@ export function QuickActionsPopup() {
                 aria-label="More quick actions"
                 style={{
                   position: 'absolute',
-                  ...(openMenuUp ? { bottom: chipSize + 6 } : { top: chipSize + 6 }),
+                  ...(openMenuUp
+                    ? { bottom: (isBlank ? blankMoreHeight : chipSize) + 6 }
+                    : { top: (isBlank ? blankMoreHeight : chipSize) + 6 }),
                   ...(alignRight ? { right: 0 } : { left: 0 }),
                   display: 'flex',
                   flexDirection: 'column',
