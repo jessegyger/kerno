@@ -4,17 +4,13 @@ import {
   Calculator,
   Check,
   CornerDownLeft,
-  Download,
   Eye,
-  FilePlus2,
-  FolderUp,
   GripHorizontal,
   GripVertical,
   Pin,
   Plus,
   RotateCcw,
   RotateCw,
-  Save,
   SlidersHorizontal,
   SquareArrowOutUpRight,
   Trash2,
@@ -23,8 +19,8 @@ import {
 import { TOUCH_KEY_SPECS, triggerTouchKeyAction, useTouchKeysStore } from './touchKeysStore';
 import { useTouchShiftStore } from './touchShiftStore';
 import { ToolbarAddPicker } from './ToolbarAddPicker';
+import { buildExtraToolbarTools, toolColorFor, useCanUndoRedo } from './toolbarCatalog';
 import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
-import { useAssetStore } from '../session/assetStore';
 import '../sketch/lineTool';
 import '../sketch/rectTool';
 import '../sketch/circleTool';
@@ -72,16 +68,11 @@ import '../construction/constructionPlaneTools';
 import '../solid/sectionAnalysisTool';
 import '../physics/physicsTool';
 import '../measure/measureTool';
-import { exportGcadFile, newGcadDocument } from '../core/io/fileActions';
-import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
 import { sketchSections, type SketchToolDef } from '../sketch/registry';
 import { useSketchStore } from '../sketch/store';
 import { useToolCoordinator } from '../session/toolCoordinator';
-import { usePrintStore } from '../print/printStore';
-import { usePrintProfileStore } from '../session/printProfileStore';
 import { useVariablesWindow } from './variablesStore';
 import { ConstraintsMark, FxMark, PrimitivesMark, SketchMark, SolidMark, ToolsMark } from './marks';
-import { AssetsIcon, FusionLibraryIcon, PrintIcon, PrintProfilesIcon } from './menuChromeIcons';
 import { MenuItem, menuDividerStyle, menuItemStyle, menuPanelStyle } from './Menu';
 import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
@@ -228,6 +219,7 @@ export function SketchToolbar() {
   const numpadOpen = useTouchKeysStore((s) => s.numpadOpen);
   const touchShiftHeld = useTouchShiftStore((s) => s.held);
   const touchShiftLocked = useTouchShiftStore((s) => s.locked);
+  const { canUndo, canRedo } = useCanUndoRedo();
   const [addPicker, setAddPicker] = useState<{
     toolbarId: string;
     anchor: { left: number; top: number; right: number; bottom: number };
@@ -393,23 +385,7 @@ export function SketchToolbar() {
     const byId = new Map<string, { tool: SketchToolDef; section: string; color: string }>();
     const registerGroup = (grp: { section: string; tools: SketchToolDef[] }) => {
       for (const tool of grp.tools) {
-        const color =
-          tool.id === 'sectionAnalysis' ||
-          tool.id === 'overhangAnalysis' ||
-          tool.id === 'measure' ||
-          tool.id === 'comparator' ||
-          tool.id === 'physics'
-            ? cssVar('palette-analysis')
-            : grp.section === 'Construction'
-              ? cssVar('palette-construction')
-              : grp.section === 'Primitives'
-                ? cssVar('palette-primitives')
-                : grp.section === 'Solid'
-                  ? cssVar('palette-solid')
-                  : grp.section === 'Constraints'
-                    ? cssVar('palette-constraints')
-                    : cssVar('palette-sketch');
-        byId.set(tool.id, { tool, section: grp.section, color });
+        byId.set(tool.id, { tool, section: grp.section, color: toolColorFor(tool.id, grp.section) });
       }
     };
     registerGroup(sketchGroup);
@@ -418,102 +394,9 @@ export function SketchToolbar() {
     registerGroup(primitivesGroup);
     registerGroup(constructionGroup);
 
-    // Extra draggable actions that live outside sketchSections() (Variables + File menu).
-    const extraTools: Array<{ id: string; label: string; section: string; color: string; icon: ReactNode; start: () => void }> = [
-      {
-        id: 'variables',
-        label: 'Variables',
-        section: 'Construction',
-        color: cssVar('palette-analysis'),
-        icon: <FxMark size={15} />,
-        start: () => useVariablesWindow.getState().show(),
-      },
-      {
-        id: 'file:new-part',
-        label: 'New Part',
-        section: 'File',
-        color: cssVar('text-secondary'),
-        icon: <FilePlus2 size={15} />,
-        start: () => void newGcadDocument(),
-      },
-      {
-        id: 'file:import',
-        label: 'Import…',
-        section: 'File',
-        color: cssVar('text-secondary'),
-        icon: <FolderUp size={15} />,
-        start: () => useSettingsStore.getState().openSettings('import-export', 'import'),
-      },
-      {
-        id: 'file:insert',
-        label: 'Insert into Design…',
-        section: 'File',
-        color: cssVar('text-secondary'),
-        icon: <FolderUp size={15} />,
-        start: () => useSettingsStore.getState().openSettings('import-export', 'insert'),
-      },
-      {
-        id: 'file:fusion-library',
-        label: 'My Fusion Library…',
-        section: 'File',
-        color: cssVar('accent'),
-        icon: <FusionLibraryIcon size={15} />,
-        start: () => void useFusionLibraryStore.getState().openPage(),
-      },
-      {
-        id: 'file:assets',
-        label: 'Assets…',
-        section: 'File',
-        color: cssVar('accent'),
-        icon: <AssetsIcon size={15} />,
-        start: () => useAssetStore.getState().openPage(),
-      },
-      {
-        id: 'file:print-profiles',
-        label: 'Print Profiles…',
-        section: 'File',
-        color: cssVar('accent'),
-        icon: <PrintProfilesIcon size={15} />,
-        start: () => usePrintProfileStore.getState().openPage(),
-      },
-      {
-        id: 'file:print',
-        label: '3D Print…',
-        section: 'File',
-        color: cssVar('accent'),
-        icon: <PrintIcon size={15} />,
-        start: () => usePrintStore.getState().open(),
-      },
-      {
-        id: 'file:export-krno',
-        label: 'Export .krno',
-        section: 'File',
-        color: cssVar('text-secondary'),
-        icon: <Save size={15} />,
-        start: () => void exportGcadFile(),
-      },
-      {
-        id: 'file:export',
-        label: 'Export…',
-        section: 'File',
-        color: cssVar('text-secondary'),
-        icon: <Download size={15} />,
-        start: () => useSettingsStore.getState().openSettings('import-export', 'export'),
-      },
-    ];
-    for (const extra of extraTools) {
-      byId.set(extra.id, {
-        tool: {
-          id: extra.id,
-          label: extra.label,
-          section: extra.section,
-          family: 'solid',
-          icon: extra.icon,
-          start: extra.start,
-        },
-        section: extra.section,
-        color: extra.color,
-      });
+    // Extra draggable actions that live outside sketchSections() (Edit, Variables, File/Libraries).
+    for (const extra of buildExtraToolbarTools()) {
+      byId.set(extra.tool.id, extra);
     }
 
     return {
@@ -1725,6 +1608,9 @@ export function SketchToolbar() {
                   (drawing && tool.id === drawTool) ||
                   activeToolId === tool.id ||
                   constraintTool === tool.id;
+                const isHistoryDisabled =
+                  (tool.id === 'edit:undo' && !canUndo) ||
+                  (tool.id === 'edit:redo' && !canRedo);
                 const tooltip = tool.shortcut ? `${tool.label} (${tool.shortcut})` : tool.label;
 
                 return (
@@ -1740,6 +1626,7 @@ export function SketchToolbar() {
                       type="button"
                       aria-label={tool.label}
                       aria-pressed={active}
+                      aria-disabled={!customizing && isHistoryDisabled ? true : undefined}
                       title={tooltip}
                       data-pinned-tool={tool.id}
                       onPointerDown={(ev) =>
@@ -1758,7 +1645,7 @@ export function SketchToolbar() {
                       }
                       onClick={() => {
                         if (performance.now() < suppressClickUntilRef.current) return;
-                        if (!customizing) runTool(tool);
+                        if (!customizing && !isHistoryDisabled) runTool(tool);
                       }}
                       onContextMenu={(ev) => {
                         ev.preventDefault();
@@ -1798,11 +1685,12 @@ export function SketchToolbar() {
                         height: barButtonSize,
                         padding: 0,
                         borderRadius: 7,
-                        cursor: customizing ? 'grab' : 'pointer',
+                        cursor: customizing ? 'grab' : isHistoryDisabled ? 'default' : 'pointer',
                         touchAction: 'none',
                         color: active ? cssVar('accent') : mutedCategoryColor(color),
                         background: active ? cssVar('accent-soft') : 'transparent',
                         border: `1px solid ${active ? cssVar('accent-border') : cssVar('border')}`,
+                        opacity: !customizing && isHistoryDisabled ? 0.36 : 1,
                         transform: barIconScale !== 1 ? `scale(1)` : undefined,
                       }}
                     >

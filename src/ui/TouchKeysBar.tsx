@@ -30,7 +30,6 @@ import { useTouchShiftStore } from './touchShiftStore';
 import { usePrintStore } from '../print/printStore';
 import { useAssetStore } from '../session/assetStore';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
-import { sketchSections, type SketchToolDef } from '../sketch/registry';
 import { useSketchStore } from '../sketch/store';
 import { useToolCoordinator } from '../session/toolCoordinator';
 import { useChromeInsets } from './chromeLayout';
@@ -75,6 +74,7 @@ import {
 } from './dragInput';
 import type { ToolbarItem, TouchKeyId } from './toolbarStore';
 import { ToolbarAddPicker } from './ToolbarAddPicker';
+import { buildAllToolbarToolsById, useCanUndoRedo } from './toolbarCatalog';
 
 export { defaultTouchKeyItems, reorderTouchKeyItems, type TouchKeyBarItem };
 
@@ -330,15 +330,8 @@ export function TouchKeysBar({
   const isBarDraggingRef = useRef<boolean>(false);
   const isItemReorderingRef = useRef<boolean>(false);
 
-  const allToolsById = useMemo(() => {
-    const map = new Map<string, SketchToolDef>();
-    for (const sec of sketchSections()) {
-      for (const tool of sec.tools) {
-        map.set(tool.id, tool);
-      }
-    }
-    return map;
-  }, []);
+  const { canUndo, canRedo } = useCanUndoRedo();
+  const allToolsById = useMemo(() => buildAllToolbarToolsById(), []);
 
   useEffect(() => {
     const onResize = () => setViewport({ vw: window.innerWidth, vh: window.innerHeight });
@@ -1218,9 +1211,13 @@ export function TouchKeysBar({
             );
           }
 
-          const tool = allToolsById.get(entry.toolId);
-          if (!tool) return null;
+          const catalogEntry = allToolsById.get(entry.toolId);
+          if (!catalogEntry) return null;
+          const { tool, color } = catalogEntry;
           const active = isToolIdActive(tool.id);
+          const isHistoryDisabled =
+            (tool.id === 'edit:undo' && !canUndo) ||
+            (tool.id === 'edit:redo' && !canRedo);
           return (
             <div
               key={`tool:${tool.id}:${idx}`}
@@ -1240,16 +1237,21 @@ export function TouchKeysBar({
                 type="button"
                 aria-label={tool.label}
                 aria-pressed={active}
+                aria-disabled={!customizing && isHistoryDisabled ? true : undefined}
                 title={tool.shortcut ? `${tool.label} (${tool.shortcut}) — drag to reorder or move` : `${tool.label} — drag to reorder or move`}
                 onMouseDown={(e) => e.preventDefault()}
                 onPointerDown={(e) => beginItemReorder(idx, e)}
                 onClick={() => {
                   if (performance.now() < suppressClickUntilRef.current) return;
+                  if (isHistoryDisabled) return;
                   blurNonFormInput();
                   tool.start();
                 }}
                 style={{
                   ...keyBtnStyle({ active, isEsc: false, isPalette: false, isEnter: false, isVertical, buttonSize }),
+                  color: active ? cssVar('accent') : color,
+                  opacity: !customizing && isHistoryDisabled ? 0.36 : 1,
+                  cursor: !customizing && isHistoryDisabled ? 'default' : 'pointer',
                   touchAction: 'none',
                 }}
               >
@@ -1373,7 +1375,7 @@ export function TouchKeysBar({
             {draggedEntry.kind === 'key'
               ? TOUCH_KEY_SPECS[draggedEntry.id].label
               : draggedEntry.kind === 'tool'
-                ? allToolsById.get(draggedEntry.toolId)?.label ?? draggedEntry.toolId
+                ? allToolsById.get(draggedEntry.toolId)?.tool.label ?? draggedEntry.toolId
                 : 'Divider'}
           </span>
           <span style={{ fontSize: 10, color: cssVar('text-muted') }}>

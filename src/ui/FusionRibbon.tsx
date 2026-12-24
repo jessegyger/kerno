@@ -5,6 +5,7 @@ import {
   Eye,
   FilePlus2,
   FolderUp,
+  PackagePlus,
   GripVertical,
   PanelTop,
   Pin,
@@ -1838,7 +1839,7 @@ export function FusionRibbon() {
             <FolderUp size={15} /><span>Import…</span>
           </MenuItem>
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); openSettings('import-export', 'insert'); }}>
-            <FolderUp size={15} /><span>Insert into Design…</span>
+            <PackagePlus size={15} /><span>Insert into Design…</span>
           </MenuItem>
           <div style={menuDividerStyle} />
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); void useFusionLibraryStore.getState().openPage(); }}>
