@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import {
+  ArrowBigUp,
   Calculator,
   Check,
   CornerDownLeft,
@@ -20,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { TOUCH_KEY_SPECS, triggerTouchKeyAction, useTouchKeysStore } from './touchKeysStore';
+import { useTouchShiftStore } from './touchShiftStore';
 import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 import { useAssetStore } from '../session/assetStore';
 import '../sketch/lineTool';
@@ -220,6 +222,7 @@ export function SketchToolbar() {
   const activeSection = useToolCoordinator((s) => s.activeSection);
   const externalToolbarDrop = useTouchKeysStore((s) => s.externalToolbarDrop);
   const numpadOpen = useTouchKeysStore((s) => s.numpadOpen);
+  const touchShiftHeld = useTouchShiftStore((s) => s.held);
 
   // Track window viewport dimensions
   useEffect(() => {
@@ -1470,8 +1473,10 @@ export function SketchToolbar() {
 
                 if (item.kind === 'key') {
                   const spec = TOUCH_KEY_SPECS[item.keyId];
-                  const active =
-                    spec.kind === 'numpad'
+                  const isShift = spec.kind === 'shift';
+                  const active = isShift
+                    ? touchShiftHeld
+                    : spec.kind === 'numpad'
                       ? numpadOpen
                       : Boolean(
                           spec.toolId &&
@@ -1482,23 +1487,24 @@ export function SketchToolbar() {
                   const isEsc = spec.kind === 'esc';
                   const isEnter = spec.kind === 'enter';
                   const isPalette = spec.kind === 'palette';
-                  const keyIcon =
-                    spec.kind === 'numpad' ? (
-                      <Calculator size={iconSize} strokeWidth={2} />
-                    ) : isEnter ? (
-                      <CornerDownLeft size={iconSize} strokeWidth={2.4} />
-                    ) : (
-                      <span
-                        style={{
-                          fontSize: Math.max(10, Math.round(11.5 * iconScale)),
-                          fontWeight: 700,
-                          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                          lineHeight: 1,
-                        }}
-                      >
-                        {spec.label}
-                      </span>
-                    );
+                  const keyIcon = isShift ? (
+                    <ArrowBigUp size={iconSize} strokeWidth={2} fill={active ? 'currentColor' : 'none'} />
+                  ) : spec.kind === 'numpad' ? (
+                    <Calculator size={iconSize} strokeWidth={2} />
+                  ) : isEnter ? (
+                    <CornerDownLeft size={iconSize} strokeWidth={2.4} />
+                  ) : (
+                    <span
+                      style={{
+                        fontSize: Math.max(10, Math.round(11.5 * iconScale)),
+                        fontWeight: 700,
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        lineHeight: 1,
+                      }}
+                    >
+                      {spec.label}
+                    </span>
+                  );
                   return (
                     <div
                       key={itemKey}
@@ -1511,10 +1517,21 @@ export function SketchToolbar() {
                       <button
                         type="button"
                         aria-label={spec.title}
-                        aria-pressed={spec.kind === 'tool' || spec.kind === 'numpad' ? active : undefined}
+                        aria-pressed={spec.kind === 'tool' || spec.kind === 'numpad' || isShift ? active : undefined}
                         title={spec.title}
                         onMouseDown={(e) => e.preventDefault()}
-                        onPointerDown={(ev) =>
+                        onPointerDown={(ev) => {
+                          if (isShift && !customizing) {
+                            ev.stopPropagation();
+                            ev.preventDefault();
+                            try {
+                              ev.currentTarget.setPointerCapture(ev.pointerId);
+                            } catch {
+                              // ignore
+                            }
+                            useTouchShiftStore.getState().setHeld(true);
+                            return;
+                          }
                           beginItemDrag(
                             {
                               kind: 'toolbar-item',
@@ -1525,15 +1542,51 @@ export function SketchToolbar() {
                               icon: keyIcon,
                             },
                             ev,
-                          )
+                          );
+                        }}
+                        onPointerUp={
+                          isShift
+                            ? (ev) => {
+                                if (!customizing) {
+                                  ev.stopPropagation();
+                                  try {
+                                    if (ev.currentTarget.hasPointerCapture(ev.pointerId)) {
+                                      ev.currentTarget.releasePointerCapture(ev.pointerId);
+                                    }
+                                  } catch {
+                                    // ignore
+                                  }
+                                  useTouchShiftStore.getState().setHeld(false);
+                                }
+                              }
+                            : undefined
+                        }
+                        onPointerCancel={
+                          isShift
+                            ? (ev) => {
+                                if (!customizing) {
+                                  ev.stopPropagation();
+                                  useTouchShiftStore.getState().setHeld(false);
+                                }
+                              }
+                            : undefined
+                        }
+                        onLostPointerCapture={
+                          isShift
+                            ? () => {
+                                if (!customizing) useTouchShiftStore.getState().setHeld(false);
+                              }
+                            : undefined
                         }
                         onClick={() => {
+                          if (isShift) return;
                           if (performance.now() < suppressClickUntilRef.current) return;
                           if (!customizing) triggerTouchKeyAction(spec.id);
                         }}
                         onContextMenu={(ev) => {
                           ev.preventDefault();
                           ev.stopPropagation();
+                          if (isShift && !customizing && ev.button !== 2) return;
                           if (isContextSuppressed()) return;
                           const menuItems: ContextMenuState['items'] = [];
                           if (bar.items.length > 1) {

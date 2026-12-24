@@ -12,6 +12,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
+  ArrowBigUp,
   Calculator,
   CornerDownLeft,
   Delete,
@@ -24,6 +25,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useTouchShiftStore } from './touchShiftStore';
 import { usePrintStore } from '../print/printStore';
 import { useAssetStore } from '../session/assetStore';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
@@ -198,6 +200,7 @@ export function TouchKeysBar({
   const togglePinTool = useTouchKeysStore((s) => s.togglePinTool);
   const numpadOpen = useTouchKeysStore((s) => s.numpadOpen);
   const setNumpadOpen = useTouchKeysStore((s) => s.setNumpadOpen);
+  const touchShiftHeld = useTouchShiftStore((s) => s.held);
   const externalDropIndex = useTouchKeysStore((s) => s.externalDropIndex);
   const setExternalToolbarDrop = useTouchKeysStore((s) => s.setExternalToolbarDrop);
   const insertToolbarItem = useToolbarStore((s) => s.insertItem);
@@ -952,8 +955,12 @@ export function TouchKeysBar({
 
           if (entry.kind === 'key') {
             const spec = TOUCH_KEY_SPECS[entry.id];
-            const active =
-              spec.kind === 'numpad' ? numpadOpen : isToolIdActive(spec.toolId);
+            const isShift = spec.kind === 'shift';
+            const active = isShift
+              ? touchShiftHeld
+              : spec.kind === 'numpad'
+                ? numpadOpen
+                : isToolIdActive(spec.toolId);
             const isEsc = spec.kind === 'esc';
             const isPalette = spec.kind === 'palette';
             const isEnter = spec.kind === 'enter';
@@ -974,20 +981,72 @@ export function TouchKeysBar({
                 <button
                   type="button"
                   aria-label={spec.title}
-                  aria-pressed={spec.kind === 'tool' || spec.kind === 'numpad' ? active : undefined}
-                  title={`${spec.title} (drag to reorder or move to any toolbar)`}
+                  aria-pressed={spec.kind === 'tool' || spec.kind === 'numpad' || isShift ? active : undefined}
+                  title={`${spec.title} (customize to drag to another toolbar)`}
                   onMouseDown={(e) => e.preventDefault()}
-                  onPointerDown={(e) => beginItemReorder(idx, e)}
+                  onContextMenu={isShift ? (e) => e.preventDefault() : undefined}
+                  onPointerDown={(e) => {
+                    if (isShift && !customizing) {
+                      e.stopPropagation();
+                      e.preventDefault();
+                      try {
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                      } catch {
+                        // ignore
+                      }
+                      useTouchShiftStore.getState().setHeld(true);
+                      return;
+                    }
+                    beginItemReorder(idx, e);
+                  }}
+                  onPointerUp={
+                    isShift
+                      ? (e) => {
+                          if (!customizing) {
+                            e.stopPropagation();
+                            try {
+                              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                                e.currentTarget.releasePointerCapture(e.pointerId);
+                              }
+                            } catch {
+                              // ignore
+                            }
+                            useTouchShiftStore.getState().setHeld(false);
+                          }
+                        }
+                      : undefined
+                  }
+                  onPointerCancel={
+                    isShift
+                      ? (e) => {
+                          if (!customizing) {
+                            e.stopPropagation();
+                            useTouchShiftStore.getState().setHeld(false);
+                          }
+                        }
+                      : undefined
+                  }
+                  onLostPointerCapture={
+                    isShift
+                      ? () => {
+                          if (!customizing) useTouchShiftStore.getState().setHeld(false);
+                        }
+                      : undefined
+                  }
                   onClick={() => {
+                    if (isShift) return;
                     if (performance.now() < suppressClickUntilRef.current) return;
                     triggerKey(spec);
                   }}
                   style={{
                     ...keyBtnStyle({ active, isEsc, isPalette, isEnter, isVertical, buttonSize }),
                     touchAction: 'none',
+                    WebkitTouchCallout: 'none',
                   }}
                 >
-                  {spec.kind === 'numpad' ? (
+                  {isShift ? (
+                    <ArrowBigUp size={17} strokeWidth={2} fill={active ? 'currentColor' : 'none'} />
+                  ) : spec.kind === 'numpad' ? (
                     <Calculator size={16} strokeWidth={2} />
                   ) : isEnter ? (
                     <CornerDownLeft size={19} strokeWidth={2.4} />

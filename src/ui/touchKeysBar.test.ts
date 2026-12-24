@@ -52,15 +52,15 @@ describe('TouchKeysBar item reordering and cross-toolbar interchangeability', ()
   it('moves keys forward and backward without losing items', () => {
     const items = defaultTouchKeyItems();
     const ids = (arr: typeof items) => arr.map((it) => (it.kind === 'key' ? it.id : it.kind));
-    expect(ids(items)).toEqual(['esc', 'x', 'del', 'divider', 'numpad', 'enter', 's']);
+    expect(ids(items)).toEqual(['shift', 'esc', 'x', 'del', 'divider', 'numpad', 'enter', 's']);
 
-    // Move Enter (index 5) to the top (before index 0)
-    const enterTop = reorderTouchKeyItems(items, 5, 0);
-    expect(ids(enterTop)).toEqual(['enter', 'esc', 'x', 'del', 'divider', 'numpad', 's']);
+    // Move Enter (index 6) to the top (before index 0)
+    const enterTop = reorderTouchKeyItems(items, 6, 0);
+    expect(ids(enterTop)).toEqual(['enter', 'shift', 'esc', 'x', 'del', 'divider', 'numpad', 's']);
 
-    // Move Esc (index 0) to the bottom (slot 7)
-    const escBottom = reorderTouchKeyItems(items, 0, items.length);
-    expect(ids(escBottom)).toEqual(['x', 'del', 'divider', 'numpad', 'enter', 's', 'esc']);
+    // Move Shift (index 0) to the bottom (slot 8)
+    const shiftBottom = reorderTouchKeyItems(items, 0, items.length);
+    expect(ids(shiftBottom)).toEqual(['esc', 'x', 'del', 'divider', 'numpad', 'enter', 's', 'shift']);
 
     // No-op when dropped on itself or immediately after itself
     expect(ids(reorderTouchKeyItems(items, 2, 2))).toEqual(ids(items));
@@ -69,6 +69,7 @@ describe('TouchKeysBar item reordering and cross-toolbar interchangeability', ()
 
   it('supports moving CAD tools onto TouchKeysBar and shortcut keys onto SketchToolbar bars', () => {
     expect(sanitizeToolbarItem({ kind: 'key', keyId: 'esc' })).toEqual({ kind: 'key', keyId: 'esc' });
+    expect(sanitizeToolbarItem({ kind: 'key', keyId: 'shift' })).toEqual({ kind: 'key', keyId: 'shift' });
     expect(sanitizeToolbarItem({ kind: 'key', keyId: 'invalid' })).toBeNull();
 
     useTouchKeysStore.getState().resetLayout();
@@ -78,11 +79,11 @@ describe('TouchKeysBar item reordering and cross-toolbar interchangeability', ()
     useTouchKeysStore.getState().insertItem({ kind: 'tool', toolId: 'line' }, 1);
     expect(useTouchKeysStore.getState().layout.items[1]).toEqual({ kind: 'tool', toolId: 'line' });
 
-    // Drag a shortcut key (esc) onto main CAD toolbar and remove it from TouchKeysBar
-    useToolbarStore.getState().insertItem('main', { kind: 'key', keyId: 'esc' }, 0);
+    // Drag a shortcut key (shift) onto main CAD toolbar and remove it from TouchKeysBar
+    useToolbarStore.getState().insertItem('main', { kind: 'key', keyId: 'shift' }, 0);
     useTouchKeysStore.getState().removeItem(0);
-    expect(useToolbarStore.getState().toolbars[0]?.items[0]).toEqual({ kind: 'key', keyId: 'esc' });
-    expect(useTouchKeysStore.getState().layout.items.some((i) => i.kind === 'key' && i.id === 'esc')).toBe(false);
+    expect(useToolbarStore.getState().toolbars[0]?.items[0]).toEqual({ kind: 'key', keyId: 'shift' });
+    expect(useTouchKeysStore.getState().layout.items.some((i) => i.kind === 'key' && i.id === 'shift')).toBe(false);
 
     // Pop out a shortcut key as its own floating toolbar
     const poppedId = useToolbarStore.getState().popOutItem({ kind: 'key', keyId: 'enter' }, { x: 120, y: 140 });

@@ -15,7 +15,7 @@ import { useSettingsStore } from './settingsStore';
 import { useTouchKeysStore } from './touchKeysStore';
 
 export type ToolbarMenuId = 'sketch' | 'constraints' | 'solid' | 'primitives' | 'construction' | 'file';
-export type TouchKeyId = 'esc' | 'x' | 'del' | 'numpad' | 'enter' | 's';
+export type TouchKeyId = 'esc' | 'x' | 'del' | 'numpad' | 'enter' | 's' | 'shift';
 
 export type ToolbarItem =
   | { kind: 'menu'; menuId: ToolbarMenuId }
@@ -92,7 +92,7 @@ const MAGNET_SNAP_PX = 16;
 const VIEWPORT_PAD = 6;
 
 const VALID_MENU_IDS = new Set<ToolbarMenuId>(['sketch', 'solid', 'primitives', 'constraints', 'construction', 'file']);
-const VALID_TOUCH_KEY_IDS = new Set<TouchKeyId>(['esc', 'x', 'del', 'numpad', 'enter', 's']);
+const VALID_TOUCH_KEY_IDS = new Set<TouchKeyId>(['esc', 'x', 'del', 'numpad', 'enter', 's', 'shift']);
 const VALID_DOCKS = new Set<ToolbarDockEdge>(['top', 'bottom', 'left', 'right', 'float']);
 
 let idCounter = 1;

@@ -7,7 +7,7 @@ export interface TouchKeySpec {
   label: string;
   title: string;
   keyChar?: string;
-  kind: 'esc' | 'tool' | 'del' | 'numpad' | 'enter' | 'palette';
+  kind: 'esc' | 'tool' | 'del' | 'numpad' | 'enter' | 'palette' | 'shift';
   toolId?: string;
 }
 
@@ -23,9 +23,15 @@ export const TOUCH_KEY_SPECS: Record<TouchKeyId, TouchKeySpec> = {
   numpad: { id: 'numpad', label: '123', title: 'Toggle floating numpad (enter numbers without OS keyboard)', kind: 'numpad' },
   enter: { id: 'enter', label: '↵', title: 'Confirm / Apply (Enter)', kind: 'enter' },
   s: { id: 's', label: 'S', title: 'Command Search (S)', kind: 'palette' },
+  shift: {
+    id: 'shift',
+    label: '⇧',
+    title: 'Hold Shift: 1-finger precision crosshair aim (lift to click) or 2-finger orbit',
+    kind: 'shift',
+  },
 };
 
-const CORE_KEY_IDS: readonly TouchKeyId[] = ['esc', 'x', 'del', 'numpad', 'enter', 's'];
+const CORE_KEY_IDS: readonly TouchKeyId[] = ['esc', 'x', 'del', 'numpad', 'enter', 's', 'shift'];
 
 function isTouchKeyId(v: unknown): v is TouchKeyId {
   return typeof v === 'string' && (CORE_KEY_IDS as readonly string[]).includes(v);
@@ -33,6 +39,7 @@ function isTouchKeyId(v: unknown): v is TouchKeyId {
 
 export function defaultTouchKeyItems(): TouchKeyBarItem[] {
   return [
+    { kind: 'key', id: 'shift' },
     { kind: 'key', id: 'esc' },
     { kind: 'key', id: 'x' },
     { kind: 'key', id: 'del' },
@@ -105,6 +112,8 @@ function parseSavedItems(parsed: Partial<TouchKeysLayout> & { pinnedToolIds?: un
   return base;
 }
 
+const SHIFT_MIGRATED_KEY = 'gcad:touchKeysShiftMigrated:v1';
+
 function loadTouchKeysLayout(): TouchKeysLayout {
   if (typeof window === 'undefined') return defaultTouchKeysLayout();
   try {
@@ -125,13 +134,20 @@ function loadTouchKeysLayout(): TouchKeysLayout {
         : validDock === 'top' || validDock === 'bottom'
           ? 'horizontal'
           : 'vertical';
+    const items = parseSavedItems(parsed);
+    if (!window.localStorage.getItem(SHIFT_MIGRATED_KEY)) {
+      window.localStorage.setItem(SHIFT_MIGRATED_KEY, '1');
+      if (!items.some((item) => item.kind === 'key' && item.id === 'shift')) {
+        items.unshift({ kind: 'key', id: 'shift' });
+      }
+    }
     return {
       dock: validDock,
       x: typeof parsed.x === 'number' && Number.isFinite(parsed.x) ? parsed.x : 0,
       y: typeof parsed.y === 'number' && Number.isFinite(parsed.y) ? parsed.y : 0,
       centered: typeof parsed.centered === 'boolean' ? parsed.centered : true,
       orientation: validOrient,
-      items: parseSavedItems(parsed),
+      items,
     };
   } catch {
     return defaultTouchKeysLayout();
@@ -261,6 +277,7 @@ export function triggerTouchKeyAction(
   },
 ): void {
   const spec = TOUCH_KEY_SPECS[keyId];
+  if (spec.kind === 'shift') return;
   if (spec.kind === 'esc') {
     if (useTouchKeysStore.getState().numpadOpen) {
       useTouchKeysStore.getState().setNumpadOpen(false);

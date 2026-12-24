@@ -81,30 +81,3 @@ describe('touch keys local setting', () => {
   });
 });
 
-describe('touch shift local setting', () => {
-  const SHIFT_KEY = 'gcad:touchShift:v1';
-
-  it('defaults to auto and stores overrides locally without syncing to cloud', async () => {
-    const data = stubStorage({});
-    vi.resetModules();
-    const fetchSpy = vi.fn();
-    vi.stubGlobal('fetch', fetchSpy);
-
-    const mod = await import('./settingsStore');
-    expect(mod.useSettingsStore.getState().touchShift).toBe('auto');
-
-    mod.useSettingsStore.getState().setTouchShift('off');
-    expect(data.get(SHIFT_KEY)).toBe('off');
-    expect(mod.useSettingsStore.getState().touchShift).toBe('off');
-    expect(fetchSpy).not.toHaveBeenCalled();
-
-    vi.resetModules();
-    const reloaded = await import('./settingsStore');
-    expect(reloaded.useSettingsStore.getState().touchShift).toBe('off');
-
-    reloaded.useSettingsStore.getState().setTouchShift('on');
-    expect(data.get(SHIFT_KEY)).toBe('on');
-  });
-});
-
-

@@ -693,8 +693,6 @@ function GeneralSection() {
   const setTouchKeys = useSettingsStore((s) => s.setTouchKeys);
   const quickActions = useSettingsStore((s) => s.quickActions);
   const setQuickActions = useSettingsStore((s) => s.setQuickActions);
-  const touchShift = useSettingsStore((s) => s.touchShift);
-  const setTouchShift = useSettingsStore((s) => s.setTouchShift);
   const showPerfLog = useSettingsStore((s) => s.showPerfLog);
   const setShowPerfLog = useSettingsStore((s) => s.setShowPerfLog);
   const showVersionStamp = useSettingsStore((s) => s.showVersionStamp);
@@ -790,27 +788,6 @@ function GeneralSection() {
           label="Off"
           active={quickActions === 'off'}
           onClick={() => setQuickActions('off')}
-        />
-      </PlaceholderCard>
-
-      <PlaceholderCard
-        title="Left Shift button (this device only)"
-        body="Floating Shift button on the left edge for mobile and tablet. Hold Shift + drag 1 finger to aim a precision crosshair (lift to click/snap), or hold Shift + 2 fingers to orbit. Saved locally — never affects PC."
-      >
-        <ModeChip
-          label="Auto (Tablet / Phone)"
-          active={touchShift === 'auto'}
-          onClick={() => setTouchShift('auto')}
-        />
-        <ModeChip
-          label="Always On"
-          active={touchShift === 'on'}
-          onClick={() => setTouchShift('on')}
-        />
-        <ModeChip
-          label="Off"
-          active={touchShift === 'off'}
-          onClick={() => setTouchShift('off')}
         />
       </PlaceholderCard>
 

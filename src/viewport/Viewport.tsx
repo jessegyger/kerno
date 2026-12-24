@@ -17585,6 +17585,17 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       return;
     }
     if ((e.target as Element | null)?.closest?.('[role="menu"]')) return;
+    // Never pop up the right-click menu from a touch/pen long-press while a tool is active
+    // (e.g. touching or slowly dragging a Fillet, Chamfer, Extrude, or Move 3D arrow handle).
+    const isTouchOrPenContext =
+      !rightPress.current &&
+      (activeTouchesRef.current.size > 0 ||
+        penPointersRef.current.size > 0 ||
+        e.button === 0);
+    if (isTouchOrPenContext && anyToolRunning()) {
+      setSolidMenu(null);
+      return;
+    }
     const drag = rightPress.current;
     const dragDist = drag ? Math.hypot(e.clientX - drag.x, e.clientY - drag.y) : 0;
     if (drag?.moved || dragDist > 5) {
