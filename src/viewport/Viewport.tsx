@@ -16136,7 +16136,18 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         !(textNow.active && (textNow.mode === 'sketch' || Boolean(textNow.solidTarget))) &&
         !(assetPlaceNow.active && assetPlaceNow.step === 'adjust') &&
         !(useSketchPatternPathStore.getState().active && useSketchPatternPathStore.getState().pick === 'objects');
-      if (holdingAllowed && rendererRef.current && cameraController) {
+      // On touch, Finger 1 of a 2-finger pan/zoom always lands before Finger 2.
+      // Defer any non-handle touch press while a tool is active until pointerup so
+      // 2-finger pan/zoom never deselects profiles, snaps distances, or clears previews.
+      const touchToolDeferAllowed =
+        toolRunning &&
+        e.pointerType === 'touch' &&
+        !replayingAimRef.current &&
+        !(usePhysicsStore.getState().active && usePhysicsStore.getState().mode === 'grab') &&
+        !(textNow.active && (textNow.mode === 'sketch' || Boolean(textNow.solidTarget))) &&
+        !(assetPlaceNow.active && assetPlaceNow.step === 'adjust') &&
+        !(useSketchPatternPathStore.getState().active && useSketchPatternPathStore.getState().pick === 'objects');
+      if ((holdingAllowed || touchToolDeferAllowed) && rendererRef.current && cameraController) {
         const height = rendererRef.current.domElement.clientHeight;
         const arrowSets: ExtrudeArrow[][] = [
           arrowsRef.current,
@@ -16250,7 +16261,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             .intersectObjects(solidGroupRef.current.children, true)
             .find((hit) => hit.object.visible && solidFaceUserData(hit.object.userData)),
         );
-        if (onFace && !onArrow && !onGizmo && !onVertex) {
+        if (((holdingAllowed && onFace) || touchToolDeferAllowed) && !onArrow && !onGizmo && !onVertex) {
           withheldRef.current = { pointer: toolPointer(e), el: e.currentTarget };
           pressRef.current = {
             x: e.clientX,
@@ -16261,25 +16272,30 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             moved: false,
             orbit: false,
           };
-          const pressEvent = {
-            clientX: e.clientX,
-            clientY: e.clientY,
-            shiftKey: e.shiftKey,
-            ctrlKey: e.ctrlKey,
-            metaKey: e.metaKey,
-          };
-          const pressEl = e.currentTarget;
-          if (stackTimerRef.current) clearTimeout(stackTimerRef.current);
-          stackTimerRef.current = setTimeout(() => {
-            stackTimerRef.current = null;
-            openFaceStack(pressEvent);
-            stackPressRef.current = {
-              pointer: { ...pressEvent },
-              el: pressEl,
-              toolClick: true,
+          if (holdingAllowed && onFace) {
+            const pressEvent = {
+              clientX: e.clientX,
+              clientY: e.clientY,
+              shiftKey: e.shiftKey,
+              ctrlKey: e.ctrlKey,
+              metaKey: e.metaKey,
             };
-          }, FACE_STACK_HOLD_MS);
-          e.currentTarget.setPointerCapture(e.pointerId);
+            const pressEl = e.currentTarget;
+            if (stackTimerRef.current) clearTimeout(stackTimerRef.current);
+            stackTimerRef.current = setTimeout(() => {
+              stackTimerRef.current = null;
+              openFaceStack(pressEvent);
+              stackPressRef.current = {
+                pointer: { ...pressEvent },
+                el: pressEl,
+                toolClick: true,
+              };
+            }, FACE_STACK_HOLD_MS);
+          }
+          // Never capture a touch pointer here — capturing Finger 1 cancels Finger 2 during fast 2-finger pan/zoom.
+          if (e.pointerType !== 'touch') {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          }
           return;
         }
       }
@@ -17406,7 +17422,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         return;
       }
       // No stack: this was an ordinary click, so the tool gets it now, on release.
-      replayClickOnFace(null, withheld.pointer, withheld.el);
+      if (e.type !== 'pointercancel') {
+        replayClickOnFace(null, withheld.pointer, withheld.el);
+      }
       pressRef.current = null;
       if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
       return;
