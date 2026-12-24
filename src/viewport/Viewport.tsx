@@ -2735,8 +2735,16 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       }
       scheduleRender(true, false);
     };
-    const onViewportPointerUp = () => {
+    const onViewportPointerUp = (e: PointerEvent) => {
       isPointerDownRef.current = false;
+      if (e.pointerType === 'pen') penPointersRef.current.delete(e.pointerId);
+      if (e.pointerType === 'touch') {
+        activeTouchesRef.current.delete(e.pointerId);
+        if (activeTouchesRef.current.size === 0) {
+          multiTouchRef.current = false;
+          touchGestureRef.current = null;
+        }
+      }
       const pendingRelease = facePullReleaseTriggerRef.current;
       if (pendingRelease) {
         facePullReleaseTriggerRef.current = null;
@@ -17101,14 +17109,19 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         rightPress.current = null;
       }
     }
-    const el = e.target as Element | null;
-    if (el?.closest?.('#viewcube-nav-overlay') || el?.closest?.('[role="menu"]')) return;
     if (e.pointerType === 'pen') penPointersRef.current.delete(e.pointerId);
-    if (e.pointerType === 'touch') {
-      // pointercancel on a fast pinch is not a lift. The camera keeps zooming.
-      if (e.type === 'pointercancel' && multiTouchRef.current && activeTouchesRef.current.size >= 2) {
-        return;
+    const el = e.target as Element | null;
+    if (el?.closest?.('#viewcube-nav-overlay') || el?.closest?.('[role="menu"]')) {
+      if (e.pointerType === 'touch') {
+        activeTouchesRef.current.delete(e.pointerId);
+        if (activeTouchesRef.current.size === 0) {
+          multiTouchRef.current = false;
+          touchGestureRef.current = null;
+        }
       }
+      return;
+    }
+    if (e.pointerType === 'touch') {
       const tracked = activeTouchesRef.current.has(e.pointerId);
       activeTouchesRef.current.delete(e.pointerId);
       // A palm, or a finger the pen cancelled, must not select or finish a tool drag.
