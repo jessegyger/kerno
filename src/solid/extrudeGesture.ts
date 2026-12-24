@@ -60,8 +60,10 @@ function grabArrow(event: ToolPointer, host: ToolGestureHost): boolean {
   } catch {
     value = 0;
   }
+  const side: 1 | 2 = arrow.side === 2 ? 2 : 1;
+  const dragAxis = side === 2 ? arrow.direction.clone().normalize() : arrow.normal;
   const head = arrow.origin.clone().project(host.camera);
-  const tip = arrow.origin.clone().add(arrow.normal).project(host.camera);
+  const tip = arrow.origin.clone().add(dragAxis).project(host.camera);
   let screenX = ((tip.x - head.x) * host.viewWidth) / 2;
   let screenY = (-(tip.y - head.y) * host.viewHeight) / 2;
   const screenLength = Math.hypot(screenX, screenY);
@@ -74,13 +76,13 @@ function grabArrow(event: ToolPointer, host: ToolGestureHost): boolean {
   }
   const wpp = worldUnitsPerPixel(host.camera, host.viewHeight, Math.max(host.camera.position.distanceTo(arrow.origin), 1));
   drag = {
-    side: arrow.side === 2 ? 2 : 1,
+    side,
     origin: arrow.origin,
-    normal: arrow.normal,
+    normal: dragAxis,
     x: event.clientX,
     y: event.clientY,
     value,
-    grabAlong: dragDistance(host.raycaster.ray, arrow.origin, arrow.normal, host.camera),
+    grabAlong: dragDistance(host.raycaster.ray, arrow.origin, dragAxis, host.camera),
     screenX,
     screenY,
     wpp,
@@ -313,7 +315,7 @@ export const extrudeGesture: ToolGesture = {
         return snapMmToLayerHeight(mm, ctx.layerHeightMm);
       };
       if (drag.side === 2) {
-        tool.setDistance2(formatUserLength(applyLayerSnap(Math.max(0, drag.value - travel))));
+        tool.setDistance2(formatUserLength(applyLayerSnap(Math.max(0, drag.value + travel))));
         return true;
       }
       if (tool.face && effectiveFaceBinding(tool)?.kind === 'sketch-curve') {

@@ -162,22 +162,34 @@ describe('extrude gesture on the tool', () => {
     release();
   });
 
-  it('focuses the second distance when the opposite arrow is dragged', () => {
+  it('focuses the second distance when the opposite arrow is dragged and follows arrow.direction even after side 1 flips negative', () => {
     useExtrudeStore.setState({ active: true, distance: '10', distance2: '4', span: 'two', operationLocked: true });
     const distance = field();
     const opposite = field();
     const releaseDistance = bindDraggedInput('extrude-distance', () => distance);
     const releaseOpposite = bindDraggedInput('extrude-distance-2', () => opposite);
-    const pulled = { ...arrow(), side: 2 as const };
     const down = { clientX: 0, clientY: 0, shiftKey: false, ctrlKey: false, metaKey: false };
-    expect(extrudeGesture.pointerDown?.(down, host(rayThrough(20), cameraAt(20), [], [pulled]))).toBe(true);
+
+    // Case 1: side 1 is positive (+Z), so side 2 arrow points along -Z. Dragging toward -Z increases distance2.
+    const negArrow = { ...arrow(), direction: new THREE.Vector3(0, 0, -1), side: 2 as const };
+    expect(extrudeGesture.pointerDown?.(down, host(rayThrough(20), cameraAt(20), [], [negArrow]))).toBe(true);
     expect(opposite.calls).toEqual(['focus', 'select']);
     expect(distance.calls).toEqual([]);
-    extrudeGesture.pointerMove?.({ ...down, clientY: 12 }, host(rayThrough(45), cameraAt(45), [], [pulled]));
-    expect(opposite.calls).toEqual(['focus', 'select', 'focus', 'select']);
-    expect(distance.calls).toEqual([]);
+    extrudeGesture.pointerMove?.({ ...down, clientY: 12 }, host(rayThrough(5), cameraAt(5), [], [negArrow]));
     expect(useExtrudeStore.getState().distance).toBe('10');
-    expect(useExtrudeStore.getState().distance2).not.toBe('4');
+    expect(useExtrudeStore.getState().distance2).toBe('19');
+    extrudeGesture.pointerUp?.(down, host(rayThrough(5), cameraAt(5)));
+
+    // Case 2: side 1 was dragged negative past zero (-Z), so side 2 arrow flipped to +Z.
+    // Dragging toward +Z must STILL increase distance2 (not reverse!).
+    useExtrudeStore.setState({ active: true, distance: '-10', distance2: '4', span: 'two', operationLocked: true });
+    const posArrow = { ...arrow(), direction: new THREE.Vector3(0, 0, 1), side: 2 as const };
+    expect(extrudeGesture.pointerDown?.(down, host(rayThrough(20), cameraAt(20), [], [posArrow]))).toBe(true);
+    extrudeGesture.pointerMove?.({ ...down, clientY: 12 }, host(rayThrough(35), cameraAt(35), [], [posArrow]));
+    expect(useExtrudeStore.getState().distance).toBe('-10');
+    expect(useExtrudeStore.getState().distance2).toBe('19');
+    extrudeGesture.pointerUp?.(down, host(rayThrough(35), cameraAt(35)));
+
     releaseDistance();
     releaseOpposite();
   });
