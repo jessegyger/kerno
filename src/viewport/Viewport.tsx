@@ -96,7 +96,7 @@ import type { DocumentModel } from '../core/document/types';
 import { ConstraintRef, CurveRef, PickedFace, bodyIdsOf, constraintsOf, curvesOf, featureIdOf, pickedFaceOf, pickedFacesOf, regionKeysOf, sameCurve, useSelectionStore } from '../session/selection';
 import { allBodiesCenter, bodyCenter, bodyOwnsSolid, highlightBody } from '../ui/bodyHighlight';
 import { FeatureMenu, featureForFace } from '../ui/featureMenu';
-import { TOUCH_SHIFT_AIM_OFFSET_X, TOUCH_SHIFT_AIM_OFFSET_Y, useTouchShiftStore } from '../ui/touchShiftStore';
+import { TOUCH_SHIFT_AIM_OFFSET_X, TOUCH_SHIFT_AIM_OFFSET_Y, isTouchShiftActive, useTouchShiftStore } from '../ui/touchShiftStore';
 import { raiseSurfaceAbove } from '../ui/windowFocus';
 import { injectBackfaceEdgeCull, injectEdgeDepthPull, MODEL_EDGE_DEPTH_BIAS, modelEdgeStyle, solidFaceDepthBias, solidFaceStyle } from './faceStyle';
 import { buildFaceNormalLookup, type EdgePolylineEntry, packEdgePolylinesWithFaceNormals } from './edgeFaceNormals';
@@ -638,6 +638,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const stackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchContextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suppressTouchContextUntilRef = useRef<number>(0);
+  const pendingStackMenuRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressSolidMenuClickUntilRef = useRef<number>(0);
   const openContextAtRef = useRef<((pos: { clientX: number; clientY: number }) => void) | null>(null);
   const rightPress = useRef<{ x: number; y: number; moved: boolean; releasedAt?: number } | null>(null);
   const selectionItems = useSelectionStore((s) => s.items);
@@ -15882,13 +15884,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         return Reflect.set(obj, prop, value, obj);
       },
     });
+    const aimAdditive = kind !== 'move' && !anyToolRunning();
     return {
       type: kind === 'down' ? 'pointerdown' : kind === 'move' ? 'pointermove' : 'pointerup',
       pointerType: 'mouse',
       pointerId: -1,
       button: 0,
       buttons: kind === 'down' ? 1 : 0,
-      shiftKey: false,
+      shiftKey: aimAdditive,
       ctrlKey: false,
       metaKey: false,
       altKey: false,
@@ -16029,10 +16032,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         return;
       }
       if (inMenu) {
-        const cx = rect.left + openStack.x;
-        const cy = rect.top + openStack.y;
-        closeFaceStack(false);
-        openContextAtRef.current?.({ clientX: cx, clientY: cy });
+        e.preventDefault();
+        e.stopPropagation();
+        pendingStackMenuRef.current = {
+          x: rect.left + openStack.x,
+          y: rect.top + openStack.y,
+        };
         return;
       }
       if (inList) {
@@ -16927,16 +16932,36 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       y: event.clientY - rect.top,
       faces,
       index: 0,
-      additive: event.shiftKey || event.ctrlKey || event.metaKey,
+      additive: event.shiftKey || event.ctrlKey || event.metaKey || isTouchShiftActive(),
     };
     faceStackRef.current = next;
     setFaceStack(next);
   };
 
   /** Where the stack list sits, in canvas-local pixels. Drawing and hit tests share this. */
-  const stackLayout = (stack: { x: number; y: number }) => {
-    const left = stack.x + 12;
-    const top = stack.y + 10;
+  const stackLayout = (stack: { x: number; y: number; faces?: readonly unknown[] }) => {
+    const canvasW =
+      rendererRef.current?.domElement.clientWidth ??
+      (typeof window !== 'undefined' ? window.innerWidth : 1024);
+    const canvasH =
+      rendererRef.current?.domElement.clientHeight ??
+      (typeof window !== 'undefined' ? window.innerHeight : 768);
+    const faceCount = stack.faces?.length ?? faceStackRef.current?.faces.length ?? 1;
+    const boxH = 8 + FACE_STACK_HEAD_H + faceCount * FACE_STACK_ROW_H;
+    const pad = 8;
+
+    let left = stack.x + 12;
+    if (left + FACE_STACK_LIST_W > canvasW - pad) {
+      left = stack.x - FACE_STACK_LIST_W - 12;
+    }
+    left = Math.max(pad, Math.min(canvasW - FACE_STACK_LIST_W - pad, left));
+
+    let top = stack.y + 10;
+    if (top + boxH > canvasH - pad) {
+      top = stack.y - boxH - 10;
+    }
+    top = Math.max(pad, Math.min(canvasH - boxH - pad, top));
+
     const rowsTop = top + 4 + FACE_STACK_HEAD_H;
     const closeSize = 18;
     const closeLeft = left + FACE_STACK_LIST_W - closeSize - 4;
@@ -17035,7 +17060,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     const localX = e.clientX - rect.left;
     const localY = e.clientY - rect.top;
     const sketch = useSketchStore.getState();
-    const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+    const additive = e.shiftKey || e.ctrlKey || e.metaKey || isTouchShiftActive();
 
     if (
       !useExtrudeStore.getState().active &&
@@ -17367,6 +17392,19 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
       return;
     }
+    if (pendingStackMenuRef.current) {
+      const pending = pendingStackMenuRef.current;
+      pendingStackMenuRef.current = null;
+      e.preventDefault();
+      pressRef.current = null;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+      closeFaceStack(false);
+      suppressSolidMenuClickUntilRef.current = performance.now() + 350;
+      window.setTimeout(() => {
+        openContextAtRef.current?.({ clientX: pending.x, clientY: pending.y });
+      }, 30);
+      return;
+    }
     if (faceStackRef.current) {
       const openStack = faceStackRef.current;
       if (rendererRef.current) {
@@ -17376,10 +17414,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         if (overStackMenu(openStack, lx, ly) || stackMenuHotRef.current) {
           const cx = rect.left + openStack.x;
           const cy = rect.top + openStack.y;
+          e.preventDefault();
           pressRef.current = null;
           if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
           closeFaceStack(false);
-          openContextAtRef.current?.({ clientX: cx, clientY: cy });
+          suppressSolidMenuClickUntilRef.current = performance.now() + 350;
+          window.setTimeout(() => {
+            openContextAtRef.current?.({ clientX: cx, clientY: cy });
+          }, 30);
           return;
         }
         if (overStackClose(openStack, lx, ly)) {
@@ -18867,7 +18909,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       if (resolved?.bodyId) {
         const sel = useSelectionStore.getState();
         sel.setFace(null);
-        sel.setBodies([resolved.bodyId], e.shiftKey || e.ctrlKey || e.metaKey);
+        sel.setBodies([resolved.bodyId], e.shiftKey || e.ctrlKey || e.metaKey || isTouchShiftActive());
       }
     }
   };
@@ -19080,8 +19122,16 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         </div>
       ) : null}
       {solidMenu ? (
-        <FeatureMenu
-          feature={solidMenuFeature}
+        <div
+          onClickCapture={(ev) => {
+            if (performance.now() < suppressSolidMenuClickUntilRef.current) {
+              ev.preventDefault();
+              ev.stopPropagation();
+            }
+          }}
+        >
+          <FeatureMenu
+            feature={solidMenuFeature}
           ariaLabel={
             solidMenu.bodyId
               ? (document.bodies[solidMenu.bodyId]?.name ?? solidMenu.bodyId)
@@ -19291,15 +19341,18 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           }
           onClose={() => setSolidMenu(null)}
         />
+        </div>
       ) : null}
-      {faceStack ? (
+      {faceStack ? (() => {
+        const l = stackLayout(faceStack);
+        return (
         <div
           role="listbox"
           aria-label="Faces under the pointer"
           style={{
             position: 'absolute',
-            left: faceStack.x + 12,
-            top: faceStack.y + 10,
+            left: l.left,
+            top: l.top,
             zIndex: 30,
             width: FACE_STACK_LIST_W,
             padding: 4,
@@ -19397,7 +19450,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             );
           })}
         </div>
-      ) : null}
+        );
+      })() : null}
 
       {solids.length === 0 && (kernelStatus === 'loading_model' || kernelStatus === 'loading_worker') ? (
         <div

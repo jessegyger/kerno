@@ -224,6 +224,7 @@ export function SketchToolbar() {
   const externalToolbarDrop = useTouchKeysStore((s) => s.externalToolbarDrop);
   const numpadOpen = useTouchKeysStore((s) => s.numpadOpen);
   const touchShiftHeld = useTouchShiftStore((s) => s.held);
+  const touchShiftLocked = useTouchShiftStore((s) => s.locked);
   const [addPicker, setAddPicker] = useState<{
     toolbarId: string;
     anchor: { left: number; top: number; right: number; bottom: number };
@@ -756,10 +757,15 @@ export function SketchToolbar() {
     const startY = event.clientY;
     const isShiftItem =
       source.kind === 'toolbar-item' && source.item.kind === 'key' && source.item.keyId === 'shift';
+    const isPenPointer = event.pointerType === 'pen';
+    let shiftWasLocked = false;
     if (isShiftItem && !customizing) {
       event.stopPropagation();
       event.preventDefault();
-      useTouchShiftStore.getState().setHeld(true);
+      shiftWasLocked = useTouchShiftStore.getState().locked;
+      if (!isPenPointer && !shiftWasLocked) {
+        useTouchShiftStore.getState().setHeld(true);
+      }
     }
     let lastX = startX;
     let lastY = startY;
@@ -852,7 +858,16 @@ export function SketchToolbar() {
 
     const onUp = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
-      if (isShiftItem) useTouchShiftStore.getState().setHeld(false);
+      if (isShiftItem) {
+        useTouchShiftStore.getState().setHeld(false);
+        if (!started && !customizing && ev.type !== 'pointercancel') {
+          if (isPenPointer) {
+            useTouchShiftStore.getState().toggleLocked();
+          } else if (shiftWasLocked) {
+            useTouchShiftStore.getState().unlock();
+          }
+        }
+      }
       if (holdTimer !== null) window.clearTimeout(holdTimer);
       if (settleTimer !== null) window.clearTimeout(settleTimer);
       try {
@@ -1490,7 +1505,7 @@ export function SketchToolbar() {
                   const spec = TOUCH_KEY_SPECS[item.keyId];
                   const isShift = spec.kind === 'shift';
                   const active = isShift
-                    ? touchShiftHeld
+                    ? touchShiftHeld || touchShiftLocked
                     : spec.kind === 'numpad'
                       ? numpadOpen
                       : Boolean(
@@ -1503,7 +1518,24 @@ export function SketchToolbar() {
                   const isEnter = spec.kind === 'enter';
                   const isPalette = spec.kind === 'palette';
                   const keyIcon = isShift ? (
-                    <ArrowBigUp size={iconSize} strokeWidth={2} fill={active ? 'currentColor' : 'none'} />
+                    <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+                      <ArrowBigUp size={iconSize} strokeWidth={2.2} fill={active ? 'currentColor' : 'none'} />
+                      {touchShiftLocked ? (
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            position: 'absolute',
+                            top: -4,
+                            right: -5,
+                            width: 5,
+                            height: 5,
+                            borderRadius: '50%',
+                            background: cssVar('accent'),
+                            boxShadow: `0 0 6px ${cssVar('accent')}`,
+                          }}
+                        />
+                      ) : null}
+                    </span>
                   ) : spec.kind === 'numpad' ? (
                     <Calculator size={iconSize} strokeWidth={2} />
                   ) : isEnter ? (

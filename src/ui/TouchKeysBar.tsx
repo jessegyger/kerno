@@ -209,6 +209,7 @@ export function TouchKeysBar({
   const numpadOpen = useTouchKeysStore((s) => s.numpadOpen);
   const setNumpadOpen = useTouchKeysStore((s) => s.setNumpadOpen);
   const touchShiftHeld = useTouchShiftStore((s) => s.held);
+  const touchShiftLocked = useTouchShiftStore((s) => s.locked);
   const externalDropIndex = useTouchKeysStore((s) => s.externalDropIndex);
   const setExternalToolbarDrop = useTouchKeysStore((s) => s.setExternalToolbarDrop);
   const insertToolbarItem = useToolbarStore((s) => s.insertItem);
@@ -527,11 +528,16 @@ export function TouchKeysBar({
     const sourceEntry = layout.items[fromIndex];
     if (!sourceEntry) return;
     const isShiftEntry = sourceEntry.kind === 'key' && sourceEntry.id === 'shift';
+    const isPenPointer = event.pointerType === 'pen';
+    let shiftWasLocked = false;
 
     if (isShiftEntry && !customizing) {
       event.stopPropagation();
       event.preventDefault();
-      useTouchShiftStore.getState().setHeld(true);
+      shiftWasLocked = useTouchShiftStore.getState().locked;
+      if (!isPenPointer && !shiftWasLocked) {
+        useTouchShiftStore.getState().setHeld(true);
+      }
     }
 
     let started = false;
@@ -633,7 +639,16 @@ export function TouchKeysBar({
 
     const onUp = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
-      if (isShiftEntry) useTouchShiftStore.getState().setHeld(false);
+      if (isShiftEntry) {
+        useTouchShiftStore.getState().setHeld(false);
+        if (!started && !customizing && ev.type !== 'pointercancel') {
+          if (isPenPointer) {
+            useTouchShiftStore.getState().toggleLocked();
+          } else if (shiftWasLocked) {
+            useTouchShiftStore.getState().unlock();
+          }
+        }
+      }
       try {
         if (captureEl.hasPointerCapture(pointerId)) captureEl.releasePointerCapture(pointerId);
       } catch {
@@ -979,7 +994,7 @@ export function TouchKeysBar({
             const spec = TOUCH_KEY_SPECS[entry.id];
             const isShift = spec.kind === 'shift';
             const active = isShift
-              ? touchShiftHeld
+              ? touchShiftHeld || touchShiftLocked
               : spec.kind === 'numpad'
                 ? numpadOpen
                 : isToolIdActive(spec.toolId);
@@ -1015,12 +1030,30 @@ export function TouchKeysBar({
                   }}
                   style={{
                     ...keyBtnStyle({ active, isEsc, isPalette, isEnter, isShift, isVertical, buttonSize }),
+                    position: 'relative',
                     touchAction: 'none',
                     WebkitTouchCallout: 'none',
                   }}
                 >
                   {isShift ? (
-                    <ArrowBigUp size={19} strokeWidth={2.2} fill={active ? 'currentColor' : 'none'} />
+                    <>
+                      <ArrowBigUp size={19} strokeWidth={2.2} fill={active ? 'currentColor' : 'none'} />
+                      {touchShiftLocked ? (
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            position: 'absolute',
+                            top: 3,
+                            right: 3,
+                            width: 5,
+                            height: 5,
+                            borderRadius: '50%',
+                            background: cssVar('accent'),
+                            boxShadow: `0 0 6px ${cssVar('accent')}`,
+                          }}
+                        />
+                      ) : null}
+                    </>
                   ) : spec.kind === 'numpad' ? (
                     <Calculator size={16} strokeWidth={2} />
                   ) : isEnter ? (

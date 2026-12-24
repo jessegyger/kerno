@@ -16,18 +16,35 @@ export const TOUCH_SHIFT_AIM_OFFSET_X = -40;
 export const TOUCH_SHIFT_AIM_OFFSET_Y = 48;
 
 interface TouchShiftState {
-  /** True while the user is pressing and holding the left floating Shift button. */
+  /** True while the user is pressing and holding the Shift toolbar button (momentary). */
   held: boolean;
+  /** True when Shift was tapped with a pen to lock multi-selection until Esc, command completion, or another tap. */
+  locked: boolean;
   /** Live precision crosshair position while Shift is held and one finger is aiming. */
   crosshair: TouchShiftCrosshair | null;
   setHeld: (held: boolean) => void;
+  setLocked: (locked: boolean) => void;
+  toggleLocked: () => void;
+  unlock: () => void;
   setCrosshair: (crosshair: TouchShiftCrosshair | null) => void;
 }
 
 export const useTouchShiftStore = create<TouchShiftState>((set) => ({
   held: false,
+  locked: false,
   crosshair: null,
   setHeld: (held) =>
     set((state) => (state.held === held ? state : { held, crosshair: held ? state.crosshair : null })),
+  setLocked: (locked) =>
+    set((state) => (state.locked === locked ? state : { locked })),
+  toggleLocked: () => set((state) => ({ locked: !state.locked })),
+  unlock: () =>
+    set((state) => (state.locked ? { locked: false } : state)),
   setCrosshair: (crosshair) => set({ crosshair }),
 }));
+
+/** True whenever Shift is either held by finger or locked by pen tap. */
+export function isTouchShiftActive(): boolean {
+  const s = useTouchShiftStore.getState();
+  return s.held || s.locked;
+}

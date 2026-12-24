@@ -1,10 +1,15 @@
 /**
- * Precision crosshair overlay for mobile/tablet Shift-aim mode.
+ * Precision crosshair overlay and Shift-lock lifecycle manager for mobile/tablet.
  *
- * Renders a crisp, minimal `+` crosshair (no surrounding circle) offset up-and-left
- * from the fingertip while Shift is held and one finger is aiming.
+ * - Renders a crisp, minimal `+` crosshair (no surrounding circle) offset up-and-left
+ *   from the fingertip while Shift is held and one finger is aiming.
+ * - Auto-releases momentary Shift on window blur/hide.
+ * - Auto-unlocks pen-locked Shift when Escape is pressed, a document command executes,
+ *   or an active tool session completes.
  */
 import { useEffect } from 'react';
+import { useDocumentStore } from '../core/commands/store';
+import { useToolCoordinator } from '../session/toolCoordinator';
 import { useTouchShiftStore } from './touchShiftStore';
 import { Z_MENU } from './windowFocus';
 
@@ -12,19 +17,45 @@ export function TouchShiftButton() {
   const crosshair = useTouchShiftStore((s) => s.crosshair);
 
   useEffect(() => {
-    const release = () => {
+    const releaseHeld = () => {
       if (useTouchShiftStore.getState().held) {
         useTouchShiftStore.getState().setHeld(false);
       }
     };
-    window.addEventListener('blur', release);
-    const onVisibility = () => {
-      if (document.hidden) release();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        const s = useTouchShiftStore.getState();
+        if (s.locked) s.unlock();
+        if (s.held) s.setHeld(false);
+      }
     };
+    const onVisibility = () => {
+      if (document.hidden) releaseHeld();
+    };
+    window.addEventListener('blur', releaseHeld);
+    window.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('visibilitychange', onVisibility);
+
+    // Auto-unlock pen Shift-lock when an active tool finishes or closes.
+    const unsubTool = useToolCoordinator.subscribe((state, prev) => {
+      if (prev.activeToolId && !state.activeToolId) {
+        useTouchShiftStore.getState().unlock();
+      }
+    });
+
+    // Auto-unlock pen Shift-lock when a document command completes (e.g. constraint, delete, fillet commit).
+    const unsubDoc = useDocumentStore.subscribe((state, prev) => {
+      if (state.undoStack.length !== prev.undoStack.length) {
+        useTouchShiftStore.getState().unlock();
+      }
+    });
+
     return () => {
-      window.removeEventListener('blur', release);
+      window.removeEventListener('blur', releaseHeld);
+      window.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('visibilitychange', onVisibility);
+      unsubTool();
+      unsubDoc();
     };
   }, []);
 
