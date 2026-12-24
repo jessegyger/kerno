@@ -1297,7 +1297,9 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const fingerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     return useTouchShiftStore.subscribe((state, prev) => {
-      if (prev.held && !state.held) {
+      const wasActive = prev.held || prev.locked;
+      const isActive = state.held || state.locked;
+      if (wasActive && !isActive) {
         const aim = touchAimRef.current;
         if (aim) {
           touchAimRef.current = null;
@@ -16037,29 +16039,94 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         }
         return;
       }
-      // Shift + 1 finger: precision crosshair aim without clicking until either finger lifts.
-      if (!replayingAimRef.current && useTouchShiftStore.getState().held) {
-        useTouchShiftStore.getState().markUsedWhileHeld();
-        const aimX = Math.max(8, e.clientX + TOUCH_SHIFT_AIM_OFFSET_X);
-        const aimY = Math.max(8, e.clientY - TOUCH_SHIFT_AIM_OFFSET_Y);
-        touchAimRef.current = {
-          pointerId: e.pointerId,
-          x: aimX,
-          y: aimY,
-          fingerX: e.clientX,
-          fingerY: e.clientY,
-          el: e.currentTarget,
-          target: e.target,
-        };
-        lastHoverRayMsRef.current = 0;
-        replayingAimRef.current = true;
-        try {
-          onPointerMove(makeAimEvent(e.currentTarget, e.target, aimX, aimY, 'move'));
-        } finally {
-          replayingAimRef.current = false;
+      // Shift (held or locked) + 1 finger: precision crosshair aim without clicking until finger lifts.
+      // When Shift is locked, let direct touches on 3D arrow/gizmo handles still grab and drag normally.
+      if (!replayingAimRef.current && isTouchShiftActive()) {
+        const touchShift = useTouchShiftStore.getState();
+        let onActiveHandle = false;
+        if (touchShift.locked && !touchShift.held && rendererRef.current && cameraController) {
+          const handleRay = pointerRay(e);
+          const pickH = rendererRef.current.domElement.clientHeight;
+          const handleArrowSets: ExtrudeArrow[][] = [
+            arrowsRef.current,
+            chamferArrowsRef.current,
+            sketchToolArrowsRef.current,
+            sectionArrowsRef.current,
+            constructionArrowsRef.current,
+            shellArrowsRef.current,
+            sphereArrowsRef.current,
+            cylinderArrowsRef.current,
+            torusArrowsRef.current,
+            boxArrowsRef.current,
+            coilArrowsRef.current,
+            threadArrowsRef.current,
+            textDepthArrowsRef.current,
+            pipeArrowsRef.current,
+            sweepArrowsRef.current,
+            holeArrowsRef.current,
+            holeDiameterArrowsRef.current,
+            solidPatternRectArrowsRef.current,
+          ];
+          if (filletArrowRef.current) handleArrowSets.push(filletArrowRef.current.arrows);
+          if (offsetArrowsRef.current.length) handleArrowSets.push(offsetArrowsRef.current);
+          const onArrow = Boolean(
+            handleRay &&
+              handleArrowSets.some(
+                (set) => set.length > 0 && Boolean(arrowUnderPointer(handleRay, set, cameraController.camera, pickH)),
+              ),
+          );
+          const gizmo: unknown = moveGizmoRef.current;
+          const onMoveGizmo =
+            typeof (gizmo as { hitTest?: unknown } | null)?.hitTest === 'function' &&
+            Boolean(
+              (gizmo as { hitTest: (x: number, y: number, c: THREE.Camera, d: HTMLElement) => unknown }).hitTest(
+                e.clientX,
+                e.clientY,
+                cameraController.camera,
+                rendererRef.current.domElement,
+              ),
+            );
+          const onDraftGizmo = Boolean(
+            draftAngleGizmoRef.current?.hitTestBall(
+              e.clientX,
+              e.clientY,
+              cameraController.camera,
+              rendererRef.current.domElement,
+            ),
+          );
+          const onHoleMoveGizmo = Boolean(
+            holeMoveGizmoRef.current?.hitTest(
+              e.clientX,
+              e.clientY,
+              cameraController.camera,
+              rendererRef.current.domElement,
+            ),
+          );
+          onActiveHandle = onArrow || onMoveGizmo || onDraftGizmo || onHoleMoveGizmo;
         }
-        syncTouchCrosshairDisplay(aimX, aimY, e.clientX, e.clientY);
-        return;
+        if (!onActiveHandle) {
+          if (touchShift.held) touchShift.markUsedWhileHeld();
+          const aimX = Math.max(8, e.clientX + TOUCH_SHIFT_AIM_OFFSET_X);
+          const aimY = Math.max(8, e.clientY - TOUCH_SHIFT_AIM_OFFSET_Y);
+          touchAimRef.current = {
+            pointerId: e.pointerId,
+            x: aimX,
+            y: aimY,
+            fingerX: e.clientX,
+            fingerY: e.clientY,
+            el: e.currentTarget,
+            target: e.target,
+          };
+          lastHoverRayMsRef.current = 0;
+          replayingAimRef.current = true;
+          try {
+            onPointerMove(makeAimEvent(e.currentTarget, e.target, aimX, aimY, 'move'));
+          } finally {
+            replayingAimRef.current = false;
+          }
+          syncTouchCrosshairDisplay(aimX, aimY, e.clientX, e.clientY);
+          return;
+        }
       }
     }
     // The stack stays up after the hold, so this click either takes a row, hits the close
@@ -18030,7 +18097,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       return;
     }
     if (!replayingAimRef.current && touchAimRef.current?.pointerId === e.pointerId) {
-      if (!useTouchShiftStore.getState().held) {
+      if (!isTouchShiftActive()) {
         const aim = touchAimRef.current;
         touchAimRef.current = null;
         useTouchShiftStore.getState().setCrosshair(null);

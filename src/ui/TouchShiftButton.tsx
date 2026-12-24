@@ -10,6 +10,7 @@
 import { useEffect } from 'react';
 import { useDocumentStore } from '../core/commands/store';
 import { useToolCoordinator } from '../session/toolCoordinator';
+import { useSketchStore } from '../sketch/store';
 import { useTouchShiftStore } from './touchShiftStore';
 import { Z_MENU } from './windowFocus';
 
@@ -36,16 +37,18 @@ export function TouchShiftButton() {
     window.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('visibilitychange', onVisibility);
 
-    // Auto-unlock pen Shift-lock when an active tool finishes or closes.
+    // Auto-unlock Shift-lock when an active tool finishes or closes.
     const unsubTool = useToolCoordinator.subscribe((state, prev) => {
       if (prev.activeToolId && !state.activeToolId) {
         useTouchShiftStore.getState().unlock();
       }
     });
 
-    // Auto-unlock pen Shift-lock when a document command completes (e.g. constraint, delete, fillet commit).
+    // Auto-unlock Shift-lock when a document command completes (e.g. constraint, delete, fillet commit),
+    // except while actively drawing in a sketch tool so chained line/shape segments stay locked.
     const unsubDoc = useDocumentStore.subscribe((state, prev) => {
       if (state.undoStack.length !== prev.undoStack.length) {
+        if (useSketchStore.getState().mode === 'draw') return;
         useTouchShiftStore.getState().unlock();
       }
     });
