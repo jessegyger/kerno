@@ -45,7 +45,7 @@ import { signatureFromOrigin, topoFaceRef } from '../core/naming/topoRef';
 import { useAppearanceStore } from '../ui/appearanceSession';
 import { computeDocumentRecipeHash } from '../session/meshCache';
 import { useDocumentStore } from '../core/commands/store';
-import { breakOpenLineChain, handleLineContextMenu, inferOriginPlaneForView } from '../sketch/drawGesture';
+import { breakOpenLineChain, cancelTouchDrawDrag, handleLineContextMenu, inferOriginPlaneForView } from '../sketch/drawGesture';
 import { sketchTangentCurve, useSketchStore } from '../sketch/store';
 import { readSketch, sketchById, sketchInk } from '../sketch/model';
 import { featureReached, sketchShownAtPlayhead } from '../sketch/visibility';
@@ -16014,6 +16014,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         multiTouchRef.current = true;
         touchGestureRef.current = null;
         touchAimRef.current = null;
+        cancelTouchDrawDrag();
         useTouchShiftStore.getState().setCrosshair(null);
         withheldRef.current = null;
         releaseActivePhysicsDrag();

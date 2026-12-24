@@ -577,4 +577,64 @@ describe('line tool right-click breaks the chain', () => {
     expect(menu().taken).toBe(false);
     expect(useSketchStore.getState().draft).toHaveLength(1);
   });
+
+  it('commits a circle on touch drag-and-lift while still supporting tap-then-tap', () => {
+    useDocumentStore.getState().reset();
+    useSketchStore.getState().startCircle();
+    useSketchStore.getState().pickPlane('xy');
+    const sketchId = useSketchStore.getState().sketchId!;
+
+    const makeHostAt = (x: number, y: number): ToolGestureHost => ({
+      ...host(),
+      raycaster: new THREE.Raycaster(new THREE.Vector3(x, y, 20), new THREE.Vector3(0, 0, -1)),
+      snapOnPlane: () => ({
+        point: new THREE.Vector3(x, y, 0),
+        kind: 'free',
+        uv: [x, y],
+        wpp: 1,
+        raw: [x, y],
+        showCenter: null,
+      }),
+    });
+
+    // 1. Touch & drag: press at (0, 0), drag >= 14px to (100, 0), lift -> circle commits immediately
+    sketchPointerDown(
+      { clientX: 100, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 1 },
+      makeHostAt(0, 0),
+    );
+    expect(useSketchStore.getState().draft).toHaveLength(1);
+    sketchPointerMove(
+      { clientX: 180, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 1 },
+      makeHostAt(10, 0),
+    );
+    sketchPointerUp(
+      { clientX: 180, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 1 },
+      makeHostAt(10, 0),
+    );
+    expect(useSketchStore.getState().draft).toHaveLength(0);
+    expect(sketchById(useDocumentStore.getState().document, sketchId)?.circles).toHaveLength(1);
+
+    // 2. Tap -> Tap: quick tap at (30, 0) stays open on lift, then second tap at (45, 0) commits circle #2
+    sketchPointerDown(
+      { clientX: 200, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 2 },
+      makeHostAt(30, 0),
+    );
+    sketchPointerUp(
+      { clientX: 202, clientY: 101, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 2 },
+      makeHostAt(30, 0),
+    );
+    expect(useSketchStore.getState().draft).toHaveLength(1);
+    expect(sketchById(useDocumentStore.getState().document, sketchId)?.circles).toHaveLength(1);
+
+    sketchPointerDown(
+      { clientX: 280, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 3 },
+      makeHostAt(45, 0),
+    );
+    sketchPointerUp(
+      { clientX: 280, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 3 },
+      makeHostAt(45, 0),
+    );
+    expect(useSketchStore.getState().draft).toHaveLength(0);
+    expect(sketchById(useDocumentStore.getState().document, sketchId)?.circles).toHaveLength(2);
+  });
 });
