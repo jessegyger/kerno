@@ -637,4 +637,63 @@ describe('line tool right-click breaks the chain', () => {
     expect(useSketchStore.getState().draft).toHaveLength(0);
     expect(sketchById(useDocumentStore.getState().document, sketchId)?.circles).toHaveLength(2);
   });
+
+  it('lets finger touch drag a 3-point arc bulge live before committing on lift', () => {
+    useDocumentStore.getState().reset();
+    useSketchStore.getState().startArc();
+    useSketchStore.getState().pickPlane('xy');
+    const sketchId = useSketchStore.getState().sketchId!;
+
+    const makeHostAt = (x: number, y: number): ToolGestureHost => ({
+      ...host(),
+      raycaster: new THREE.Raycaster(new THREE.Vector3(x, y, 20), new THREE.Vector3(0, 0, -1)),
+      snapOnPlane: () => ({
+        point: new THREE.Vector3(x, y, 0),
+        kind: 'free',
+        uv: [x, y],
+        wpp: 1,
+        raw: [x, y],
+        showCenter: null,
+      }),
+    });
+
+    // Drag chord from (0, 0) to (20, 0), lift -> sets P1 and P2 (arc still open for bulge!)
+    sketchPointerDown(
+      { clientX: 100, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 1 },
+      makeHostAt(0, 0),
+    );
+    sketchPointerMove(
+      { clientX: 200, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 1 },
+      makeHostAt(20, 0),
+    );
+    sketchPointerUp(
+      { clientX: 200, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 1 },
+      makeHostAt(20, 0),
+    );
+    expect(useSketchStore.getState().draft).toHaveLength(2);
+    expect(sketchById(useDocumentStore.getState().document, sketchId)?.arcs).toHaveLength(0);
+
+    // Touch down and drag to shape the arc bulge — MUST NOT end early on touchdown!
+    sketchPointerDown(
+      { clientX: 150, clientY: 110, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 2 },
+      makeHostAt(10, 2),
+    );
+    expect(useSketchStore.getState().draft).toHaveLength(2);
+    expect(sketchById(useDocumentStore.getState().document, sketchId)?.arcs).toHaveLength(0);
+
+    sketchPointerMove(
+      { clientX: 150, clientY: 160, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 2 },
+      makeHostAt(10, 8),
+    );
+    expect(useSketchStore.getState().draft).toHaveLength(2);
+    expect(useSketchStore.getState().cursor).toEqual([10, 8, 0]);
+
+    // Lift finger -> commits arc cleanly at dragged bulge (10, 8)
+    sketchPointerUp(
+      { clientX: 150, clientY: 160, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 2 },
+      makeHostAt(10, 8),
+    );
+    expect(useSketchStore.getState().draft).toHaveLength(0);
+    expect(sketchById(useDocumentStore.getState().document, sketchId)?.arcs).toHaveLength(1);
+  });
 });

@@ -199,9 +199,10 @@ function datumGridTarget(datumId: string): { plane: PlaneId; placement: SketchPl
 }
 
 let touchPlanePick: { startX: number; startY: number; dragged: boolean; pointerId?: number } | null = null;
-let touchDrawDrag: {
+let touchDrawGesture: {
   pointerId: number | undefined;
   tool: string;
+  mode: 'drag-from-start' | 'place-on-up';
   startX: number;
   startY: number;
   dragged: boolean;
@@ -209,9 +210,9 @@ let touchDrawDrag: {
 const DRAG_DRAW_TOOLS = new Set(['line', 'rectangle', 'circle', 'arc', 'ellipse', 'polygon']);
 const DRAG_DRAW_SLOP_PX = 14;
 
-/** Cancel any in-progress touch/pen drag-to-draw gesture (e.g. when a 2nd finger starts pan/zoom). */
+/** Cancel any in-progress touch drag-to-draw gesture (e.g. when a 2nd finger starts pan/zoom). */
 export function cancelTouchDrawDrag(): void {
-  touchDrawDrag = null;
+  touchDrawGesture = null;
 }
 
 function hasDirectPlaneHit(host: ToolGestureHost): boolean {
@@ -531,6 +532,21 @@ function drawDown(event: ToolPointer, host: ToolGestureHost): boolean {
     return true;
   }
   if (!hit || !host.snapOnPlane) return true;
+  // On finger touch (no hover), once a shape/arc/line is already started (draft.length > 0),
+  // touching down previews live as the finger drags (e.g. bending a 3-point arc bulge or sizing
+  // a circle/rectangle) and commits the point cleanly when the finger lifts.
+  if (event.pointerType === 'touch' && DRAG_DRAW_TOOLS.has(sketch.tool) && sketch.draft.length > 0) {
+    touchDrawGesture = {
+      pointerId: event.pointerId,
+      tool: sketch.tool,
+      mode: 'place-on-up',
+      startX: event.clientX,
+      startY: event.clientY,
+      dragged: false,
+    };
+    drawMove(event, host);
+    return true;
+  }
   const skip = shiftSkipsSnap(event);
   const snapped = skip ? null : host.snapOnPlane(hit, sketch.plane);
   const point = snapped ? snapped.point : hit;
@@ -558,20 +574,21 @@ function drawDown(event: ToolPointer, host: ToolGestureHost): boolean {
   if (placed) live.addPoint(placed);
   const after = useSketchStore.getState();
   if (
-    (event.pointerType === 'touch' || event.pointerType === 'pen') &&
+    event.pointerType === 'touch' &&
     DRAG_DRAW_TOOLS.has(after.tool) &&
     after.draft.length > 0 &&
     !tangentPress
   ) {
-    touchDrawDrag = {
+    touchDrawGesture = {
       pointerId: event.pointerId,
       tool: after.tool,
+      mode: 'drag-from-start',
       startX: event.clientX,
       startY: event.clientY,
       dragged: false,
     };
   } else {
-    touchDrawDrag = null;
+    touchDrawGesture = null;
   }
   return true;
 }
@@ -874,11 +891,12 @@ export function sketchPointerUp(event: ToolPointer, host: ToolGestureHost): void
     return;
   }
   touchPlanePick = null;
-  if (touchDrawDrag && (touchDrawDrag.pointerId == null || event.pointerId === touchDrawDrag.pointerId)) {
-    const drag = touchDrawDrag;
-    touchDrawDrag = null;
+  if (touchDrawGesture && (touchDrawGesture.pointerId == null || event.pointerId === touchDrawGesture.pointerId)) {
+    const drag = touchDrawGesture;
+    touchDrawGesture = null;
     const st = useSketchStore.getState();
-    if (drag.dragged && st.mode === 'draw' && st.tool === drag.tool && st.draft.length > 0) {
+    const shouldCommit = drag.mode === 'place-on-up' || drag.dragged;
+    if (shouldCommit && st.mode === 'draw' && st.tool === drag.tool && st.draft.length > 0) {
       drawMove(event, host);
       const live = useSketchStore.getState();
       if (live.mode === 'draw' && live.tool === drag.tool && live.draft.length > 0 && live.cursor) {
@@ -920,12 +938,13 @@ export function sketchPointerMove(event: ToolPointer, host: ToolGestureHost): bo
   if (mode === 'pick-sketch') return pickSketchMove(event, host);
   if (mode === 'draw' && !cornerTool(tool)) {
     if (
-      touchDrawDrag &&
-      !touchDrawDrag.dragged &&
-      (touchDrawDrag.pointerId == null || event.pointerId === touchDrawDrag.pointerId) &&
-      Math.hypot(event.clientX - touchDrawDrag.startX, event.clientY - touchDrawDrag.startY) >= DRAG_DRAW_SLOP_PX
+      touchDrawGesture &&
+      touchDrawGesture.mode === 'drag-from-start' &&
+      !touchDrawGesture.dragged &&
+      (touchDrawGesture.pointerId == null || event.pointerId === touchDrawGesture.pointerId) &&
+      Math.hypot(event.clientX - touchDrawGesture.startX, event.clientY - touchDrawGesture.startY) >= DRAG_DRAW_SLOP_PX
     ) {
-      touchDrawDrag.dragged = true;
+      touchDrawGesture.dragged = true;
     }
     return drawMove(event, host);
   }
@@ -943,7 +962,7 @@ function lineChainOpen(): boolean {
 
 /** Drop the in-progress chain. Lines already committed stay. The tangent hold does not commit. */
 export function breakOpenLineChain(): boolean {
-  touchDrawDrag = null;
+  touchDrawGesture = null;
   if (!lineChainOpen()) return false;
   if (tangentPress) {
     if (tangentPress.pointerId != null) lastDrawHost?.releasePointer?.(tangentPress.pointerId);

@@ -17440,6 +17440,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
   };
 
   const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.type === 'pointercancel') {
+      cancelTouchDrawDrag();
+    }
     if (e.button === 2 && rightPress.current) {
       const moved = Math.hypot(e.clientX - rightPress.current.x, e.clientY - rightPress.current.y) > 5;
       if (moved) {
