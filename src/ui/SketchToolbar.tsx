@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { TOUCH_KEY_SPECS, triggerTouchKeyAction, useTouchKeysStore } from './touchKeysStore';
 import { useTouchShiftStore } from './touchShiftStore';
+import { ToolbarAddPicker } from './ToolbarAddPicker';
 import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 import { useAssetStore } from '../session/assetStore';
 import '../sketch/lineTool';
@@ -223,6 +224,10 @@ export function SketchToolbar() {
   const externalToolbarDrop = useTouchKeysStore((s) => s.externalToolbarDrop);
   const numpadOpen = useTouchKeysStore((s) => s.numpadOpen);
   const touchShiftHeld = useTouchShiftStore((s) => s.held);
+  const [addPicker, setAddPicker] = useState<{
+    toolbarId: string;
+    anchor: { left: number; top: number; right: number; bottom: number };
+  } | null>(null);
 
   // Track window viewport dimensions
   useEffect(() => {
@@ -1802,10 +1807,79 @@ export function SketchToolbar() {
                   }}
                 />
               ) : null}
+              {customizing ? (
+                <button
+                  type="button"
+                  aria-label="Add button to toolbar"
+                  title="Add keys or tools to this toolbar"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setAddPicker((prev) =>
+                      prev?.toolbarId === bar.id
+                        ? null
+                        : {
+                            toolbarId: bar.id,
+                            anchor: {
+                              left: rect.left,
+                              top: rect.top,
+                              right: rect.right,
+                              bottom: rect.bottom,
+                            },
+                          },
+                    );
+                  }}
+                  style={{
+                    width: buttonSize,
+                    height: buttonSize,
+                    padding: 0,
+                    borderRadius: 7,
+                    border: `1px dashed ${addPicker?.toolbarId === bar.id ? cssVar('accent') : cssVar('border-strong')}`,
+                    background: addPicker?.toolbarId === bar.id ? cssVar('accent-soft') : 'transparent',
+                    color: addPicker?.toolbarId === bar.id ? cssVar('accent') : cssVar('text-muted'),
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                  }}
+                >
+                  <Plus size={15} />
+                </button>
+              ) : null}
             </div>
           </div>
         );
       })}
+
+      {customizing && addPicker ? (() => {
+        const targetBar = toolbars.find((b) => b.id === addPicker.toolbarId);
+        if (!targetBar) return null;
+        return (
+          <ToolbarAddPicker
+            anchor={addPicker.anchor}
+            hasKey={(keyId) => targetBar.items.some((it) => it.kind === 'key' && it.keyId === keyId)}
+            hasTool={(toolId) => targetBar.items.some((it) => it.kind === 'tool' && it.toolId === toolId)}
+            onToggleKey={(keyId) => {
+              const idx = targetBar.items.findIndex((it) => it.kind === 'key' && it.keyId === keyId);
+              if (idx >= 0) {
+                removeItem(targetBar.id, idx);
+              } else {
+                insertItem(targetBar.id, { kind: 'key', keyId }, targetBar.items.length);
+              }
+            }}
+            onToggleTool={(toolId) => {
+              const idx = targetBar.items.findIndex((it) => it.kind === 'tool' && it.toolId === toolId);
+              if (idx >= 0) {
+                removeItem(targetBar.id, idx);
+              } else {
+                insertItem(targetBar.id, { kind: 'tool', toolId }, targetBar.items.length);
+              }
+            }}
+            onClose={() => setAddPicker(null)}
+          />
+        );
+      })() : null}
 
       {/* Fallback Finish Sketch bar if the user removed the Sketch dropdown from the primary toolbar */}
       {inSketch && !toolbars.some((b) => b.id === primaryBarId && b.items.some((i) => i.kind === 'menu' && i.menuId === 'sketch')) ? (

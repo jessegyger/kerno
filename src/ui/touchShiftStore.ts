@@ -11,8 +11,9 @@ export interface TouchShiftCrosshair {
   fingerY: number;
 }
 
-/** Vertical offset (px) above fingertip so the finger never obscures the snap/selection target. */
-export const TOUCH_SHIFT_AIM_OFFSET_Y = 52;
+/** Offset (px) from fingertip so the crosshair sits up-and-left, clear of a right-handed finger. */
+export const TOUCH_SHIFT_AIM_OFFSET_X = -40;
+export const TOUCH_SHIFT_AIM_OFFSET_Y = 48;
 
 interface TouchShiftState {
   /** True while the user is pressing and holding the left floating Shift button. */

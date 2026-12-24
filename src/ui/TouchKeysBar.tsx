@@ -56,7 +56,8 @@ import {
   type TouchKeyBarItem,
   type TouchKeySpec,
 } from './touchKeysStore';
-import type { ToolbarItem } from './toolbarStore';
+import type { ToolbarItem, TouchKeyId } from './toolbarStore';
+import { ToolbarAddPicker } from './ToolbarAddPicker';
 
 export { defaultTouchKeyItems, reorderTouchKeyItems, type TouchKeyBarItem };
 
@@ -262,8 +263,6 @@ export function TouchKeysBar({
     }
     return map;
   }, []);
-
-  const toolSections = useMemo(() => sketchSections(), []);
 
   useEffect(() => {
     const onResize = () => setViewport({ vw: window.innerWidth, vh: window.innerHeight });
@@ -1371,92 +1370,30 @@ export function TouchKeysBar({
         </div>
       ) : null}
 
-      {/* Pin Tool Icon Picker */}
+      {/* Shared Add Toolbar Buttons Picker */}
       {toolPickerOpen && pickerPos ? (
-        <div
-          ref={pickerRef}
-          role="dialog"
-          aria-label="Pin tool icons to shortcut bar"
-          onPointerDown={(e) => e.stopPropagation()}
-          style={{
-            position: 'fixed',
+        <ToolbarAddPicker
+          anchor={{
             left: pickerPos.left,
             top: pickerPos.top,
-            width: 240,
-            maxHeight: 300,
-            overflowY: 'auto',
-            zIndex: 207,
-            padding: 8,
-            borderRadius: 10,
-            background: cssVar('chrome'),
-            border: `1px solid ${cssVar('border-strong')}`,
-            boxShadow: cssVar('shadow'),
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 8,
+            right: pickerPos.left + 32,
+            bottom: pickerPos.top,
           }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: 11, fontWeight: 700, color: cssVar('text') }}>Pin Tool Icons</span>
-            <button
-              type="button"
-              aria-label="Close tool picker"
-              onClick={() => setToolPickerOpen(false)}
-              style={{
-                border: 'none',
-                background: 'transparent',
-                color: cssVar('text-muted'),
-                cursor: 'pointer',
-                padding: 2,
-              }}
-            >
-              <X size={13} />
-            </button>
-          </div>
-          {toolSections.map((sec) => (
-            <div key={sec.section} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span
-                style={{
-                  fontSize: 9.5,
-                  fontWeight: 700,
-                  letterSpacing: '0.06em',
-                  textTransform: 'uppercase',
-                  color: cssVar('text-muted'),
-                }}
-              >
-                {sec.section}
-              </span>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                {sec.tools.map((tool) => {
-                  const pinned = isToolPinned(tool.id);
-                  return (
-                    <button
-                      key={tool.id}
-                      type="button"
-                      title={tool.label}
-                      onClick={() => togglePinTool(tool.id)}
-                      style={{
-                        width: 32,
-                        height: 32,
-                        padding: 0,
-                        borderRadius: 6,
-                        border: `1px solid ${pinned ? cssVar('accent-border-strong') : cssVar('border')}`,
-                        background: pinned ? cssVar('accent-soft') : cssVar('section-bg'),
-                        color: pinned ? cssVar('accent') : cssVar('text'),
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {tool.icon}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </div>
+          hasKey={(keyId: TouchKeyId) =>
+            layout.items.some((item) => item.kind === 'key' && item.id === keyId)
+          }
+          hasTool={isToolPinned}
+          onToggleKey={(keyId: TouchKeyId) => {
+            const idx = layout.items.findIndex((item) => item.kind === 'key' && item.id === keyId);
+            if (idx >= 0) {
+              if (layout.items.length > 1) removeTouchKeyItem(idx);
+            } else {
+              useTouchKeysStore.getState().insertItem({ kind: 'key', id: keyId }, layout.items.length);
+            }
+          }}
+          onToggleTool={(toolId) => togglePinTool(toolId)}
+          onClose={() => setToolPickerOpen(false)}
+        />
       ) : null}
 
       {/* Right-click / long-press toolbar options menu */}

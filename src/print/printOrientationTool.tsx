@@ -6,7 +6,7 @@ import { usePrintOrientationStore } from './printOrientationSession';
 registerSketchTool({
   id: 'printOrientation',
   label: 'Print Orientation',
-  section: 'Modify',
+  section: 'Construction',
   family: 'solid',
   icon: <ArrowDownToLine size={16} />,
   start: () => usePrintOrientationStore.getState().open(),
