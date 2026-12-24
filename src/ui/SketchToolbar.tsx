@@ -1104,9 +1104,9 @@ export function SketchToolbar() {
       {toolbars.map((bar) => {
         const barButtonSize = bar.buttonSize ?? buttonSize;
         const barIconScale = barButtonSize / 38;
-        const barIconSize = Math.max(14, Math.round(18 * barIconScale));
-        const barMenuPadX = Math.max(5, Math.round(8 * barIconScale));
-        const barDividerLen = Math.max(14, Math.round(barButtonSize * 0.58));
+        const barIconSize = Math.max(11, Math.round(18 * barIconScale));
+        const barMenuPadX = Math.max(3, Math.round(8 * barIconScale));
+        const barDividerLen = Math.max(10, Math.round(barButtonSize * 0.58));
         const isDraggingThis = barDrag?.barId === bar.id;
         const measured = measuredSizes[bar.id] ?? {
           width: bar.orientation === 'vertical' ? barButtonSize + 14 : bar.items.length * (barButtonSize + 8) + 28,

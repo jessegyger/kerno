@@ -83,8 +83,8 @@ export interface SnappedToolbarResult {
   snapGuide: SnapGuide | null;
 }
 
-export const MIN_TOOLBAR_BUTTON_SIZE = 28;
-export const MAX_TOOLBAR_BUTTON_SIZE = 52;
+export const MIN_TOOLBAR_BUTTON_SIZE = 20;
+export const MAX_TOOLBAR_BUTTON_SIZE = 80;
 export const DEFAULT_TOOLBAR_BUTTON_SIZE = 38;
 export const DEFAULT_PHONE_TOOLBAR_BUTTON_SIZE = 32;
 

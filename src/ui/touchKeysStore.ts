@@ -77,7 +77,8 @@ const STORAGE_KEY = 'gcad:touchKeysBar:v1';
 
 function clampTouchKeysButtonSize(size: number): number {
   if (!Number.isFinite(size)) return 38;
-  return Math.round(Math.min(52, Math.max(28, size)));
+  // Matches MIN_TOOLBAR_BUTTON_SIZE / MAX_TOOLBAR_BUTTON_SIZE in toolbarStore.ts
+  return Math.round(Math.min(80, Math.max(20, size)));
 }
 
 export function defaultTouchKeysLayout(): TouchKeysLayout {

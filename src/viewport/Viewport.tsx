@@ -17469,6 +17469,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         const aim = touchAimRef.current;
         touchAimRef.current = null;
         useTouchShiftStore.getState().setCrosshair(null);
+        suppressTouchContextUntilRef.current = performance.now() + 800;
         if (e.type !== 'pointercancel') {
           commitTouchAimRef.current?.(aim);
         }
@@ -18032,7 +18033,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         e.button === 0);
     if (
       isTouchOrPenContext &&
-      (anyToolRunning() || faceStackRef.current || performance.now() < suppressTouchContextUntilRef.current)
+      (anyToolRunning() ||
+        faceStackRef.current ||
+        touchAimRef.current ||
+        isTouchShiftActive() ||
+        performance.now() < suppressTouchContextUntilRef.current)
     ) {
       setSolidMenu(null);
       return;

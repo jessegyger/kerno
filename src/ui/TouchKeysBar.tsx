@@ -1185,7 +1185,11 @@ export function TouchKeysBar({
                 >
                   {isShift ? (
                     <>
-                      <ArrowBigUp size={19} strokeWidth={2.2} fill={active ? 'currentColor' : 'none'} />
+                      <ArrowBigUp
+                        size={Math.max(11, Math.round(19 * (buttonSize / 38)))}
+                        strokeWidth={2.2}
+                        fill={active ? 'currentColor' : 'none'}
+                      />
                       {touchShiftLocked ? (
                         <span
                           aria-hidden="true"
@@ -1203,9 +1207,9 @@ export function TouchKeysBar({
                       ) : null}
                     </>
                   ) : spec.kind === 'numpad' ? (
-                    <Calculator size={16} strokeWidth={2} />
+                    <Calculator size={Math.max(10, Math.round(16 * (buttonSize / 38)))} strokeWidth={2} />
                   ) : isEnter ? (
-                    <CornerDownLeft size={19} strokeWidth={2.4} />
+                    <CornerDownLeft size={Math.max(11, Math.round(19 * (buttonSize / 38)))} strokeWidth={2.4} />
                   ) : (
                     spec.label
                   )}
@@ -1249,7 +1253,16 @@ export function TouchKeysBar({
                   touchAction: 'none',
                 }}
               >
-                {tool.icon}
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    transform: buttonSize === 38 ? undefined : `scale(${(buttonSize / 38).toFixed(3)})`,
+                  }}
+                >
+                  {tool.icon}
+                </span>
               </button>
               {customizing ? (
                 <button
@@ -1706,9 +1719,9 @@ function keyBtnStyle({
   buttonSize: number;
 }): CSSProperties {
   const scale = buttonSize / 38;
-  const side = Math.max(24, Math.round(34 * scale));
-  const wide = Math.max(28, Math.round(38 * scale));
-  const largeLen = Math.max(40, Math.round(54 * scale));
+  const side = Math.max(18, Math.round(34 * scale));
+  const wide = Math.max(20, Math.round(38 * scale));
+  const largeLen = Math.max(28, Math.round(54 * scale));
   const isLarge = isEnter || isShift;
   return {
     width: isLarge && !isVertical ? largeLen : wide,
@@ -1718,7 +1731,7 @@ function keyBtnStyle({
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 7,
+    borderRadius: Math.max(5, Math.min(12, Math.round(7 * scale))),
     border: `1px solid ${
       active
         ? cssVar('accent-border-strong')
@@ -1746,7 +1759,7 @@ function keyBtnStyle({
           : isShift || isPalette
             ? cssVar('accent')
             : cssVar('text'),
-    fontSize: 12,
+    fontSize: Math.max(9, Math.min(22, Math.round(12 * scale))),
     fontWeight: 700,
     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
     lineHeight: 1,
