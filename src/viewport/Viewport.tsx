@@ -8539,7 +8539,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     }
     let taperDegVal = 0;
     let taper2DegVal = 0;
-    if (profiles.length > 0) {
+    if (profiles.length > 0 || extrudePullMode === 'extrude') {
       const ctx = parameterContext(document);
       const parseDeg = (raw: string) => {
         const trimmed = raw.trim();

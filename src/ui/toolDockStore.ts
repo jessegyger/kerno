@@ -6,6 +6,7 @@ import {
   TOOLBAR_BLOCK_PX,
   chromeInsets,
   toolbarClearance,
+  topRightToolbarClearance,
 } from './chromeLayout';
 import { type DeviceKind, detectDeviceKind } from './deviceLayout';
 
@@ -71,10 +72,15 @@ export function defaultToolDockSpec(
 ): ToolDockSpec {
   if (vw > PHONE_LAYOUT_MAX_PX && vw >= vh) {
     const chrome = chromeInsets(vw);
+    const topRightClear = topRightToolbarClearance();
+    const viewCubeCenterY = Math.max(
+      chrome.viewCubeMarginY,
+      topRightClear > 0 ? topRightClear + 62 : 0,
+    );
     const defaultTop =
       vh < 540
         ? Math.max(8, Math.min(104, chrome.toolbarTop + TOOLBAR_BLOCK_PX + 12))
-        : Math.max(132, chrome.viewCubeMarginY + 50);
+        : Math.max(132, viewCubeCenterY + 50);
     return {
       anchorX: 'right',
       offsetX: 12,
@@ -116,11 +122,16 @@ export function defaultToolDockSpecForTool(
   }
   if (toolId === 'appearance') {
     const chrome = chromeInsets(vw);
+    const topRightClear = topRightToolbarClearance();
+    const viewCubeCenterY = Math.max(
+      chrome.viewCubeMarginY,
+      topRightClear > 0 ? topRightClear + 62 : 0,
+    );
     if (vw > PHONE_LAYOUT_MAX_PX) {
       const defaultTop =
         vh < 540
           ? Math.max(8, Math.min(104, chrome.toolbarTop + TOOLBAR_BLOCK_PX + 12))
-          : Math.max(132, chrome.viewCubeMarginY + 50);
+          : Math.max(132, viewCubeCenterY + 50);
       return {
         anchorX: 'right',
         offsetX: 12,
@@ -597,6 +608,7 @@ export function useViewportRect(): { width: number; height: number; deviceKind: 
     width: typeof window === 'undefined' ? 1280 : window.innerWidth,
     height: typeof window === 'undefined' ? 800 : window.innerHeight,
     deviceKind: detectDeviceKind(),
+    topRightClear: topRightToolbarClearance(),
   }));
 
   useEffect(() => {
@@ -604,19 +616,25 @@ export function useViewportRect(): { width: number; height: number; deviceKind: 
       const width = window.innerWidth;
       const height = window.innerHeight;
       const deviceKind = detectDeviceKind();
+      const topRightClear = topRightToolbarClearance();
       setState((prev) =>
-        prev.width === width && prev.height === height && prev.deviceKind === deviceKind
+        prev.width === width &&
+        prev.height === height &&
+        prev.deviceKind === deviceKind &&
+        prev.topRightClear === topRightClear
           ? prev
-          : { width, height, deviceKind },
+          : { width, height, deviceKind, topRightClear },
       );
     };
     update();
     window.addEventListener('resize', update);
     window.addEventListener('orientationchange', update);
+    window.addEventListener('gcad:chrome', update);
     window.visualViewport?.addEventListener('resize', update);
     return () => {
       window.removeEventListener('resize', update);
       window.removeEventListener('orientationchange', update);
+      window.removeEventListener('gcad:chrome', update);
       window.visualViewport?.removeEventListener('resize', update);
     };
   }, []);

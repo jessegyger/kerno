@@ -5,7 +5,13 @@
  */
 import * as THREE from 'three';
 import { CadCameraController } from './camera';
-import { chromeInsets, dockedRibbonClearance, TIMELINE_HEIGHT_PX, toolbarClearance } from '../ui/chromeLayout';
+import {
+  chromeInsets,
+  dockedRibbonClearance,
+  TIMELINE_HEIGHT_PX,
+  toolbarClearance,
+  topRightToolbarClearance,
+} from '../ui/chromeLayout';
 import type { ViewCubePrefs } from '../ui/settingsStore';
 
 const VIEWCUBE_HALF = 0.5;
@@ -344,6 +350,7 @@ export class ViewCubeHUD {
     }
     const defaultRight = isMobile ? 58 : chrome.viewCubeMarginX;
     const dockedOffset = !isMobile ? dockedRibbonClearance() : 0;
+    const topRightClear = !isMobile ? topRightToolbarClearance() : 0;
     const defaultTop = isMobile
       ? Math.max(chrome.viewCubeMarginY, toolbarClearance(chrome.viewCubeMarginY) + 48)
       : chrome.viewCubeMarginY;
@@ -353,7 +360,8 @@ export class ViewCubeHUD {
     const baseTop = isMobile
       ? (this.prefs.mobileTop ?? defaultTop)
       : (this.prefs.top ?? defaultTop);
-    const desiredTop = baseTop + dockedOffset;
+    const minTopForToolbar = topRightClear > 0 ? topRightClear + Math.round(this.cubeScale * 0.9) : 0;
+    const desiredTop = Math.max(baseTop + dockedOffset, minTopForToolbar);
     const clamped = this.clampMargins(desiredRight, desiredTop);
     this.currentRight = clamped.right;
     this.currentTop = clamped.top;

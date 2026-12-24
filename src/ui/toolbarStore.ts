@@ -86,7 +86,7 @@ export interface SnappedToolbarResult {
 export const MIN_TOOLBAR_BUTTON_SIZE = 28;
 export const MAX_TOOLBAR_BUTTON_SIZE = 52;
 export const DEFAULT_TOOLBAR_BUTTON_SIZE = 38;
-export const DEFAULT_PHONE_TOOLBAR_BUTTON_SIZE = 34;
+export const DEFAULT_PHONE_TOOLBAR_BUTTON_SIZE = 32;
 
 export function defaultButtonSizeForDevice(): number {
   return detectDeviceKind() === 'phone' ? DEFAULT_PHONE_TOOLBAR_BUTTON_SIZE : DEFAULT_TOOLBAR_BUTTON_SIZE;

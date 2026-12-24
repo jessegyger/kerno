@@ -540,4 +540,29 @@ describe('Push / Pull modes (Auto, Constrained, New Offset) and Extrude switch',
     const loops = loopsForProfiles(solvedDoc, extrudeFeat.params.profiles as ExtrudeProfile[]);
     expect(loops.length).toBe(1);
   });
+
+  it('extrudeNamedFace supports taper with positive flaring outward and negative tapering inward', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const box = adapter.extrudeProfiles(
+      { origin: [0, 0, 0], x: [1, 0, 0], normal: [0, 0, 1] },
+      [{ uv: [[0, 0], [20, 0], [20, 20], [0, 20]], holes: [] }],
+      { start: 0, end: 10, both: false },
+    );
+    const table = adapter.index(box);
+    const tess = adapter.tessellateSolid('b', box, table);
+    const topFace = tess.faces.find((f) => f.normals[2] > 0.99);
+    expect(topFace).toBeDefined();
+
+    const straight = adapter.extrudeNamedFace(box, topFace!.faceName ?? '', 10, [10, 10, 10], 0, 0);
+    const inward = adapter.extrudeNamedFace(box, topFace!.faceName ?? '', 10, [10, 10, 10], 0, -15);
+    const outward = adapter.extrudeNamedFace(box, topFace!.faceName ?? '', 10, [10, 10, 10], 0, 15);
+
+    const vStraight = adapter.volume(straight);
+    const vInward = adapter.volume(inward);
+    const vOutward = adapter.volume(outward);
+    expect(vStraight).toBeCloseTo(4000, 0);
+    expect(vInward).toBeLessThan(vStraight - 500);
+    expect(vOutward).toBeGreaterThan(vStraight + 500);
+  });
 });

@@ -640,10 +640,11 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
     const ctx = parameterContext(doc);
     const writtenExpr = toLengthExpression(written, ctx);
     const written2Expr = toLengthExpression(state.span === 'two' ? state.distance2 || '0' : '0', ctx);
+    const taperEnabled = profiles.length > 0 || state.pullMode === 'extrude';
     try {
       distance = userLengthMm(written, ctx);
       distance2 = state.span === 'two' ? userLengthMm(state.distance2 || '0', ctx) : 0;
-      if (profiles.length > 0) {
+      if (taperEnabled) {
         taperVal = angleDeg(angleExpr(taperText), ctx);
         taper2Val = state.span === 'two' ? angleDeg(angleExpr(taper2Text), ctx) : taperVal;
       }
@@ -651,7 +652,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       set({ error: err instanceof Error ? err.message : String(err) });
       return;
     }
-    if (profiles.length > 0 && (Math.abs(taperVal) >= 89 || Math.abs(taper2Val) >= 89)) {
+    if (taperEnabled && (Math.abs(taperVal) >= 89 || Math.abs(taper2Val) >= 89)) {
       set({ error: 'Taper angle must be between -89° and 89°.' });
       return;
     }
@@ -746,6 +747,10 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
                   : state.pullMode === 'slide'
                     ? 'slide'
                     : undefined,
+              taper:
+                state.pullMode === 'extrude' && Math.abs(taperVal) > 1e-4
+                  ? toExpression(angleExpr(taperText), 'angle')
+                  : undefined,
             }),
         span: state.span,
         operation: state.operation,
@@ -928,6 +933,8 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
         : state.pullMode === 'slide'
           ? { faceMode: 'slide' as const }
           : {};
+    const faceTaperParam =
+      state.pullMode === 'extrude' && Math.abs(taperVal) > 1e-4 ? { taper: angleExpr(taperText) } : {};
     const cmd = {
       type: 'solid.extrude' as const,
       version: 1,
@@ -944,6 +951,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
             span: 'one' as const,
             operation: faceOperation,
             ...faceModeParam,
+            ...faceTaperParam,
             ...(faceOperation !== 'new' ? { body: faces[0].bodyId } : {}),
           }
         : face
@@ -955,6 +963,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
               span: 'one' as const,
               operation: faceOperation,
               ...faceModeParam,
+              ...faceTaperParam,
               ...(faceOperation !== 'new' ? { body: face.bodyId } : {}),
             }
           : {

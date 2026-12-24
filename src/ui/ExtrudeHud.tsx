@@ -779,64 +779,132 @@ function ExtrudeHudBody({
         </HudField>
       ) : null}
 
-      {!isFacePull && !isPushPullMode ? (
-        <HudField label="Taper" hideLabelInHorizontal>
-          <label style={adaptiveFieldBoxStyle('solid', taperHot, layout)}>
-            <VariableOfferInput
-              value={taper}
-              placeholder="0"
-              aria-label="Extrude taper angle in degrees"
-              inputMode="decimal"
-              autoComplete="off"
-              spellCheck={false}
-              onFocus={() => setTaperHot(true)}
-              onBlur={() => setTaperHot(false)}
-              onChange={(event) => setTaper(event.target.value)}
-              style={adaptiveInputStyle(layout, 56, taper)}
-            />
-            <span style={unitStyle}>°</span>
-          </label>
-        </HudField>
-      ) : null}
+      {!isPushPullMode ? (() => {
+        const parsedTaper = Number.parseFloat(taper);
+        const sliderTaper = Number.isFinite(parsedTaper)
+          ? Math.max(-45, Math.min(45, Math.round(parsedTaper)))
+          : 0;
+        return (
+          <HudField label="Taper" hideLabelInHorizontal>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: layout === 'vertical' ? 'column' : 'row',
+                alignItems: layout === 'vertical' ? 'stretch' : 'center',
+                gap: layout === 'vertical' ? 5 : 6,
+                width: layout === 'vertical' ? '100%' : 'auto',
+              }}
+            >
+              <label style={adaptiveFieldBoxStyle('solid', taperHot, layout)}>
+                <VariableOfferInput
+                  value={taper}
+                  placeholder="0"
+                  aria-label="Extrude taper angle in degrees"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  spellCheck={false}
+                  onFocus={() => setTaperHot(true)}
+                  onBlur={() => setTaperHot(false)}
+                  onChange={(event) => setTaper(event.target.value)}
+                  style={adaptiveInputStyle(layout, 56, taper)}
+                />
+                <span style={unitStyle}>°</span>
+              </label>
+              <input
+                type="range"
+                aria-label="Extrude taper slider"
+                min={-45}
+                max={45}
+                step={1}
+                value={sliderTaper}
+                onChange={(event) => setTaper(event.target.value)}
+                onDoubleClick={() => setTaper('0')}
+                title="Drag to preview taper live · Double-click to reset to 0°"
+                style={{
+                  width: layout === 'vertical' ? '100%' : 72,
+                  margin: 0,
+                  accentColor: hudAccent('solid'),
+                  cursor: 'pointer',
+                  touchAction: 'none',
+                }}
+              />
+            </div>
+          </HudField>
+        );
+      })() : null}
 
-      {!isFacePull && !isPushPullMode && span === 'two' ? (
-        <>
-          <HudField label="Dist 2" hideLabelInHorizontal>
-            <label style={adaptiveFieldBoxStyle('solid', distance2Hot, layout)}>
-              <VariableOfferInput
-                ref={distance2Ref}
-                value={distance2}
-                aria-label="Opposite side extrude distance in millimeters"
-                inputMode="decimal"
-                autoComplete="off"
-                spellCheck={false}
-                onFocus={() => setDistance2Hot(true)}
-                onBlur={() => setDistance2Hot(false)}
-                onChange={(event) => setDistance2(event.target.value)}
-                style={adaptiveInputStyle(layout, 56, distance2)}
-              />
-              <LengthUnitLabel style={unitStyle} />
-            </label>
-          </HudField>
-          <HudField label="Taper 2" hideLabelInHorizontal>
-            <label style={adaptiveFieldBoxStyle('solid', taper2Hot, layout)}>
-              <VariableOfferInput
-                value={taper2}
-                placeholder="0"
-                aria-label="Opposite side extrude taper angle in degrees"
-                inputMode="decimal"
-                autoComplete="off"
-                spellCheck={false}
-                onFocus={() => setTaper2Hot(true)}
-                onBlur={() => setTaper2Hot(false)}
-                onChange={(event) => setTaper2(event.target.value)}
-                style={adaptiveInputStyle(layout, 56, taper2)}
-              />
-              <span style={unitStyle}>°</span>
-            </label>
-          </HudField>
-        </>
-      ) : null}
+      {!isFacePull && !isPushPullMode && span === 'two' ? (() => {
+        const parsedTaper2 = Number.parseFloat(taper2);
+        const sliderTaper2 = Number.isFinite(parsedTaper2)
+          ? Math.max(-45, Math.min(45, Math.round(parsedTaper2)))
+          : 0;
+        return (
+          <>
+            <HudField label="Dist 2" hideLabelInHorizontal>
+              <label style={adaptiveFieldBoxStyle('solid', distance2Hot, layout)}>
+                <VariableOfferInput
+                  ref={distance2Ref}
+                  value={distance2}
+                  aria-label="Opposite side extrude distance in millimeters"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  spellCheck={false}
+                  onFocus={() => setDistance2Hot(true)}
+                  onBlur={() => setDistance2Hot(false)}
+                  onChange={(event) => setDistance2(event.target.value)}
+                  style={adaptiveInputStyle(layout, 56, distance2)}
+                />
+                <LengthUnitLabel style={unitStyle} />
+              </label>
+            </HudField>
+            <HudField label="Taper 2" hideLabelInHorizontal>
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: layout === 'vertical' ? 'column' : 'row',
+                  alignItems: layout === 'vertical' ? 'stretch' : 'center',
+                  gap: layout === 'vertical' ? 5 : 6,
+                  width: layout === 'vertical' ? '100%' : 'auto',
+                }}
+              >
+                <label style={adaptiveFieldBoxStyle('solid', taper2Hot, layout)}>
+                  <VariableOfferInput
+                    value={taper2}
+                    placeholder="0"
+                    aria-label="Opposite side extrude taper angle in degrees"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    spellCheck={false}
+                    onFocus={() => setTaper2Hot(true)}
+                    onBlur={() => setTaper2Hot(false)}
+                    onChange={(event) => setTaper2(event.target.value)}
+                    style={adaptiveInputStyle(layout, 56, taper2)}
+                  />
+                  <span style={unitStyle}>°</span>
+                </label>
+                <input
+                  type="range"
+                  aria-label="Opposite side extrude taper slider"
+                  min={-45}
+                  max={45}
+                  step={1}
+                  value={sliderTaper2}
+                  onChange={(event) => setTaper2(event.target.value)}
+                  onDoubleClick={() => setTaper2('0')}
+                  title="Drag to preview opposite taper live · Double-click to reset to 0°"
+                  style={{
+                    width: layout === 'vertical' ? '100%' : 72,
+                    margin: 0,
+                    accentColor: hudAccent('solid'),
+                    cursor: 'pointer',
+                    touchAction: 'none',
+                  }}
+                />
+              </div>
+            </HudField>
+          </>
+        );
+      })() : null}
 
       <HudSection title="Operation" divided={false}>
         <HudSegmented ariaLabel="Extrude mode">

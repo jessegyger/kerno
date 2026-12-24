@@ -8567,6 +8567,7 @@ export class SMLibKernelAdapter {
     distance: number,
     at?: [number, number, number],
     inflate = 0,
+    taperDeg = 0,
   ): ShapeHandle {
     if (!this.smlib) throw new Error('Kernel not initialized');
     if (Math.abs(distance) < 1e-9) throw new Error('Extrude distance must not be zero.');
@@ -8594,13 +8595,29 @@ export class SMLibKernelAdapter {
     // A swept face shares its sides with the walls around it, and the kernel refuses a
     // union along a surface it shares. Growing the outline first makes the sweep cross
     // those walls instead of lying on them.
-    if (inflate > 0) {
+    if (inflate > 0 && Math.abs(taperDeg) <= 1e-4) {
       const grown = this.inflatedFaceSweep(face, distance, inflate);
       if (grown) return grown;
     }
+    const dirTuple: [number, number, number] = [normal.x * sign, normal.y * sign, normal.z * sign];
     const tool = this.smlib.extrude(face, Math.abs(distance), {
-      direction: [normal.x * sign, normal.y * sign, normal.z * sign],
+      direction: dirTuple,
     });
+    const hasTaper = Number.isFinite(taperDeg) && Math.abs(taperDeg) > 1e-4;
+    if (hasTaper) {
+      const origin = face.center();
+      const neutralPlane = new this.smlib.Plane([origin.x, origin.y, origin.z], undefined, dirTuple);
+      const walls = [...tool.faces()].filter((f) => {
+        if (f.geomType !== 'plane') return true;
+        const fn = f.normalAt();
+        return Math.abs(fn.x * dirTuple[0] + fn.y * dirTuple[1] + fn.z * dirTuple[2]) <= 0.99;
+      });
+      if (walls.length > 0) {
+        const drafted = tool.draft(walls, -taperDeg, neutralPlane);
+        tool.dispose();
+        return asShape(drafted);
+      }
+    }
     return asShape(tool);
   }
 

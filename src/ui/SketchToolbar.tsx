@@ -88,6 +88,7 @@ import { cssVar } from './theme';
 import { ToolHudShell } from './ToolHudShell';
 import {
   publishToolbarBottom,
+  publishTopRightToolbarBottom,
   useChromeInsets,
   useDesignBarBounds,
 } from './chromeLayout';
@@ -273,27 +274,48 @@ export function SketchToolbar() {
     return () => observer.disconnect();
   }, [toolbars, buttonSize, inSketch, customizing]);
 
-  // Publish phone toolbar bottom for mobile chrome layout
+  // Publish phone toolbar bottom for mobile chrome layout, and top-right toolbar clearance
+  // on tablet/desktop whenever tabs push a top toolbar into the ViewCube corner.
   useEffect(() => {
-    const mainEl = barElsRef.current.get('main') ?? barElsRef.current.values().next().value;
-    if (!mainEl || !chrome.phone) {
-      publishToolbarBottom(null);
-      return;
-    }
     const publish = () => {
-      const rect = mainEl.getBoundingClientRect();
-      publishToolbarBottom(rect.bottom + 8);
+      if (chrome.phone) {
+        publishTopRightToolbarBottom(null);
+        const mainEl = barElsRef.current.get('main') ?? barElsRef.current.values().next().value;
+        if (!mainEl) {
+          publishToolbarBottom(null);
+          return;
+        }
+        const rect = mainEl.getBoundingClientRect();
+        publishToolbarBottom(rect.bottom + 8);
+        return;
+      }
+      publishToolbarBottom(null);
+      const vw = window.innerWidth;
+      let maxRightBottom = 0;
+      for (const el of barElsRef.current.values()) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        if (rect.top < 110 && rect.right > vw - 144) {
+          maxRightBottom = Math.max(maxRightBottom, Math.ceil(rect.bottom + 8));
+        }
+      }
+      publishTopRightToolbarBottom(maxRightBottom > 0 ? maxRightBottom : null);
     };
     publish();
-    const observer = new ResizeObserver(publish);
-    observer.observe(mainEl);
+    const raf = window.requestAnimationFrame(publish);
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(publish) : null;
+    if (observer) {
+      for (const el of barElsRef.current.values()) observer.observe(el);
+    }
     window.addEventListener('resize', publish);
     return () => {
-      observer.disconnect();
+      window.cancelAnimationFrame(raf);
+      observer?.disconnect();
       window.removeEventListener('resize', publish);
       publishToolbarBottom(null);
+      publishTopRightToolbarBottom(null);
     };
-  }, [chrome.phone, chrome.toolbarTop, inSketch, openMenu, toolbars, buttonSize]);
+  }, [chrome.phone, chrome.toolbarTop, inSketch, openMenu, toolbars, buttonSize, designBarBounds, viewportSize, measuredSizes]);
 
   // Dismiss open dropdown / context menu on outside click or Escape
   useEffect(() => {

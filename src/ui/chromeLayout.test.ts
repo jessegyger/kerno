@@ -3,8 +3,11 @@ import {
   PHONE_LAYOUT_MAX_PX,
   TOAST_BOTTOM_PX,
   TOOLBAR_BLOCK_PX,
+  avoidDesignBarTopOverlap,
   chromeInsets,
   originClearsToolbar,
+  publishTopRightToolbarBottom,
+  topRightToolbarClearance,
 } from './chromeLayout';
 
 describe('phone chrome', () => {
@@ -41,5 +44,33 @@ describe('phone chrome', () => {
       const toastTop = height - TOAST_BOTTOM_PX - toastHeight;
       expect(toastTop).toBeGreaterThan(chrome.toolbarTop + TOOLBAR_BLOCK_PX);
     }
+  });
+
+  it('slides top toolbar right into the ViewCube zone before dropping below tabs and tracks clearance', () => {
+    // Tablet landscape 1024px wide, tabs reach x=600, toolbar is 360px wide -> fits at 606..966 (top stays 6!)
+    const shifted = avoidDesignBarTopOverlap({
+      vw: 1024,
+      measuredW: 360,
+      topFloor: 6,
+      idealLeft: 332,
+      bounds: { right: 600, bottom: 32 },
+    });
+    expect(shifted.top).toBe(6);
+    expect(shifted.left).toBe(606);
+
+    // Only drops below tabs when tabs + toolbar exceed the full screen width
+    const dropped = avoidDesignBarTopOverlap({
+      vw: 1024,
+      measuredW: 360,
+      topFloor: 6,
+      idealLeft: 332,
+      bounds: { right: 700, bottom: 32 },
+    });
+    expect(dropped.top).toBe(36);
+
+    publishTopRightToolbarBottom(54.2);
+    expect(topRightToolbarClearance()).toBe(55);
+    publishTopRightToolbarBottom(null);
+    expect(topRightToolbarClearance()).toBe(0);
   });
 });

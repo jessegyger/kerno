@@ -467,6 +467,7 @@ function paintFacePull(
   cut: boolean,
   arrows: ExtrudeArrow[],
   mask: boolean,
+  taperDeg = 0,
 ) {
   const normal = face.normal.clone().normalize();
   if (
@@ -519,7 +520,13 @@ function paintFacePull(
     }
     group.add(mesh);
   } else if (face.positions && face.indices && Math.abs(distance) > 1e-4) {
-    group.add(ghostMesh(facePullGeometry(face.positions, face.indices, normal, distance, !cut), operation, { origin: face.origin, normal }));
+    group.add(
+      ghostMesh(
+        facePullGeometry(face.positions, face.indices, normal, distance, !cut, taperDeg),
+        operation,
+        { origin: face.origin, normal },
+      ),
+    );
     if (cut && mask) {
       const basis = faceBasis(normal);
       const dir = normal.clone().multiplyScalar(distance < 0 ? -1 : 1);
@@ -591,10 +598,10 @@ export function syncExtrudePreview(
       arrows.push(flatArrow(group, loop.plane, center, normal, normal.clone().multiplyScalar(-sign), Math.abs(distance2), 2));
     }
   } else if (face && face.normal.lengthSq() > 1e-8) {
-    paintFacePull(group, face, distance, operation, cut, arrows, true);
+    paintFacePull(group, face, distance, operation, cut, arrows, true, taperDeg);
     for (const extra of face.also ?? []) {
       if (extra.normal.lengthSq() <= 1e-8) continue;
-      paintFacePull(group, extra, distance, operation, cut, arrows, false);
+      paintFacePull(group, extra, distance, operation, cut, arrows, false, taperDeg);
     }
   }
   return arrows;
@@ -1256,6 +1263,7 @@ function facePullGeometry(
   normal: THREE.Vector3,
   distance: number,
   cap: boolean,
+  taperDeg = 0,
 ) {
   const vertCount = positions.length / 3;
   const uses = new Map<string, { a: number; b: number; n: number }>();
@@ -1272,13 +1280,47 @@ function facePullGeometry(
   }
   const lift = 0;
   const pos = new Float32Array(vertCount * 2 * 3);
+  const miterOffsets = new Float32Array(vertCount * 3);
+  if (Math.abs(taperDeg) > 1e-4) {
+    const delta = Math.abs(distance) * Math.tan((taperDeg * Math.PI) / 180);
+    const vertNormals = new Map<number, THREE.Vector3[]>();
+    const eVec = new THREE.Vector3();
+    for (const edge of uses.values()) {
+      if (edge.n !== 1) continue;
+      eVec.set(
+        positions[edge.b * 3] - positions[edge.a * 3],
+        positions[edge.b * 3 + 1] - positions[edge.a * 3 + 1],
+        positions[edge.b * 3 + 2] - positions[edge.a * 3 + 2],
+      );
+      const out = new THREE.Vector3().crossVectors(eVec, normal);
+      if (out.lengthSq() < 1e-12) continue;
+      out.normalize();
+      for (const v of [edge.a, edge.b]) {
+        const list = vertNormals.get(v) ?? [];
+        list.push(out);
+        vertNormals.set(v, list);
+      }
+    }
+    const sum = new THREE.Vector3();
+    for (const [v, list] of vertNormals) {
+      sum.set(0, 0, 0);
+      for (const n of list) sum.add(n);
+      if (sum.lengthSq() < 1e-12) continue;
+      sum.normalize();
+      const cosHalf = Math.max(0.25, sum.dot(list[0]!));
+      const scale = Math.min(4, 1 / cosHalf) * delta;
+      miterOffsets[v * 3] = sum.x * scale;
+      miterOffsets[v * 3 + 1] = sum.y * scale;
+      miterOffsets[v * 3 + 2] = sum.z * scale;
+    }
+  }
   for (let i = 0; i < vertCount; i += 1) {
     pos[i * 3] = positions[i * 3] + normal.x * lift;
     pos[i * 3 + 1] = positions[i * 3 + 1] + normal.y * lift;
     pos[i * 3 + 2] = positions[i * 3 + 2] + normal.z * lift;
-    pos[(vertCount + i) * 3] = positions[i * 3] + normal.x * distance;
-    pos[(vertCount + i) * 3 + 1] = positions[i * 3 + 1] + normal.y * distance;
-    pos[(vertCount + i) * 3 + 2] = positions[i * 3 + 2] + normal.z * distance;
+    pos[(vertCount + i) * 3] = positions[i * 3] + normal.x * distance + miterOffsets[i * 3];
+    pos[(vertCount + i) * 3 + 1] = positions[i * 3 + 1] + normal.y * distance + miterOffsets[i * 3 + 1];
+    pos[(vertCount + i) * 3 + 2] = positions[i * 3 + 2] + normal.z * distance + miterOffsets[i * 3 + 2];
   }
   const flip = distance < 0;
   const index: number[] = [];

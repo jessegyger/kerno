@@ -103,7 +103,7 @@ export function useDesignBarBounds(): DesignBarBounds | null {
 /**
  * Resolves a top-docked centered toolbar's `(left, top)` so the DesignBar tabs never cover it:
  * 1. Centered at `topFloor` if it clears `bounds.right + gap`.
- * 2. Shifted right to `bounds.right + gap` if it still fits within `vw - rightClearance`.
+ * 2. Shifted right to `bounds.right + gap` if it still fits within `vw - rightClearance` (bumping the ViewCube down if needed).
  * 3. Dropped below the tabs (`bounds.bottom + 4`) centered horizontally if there isn't room to shift right.
  */
 export function avoidDesignBarTopOverlap(opts: {
@@ -115,7 +115,7 @@ export function avoidDesignBarTopOverlap(opts: {
   rightClearance?: number;
   gap?: number;
 }): { left: number; top: number } {
-  const { vw, measuredW, topFloor, idealLeft, bounds, rightClearance = 118, gap = 6 } = opts;
+  const { vw, measuredW, topFloor, idealLeft, bounds, rightClearance = 6, gap = 6 } = opts;
   if (!bounds || bounds.right <= 0) {
     return { left: idealLeft, top: topFloor };
   }
@@ -131,6 +131,24 @@ export function avoidDesignBarTopOverlap(opts: {
     left: centeredBelow,
     top: Math.max(topFloor, Math.ceil(bounds.bottom + 4)),
   };
+}
+
+let currentTopRightToolbarBottom = 0;
+
+/** Publishes the bottom edge of any top-row toolbar overlapping the top-right ViewCube zone so the ViewCube auto-bumps below it. */
+export function publishTopRightToolbarBottom(bottom: number | null): void {
+  const next = bottom !== null && Number.isFinite(bottom) && bottom > 0 ? Math.ceil(bottom) : 0;
+  if (next === currentTopRightToolbarBottom) return;
+  currentTopRightToolbarBottom = next;
+  if (typeof document !== 'undefined') {
+    if (next === 0) document.documentElement.style.removeProperty('--gcad-topright-toolbar-bottom');
+    else document.documentElement.style.setProperty('--gcad-topright-toolbar-bottom', `${next}px`);
+    window.dispatchEvent(new Event('gcad:chrome'));
+  }
+}
+
+export function topRightToolbarClearance(): number {
+  return currentTopRightToolbarBottom;
 }
 
 /**
