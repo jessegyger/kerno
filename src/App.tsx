@@ -72,6 +72,7 @@ import { ComparatorWindow } from './ui/ComparatorWindow';
 import { FusionImportWindow } from './ui/FusionImportWindow';
 import { FusionLibraryPage } from './ui/FusionLibraryPage';
 import { TouchKeysBar } from './ui/TouchKeysBar';
+import { TouchShiftButton } from './ui/TouchShiftButton';
 import { UpdateBanner } from './ui/UpdateBanner';
 import { initialPenBarrelState, stepPenBarrel } from './ui/penBarrel';
 import { useCloudStore } from './cloud/cloudStore';
@@ -644,6 +645,7 @@ export const App: React.FC = () => {
       <FusionImportWindow />
       <FusionLibraryPage />
       <TouchKeysBar onTogglePalette={() => setIsCommandPaletteOpen((prev) => !prev)} />
+      <TouchShiftButton />
       <QuickActionsPopup />
       <UpdateBanner />
       <ToastHost />

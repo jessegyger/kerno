@@ -9,6 +9,7 @@ import {
   resolvePointerNavAction,
   type NavigationSettings,
 } from './navigationConfig';
+import { useTouchShiftStore } from '../ui/touchShiftStore';
 
 /** Home is the front-right-top isometric, Z up. The plane picker always uses this. */
 export const HOME_VIEW_DIRECTION = new THREE.Vector3(1, -1, 1).normalize();
@@ -339,6 +340,19 @@ export class CadCameraController {
     }
 
     if (touches.length === 2) {
+      const shiftOrbit = useTouchShiftStore.getState().held || e.shiftKey;
+      if (shiftOrbit) {
+        const stats = this.centroidOf(touches);
+        this.orbiting = true;
+        this.panning = false;
+        this.pinching = false;
+        this.shiftClick = null;
+        this.lastMidX = stats.midX;
+        this.lastMidY = stats.midY;
+        this.flushPendingTarget();
+        this.anim.active = false;
+        return;
+      }
       const stats = this.pinchOf(touches);
       this.flushPendingTarget();
       this.anim.active = false;
@@ -406,8 +420,8 @@ export class CadCameraController {
     }
 
     const touches = this.touchPointers();
-    // Three (or more) fingers orbit around the target.
-    if (touches.length >= 3) {
+    // Three (or more) fingers — or Shift + two fingers — orbit around the target.
+    if (touches.length >= 3 || (touches.length === 2 && (useTouchShiftStore.getState().held || e.shiftKey))) {
       const stats = this.centroidOf(touches);
       if (!this.orbiting || this.pinching) {
         this.orbiting = true;

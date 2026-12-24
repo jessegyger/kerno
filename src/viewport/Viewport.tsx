@@ -96,6 +96,7 @@ import type { DocumentModel } from '../core/document/types';
 import { ConstraintRef, CurveRef, PickedFace, bodyIdsOf, constraintsOf, curvesOf, featureIdOf, pickedFaceOf, pickedFacesOf, regionKeysOf, sameCurve, useSelectionStore } from '../session/selection';
 import { allBodiesCenter, bodyCenter, bodyOwnsSolid, highlightBody } from '../ui/bodyHighlight';
 import { FeatureMenu, featureForFace } from '../ui/featureMenu';
+import { TOUCH_SHIFT_AIM_OFFSET_Y, useTouchShiftStore } from '../ui/touchShiftStore';
 import { injectBackfaceEdgeCull, injectEdgeDepthPull, MODEL_EDGE_DEPTH_BIAS, modelEdgeStyle, solidFaceDepthBias, solidFaceStyle } from './faceStyle';
 import { buildFaceNormalLookup, type EdgePolylineEntry, packEdgePolylinesWithFaceNormals } from './edgeFaceNormals';
 import { depthRangeChanged, fitOrthoDepthRange, visibleContentBounds } from './depthFit';
@@ -1273,7 +1274,22 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const penPointersRef = useRef<Set<number>>(new Set());
   const multiTouchRef = useRef(false);
   const touchGestureRef = useRef<FingerGesture | null>(null);
+  const touchAimRef = useRef<{
+    pointerId: number;
+    x: number;
+    y: number;
+    fingerX: number;
+    fingerY: number;
+  } | null>(null);
+  const replayingAimRef = useRef(false);
   const fingerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return useTouchShiftStore.subscribe((state, prev) => {
+      if (prev.held && !state.held) {
+        touchAimRef.current = null;
+      }
+    });
+  }, []);
   const navigationSettings = useSettingsStore((s) => s.navigation);
   useEffect(() => {
     if (!cameraController) return;
@@ -15835,6 +15851,41 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     useCoilStore.getState().active ||
     useHoleStore.getState().active;
 
+  const makeAimEvent = (
+    src: React.PointerEvent<HTMLDivElement>,
+    clientX: number,
+    clientY: number,
+    kind: 'down' | 'move' | 'up',
+  ): React.PointerEvent<HTMLDivElement> => {
+    const el = src.currentTarget;
+    const safeTarget = new Proxy(el, {
+      get(target, prop, receiver) {
+        if (prop === 'setPointerCapture' || prop === 'releasePointerCapture') return () => {};
+        if (prop === 'hasPointerCapture') return () => false;
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+    return {
+      ...src,
+      type: kind === 'down' ? 'pointerdown' : kind === 'move' ? 'pointermove' : 'pointerup',
+      pointerType: 'mouse',
+      pointerId: -1,
+      button: 0,
+      buttons: kind === 'down' ? 1 : 0,
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      clientX,
+      clientY,
+      target: src.target,
+      currentTarget: safeTarget,
+      preventDefault: () => {},
+      stopPropagation: () => {},
+    } as unknown as React.PointerEvent<HTMLDivElement>;
+  };
+
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     // ViewCube turn/roll buttons and context menus live in this container; do not capture their pointers.
     const el = e.target as Element | null;
@@ -15852,6 +15903,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         activeTouchesRef.current.clear();
         multiTouchRef.current = false;
         touchGestureRef.current = null;
+        touchAimRef.current = null;
+        useTouchShiftStore.getState().setCrosshair(null);
         if (fingerTimerRef.current) {
           clearTimeout(fingerTimerRef.current);
           fingerTimerRef.current = null;
@@ -15868,6 +15921,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       if (activeTouchesRef.current.size >= 2) {
         multiTouchRef.current = true;
         touchGestureRef.current = null;
+        touchAimRef.current = null;
+        useTouchShiftStore.getState().setCrosshair(null);
         withheldRef.current = null;
         releaseActivePhysicsDrag();
         setHoveredFace(null);
@@ -15895,6 +15950,31 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           } catch {
             /* synthetic events */
           }
+        }
+        return;
+      }
+      // Shift + 1 finger: precision crosshair aim without clicking until the finger lifts.
+      if (!replayingAimRef.current && useTouchShiftStore.getState().held) {
+        const aimX = e.clientX;
+        const aimY = Math.max(8, e.clientY - TOUCH_SHIFT_AIM_OFFSET_Y);
+        touchAimRef.current = {
+          pointerId: e.pointerId,
+          x: aimX,
+          y: aimY,
+          fingerX: e.clientX,
+          fingerY: e.clientY,
+        };
+        useTouchShiftStore.getState().setCrosshair({
+          x: aimX,
+          y: aimY,
+          fingerX: e.clientX,
+          fingerY: e.clientY,
+        });
+        replayingAimRef.current = true;
+        try {
+          onPointerMove(makeAimEvent(e, aimX, aimY, 'move'));
+        } finally {
+          replayingAimRef.current = false;
         }
         return;
       }
@@ -17129,6 +17209,21 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
         return;
       }
+      if (!replayingAimRef.current && touchAimRef.current?.pointerId === e.pointerId) {
+        const aim = touchAimRef.current;
+        touchAimRef.current = null;
+        useTouchShiftStore.getState().setCrosshair(null);
+        if (e.type !== 'pointercancel' && useTouchShiftStore.getState().held) {
+          replayingAimRef.current = true;
+          try {
+            onPointerDown(makeAimEvent(e, aim.x, aim.y, 'down'));
+            onPointerUp(makeAimEvent(e, aim.x, aim.y, 'up'));
+          } finally {
+            replayingAimRef.current = false;
+          }
+        }
+        return;
+      }
     }
     if (multiTouchRef.current) {
       if (activeTouchesRef.current.size === 0) {
@@ -17659,6 +17754,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     if (e.pointerType === 'touch' && penPointersRef.current.size > 0) return;
     if (e.pointerType === 'touch' && (activeTouchesRef.current.size >= 2 || multiTouchRef.current)) {
       touchGestureRef.current = null;
+      touchAimRef.current = null;
+      useTouchShiftStore.getState().setCrosshair(null);
       withheldRef.current = null;
       setHoveredFace(null);
       useSelectionStore.getState().hoverFaceBody(null);
@@ -17673,6 +17770,35 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       setMarquee(null);
       const held = pressRef.current;
       if (held) held.orbit = true;
+      return;
+    }
+    if (!replayingAimRef.current && touchAimRef.current?.pointerId === e.pointerId) {
+      if (!useTouchShiftStore.getState().held) {
+        touchAimRef.current = null;
+        useTouchShiftStore.getState().setCrosshair(null);
+        return;
+      }
+      const aimX = e.clientX;
+      const aimY = Math.max(8, e.clientY - TOUCH_SHIFT_AIM_OFFSET_Y);
+      touchAimRef.current = {
+        pointerId: e.pointerId,
+        x: aimX,
+        y: aimY,
+        fingerX: e.clientX,
+        fingerY: e.clientY,
+      };
+      useTouchShiftStore.getState().setCrosshair({
+        x: aimX,
+        y: aimY,
+        fingerX: e.clientX,
+        fingerY: e.clientY,
+      });
+      replayingAimRef.current = true;
+      try {
+        onPointerMove(makeAimEvent(e, aimX, aimY, 'move'));
+      } finally {
+        replayingAimRef.current = false;
+      }
       return;
     }
     const finger = touchGestureRef.current;
