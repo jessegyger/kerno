@@ -105,8 +105,81 @@ export function shouldAutoFocusInput(): boolean {
   return !window.matchMedia('(hover: none)').matches;
 }
 
+export type TouchInputVisualState = 'select' | 'editing';
+type ArmedTouchInputListener = (input: HTMLInputElement | null, state: TouchInputVisualState) => void;
+
+let armedTouchInput: HTMLInputElement | null = null;
+const armedTouchInputListeners = new Set<ArmedTouchInputListener>();
+let armedInputStyleInjected = false;
+
+function ensureArmedInputStyle(): void {
+  if (armedInputStyleInjected || typeof document === 'undefined') return;
+  armedInputStyleInjected = true;
+  if (document.querySelector('style[data-gcad-armed-input-style]')) return;
+  const style = document.createElement('style');
+  style.setAttribute('data-gcad-armed-input-style', '1');
+  style.textContent = `
+    label:has(input[data-gcad-armed]) {
+      border-color: var(--gcad-accent) !important;
+      box-shadow: 0 0 0 1px var(--gcad-accent);
+    }
+    input[data-gcad-armed="select"] {
+      background: color-mix(in srgb, var(--gcad-accent) 28%, transparent) !important;
+      border-radius: 3px;
+    }
+    input[data-gcad-armed="editing"] {
+      background: color-mix(in srgb, var(--gcad-accent) 10%, transparent) !important;
+      border-radius: 3px;
+    }
+  `;
+  document.head?.appendChild(style);
+}
+
+export function getArmedTouchInput(): HTMLInputElement | null {
+  if (armedTouchInput && typeof document !== 'undefined' && !document.contains(armedTouchInput)) {
+    armedTouchInput = null;
+  }
+  return armedTouchInput;
+}
+
+export function clearArmedTouchInput(): void {
+  if (armedTouchInput) {
+    armedTouchInput.removeAttribute('data-gcad-armed');
+    armedTouchInput = null;
+  }
+  for (const listener of armedTouchInputListeners) listener(null, 'select');
+}
+
+/**
+ * Highlights and arms a numeric input on touch/tablet devices without calling
+ * `.focus()` (which would pop up the OS virtual keyboard), and notifies the
+ * floating keypad so the next digit tap replaces the existing value.
+ */
+export function armTouchInput(
+  field: SelectableField | null | undefined,
+  state: TouchInputVisualState = 'select',
+): void {
+  if (typeof HTMLInputElement === 'undefined' || !(field instanceof HTMLInputElement)) return;
+  ensureArmedInputStyle();
+  if (armedTouchInput && armedTouchInput !== field) {
+    armedTouchInput.removeAttribute('data-gcad-armed');
+  }
+  armedTouchInput = field;
+  field.setAttribute('data-gcad-armed', state);
+  for (const listener of armedTouchInputListeners) listener(field, state);
+}
+
+export function subscribeArmedTouchInput(listener: ArmedTouchInputListener): () => void {
+  armedTouchInputListeners.add(listener);
+  return () => armedTouchInputListeners.delete(listener);
+}
+
 export function autoFocusSelect(field: SelectableField | null | undefined): void {
-  if (!field || !shouldAutoFocusInput()) return;
+  if (!field) return;
+  if (!shouldAutoFocusInput()) {
+    armTouchInput(field, 'select');
+    return;
+  }
   field.focus();
   field.select();
   // A controlled number field re-renders with the drag value after this call, which
@@ -136,7 +209,23 @@ export function handleSelectAllMouseDown(target: HTMLInputElement): void {
 }
 
 export function handleSelectAllFocus(target: HTMLInputElement): void {
+  const initialValue = target.value;
   target.select();
+  // On mobile/tablet touch & stylus taps, Chrome can collapse the selection to a caret
+  // right after focus fires; re-select on the next frame if nothing was typed yet.
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      if (
+        typeof document !== 'undefined' &&
+        document.activeElement === target &&
+        target.value === initialValue &&
+        target.selectionStart === target.selectionEnd &&
+        target.value.length > 0
+      ) {
+        target.select();
+      }
+    });
+  }
 }
 
 export function handleSelectAllMouseUp(

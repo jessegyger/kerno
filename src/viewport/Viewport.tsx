@@ -16425,7 +16425,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           lastX: localX,
           lastY: localY,
           active: false,
-          throughAll: e.shiftKey,
+          throughAll: e.shiftKey || isTouchShiftActive(),
           lockedPlane: null,
           candidatePlanes: null,
           candidates: null,
@@ -16482,7 +16482,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           lastX: localX,
           lastY: localY,
           active: false,
-          throughAll: e.shiftKey,
+          throughAll: e.shiftKey || isTouchShiftActive(),
           lockedPlane: null,
           candidatePlanes: null,
           candidates: null,
@@ -18169,12 +18169,15 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         const rect = rendererRef.current.domElement.getBoundingClientRect();
         const localX = e.clientX - rect.left;
         const localY = e.clientY - rect.top;
-        swipe.throughAll = e.shiftKey;
+        swipe.throughAll = e.shiftKey || isTouchShiftActive();
         if (
           !swipe.active &&
           Math.hypot(localX - swipe.startX, localY - swipe.startY) >= SWIPE_START_SLOP_PX
         ) {
           swipe.active = true;
+          if (swipe.throughAll && useTouchShiftStore.getState().held) {
+            useTouchShiftStore.getState().markUsedWhileHeld();
+          }
           pressRef.current = null;
           if (stackTimerRef.current) {
             clearTimeout(stackTimerRef.current);

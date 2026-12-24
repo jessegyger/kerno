@@ -32,6 +32,7 @@ import {
   handleSelectAllMouseDown,
   handleSelectAllMouseUp,
 } from './dragInput';
+import { useTouchKeysStore } from './touchKeysStore';
 
 type OfferProps = InputHTMLAttributes<HTMLInputElement>;
 
@@ -42,7 +43,7 @@ function assignRef(ref: Ref<HTMLInputElement> | undefined, node: HTMLInputElemen
 }
 
 export const VariableOfferInput = forwardRef<HTMLInputElement, OfferProps>(function VariableOfferInput(
-  { onChange, onKeyDown, onKeyUp, onBlur, onFocus, onMouseDown, onMouseUp, value, ...rest },
+  { onChange, onKeyDown, onKeyUp, onBlur, onFocus, onMouseDown, onMouseUp, value, inputMode, ...rest },
   ref,
 ) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -51,6 +52,7 @@ export const VariableOfferInput = forwardRef<HTMLInputElement, OfferProps>(funct
   const [open, setOpen] = useState(false);
   const [index, setIndex] = useState(0);
   const [box, setBox] = useState<{ left: number; top: number; width: number; above: boolean } | null>(null);
+  const numpadOpen = useTouchKeysStore((s) => s.numpadOpen);
   const parameters = useDocumentStore((s) => s.document.parameters);
   const units = useDocumentStore((s) => s.document.units);
   const names = useMemo(() => Object.values(parameters).map((param) => param.name), [parameters]);
@@ -246,6 +248,7 @@ export const VariableOfferInput = forwardRef<HTMLInputElement, OfferProps>(funct
           assignRef(ref, node);
         }}
         value={value}
+        inputMode={numpadOpen ? 'none' : inputMode}
         autoComplete="off"
         spellCheck={false}
         onMouseDown={(event) => {

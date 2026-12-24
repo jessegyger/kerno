@@ -66,6 +66,13 @@ import {
   type TouchKeyBarItem,
   type TouchKeySpec,
 } from './touchKeysStore';
+import {
+  armTouchInput,
+  clearArmedTouchInput,
+  getArmedTouchInput,
+  shouldAutoFocusInput,
+  subscribeArmedTouchInput,
+} from './dragInput';
 import type { ToolbarItem, TouchKeyId } from './toolbarStore';
 import { ToolbarAddPicker } from './ToolbarAddPicker';
 
@@ -77,36 +84,92 @@ function toToolbarItem(entry: TouchKeyBarItem): ToolbarItem {
   return { kind: 'divider', id: entry.id };
 }
 
+function isEditableTextInput(el: Element | null): el is HTMLInputElement {
+  return (
+    el instanceof HTMLInputElement &&
+    el.type !== 'checkbox' &&
+    el.type !== 'radio' &&
+    el.type !== 'hidden' &&
+    el.type !== 'file' &&
+    el.type !== 'range' &&
+    !el.disabled &&
+    !el.readOnly
+  );
+}
+
 /** Find all visible, editable text/number inputs inside active tool HUD forms. */
 function findHudTextInputs(): HTMLInputElement[] {
   if (typeof document === 'undefined') return [];
-  const all = Array.from(
-    document.querySelectorAll<HTMLInputElement>(
-      'form input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="file"]):not([disabled])',
-    ),
+  const selector =
+    'input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="file"]):not([type="range"]):not([disabled]):not([readonly])';
+  const toolForms = Array.from(
+    document.querySelectorAll<HTMLFormElement>('form[data-window-variant="tool"]'),
   );
-  return all.filter((el) => {
-    const rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
-  });
+  const visibleOf = (list: HTMLInputElement[]) =>
+    list.filter((el) => {
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    });
+  if (toolForms.length > 0) {
+    const toolInputs = visibleOf(
+      toolForms.flatMap((form) => Array.from(form.querySelectorAll<HTMLInputElement>(selector))),
+    );
+    if (toolInputs.length > 0) return toolInputs;
+  }
+  return visibleOf(Array.from(document.querySelectorAll<HTMLInputElement>(`form ${selector}`)));
 }
 
 function resolveTargetInput(preferred: HTMLInputElement | null): HTMLInputElement | null {
-  if (preferred && document.contains(preferred) && !preferred.disabled) {
+  const armed = getArmedTouchInput();
+  if (armed && isEditableTextInput(armed)) {
+    const rect = armed.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) return armed;
+  }
+  if (preferred && document.contains(preferred) && isEditableTextInput(preferred)) {
     const rect = preferred.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) return preferred;
   }
   const active = document.activeElement;
-  if (
-    active instanceof HTMLInputElement &&
-    active.type !== 'checkbox' &&
-    active.type !== 'radio' &&
-    active.type !== 'file' &&
-    !active.disabled
-  ) {
+  if (isEditableTextInput(active)) {
     return active;
   }
   return findHudTextInputs()[0] ?? null;
+}
+
+export interface NumpadEditSession {
+  input: HTMLInputElement | null;
+  lastValue: string | null;
+}
+
+/**
+ * Determines whether the next numpad character should overwrite the whole field
+ * instead of appending to the end:
+ * - The field was freshly armed (new tool, Tab, arrow drag, focusin, or numpad open), OR
+ * - The field is not the one currently being edited by the numpad, OR
+ * - The field's value changed externally since the last numpad key (e.g. moving a line
+ *   endpoint, starting the next line segment, or dragging a 3D arrow), OR
+ * - The entire non-empty value is selected.
+ */
+export function shouldNumpadReplaceAll(
+  session: NumpadEditSession,
+  target: HTMLInputElement,
+  armedInput: HTMLInputElement | null,
+): boolean {
+  if (armedInput === target) return true;
+  if (session.input !== target) return true;
+  if (session.lastValue !== target.value) return true;
+  const start = target.selectionStart;
+  const end = target.selectionEnd;
+  if (
+    typeof start === 'number' &&
+    typeof end === 'number' &&
+    target.value.length > 0 &&
+    start === 0 &&
+    end === target.value.length
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -261,6 +324,7 @@ export function TouchKeysBar({
   const ctxRef = useRef<HTMLDivElement>(null);
   const lastFocusedInputRef = useRef<HTMLInputElement | null>(null);
   const freshTargetInputRef = useRef<HTMLInputElement | null>(null);
+  const numpadSessionRef = useRef<NumpadEditSession>({ input: null, lastValue: null });
   const suppressClickUntilRef = useRef<number>(0);
   const suppressContextUntilRef = useRef<number>(0);
   const isBarDraggingRef = useRef<boolean>(false);
@@ -289,24 +353,78 @@ export function TouchKeysBar({
     return () => window.removeEventListener('gcad:toggle-palette', onToggle);
   }, [onTogglePalette]);
 
-  // Remember the last focused HUD input so numpad taps target it cleanly.
+  // Remember the last focused or armed HUD input so numpad taps target it cleanly
+  // and overwrite on the first digit.
   useEffect(() => {
     const onFocusIn = (e: FocusEvent) => {
       const target = e.target;
-      if (
-        target instanceof HTMLInputElement &&
-        target.type !== 'checkbox' &&
-        target.type !== 'radio' &&
-        target.type !== 'file' &&
-        !target.disabled
-      ) {
+      if (target instanceof Element && isEditableTextInput(target)) {
         lastFocusedInputRef.current = target;
         freshTargetInputRef.current = target;
+        numpadSessionRef.current = { input: null, lastValue: null };
+        if (!shouldAutoFocusInput() && target.closest('form')) {
+          armTouchInput(target, 'select');
+        }
       }
     };
+    const unsubArmed = subscribeArmedTouchInput((input, state) => {
+      if (!input) {
+        freshTargetInputRef.current = null;
+        numpadSessionRef.current = { input: null, lastValue: null };
+        return;
+      }
+      if (state === 'select') {
+        lastFocusedInputRef.current = input;
+        freshTargetInputRef.current = input;
+        numpadSessionRef.current = { input: null, lastValue: null };
+      }
+    });
     window.addEventListener('focusin', onFocusIn, true);
-    return () => window.removeEventListener('focusin', onFocusIn, true);
+    return () => {
+      window.removeEventListener('focusin', onFocusIn, true);
+      unsubArmed();
+    };
   }, []);
+
+  // On touch/tablet devices, automatically highlight and arm the first visible tool
+  // input when a tool HUD opens or when the floating numpad opens, without popping up
+  // the OS soft keyboard.
+  useEffect(() => {
+    if (shouldAutoFocusInput()) return;
+    const raf = window.requestAnimationFrame(() => {
+      if (getArmedTouchInput()) return;
+      const first = findHudTextInputs()[0] ?? null;
+      if (first) armTouchInput(first, 'select');
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [numpadOpen, activeToolId, sketchMode, sketchTool]);
+
+  // While the floating 123 numpad is open, prevent plain HUD <input> elements from
+  // popping up the OS virtual keyboard when tapped to switch fields.
+  useEffect(() => {
+    if (!numpadOpen) return;
+    const overridden = new Set<HTMLInputElement>();
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (!(target instanceof Element) || !isEditableTextInput(target)) return;
+      if (!target.closest('form') || target.inputMode === 'none') return;
+      if (!target.hasAttribute('data-gcad-prev-inputmode')) {
+        target.setAttribute('data-gcad-prev-inputmode', target.getAttribute('inputmode') ?? '');
+      }
+      target.inputMode = 'none';
+      overridden.add(target);
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      for (const el of overridden) {
+        const prev = el.getAttribute('data-gcad-prev-inputmode');
+        el.removeAttribute('data-gcad-prev-inputmode');
+        if (prev) el.setAttribute('inputmode', prev);
+        else el.removeAttribute('inputmode');
+      }
+    };
+  }, [numpadOpen]);
 
   useEffect(() => {
     const el = barRef.current;
@@ -710,6 +828,8 @@ export function TouchKeysBar({
     if (form) {
       form.requestSubmit();
       freshTargetInputRef.current = null;
+      numpadSessionRef.current = { input: null, lastValue: null };
+      if (!shouldAutoFocusInput()) clearArmedTouchInput();
       return;
     }
     blurNonFormInput();
@@ -721,12 +841,17 @@ export function TouchKeysBar({
       onEnter: triggerEnter,
       onPalette: onTogglePalette,
       onNumpad: () => {
+        const opening = !numpadOpen;
         const target = resolveTargetInput(lastFocusedInputRef.current);
-        if (target) {
+        if (target && opening) {
           lastFocusedInputRef.current = target;
           freshTargetInputRef.current = target;
+          numpadSessionRef.current = { input: null, lastValue: null };
+          if (!shouldAutoFocusInput()) {
+            armTouchInput(target, 'select');
+          }
         }
-        setNumpadOpen(!numpadOpen);
+        setNumpadOpen(opening);
       },
     });
   };
@@ -746,7 +871,14 @@ export function TouchKeysBar({
       const next = inputs[(curIdx + 1) % inputs.length]!;
       lastFocusedInputRef.current = next;
       freshTargetInputRef.current = next;
-      // Notify focus listeners (e.g. LineToolHud focused='length'|'angle') without forcing soft keyboard if readOnly isn't needed
+      numpadSessionRef.current = { input: null, lastValue: null };
+      if (!shouldAutoFocusInput()) {
+        armTouchInput(next, 'select');
+      } else {
+        next.focus();
+        next.select();
+      }
+      // Notify focus listeners (e.g. LineToolHud focused='length'|'angle')
       next.dispatchEvent(new FocusEvent('focus', { bubbles: true }));
       try {
         next.setSelectionRange(0, next.value.length);
@@ -758,9 +890,15 @@ export function TouchKeysBar({
     const target = resolveTargetInput(lastFocusedInputRef.current);
     if (!target) return;
     lastFocusedInputRef.current = target;
-    const isFresh = freshTargetInputRef.current === target;
-    applyNumpadEdit(target, action, isFresh && action.kind === 'char');
+    const replaceAll =
+      action.kind === 'char' &&
+      shouldNumpadReplaceAll(numpadSessionRef.current, target, freshTargetInputRef.current);
+    const nextValue = applyNumpadEdit(target, action, replaceAll);
+    numpadSessionRef.current = { input: target, lastValue: nextValue };
     freshTargetInputRef.current = null;
+    if (!shouldAutoFocusInput()) {
+      armTouchInput(target, 'editing');
+    }
   };
 
   const isToolIdActive = (toolId?: string): boolean => {

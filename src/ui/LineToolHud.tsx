@@ -8,8 +8,11 @@ import { computePatternCircAngles } from '../sketch/patternCirc';
 import { activePatternDistanceDirs, computePatternAxisOffsets } from '../sketch/patternRect';
 import { sketchTangentCurve, useSketchStore } from '../sketch/store';
 import {
+  armTouchInput,
   autoFocusSelect,
   bindDraggedInput,
+  clearArmedTouchInput,
+  getArmedTouchInput,
   handleSelectAllFocus,
   handleSelectAllMouseDown,
   handleSelectAllMouseUp,
@@ -315,11 +318,13 @@ export function LineToolHud() {
     }
   }
 
-  const chain = `${mode}:${tool}:${lineMode}:${rectMode}:${circleMode}:${polygonMode}:${draft.length}`;  const chainRef = useRef(chain);
+  const chain = `${mode}:${tool}:${lineMode}:${rectMode}:${circleMode}:${polygonMode}:${draft.length}`;
+  const chainRef = useRef(chain);
   if (chainRef.current !== chain) {
     chainRef.current = chain;
     editingLength.current = false;
     editingAngle.current = false;
+    if (!shouldAutoFocusInput()) clearArmedTouchInput();
   }
 
   const trimOrExtend = tool === 'trim' || tool === 'extend';
@@ -417,7 +422,13 @@ export function LineToolHud() {
       return;
     }
     const field = lengthRef.current;
-    if (!field || !shouldAutoFocusInput() || document.activeElement === angleRef.current) return;
+    if (!field || document.activeElement === angleRef.current) return;
+    if (!shouldAutoFocusInput()) {
+      if (getArmedTouchInput() !== angleRef.current) {
+        armTouchInput(field, 'select');
+      }
+      return;
+    }
     if (document.activeElement !== field) field.focus();
     if (field.selectionStart === field.selectionEnd) field.select();
   }, [mode, noNumericHud, hasFirstPoint, lockLength, length, liveLength]);

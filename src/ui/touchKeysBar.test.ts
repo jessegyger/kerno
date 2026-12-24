@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { applyNumpadEdit, defaultTouchKeyItems, reorderTouchKeyItems } from './TouchKeysBar';
+import {
+  applyNumpadEdit,
+  defaultTouchKeyItems,
+  reorderTouchKeyItems,
+  shouldNumpadReplaceAll,
+  type NumpadEditSession,
+} from './TouchKeysBar';
 import { sanitizeToolbarItem, useToolbarStore } from './toolbarStore';
 import { useTouchKeysStore } from './touchKeysStore';
 
@@ -45,6 +51,53 @@ describe('TouchKeysBar floating numpad input editing', () => {
     fake.setSelectionRange(1, 3);
     expect(applyNumpadEdit(input, { kind: 'char', char: '9' }, false)).toBe('19.');
     expect(applyNumpadEdit(input, { kind: 'clear' }, false)).toBe('');
+  });
+
+  it('overwrites on first tap after opening a tool, starting a new line segment, or dragging an arrow, then appends consecutive digits', () => {
+    const { input: lenInput, fake: lenFake } = makeInput('34.5');
+    const { input: angInput, fake: angFake } = makeInput('0.0');
+    // Unfocused mounted input on tablet often has caret at end (not selected)
+    lenFake.setSelectionRange(4, 4);
+    angFake.setSelectionRange(3, 3);
+
+    let session: NumpadEditSession = { input: null, lastValue: null };
+
+    // 1. First tap into a newly mounted sketch line length replaces '34.5' -> '5'
+    expect(shouldNumpadReplaceAll(session, lenInput, null)).toBe(true);
+    let next = applyNumpadEdit(lenInput, { kind: 'char', char: '5' }, true);
+    session = { input: lenInput, lastValue: next };
+    expect(lenInput.value).toBe('5');
+
+    // 2. Second tap appends -> '50'
+    expect(shouldNumpadReplaceAll(session, lenInput, null)).toBe(false);
+    next = applyNumpadEdit(lenInput, { kind: 'char', char: '0' }, false);
+    session = { input: lenInput, lastValue: next };
+    expect(lenInput.value).toBe('50');
+
+    // 3. Backspace and re-type continues appending -> '52'
+    next = applyNumpadEdit(lenInput, { kind: 'backspace' }, false);
+    session = { input: lenInput, lastValue: next };
+    expect(shouldNumpadReplaceAll(session, lenInput, null)).toBe(false);
+    next = applyNumpadEdit(lenInput, { kind: 'char', char: '2' }, false);
+    session = { input: lenInput, lastValue: next };
+    expect(lenInput.value).toBe('52');
+
+    // 4. External update (e.g. next line segment or arrow drag updates value to '18.2') re-arms overwrite
+    lenInput.value = '18.2';
+    lenFake.setSelectionRange(4, 4);
+    expect(shouldNumpadReplaceAll(session, lenInput, null)).toBe(true);
+    next = applyNumpadEdit(lenInput, { kind: 'char', char: '2' }, true);
+    session = { input: lenInput, lastValue: next };
+    expect(lenInput.value).toBe('2');
+
+    // 5. Switching to angle input overwrites '0.0' -> '4', then appends '5' -> '45'
+    expect(shouldNumpadReplaceAll(session, angInput, null)).toBe(true);
+    next = applyNumpadEdit(angInput, { kind: 'char', char: '4' }, true);
+    session = { input: angInput, lastValue: next };
+    expect(shouldNumpadReplaceAll(session, angInput, null)).toBe(false);
+    next = applyNumpadEdit(angInput, { kind: 'char', char: '5' }, false);
+    session = { input: angInput, lastValue: next };
+    expect(angInput.value).toBe('45');
   });
 });
 
