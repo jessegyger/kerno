@@ -3220,7 +3220,22 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       set({ mode: 'idle', cursor: null, snapTargets: [] });
       return;
     }
-    set({ draft: [], draftSnaps: [], cursor: null, snapTargets: [] });
+    clearSketchInference();
+    set({
+      draft: [],
+      draftSnaps: [],
+      lockLength: null,
+      lockAngle: null,
+      typedLengthExpr: null,
+      typedAngleExpr: null,
+      tracked: [],
+      guides: [],
+      cursor: null,
+      rawCursor: null,
+      snapKind: null,
+      snapTargets: [],
+      snapInferredAngle: null,
+    });
   },
 
   startConstraintTool: (tool) => {

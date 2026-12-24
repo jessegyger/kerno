@@ -38,4 +38,29 @@ describe('FeatureMenu', () => {
     expect(html.indexOf('Repeat Extrude')).toBeLessThan(html.indexOf('Selection Mode'));
     expect(html.indexOf('Selection Mode')).toBeLessThan(html.indexOf('Reset Orbit'));
   });
+
+  it('renders 4 quick sketch tool icons directly under Repeat when in sketch mode', () => {
+    const html = renderToStaticMarkup(
+      <FeatureMenu
+        x={10}
+        y={10}
+        onClose={() => {}}
+        repeatAction={{ label: 'Line', onClick: () => {} }}
+        sketchQuickTools={[
+          { id: 'line', label: 'Line', icon: <span>L</span>, onClick: () => {} },
+          { id: 'rectangle', label: 'Rectangle', icon: <span>R</span>, onClick: () => {} },
+          { id: 'circle', label: 'Circle', icon: <span>C</span>, onClick: () => {} },
+          { id: 'arc', label: 'Arc', icon: <span>A</span>, onClick: () => {} },
+        ]}
+        selectionMode={{ mode: 'window', onChange: () => {} }}
+        onResetOrbit={() => {}}
+      />,
+    );
+    expect(html).toContain('Quick sketch tools');
+    expect(html).toContain('aria-label="Rectangle"');
+    expect(html).toContain('aria-label="Circle"');
+    expect(html).toContain('aria-label="Arc"');
+    expect(html.indexOf('Repeat Line')).toBeLessThan(html.indexOf('Quick sketch tools'));
+    expect(html.indexOf('Quick sketch tools')).toBeLessThan(html.indexOf('Selection Mode'));
+  });
 });

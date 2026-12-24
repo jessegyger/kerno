@@ -216,6 +216,7 @@ export function FeatureMenu({
   onResetOrbit,
   onGenerateOutlines,
   onExport,
+  sketchQuickTools,
   sketchConstructionAction,
   sketchConstraintActions,
   loopSelectionActions,
@@ -227,6 +228,7 @@ export function FeatureMenu({
   y: number;
   onClose: () => void;
   repeatAction?: { label: string; onClick: () => void };
+  sketchQuickTools?: { id: string; label: string; icon: ReactNode; onClick: () => void }[];
   selectionMode?: { mode: SelectionMode; onChange: (mode: SelectionMode) => void };
   onCreateSketch?: () => void;
   onSetPrintBottom?: () => void;
@@ -284,8 +286,10 @@ export function FeatureMenu({
   const actions = feature ? featureActions(feature) : [];
   const constraintCount = sketchConstraintActions?.length ?? 0;
   const loopSelectionCount = loopSelectionActions?.length ?? 0;
+  const hasQuickTools = Boolean(sketchQuickTools && sketchQuickTools.length > 0);
   const hasTopItems = Boolean(
     repeatAction ||
+      hasQuickTools ||
       selectionMode ||
       onCreateSketch ||
       onSetPrintBottom ||
@@ -303,6 +307,7 @@ export function FeatureMenu({
 
   const topCount =
     (repeatAction ? 1 : 0) +
+    (hasQuickTools ? 1 : 0) +
     (selectionMode ? 3 : 0) +
     (onCreateSketch ? 1 : 0) +
     (onSetPrintBottom ? 1 : 0) +
@@ -355,6 +360,49 @@ export function FeatureMenu({
           Space
         </span>
       </MenuItem>,
+    );
+  }
+  if (sketchQuickTools && sketchQuickTools.length > 0) {
+    repeatSection.push(
+      <div
+        key="sketch-quick-tools"
+        role="group"
+        aria-label="Quick sketch tools"
+        style={{
+          display: 'grid',
+          gridTemplateColumns: `repeat(${sketchQuickTools.length}, 1fr)`,
+          gap: 4,
+          padding: '4px 6px 2px',
+        }}
+      >
+        {sketchQuickTools.map((qt) => (
+          <button
+            key={qt.id}
+            type="button"
+            role="menuitem"
+            title={qt.label}
+            aria-label={qt.label}
+            onClick={() => {
+              onClose();
+              qt.onClick();
+            }}
+            style={{
+              height: 30,
+              padding: 0,
+              borderRadius: 6,
+              border: `1px solid ${cssVar('border')}`,
+              background: cssVar('section-bg'),
+              color: cssVar('palette-sketch'),
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+            }}
+          >
+            {qt.icon}
+          </button>
+        ))}
+      </div>,
     );
   }
 

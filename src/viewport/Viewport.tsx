@@ -45,7 +45,7 @@ import { signatureFromOrigin, topoFaceRef } from '../core/naming/topoRef';
 import { useAppearanceStore } from '../ui/appearanceSession';
 import { computeDocumentRecipeHash } from '../session/meshCache';
 import { useDocumentStore } from '../core/commands/store';
-import { handleLineContextMenu, inferOriginPlaneForView } from '../sketch/drawGesture';
+import { breakOpenLineChain, handleLineContextMenu, inferOriginPlaneForView } from '../sketch/drawGesture';
 import { sketchTangentCurve, useSketchStore } from '../sketch/store';
 import { readSketch, sketchById, sketchInk } from '../sketch/model';
 import { featureReached, sketchShownAtPlayhead } from '../sketch/visibility';
@@ -89,7 +89,7 @@ import { contextConstraintsForSelection } from '../sketch/contextConstraints';
 import { placementOnFace, projectWorldOriginToPlane, type PlaneId, type SketchPlacement } from '../sketch/placement';
 import { applySketchDoubleClick } from '../sketch/loopSelect';
 import { documentLoopsForEdit, findInnerLoops, loopCentroid, pointInRegion, SketchLoop } from '../sketch/loops';
-import { lastCommandTool, toolForFeature } from '../sketch/registry';
+import { lastCommandTool, sketchSections, toolForFeature } from '../sketch/registry';
 import { runToolPointer, ToolGestureHost, ToolPointer } from '../sketch/gesture';
 import { documentRecipeKey } from '../core/document/recipe';
 import type { DocumentModel } from '../core/document/types';
@@ -427,10 +427,16 @@ function SplineFinishCheckmark({
   anchor,
   cameraController,
   rendererRef,
+  onFinish,
+  title = 'Finish Spline (Enter)',
+  ariaLabel = 'Finish Spline',
 }: {
   anchor: [number, number, number];
   cameraController: CadCameraController;
   rendererRef: React.MutableRefObject<THREE.WebGLRenderer | null>;
+  onFinish: () => void;
+  title?: string;
+  ariaLabel?: string;
 }) {
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const [hovered, setHovered] = useState(false);
@@ -447,7 +453,7 @@ function SplineFinishCheckmark({
         return;
       }
       btn.style.display = 'grid';
-      btn.style.transform = `translate3d(${Math.round(scr.x + 18)}px, ${Math.round(scr.y - 24)}px, 0)`;
+      btn.style.transform = `translate3d(${Math.round(scr.x + 18)}px, ${Math.round(scr.y - 26)}px, 0)`;
     };
     sync();
     return subscribeCameraFrame(sync);
@@ -458,8 +464,8 @@ function SplineFinishCheckmark({
       ref={btnRef}
       type="button"
       data-spline-finish-btn="true"
-      title="Finish Spline (Enter)"
-      aria-label="Finish Spline"
+      title={title}
+      aria-label={ariaLabel}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onPointerDown={(e) => {
@@ -469,14 +475,14 @@ function SplineFinishCheckmark({
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        useSketchStore.getState().finishSpline();
+        onFinish();
       }}
       style={{
         position: 'absolute',
         left: 0,
         top: 0,
-        width: 24,
-        height: 24,
+        width: 28,
+        height: 28,
         borderRadius: '50%',
         border: '2px solid rgba(255, 255, 255, 0.92)',
         background: hovered ? '#16a34a' : '#22c55e',
@@ -491,7 +497,7 @@ function SplineFinishCheckmark({
         willChange: 'transform',
       }}
     >
-      <svg width="13" height="13" viewBox="0 0 14 14" aria-hidden="true">
+      <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
         <path
           d="M2.5 7.2 L5.6 10.3 L11.5 3.7"
           fill="none"
@@ -19348,6 +19354,24 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               onClick: () => last.start(),
             };
           })()}
+          sketchQuickTools={
+            (sketchMode === 'sketch' || sketchMode === 'draw') &&
+            !(solidMenu.sketchCurves && solidMenu.sketchCurves.length > 0)
+              ? (() => {
+                  const drawTools = sketchSections().flatMap((s) => s.tools);
+                  const quickIds = ['line', 'rectangle', 'circle', 'arc'] as const;
+                  return quickIds
+                    .map((id) => drawTools.find((t) => t.id === id))
+                    .filter((t): t is NonNullable<typeof t> => Boolean(t))
+                    .map((t) => ({
+                      id: t.id,
+                      label: t.label,
+                      icon: t.icon,
+                      onClick: () => t.start(),
+                    }));
+                })()
+              : undefined
+          }
           selectionMode={
             !solidMenu.bodyId && !(solidMenu.sketchCurves && solidMenu.sketchCurves.length > 0)
               ? {
@@ -19654,11 +19678,20 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         </div>
       ) : null}
 
-      {sketchMode === 'draw' && drawTool === 'spline' && draft.length >= 2 && cameraController ? (
+      {sketchMode === 'draw' && (drawTool === 'spline' || drawTool === 'line') && draft.length >= 2 && cameraController ? (
         <SplineFinishCheckmark
           anchor={draft[draft.length - 1]!}
           cameraController={cameraController}
           rendererRef={rendererRef}
+          onFinish={() => {
+            if (drawTool === 'spline') {
+              useSketchStore.getState().finishSpline();
+            } else {
+              breakOpenLineChain();
+            }
+          }}
+          title={drawTool === 'spline' ? 'Finish Spline (Enter)' : 'End Line Chain (Right-Click)'}
+          ariaLabel={drawTool === 'spline' ? 'Finish Spline' : 'End Line Chain'}
         />
       ) : null}
 

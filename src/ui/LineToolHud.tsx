@@ -2007,6 +2007,60 @@ export function LineToolHud() {
           </div>
         </HudField>
       ) : null}
+
+      {hasFirstPoint ? (
+        <button
+          type="button"
+          aria-label={tool === 'line' && draft.length >= 2 ? 'End line chain' : 'Restart stroke'}
+          title={
+            tool === 'line' && draft.length >= 2
+              ? 'End current line chain and stay in Line tool (Right-Click)'
+              : 'Cancel current stroke and stay in tool'
+          }
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            editingLength.current = false;
+            editingAngle.current = false;
+            setTypedLengthExpr(null);
+            setTypedAngleExpr(null);
+            setLockLength(null);
+            setLockAngle(null);
+            if (tool === 'line') {
+              useSketchStore.getState().finishStroke();
+            } else {
+              useSketchStore.getState().finishStroke();
+            }
+          }}
+          style={{
+            height: 28,
+            padding: '0 9px',
+            borderRadius: 6,
+            border: `1px solid ${
+              tool === 'line' && draft.length >= 2
+                ? 'rgba(34, 197, 94, 0.55)'
+                : cssVar('border')
+            }`,
+            background:
+              tool === 'line' && draft.length >= 2
+                ? 'rgba(34, 197, 94, 0.16)'
+                : cssVar('section-bg'),
+            color:
+              tool === 'line' && draft.length >= 2
+                ? '#22c55e'
+                : cssVar('text-muted'),
+            fontSize: 11.5,
+            fontWeight: 600,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            cursor: 'pointer',
+            whiteSpace: 'nowrap',
+            flexShrink: 0,
+          }}
+        >
+          {tool === 'line' && draft.length >= 2 ? '✓ End' : '↺ New'}
+        </button>
+      ) : null}
     </ToolHudShell>
   );
 }
