@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, u
 import { AlertTriangle, Check, GripHorizontal, Minus } from 'lucide-react';
 import { sketchTools } from '../sketch/registry';
 import { cssVar } from './theme';
+import { TIMELINE_HEIGHT_PX } from './chromeLayout';
 import { useHudErrorStore } from './hudErrorStore';
 import { HudCloseButton } from './HudCloseButton';
 import { HudWindowButton } from './HudWindowButton';
@@ -167,6 +168,9 @@ const HUD_SCROLL_CSS = `
   width: 14px;
   height: 14px;
   display: block;
+}
+.gcad-tool-hud-body:not(:has(.gcad-hud-actions)) {
+  padding-bottom: 10px !important;
 }
 `;
 
@@ -443,7 +447,9 @@ export function ToolHudShell({
         const spec = specFromRect(clamped.left, clamped.top, size, vw, vh);
         // Preserve the layout mode the user was resizing in
         spec.layoutHint = current.layout;
-        setToolSize(layoutKey, size);
+        if (isPanel || vw >= 540) {
+          setToolSize(layoutKey, size);
+        }
         if (independent) {
           setToolDock(layoutKey, bucket, spec);
         } else {
@@ -561,10 +567,21 @@ export function ToolHudShell({
                 : { top: placed.top }),
             };
 
+  const isPhoneHorizontal = !isVertical && vw < 540;
+  const isCompactLandscape = isVertical && !isPanel && vh < 500;
+  const compactLandscapeMaxW = Math.min(256, Math.max(200, Math.round(vw * 0.42)));
+
+  const effectiveSavedWidth =
+    !isPanel && isPhoneHorizontal
+      ? undefined
+      : isCompactLandscape && savedSize?.width !== undefined
+        ? Math.min(savedSize.width, compactLandscapeMaxW)
+        : savedSize?.width;
+
   const explicitWidth =
     panelMaximized && maxRect
       ? maxRect.width
-      : (resize?.width ?? savedSize?.width ?? (isVertical ? verticalWidth : undefined));
+      : (resize?.width ?? effectiveSavedWidth ?? (isVertical ? verticalWidth : undefined));
   // Command tool bars (`variant="tool"`) grow and shrink dynamically with their options
   // (e.g. Extrude Push/Pull vs Sketch Extrude vs 2-Sides), so never pin them to a stale
   // saved height that clips the OK button when there is room below. Only `variant="panel"`
@@ -576,8 +593,12 @@ export function ToolHudShell({
         ? resize?.height
         : (resize?.height ?? savedSize?.height ?? (isVertical ? defaultHeight : undefined));
 
-  const isPhoneHorizontal = !isVertical && vw < 540;
   const hasTopHeaderBar = isPanel || isVertical || isPhoneHorizontal;
+  const availableMaxHeight =
+    !panelMaximized && !drag && !resize && placed.pinY === 'top'
+      ? Math.max(150, vh - placed.top - TIMELINE_HEIGHT_PX - 10)
+      : Math.max(150, vh - 56);
+
   const containerStyle: React.CSSProperties = {
     position: 'fixed',
     ...positionStyle,
@@ -587,23 +608,27 @@ export function ToolHudShell({
     flexWrap: 'nowrap',
     alignItems: hasTopHeaderBar ? 'stretch' : 'center',
     justifyContent: hasTopHeaderBar ? 'flex-start' : 'space-between',
-    gap: isVertical ? 8 : isPhoneHorizontal ? 5 : 8,
+    gap: isVertical ? 0 : isPhoneHorizontal ? 5 : 8,
     width: explicitWidth ? Math.min(explicitWidth, vw - 16) : 'max-content',
-    height: explicitHeight ? Math.min(explicitHeight, vh - 56) : undefined,
+    height: explicitHeight ? Math.min(explicitHeight, availableMaxHeight) : undefined,
     minWidth:
       isPanel && minWidth !== undefined
         ? Math.min(minWidth, Math.max(120, vw - 16))
         : minWidth ?? (isVertical ? 176 : undefined),
     minHeight,
-    maxWidth: explicitWidth
+    maxWidth: resize?.width
       ? 'calc(100vw - 16px)'
-      : isVertical
-        ? 'min(296px, calc(100vw - 16px))'
-        : 'calc(100vw - 16px)',
-    maxHeight: 'calc(100vh - 56px)',
+      : isCompactLandscape
+        ? `${compactLandscapeMaxW}px`
+        : explicitWidth
+          ? 'calc(100vw - 16px)'
+          : isVertical
+            ? 'min(296px, calc(100vw - 16px))'
+            : 'calc(100vw - 16px)',
+    maxHeight: availableMaxHeight,
     overflowX: 'hidden',
-    overflowY: !explicitHeight && needsYScroll ? 'auto' : 'hidden',
-    padding: isVertical ? '0 0 10px 0' : isPhoneHorizontal ? '0 0 6px 0' : '6px 8px 6px 10px',
+    overflowY: isVertical ? 'hidden' : !explicitHeight && needsYScroll ? 'auto' : 'hidden',
+    padding: isVertical ? 0 : isPhoneHorizontal ? '0 0 6px 0' : '6px 8px 6px 10px',
     background: cssVar('chrome-inset'),
     border: `1px solid ${cssVar('border')}`,
     borderRadius: 10,
@@ -615,10 +640,10 @@ export function ToolHudShell({
 
   const headerStyle: React.CSSProperties = hasTopHeaderBar
     ? {
-        position: !explicitHeight && needsYScroll ? 'sticky' : undefined,
-        top: !explicitHeight && needsYScroll ? 0 : undefined,
-        zIndex: !explicitHeight && needsYScroll ? 3 : undefined,
-        background: !explicitHeight && needsYScroll ? cssVar('chrome-inset') : undefined,
+        position: !isVertical && !explicitHeight && needsYScroll ? 'sticky' : undefined,
+        top: !isVertical && !explicitHeight && needsYScroll ? 0 : undefined,
+        zIndex: !isVertical && !explicitHeight && needsYScroll ? 3 : undefined,
+        background: cssVar('surface-solid'),
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
@@ -661,8 +686,11 @@ export function ToolHudShell({
         flexDirection: 'column',
         alignItems: 'stretch',
         gap: 9,
-        padding: '2px 9px 0 9px',
-        ...(explicitHeight ? { flex: 1, minHeight: 0, overflowY: 'auto' } : {}),
+        padding: '8px 9px 0 9px',
+        flex: '1 1 auto',
+        minHeight: 0,
+        overflowX: 'hidden',
+        overflowY: 'auto',
       }
     : {
         display: 'flex',
@@ -810,7 +838,7 @@ export function ToolHudShell({
         ) : null}
       </div>
 
-      <div style={bodyStyle}>
+      <div className={isVertical ? 'gcad-tool-hud-scroll gcad-tool-hud-body' : undefined} style={bodyStyle}>
         {children}
       </div>
 
@@ -1188,14 +1216,13 @@ export function HudActions({ children }: { children: React.ReactNode }) {
           position: 'sticky',
           bottom: 0,
           zIndex: 2,
-          background: cssVar('chrome-inset'),
+          background: cssVar('surface-solid'),
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'flex-end',
           gap: 6,
-          paddingTop: 8,
-          paddingBottom: 2,
-          marginTop: 2,
+          margin: '2px -9px 0 -9px',
+          padding: '8px 9px 10px 9px',
           borderTop: `1px solid ${cssVar('border')}`,
         }}
       >
