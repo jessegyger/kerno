@@ -97,6 +97,7 @@ import { ConstraintRef, CurveRef, PickedFace, bodyIdsOf, constraintsOf, curvesOf
 import { allBodiesCenter, bodyCenter, bodyOwnsSolid, highlightBody } from '../ui/bodyHighlight';
 import { FeatureMenu, featureForFace } from '../ui/featureMenu';
 import { TOUCH_SHIFT_AIM_OFFSET_X, TOUCH_SHIFT_AIM_OFFSET_Y, useTouchShiftStore } from '../ui/touchShiftStore';
+import { raiseSurfaceAbove } from '../ui/windowFocus';
 import { injectBackfaceEdgeCull, injectEdgeDepthPull, MODEL_EDGE_DEPTH_BIAS, modelEdgeStyle, solidFaceDepthBias, solidFaceStyle } from './faceStyle';
 import { buildFaceNormalLookup, type EdgePolylineEntry, packEdgePolylinesWithFaceNormals } from './edgeFaceNormals';
 import { depthRangeChanged, fitOrthoDepthRange, visibleContentBounds } from './depthFit';
@@ -551,9 +552,9 @@ const FACE_STACK_HOLD_MS = 420;
 /** Row height of the stack list, in pixels. The pointer maps onto it. */
 const FACE_STACK_ROW_H = 26;
 /** Width of the stack list. A click inside it takes the row it lands on. */
-const FACE_STACK_LIST_W = 170;
-/** Close strip at the top of the list, holding the label and the close box. */
-const FACE_STACK_HEAD_H = 18;
+const FACE_STACK_LIST_W = 188;
+/** Close strip at the top of the list, holding the label, menu trigger, and close box. */
+const FACE_STACK_HEAD_H = 24;
 /**
  * How far a held press must travel before it counts as a drag instead of a hold.
  * A click moves a few pixels; below this the press stays withheld so the stack can open.
@@ -608,6 +609,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const orbitingCursorRef = useRef(false);
   /** The close box is drawn, not a button, so its hover state comes from the pointer. */
   const [stackCloseHot, setStackCloseHot] = useState(false);
+  const [stackMenuHot, setStackMenuHot] = useState(false);
+  const stackMenuHotRef = useRef(false);
   /**
    * A press on a solid face while a tool runs. The tool is not told about the press yet:
    * the stack may open, and the tool gets the click on release either way.
@@ -15916,6 +15919,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     ) {
       return;
     }
+    // Focusing the viewport brings toolbars back in front of the browser (while keeping active tool HUDs on top).
+    raiseSurfaceAbove('toolbar:compact', 'chrome:browser');
+    raiseSurfaceAbove('toolbar:touch-keys', 'chrome:browser');
+    raiseSurfaceAbove('toolbar:fusion', 'chrome:browser');
     if (e.pointerType === 'pen') {
       penPointersRef.current.add(e.pointerId);
       // The pen takes the view. A finger that was already down stops navigating.
@@ -16011,6 +16018,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       const ly = e.clientY - rect.top;
       const l = stackLayout(openStack);
       const inClose = overStackClose(openStack, lx, ly);
+      const inMenu = overStackMenu(openStack, lx, ly);
       const inList =
         lx >= l.left &&
         lx <= l.left + FACE_STACK_LIST_W &&
@@ -16018,6 +16026,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         ly <= l.rowsTop + openStack.faces.length * FACE_STACK_ROW_H + 4;
       if (inClose) {
         closeFaceStack(false);
+        return;
+      }
+      if (inMenu) {
+        const cx = rect.left + openStack.x;
+        const cy = rect.top + openStack.y;
+        closeFaceStack(false);
+        openContextAtRef.current?.({ clientX: cx, clientY: cy });
         return;
       }
       if (inList) {
@@ -16923,14 +16938,24 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     const left = stack.x + 12;
     const top = stack.y + 10;
     const rowsTop = top + 4 + FACE_STACK_HEAD_H;
-    const closeSize = 16;
+    const closeSize = 18;
+    const closeLeft = left + FACE_STACK_LIST_W - closeSize - 4;
+    const closeTop = top + 3;
+    const menuWidth = 44;
+    const menuHeight = 18;
+    const menuLeft = closeLeft - menuWidth - 4;
+    const menuTop = closeTop;
     return {
       left,
       top,
       rowsTop,
       closeSize,
-      closeLeft: left + FACE_STACK_LIST_W - closeSize - 4,
-      closeTop: top + 3,
+      closeLeft,
+      closeTop,
+      menuWidth,
+      menuHeight,
+      menuLeft,
+      menuTop,
     };
   };
 
@@ -16938,6 +16963,17 @@ function disposeThreeObject(obj: THREE.Object3D): void {
   const overStackClose = (stack: { x: number; y: number }, lx: number, ly: number): boolean => {
     const l = stackLayout(stack);
     return lx >= l.closeLeft && lx <= l.closeLeft + l.closeSize && ly >= l.closeTop && ly <= l.closeTop + l.closeSize;
+  };
+
+  /** True when a canvas-local point is inside the Menu trigger in the header. */
+  const overStackMenu = (stack: { x: number; y: number }, lx: number, ly: number): boolean => {
+    const l = stackLayout(stack);
+    return (
+      lx >= l.menuLeft - 2 &&
+      lx <= l.menuLeft + l.menuWidth + 2 &&
+      ly >= l.menuTop - 2 &&
+      ly <= l.menuTop + l.menuHeight + 2
+    );
   };
 
   /**
@@ -16974,6 +17010,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     faceStackRef.current = null;
     setFaceStack(null);
     setStackCloseHot(false);
+    stackMenuHotRef.current = false;
+    setStackMenuHot(false);
     stackPressRef.current = null;
     if (!commit || !open) {
       stackHitsRef.current = null;
@@ -17330,6 +17368,27 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       return;
     }
     if (faceStackRef.current) {
+      const openStack = faceStackRef.current;
+      if (rendererRef.current) {
+        const rect = rendererRef.current.domElement.getBoundingClientRect();
+        const lx = e.clientX - rect.left;
+        const ly = e.clientY - rect.top;
+        if (overStackMenu(openStack, lx, ly) || stackMenuHotRef.current) {
+          const cx = rect.left + openStack.x;
+          const cy = rect.top + openStack.y;
+          pressRef.current = null;
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+          closeFaceStack(false);
+          openContextAtRef.current?.({ clientX: cx, clientY: cy });
+          return;
+        }
+        if (overStackClose(openStack, lx, ly)) {
+          pressRef.current = null;
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+          closeFaceStack(false);
+          return;
+        }
+      }
       // The stack stays up after the hold. The click that picks a row comes next, and
       // Escape, a click off the list, or the close box put it away.
       pressRef.current = null;
@@ -17930,11 +17989,16 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       }
       const hot = overStackClose(stack, lx, ly);
       if (hot !== stackCloseHot) setStackCloseHot(hot);
-      const index = stackRowAt(ly, stackLayout(stack).rowsTop, FACE_STACK_ROW_H, stack.faces.length);
-      if (index !== stack.index) {
-        const next = { ...stack, index };
-        faceStackRef.current = next;
-        setFaceStack(next);
+      const menuHot = overStackMenu(stack, lx, ly);
+      stackMenuHotRef.current = menuHot;
+      if (menuHot !== stackMenuHot) setStackMenuHot(menuHot);
+      if (!menuHot && !hot) {
+        const index = stackRowAt(ly, stackLayout(stack).rowsTop, FACE_STACK_ROW_H, stack.faces.length);
+        if (index !== stack.index) {
+          const next = { ...stack, index };
+          faceStackRef.current = next;
+          setFaceStack(next);
+        }
       }
       return;
     }
@@ -19251,8 +19315,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
+              gap: 4,
               height: FACE_STACK_HEAD_H,
-              padding: '0 4px 0 8px',
+              padding: '0 2px 0 6px',
               fontSize: 10.5,
               fontWeight: 600,
               letterSpacing: 0.2,
@@ -19260,25 +19325,46 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             }}
           >
             <span>FACES</span>
-            {/* Click handled by rectangle in onPointerDown: the canvas owns the pointer. */}
-            <span
-              aria-hidden
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: 16,
-                height: 16,
-                borderRadius: 4,
-                border: `1px solid ${stackCloseHot ? cssVar('accent-border-strong') : cssVar('border')}`,
-                background: stackCloseHot ? cssVar('accent-soft') : 'transparent',
-                color: stackCloseHot ? cssVar('accent') : cssVar('text-muted'),
-              }}
-            >
-              <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
-                <path d="M1 1 L7 7 M7 1 L1 7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-              </svg>
-            </span>
+            {/* Drag-release or tap handled by rectangles in onPointerDown/onPointerUp: canvas owns the pointer. */}
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <span
+                aria-hidden
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: 44,
+                  height: 18,
+                  borderRadius: 4,
+                  fontSize: 10,
+                  fontWeight: 600,
+                  letterSpacing: 0,
+                  border: `1px solid ${stackMenuHot ? cssVar('accent-border-strong') : cssVar('border')}`,
+                  background: stackMenuHot ? cssVar('accent-soft') : 'rgba(255,255,255,0.03)',
+                  color: stackMenuHot ? cssVar('accent') : cssVar('text-muted'),
+                }}
+              >
+                Menu
+              </span>
+              <span
+                aria-hidden
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: 18,
+                  height: 18,
+                  borderRadius: 4,
+                  border: `1px solid ${stackCloseHot ? cssVar('accent-border-strong') : cssVar('border')}`,
+                  background: stackCloseHot ? cssVar('accent-soft') : 'transparent',
+                  color: stackCloseHot ? cssVar('accent') : cssVar('text-muted'),
+                }}
+              >
+                <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
+                  <path d="M1 1 L7 7 M7 1 L1 7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                </svg>
+              </span>
+            </div>
           </div>
           {faceStack.faces.map((face, i) => {
             const on = i === faceStack.index;

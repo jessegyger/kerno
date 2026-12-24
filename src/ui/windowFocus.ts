@@ -28,6 +28,23 @@ export function raiseSurface(id: string): void {
   notify();
 }
 
+/**
+ * Ensure `id` sits above `targetId` in the focus stack without overtaking any
+ * higher surfaces (such as an active tool window sitting above both).
+ */
+export function raiseSurfaceAbove(id: string, targetId: string): void {
+  const mine = ranks.get(id);
+  const target = ranks.get(targetId);
+  if (mine === undefined || target === undefined) return;
+  if (mine > target) return;
+  for (const [key, val] of ranks.entries()) {
+    if (val > target) ranks.set(key, val + 1);
+  }
+  sequence += 1;
+  ranks.set(id, target + 1);
+  notify();
+}
+
 /** Remove a surface that has unmounted or been hidden. */
 export function releaseSurface(id: string): void {
   if (!ranks.delete(id)) return;

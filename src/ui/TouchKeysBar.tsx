@@ -5,6 +5,7 @@
  */
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -36,7 +37,13 @@ import { useChromeInsets } from './chromeLayout';
 import { useDeviceKind } from './deviceLayout';
 import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
-import { Z_MENU, Z_SURFACE_BASE } from './windowFocus';
+import {
+  Z_MENU,
+  raiseSurface,
+  raiseSurfaceAbove,
+  releaseSurface,
+  useSurfaceZIndex,
+} from './windowFocus';
 import {
   resolveToolbarPosition,
   snapToolbarDrag,
@@ -338,6 +345,14 @@ export function TouchKeysBar({
     !assetsOpen &&
     !fusionLibraryOpen &&
     !printActive;
+
+  const surfaceId = 'toolbar:touch-keys';
+  const surfaceZ = useSurfaceZIndex(surfaceId);
+  useLayoutEffect(() => {
+    if (!barVisible) return;
+    raiseSurface(surfaceId);
+    return () => releaseSurface(surfaceId);
+  }, [surfaceId, barVisible]);
 
   if (!barVisible && !numpadOpen) return null;
 
@@ -832,6 +847,7 @@ export function TouchKeysBar({
         aria-label="Shortcut keys"
         aria-orientation={orientation}
         className="gcad-touch-keys"
+        onPointerDownCapture={() => raiseSurfaceAbove(surfaceId, 'chrome:browser')}
         onPointerDown={(e) => e.stopPropagation()}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -846,7 +862,7 @@ export function TouchKeysBar({
           position: 'fixed',
           left,
           top,
-          zIndex: dragState ? Z_SURFACE_BASE - 5 : Z_SURFACE_BASE - 6,
+          zIndex: dragState ? surfaceZ + 1 : surfaceZ,
           display: 'inline-flex',
           flexDirection: isVertical ? 'column' : 'row',
           alignItems: 'center',

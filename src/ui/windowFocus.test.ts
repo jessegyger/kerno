@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { releaseSurface, raiseSurface, surfaceZIndex } from './windowFocus';
+import { releaseSurface, raiseSurface, raiseSurfaceAbove, surfaceZIndex } from './windowFocus';
 
 const TEST_IDS = ['test:a', 'test:b', 'test:c'];
 
@@ -23,5 +23,22 @@ describe('window focus stack', () => {
     const before = surfaceZIndex('test:b');
     releaseSurface('test:a');
     expect(surfaceZIndex('test:b')).toBeLessThan(before);
+  });
+
+  it('raises a toolbar above browser without overtaking an active tool HUD above both', () => {
+    // test:a = toolbar, test:b = browser, test:c = active tool HUD
+    raiseSurface('test:a');
+    raiseSurface('test:b');
+    raiseSurface('test:c');
+    expect(surfaceZIndex('test:b')).toBeGreaterThan(surfaceZIndex('test:a'));
+    expect(surfaceZIndex('test:c')).toBeGreaterThan(surfaceZIndex('test:b'));
+
+    raiseSurfaceAbove('test:a', 'test:b');
+    expect(surfaceZIndex('test:a')).toBeGreaterThan(surfaceZIndex('test:b'));
+    expect(surfaceZIndex('test:c')).toBeGreaterThan(surfaceZIndex('test:a'));
+
+    // Focusing browser again lifts it back in front of the toolbar
+    raiseSurface('test:b');
+    expect(surfaceZIndex('test:b')).toBeGreaterThan(surfaceZIndex('test:a'));
   });
 });
