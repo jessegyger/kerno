@@ -15885,7 +15885,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         return Reflect.set(obj, prop, value, obj);
       },
     });
-    const aimAdditive = kind !== 'move' && !anyToolRunning();
+    const skNow = useSketchStore.getState();
+    const sketchToolActive =
+      skNow.mode === 'draw' ||
+      skNow.mode === 'pick-plane' ||
+      skNow.mode === 'pick-sketch' ||
+      Boolean(skNow.constraintTool);
+    const aimAdditive = kind !== 'move' && !anyToolRunning() && !sketchToolActive;
     return {
       type: kind === 'down' ? 'pointerdown' : kind === 'move' ? 'pointermove' : 'pointerup',
       pointerType: 'mouse',
@@ -15911,6 +15917,53 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         clientY,
       },
     } as unknown as React.PointerEvent<HTMLDivElement>;
+  };
+
+  const syncTouchCrosshairDisplay = (
+    aimX: number,
+    aimY: number,
+    fingerX: number,
+    fingerY: number,
+  ) => {
+    let displayX = aimX;
+    let displayY = aimY;
+    let snapped = false;
+    if (rendererRef.current && cameraController) {
+      const sk = useSketchStore.getState();
+      let snapWorld: THREE.Vector3 | null = null;
+      if (sk.mode === 'draw' && sk.snapKind && sk.cursor) {
+        snapWorld = new THREE.Vector3(sk.cursor[0], sk.cursor[1], sk.cursor[2]);
+      } else if (sk.hoveredPoint) {
+        const hSk = sketchById(useDocumentStore.getState().document, sk.hoveredPoint.sketchId);
+        if (hSk) {
+          const solved = hSk.solved[sk.hoveredPoint.pointId];
+          const ent = hSk.entities[sk.hoveredPoint.pointId];
+          const uv: [number, number] | null =
+            solved && solved.length >= 2
+              ? [solved[0], solved[1]]
+              : ent?.kind === 'point'
+                ? [ent.x, ent.y]
+                : null;
+          if (uv) snapWorld = fromPlaneUv(uv, hSk.plane, hSk.placement);
+        }
+      }
+      if (snapWorld) {
+        const proj = snapWorld.clone().project(cameraController.camera);
+        if (proj.z >= -1 && proj.z <= 1) {
+          const rect = rendererRef.current.domElement.getBoundingClientRect();
+          displayX = rect.left + (proj.x + 1) * 0.5 * rect.width;
+          displayY = rect.top + (1 - proj.y) * 0.5 * rect.height;
+          snapped = true;
+        }
+      }
+    }
+    useTouchShiftStore.getState().setCrosshair({
+      x: displayX,
+      y: displayY,
+      fingerX,
+      fingerY,
+      snapped,
+    });
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -15998,12 +16051,6 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           el: e.currentTarget,
           target: e.target,
         };
-        useTouchShiftStore.getState().setCrosshair({
-          x: aimX,
-          y: aimY,
-          fingerX: e.clientX,
-          fingerY: e.clientY,
-        });
         lastHoverRayMsRef.current = 0;
         replayingAimRef.current = true;
         try {
@@ -16011,6 +16058,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         } finally {
           replayingAimRef.current = false;
         }
+        syncTouchCrosshairDisplay(aimX, aimY, e.clientX, e.clientY);
         return;
       }
     }
@@ -18000,18 +18048,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         el: e.currentTarget,
         target: e.target,
       };
-      useTouchShiftStore.getState().setCrosshair({
-        x: aimX,
-        y: aimY,
-        fingerX: e.clientX,
-        fingerY: e.clientY,
-      });
       replayingAimRef.current = true;
       try {
         onPointerMove(makeAimEvent(e.currentTarget, e.target, aimX, aimY, 'move'));
       } finally {
         replayingAimRef.current = false;
       }
+      syncTouchCrosshairDisplay(aimX, aimY, e.clientX, e.clientY);
       return;
     }
     const finger = touchGestureRef.current;

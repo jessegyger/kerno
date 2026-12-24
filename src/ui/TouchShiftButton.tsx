@@ -82,11 +82,11 @@ export function TouchShiftButton() {
           <line x1="3" y1="0" x2="14" y2="0" stroke="rgba(0,0,0,0.75)" strokeWidth="2.4" strokeLinecap="round" />
           <line x1="0" y1="-14" x2="0" y2="-3" stroke="rgba(0,0,0,0.75)" strokeWidth="2.4" strokeLinecap="round" />
           <line x1="0" y1="3" x2="0" y2="14" stroke="rgba(0,0,0,0.75)" strokeWidth="2.4" strokeLinecap="round" />
-          {/* Crisp bright hairlines */}
-          <line x1="-14" y1="0" x2="-3" y2="0" stroke="#38bdf8" strokeWidth="1.2" strokeLinecap="round" />
-          <line x1="3" y1="0" x2="14" y2="0" stroke="#38bdf8" strokeWidth="1.2" strokeLinecap="round" />
-          <line x1="0" y1="-14" x2="0" y2="-3" stroke="#38bdf8" strokeWidth="1.2" strokeLinecap="round" />
-          <line x1="0" y1="3" x2="0" y2="14" stroke="#38bdf8" strokeWidth="1.2" strokeLinecap="round" />
+          {/* Crisp bright hairlines (turns emerald when magnetically locked to a snap point) */}
+          <line x1="-14" y1="0" x2="-3" y2="0" stroke={crosshair.snapped ? '#22c55e' : '#38bdf8'} strokeWidth="1.2" strokeLinecap="round" />
+          <line x1="3" y1="0" x2="14" y2="0" stroke={crosshair.snapped ? '#22c55e' : '#38bdf8'} strokeWidth="1.2" strokeLinecap="round" />
+          <line x1="0" y1="-14" x2="0" y2="-3" stroke={crosshair.snapped ? '#22c55e' : '#38bdf8'} strokeWidth="1.2" strokeLinecap="round" />
+          <line x1="0" y1="3" x2="0" y2="14" stroke={crosshair.snapped ? '#22c55e' : '#38bdf8'} strokeWidth="1.2" strokeLinecap="round" />
           {/* Tiny pinpoint center dot */}
           <circle r="1.4" fill="#ffffff" stroke="rgba(0,0,0,0.75)" strokeWidth="0.7" />
         </g>

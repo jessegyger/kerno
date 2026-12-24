@@ -9,6 +9,8 @@ export interface TouchShiftCrosshair {
   fingerX: number;
   /** Raw finger Y coordinate in viewport client pixels. */
   fingerY: number;
+  /** True when the crosshair has magnetically snapped onto a sketch snap target or point. */
+  snapped?: boolean;
 }
 
 /** Offset (px) from fingertip so the crosshair sits up-and-left, clear of a right-handed finger. */
