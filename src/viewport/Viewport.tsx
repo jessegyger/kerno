@@ -1452,6 +1452,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const revolvePreviewRef = useRef<THREE.Group>(new THREE.Group());
   const revolveAngleGizmoGroupRef = useRef<THREE.Group>(new THREE.Group());
   const revolveAngleGizmoRef = useRef<AngleGizmoHandle | null>(null);
+  const revolveAnimatedAxisKeyRef = useRef<{ key: string; startTime: number } | null>(null);
   const revolveAxisGroupRef = useRef<THREE.Group>(new THREE.Group());
   const revolveOverlayGroupRef = useRef<THREE.Group>(new THREE.Group());
   const loftAngleGizmoGroupRef = useRef<THREE.Group>(new THREE.Group());
@@ -14539,6 +14540,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
 
     cleanup();
     if (!revolveActive) {
+      revolveAnimatedAxisKeyRef.current = null;
       disposeGizmo();
       return cleanup;
     }
@@ -14733,13 +14735,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       profileCenter = revolveFace.origin;
     }
 
-    let a1 = 360;
+    let a1 = 90;
     let a2 = 0;
     try {
-      a1 = angleDeg((revolveAngle || '360').trim(), ctx);
+      a1 = angleDeg((revolveAngle || '90').trim(), ctx);
       a2 = revolveSpan === 'two' ? angleDeg((revolveAngle2 || '0').trim(), ctx) : 0;
     } catch {
-      a1 = 360;
+      a1 = 90;
       a2 = 0;
     }
     const { startAngleDeg, sweepAngleDeg } = revolveSweepRange(revolveSpan, a1, a2);
@@ -14756,16 +14758,64 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       useRevolveStore.getState().nudgeOperation(cutsMaterial);
     }
 
-    syncRevolvePreview(
-      previewGroup,
-      previewProfiles,
-      axisLine?.origin ?? null,
-      axisLine?.dir ?? null,
-      startAngleDeg,
-      sweepAngleDeg,
-      revolveOperation,
-    );
-    applyClippingToObject(previewGroup, clipPlanesRef.current);
+    let animRafId: number | null = null;
+    const cancelAnim = () => {
+      if (animRafId !== null) {
+        cancelAnimationFrame(animRafId);
+        animRafId = null;
+      }
+    };
+
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const durationMs = 420;
+    let shouldAnimate = false;
+    let animStartTime = performance.now();
+    if (axisLine && previewProfiles.length > 0 && Math.abs(sweepAngleDeg) >= 1e-3) {
+      const axisKey = revolveAxis ? JSON.stringify(revolveAxis) : null;
+      if (axisKey && !isRevolveGizmoDragging() && !reducedMotion) {
+        const curAnim = revolveAnimatedAxisKeyRef.current;
+        if (!curAnim || curAnim.key !== axisKey) {
+          animStartTime = performance.now();
+          revolveAnimatedAxisKeyRef.current = { key: axisKey, startTime: animStartTime };
+          shouldAnimate = true;
+        } else if (performance.now() - curAnim.startTime < durationMs) {
+          animStartTime = curAnim.startTime;
+          shouldAnimate = true;
+        }
+      } else if (axisKey) {
+        revolveAnimatedAxisKeyRef.current = { key: axisKey, startTime: performance.now() - durationMs };
+      }
+    } else if (!revolveAxis) {
+      revolveAnimatedAxisKeyRef.current = null;
+    }
+
+    const renderSweepAt = (frac: number) => {
+      const curStart = startAngleDeg * frac;
+      const curSweep = sweepAngleDeg * frac;
+      syncRevolvePreview(
+        previewGroup,
+        previewProfiles,
+        axisLine?.origin ?? null,
+        axisLine?.dir ?? null,
+        curStart,
+        curSweep,
+        revolveOperation,
+      );
+      applyClippingToObject(previewGroup, clipPlanesRef.current);
+      const liveGizmo = revolveAngleGizmoRef.current;
+      if (liveGizmo) {
+        liveGizmo.setAngleDeg(a1 * frac);
+        liveGizmo.setSecondAngleDeg(revolveSpan === 'two' ? a2 * frac : null);
+      }
+    };
+
+    const initialFrac = shouldAnimate
+      ? Math.max(0.02, 1 - Math.pow(1 - Math.min(1, Math.max(0, (performance.now() - animStartTime) / durationMs)), 3))
+      : 1;
 
     if (axisLine && previewProfiles.length > 0 && profileCenter) {
       const frame = computeRevolveGizmoFrame(profileCenter, axisLine.origin, axisLine.dir);
@@ -14776,8 +14826,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         revolveAngleGizmoRef.current = gizmo;
       }
       gizmo.setFrame(frame.origin, frame.u, frame.v, frame.normal);
-      gizmo.setAngleDeg(a1);
-      gizmo.setSecondAngleDeg(revolveSpan === 'two' ? a2 : null);
+      gizmo.setAngleDeg(shouldAnimate ? a1 * initialFrac : a1);
+      gizmo.setSecondAngleDeg(revolveSpan === 'two' ? (shouldAnimate ? a2 * initialFrac : a2) : null);
       if (isRevolveGizmoDragging()) {
         gizmo.setHot(true);
       }
@@ -14788,7 +14838,40 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       disposeGizmo();
     }
 
-    return cleanup;
+    if (shouldAnimate) {
+      renderSweepAt(initialFrac);
+      const tick = (now: number) => {
+        if (isRevolveGizmoDragging()) {
+          animRafId = null;
+          return;
+        }
+        const raw = Math.min(1, Math.max(0, (now - animStartTime) / durationMs));
+        const eased = 1 - Math.pow(1 - raw, 3);
+        renderSweepAt(Math.max(0.02, eased));
+        if (raw < 1) {
+          animRafId = requestAnimationFrame(tick);
+        } else {
+          animRafId = null;
+        }
+      };
+      animRafId = requestAnimationFrame(tick);
+    } else {
+      syncRevolvePreview(
+        previewGroup,
+        previewProfiles,
+        axisLine?.origin ?? null,
+        axisLine?.dir ?? null,
+        startAngleDeg,
+        sweepAngleDeg,
+        revolveOperation,
+      );
+      applyClippingToObject(previewGroup, clipPlanesRef.current);
+    }
+
+    return () => {
+      cancelAnim();
+      cleanup();
+    };
   }, [
     revolveActive,
     revolvePick,

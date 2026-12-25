@@ -196,7 +196,7 @@ describe('HUD smoke renders', () => {
         face: null,
         axis: null,
         span: 'one',
-        angle: '360',
+        angle: '90',
         angle2: '90',
         operation: 'new',
         showOriginAxes: false,
@@ -210,6 +210,8 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('data-step-state="active"');
     expect(html).toContain('data-step-state="missing"');
     expect(html).toContain('aria-label="Toggle origin axes picker"');
+    expect(html).toContain('aria-label="Set angle to 180 degrees"');
+    expect(html).toContain('aria-label="Set angle to 360 degrees"');
     expect(html).toContain('Extent');
     expect(html).toContain('1 Side');
     expect(html).toContain('2 Sides');

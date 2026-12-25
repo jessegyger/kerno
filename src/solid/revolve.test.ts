@@ -238,7 +238,7 @@ describe('revolve tool, math, and session', () => {
     // Auto-selects single loop and moves to axis pick step
     expect(s.pick).toBe('axis');
     expect(s.operation).toBe('new');
-    expect(s.angle).toBe('360');
+    expect(s.angle).toBe('90');
 
     // Typed vs drag lock
     useRevolveStore.getState().setAngle('180', 'type');

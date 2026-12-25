@@ -352,12 +352,12 @@ function RevolveHudBody({
         </HudSegmented>
 
         <HudField label={span === 'two' ? 'Angle 1' : 'Angle'} hideLabelInHorizontal>
-          <HudPair>
+          <HudPair gap={4}>
             <label style={adaptiveFieldBoxStyle('solid', angle1Hot, layout)}>
               <VariableOfferInput
                 ref={angle1Ref}
                 value={angle}
-                placeholder="360"
+                placeholder="90"
                 aria-label={span === 'two' ? 'Side 1 revolve angle in degrees' : 'Revolve angle in degrees'}
                 inputMode="decimal"
                 autoComplete="off"
@@ -365,7 +365,7 @@ function RevolveHudBody({
                 onFocus={() => setAngle1Hot(true)}
                 onBlur={() => setAngle1Hot(false)}
                 onChange={(event) => setAngle(event.target.value, 'type')}
-                style={adaptiveInputStyle(layout, 54, angle)}
+                style={adaptiveInputStyle(layout, 48, angle)}
               />
               <span style={hudUnitStyle}>deg</span>
             </label>
@@ -376,12 +376,79 @@ function RevolveHudBody({
               style={{
                 ...hudModeBtnStyle('solid', false),
                 height: isVertical ? 30 : 26,
+                padding: '0 7px',
                 flexShrink: 0,
               }}
               title={span === 'two' ? 'Swap Side 1 and Side 2 angles' : 'Flip revolve direction'}
             >
               Flip
             </button>
+            {span === 'one' ? (
+              <>
+                {([180, 360] as const).map((preset) => {
+                  const trimmed = angle.trim();
+                  const numeric = parseFloat(trimmed);
+                  const active = Number.isFinite(numeric) && Math.abs(Math.abs(numeric) - preset) < 0.01;
+                  const size = isVertical ? 30 : 26;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      aria-label={`Set angle to ${preset} degrees`}
+                      aria-pressed={active}
+                      title={preset === 180 ? '180° (half revolve)' : '360° (full revolve)'}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        const neg = trimmed.startsWith('-');
+                        setAngle(neg ? `-${preset}` : String(preset), 'type');
+                      }}
+                      style={{
+                        width: size,
+                        height: size,
+                        boxSizing: 'border-box',
+                        padding: 0,
+                        borderRadius: 6,
+                        border: `1px solid ${active ? accent : cssVar('border')}`,
+                        background: active
+                          ? `color-mix(in srgb, ${accent} 18%, transparent)`
+                          : cssVar('section-bg'),
+                        color: active ? accent : cssVar('text-muted'),
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {preset === 180 ? (
+                        <svg width={15} height={15} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                          <path
+                            d="M2.5 10.5A5.5 5.5 0 0 1 13.5 10.5Z"
+                            fill="currentColor"
+                            fillOpacity={0.22}
+                            stroke="currentColor"
+                            strokeWidth={1.4}
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      ) : (
+                        <svg width={15} height={15} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                          <circle
+                            cx="8"
+                            cy="8"
+                            r="5.2"
+                            fill="currentColor"
+                            fillOpacity={0.22}
+                            stroke="currentColor"
+                            strokeWidth={1.4}
+                          />
+                        </svg>
+                      )}
+                    </button>
+                  );
+                })}
+              </>
+            ) : null}
           </HudPair>
         </HudField>
 
