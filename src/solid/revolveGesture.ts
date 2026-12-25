@@ -544,6 +544,7 @@ function fallbackPointerDown(
       picked.outline = outlineOnFace(faceHit, picked.origin, picked.normal);
       const ref = faceTopoRef(faceHit, host, picked.bodyId, picked.faceName);
       store.setFace({ ...picked, ...(ref ? { ref } : {}) });
+      if (!store.axis) store.setPick('axis');
       return true;
     }
   }

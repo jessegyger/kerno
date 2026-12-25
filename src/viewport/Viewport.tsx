@@ -1452,7 +1452,23 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const revolvePreviewRef = useRef<THREE.Group>(new THREE.Group());
   const revolveAngleGizmoGroupRef = useRef<THREE.Group>(new THREE.Group());
   const revolveAngleGizmoRef = useRef<AngleGizmoHandle | null>(null);
-  const revolveAnimatedAxisKeyRef = useRef<{ key: string; startTime: number } | null>(null);
+  const revolveAnimatedAxisKeyRef = useRef<{
+    key: string;
+    startTime: number;
+    durationMs: number;
+    fromStart: number;
+    fromSweep: number;
+    fromA1: number;
+    fromA2: number;
+    toStart: number;
+    toSweep: number;
+    toA1: number;
+    toA2: number;
+    curStart: number;
+    curSweep: number;
+    curA1: number;
+    curA2: number;
+  } | null>(null);
   const revolveAxisGroupRef = useRef<THREE.Group>(new THREE.Group());
   const revolveOverlayGroupRef = useRef<THREE.Group>(new THREE.Group());
   const loftAngleGizmoGroupRef = useRef<THREE.Group>(new THREE.Group());
@@ -14771,31 +14787,126 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    const durationMs = 420;
-    let shouldAnimate = false;
     let animStartTime = performance.now();
+    let animDurationMs = 420;
+    let fromStart = 0;
+    let fromSweep = 0;
+    let fromA1 = 0;
+    let fromA2 = 0;
+    let shouldAnimate = false;
+
+    const sameTarget = (
+      a: NonNullable<typeof revolveAnimatedAxisKeyRef.current>,
+    ) =>
+      Math.abs(a.toStart - startAngleDeg) < 1e-3 &&
+      Math.abs(a.toSweep - sweepAngleDeg) < 1e-3 &&
+      Math.abs(a.toA1 - a1) < 1e-3 &&
+      Math.abs(a.toA2 - a2) < 1e-3;
+
     if (axisLine && previewProfiles.length > 0 && Math.abs(sweepAngleDeg) >= 1e-3) {
       const axisKey = revolveAxis ? JSON.stringify(revolveAxis) : null;
       if (axisKey && !isRevolveGizmoDragging() && !reducedMotion) {
         const curAnim = revolveAnimatedAxisKeyRef.current;
         if (!curAnim || curAnim.key !== axisKey) {
           animStartTime = performance.now();
-          revolveAnimatedAxisKeyRef.current = { key: axisKey, startTime: animStartTime };
+          animDurationMs = 420;
+          fromStart = 0;
+          fromSweep = 0;
+          fromA1 = 0;
+          fromA2 = 0;
           shouldAnimate = true;
-        } else if (performance.now() - curAnim.startTime < durationMs) {
+          revolveAnimatedAxisKeyRef.current = {
+            key: axisKey,
+            startTime: animStartTime,
+            durationMs: animDurationMs,
+            fromStart,
+            fromSweep,
+            fromA1,
+            fromA2,
+            toStart: startAngleDeg,
+            toSweep: sweepAngleDeg,
+            toA1: a1,
+            toA2: a2,
+            curStart: 0,
+            curSweep: 0,
+            curA1: 0,
+            curA2: 0,
+          };
+        } else if (!sameTarget(curAnim)) {
+          // Smoothly sweep both ways (180 <-> 360, Flip +90 <-> -90, typed angles, etc.)
+          animStartTime = performance.now();
+          animDurationMs = 340;
+          fromStart = curAnim.curStart;
+          fromSweep = curAnim.curSweep;
+          fromA1 = curAnim.curA1;
+          fromA2 = curAnim.curA2;
+          shouldAnimate = true;
+          revolveAnimatedAxisKeyRef.current = {
+            key: axisKey,
+            startTime: animStartTime,
+            durationMs: animDurationMs,
+            fromStart,
+            fromSweep,
+            fromA1,
+            fromA2,
+            toStart: startAngleDeg,
+            toSweep: sweepAngleDeg,
+            toA1: a1,
+            toA2: a2,
+            curStart: fromStart,
+            curSweep: fromSweep,
+            curA1: fromA1,
+            curA2: fromA2,
+          };
+        } else if (performance.now() - curAnim.startTime < curAnim.durationMs) {
           animStartTime = curAnim.startTime;
+          animDurationMs = curAnim.durationMs;
+          fromStart = curAnim.fromStart;
+          fromSweep = curAnim.fromSweep;
+          fromA1 = curAnim.fromA1;
+          fromA2 = curAnim.fromA2;
           shouldAnimate = true;
+        } else {
+          curAnim.curStart = startAngleDeg;
+          curAnim.curSweep = sweepAngleDeg;
+          curAnim.curA1 = a1;
+          curAnim.curA2 = a2;
         }
       } else if (axisKey) {
-        revolveAnimatedAxisKeyRef.current = { key: axisKey, startTime: performance.now() - durationMs };
+        revolveAnimatedAxisKeyRef.current = {
+          key: axisKey,
+          startTime: performance.now() - 1000,
+          durationMs: 0,
+          fromStart: startAngleDeg,
+          fromSweep: sweepAngleDeg,
+          fromA1: a1,
+          fromA2: a2,
+          toStart: startAngleDeg,
+          toSweep: sweepAngleDeg,
+          toA1: a1,
+          toA2: a2,
+          curStart: startAngleDeg,
+          curSweep: sweepAngleDeg,
+          curA1: a1,
+          curA2: a2,
+        };
       }
     } else if (!revolveAxis) {
       revolveAnimatedAxisKeyRef.current = null;
     }
 
-    const renderSweepAt = (frac: number) => {
-      const curStart = startAngleDeg * frac;
-      const curSweep = sweepAngleDeg * frac;
+    const lerp = (from: number, to: number, t: number) => from + (to - from) * t;
+    const renderSweepAt = (t: number) => {
+      const curStart = lerp(fromStart, startAngleDeg, t);
+      const curSweep = lerp(fromSweep, sweepAngleDeg, t);
+      const curA1 = lerp(fromA1, a1, t);
+      const curA2 = lerp(fromA2, a2, t);
+      if (revolveAnimatedAxisKeyRef.current) {
+        revolveAnimatedAxisKeyRef.current.curStart = curStart;
+        revolveAnimatedAxisKeyRef.current.curSweep = curSweep;
+        revolveAnimatedAxisKeyRef.current.curA1 = curA1;
+        revolveAnimatedAxisKeyRef.current.curA2 = curA2;
+      }
       syncRevolvePreview(
         previewGroup,
         previewProfiles,
@@ -14808,14 +14919,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       applyClippingToObject(previewGroup, clipPlanesRef.current);
       const liveGizmo = revolveAngleGizmoRef.current;
       if (liveGizmo) {
-        liveGizmo.setAngleDeg(a1 * frac);
-        liveGizmo.setSecondAngleDeg(revolveSpan === 'two' ? a2 * frac : null);
+        liveGizmo.setAngleDeg(curA1);
+        liveGizmo.setSecondAngleDeg(revolveSpan === 'two' ? curA2 : null);
       }
       markSceneDirtyRef.current?.();
     };
 
-    const initialFrac = shouldAnimate
-      ? Math.max(0.02, 1 - Math.pow(1 - Math.min(1, Math.max(0, (performance.now() - animStartTime) / durationMs)), 3))
+    const initialT = shouldAnimate
+      ? 1 - Math.pow(1 - Math.min(1, Math.max(0, (performance.now() - animStartTime) / animDurationMs)), 3)
       : 1;
 
     if (axisLine && previewProfiles.length > 0 && profileCenter) {
@@ -14827,8 +14938,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         revolveAngleGizmoRef.current = gizmo;
       }
       gizmo.setFrame(frame.origin, frame.u, frame.v, frame.normal);
-      gizmo.setAngleDeg(shouldAnimate ? a1 * initialFrac : a1);
-      gizmo.setSecondAngleDeg(revolveSpan === 'two' ? (shouldAnimate ? a2 * initialFrac : a2) : null);
+      gizmo.setAngleDeg(shouldAnimate ? lerp(fromA1, a1, initialT) : a1);
+      gizmo.setSecondAngleDeg(
+        revolveSpan === 'two' ? (shouldAnimate ? lerp(fromA2, a2, initialT) : a2) : null,
+      );
       if (isRevolveGizmoDragging()) {
         gizmo.setHot(true);
       }
@@ -14840,15 +14953,15 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     }
 
     if (shouldAnimate) {
-      renderSweepAt(initialFrac);
+      renderSweepAt(initialT);
       const tick = (now: number) => {
         if (isRevolveGizmoDragging()) {
           animRafId = null;
           return;
         }
-        const raw = Math.min(1, Math.max(0, (now - animStartTime) / durationMs));
+        const raw = Math.min(1, Math.max(0, (now - animStartTime) / animDurationMs));
         const eased = 1 - Math.pow(1 - raw, 3);
-        renderSweepAt(Math.max(0.02, eased));
+        renderSweepAt(eased);
         if (raw < 1) {
           animRafId = requestAnimationFrame(tick);
         } else {

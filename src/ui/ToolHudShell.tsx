@@ -1560,10 +1560,12 @@ export function HudSteps({
   );
 }
 
+const STEP_DONE_GREEN = '#22c55e';
+
 /**
  * Mathematically centered SVG numbered step badge shared by all tool HUDs.
+ * - `done`: soft green circle with centered green checkmark
  * - `active`: solid accent circle with step number
- * - `done`: soft accent circle with centered checkmark
  * - `!done && !active`: hollow dashed accent circle signaling a required empty step
  */
 export function HudStepBadge({
@@ -1581,14 +1583,14 @@ export function HudStepBadge({
   const accent = hudAccent(category ?? ctxCat);
   const needsPick = !done && !active;
   const stroke = done
-    ? accent
+    ? STEP_DONE_GREEN
     : active
       ? accent
       : `color-mix(in srgb, ${accent} 80%, ${cssVar('text-muted')})`;
-  const fill = active
-    ? accent
-    : done
-      ? `color-mix(in srgb, ${accent} 18%, transparent)`
+  const fill = done
+    ? `color-mix(in srgb, ${STEP_DONE_GREEN} 18%, transparent)`
+    : active
+      ? accent
       : 'transparent';
   const textFill = active
     ? cssVar('accent-text')
@@ -1608,15 +1610,15 @@ export function HudStepBadge({
         r="6.75"
         fill={fill}
         stroke={stroke}
-        strokeWidth={needsPick ? 1.25 : 1}
+        strokeWidth={needsPick ? 1.25 : 1.15}
         strokeDasharray={needsPick ? '2.3 1.9' : undefined}
       />
       {done ? (
         <path
           d="M4.8 8.2L7 10.4L11.4 5.7"
           fill="none"
-          stroke={accent}
-          strokeWidth={1.8}
+          stroke={STEP_DONE_GREEN}
+          strokeWidth={1.9}
           strokeLinecap="round"
           strokeLinejoin="round"
         />
@@ -1647,6 +1649,7 @@ export function hudStepSegmentStateStyle(
 ): React.CSSProperties {
   const accent = hudAccent(category);
   const needsPick = !done && !active;
+  const activeEmpty = active && !done;
   return {
     display: 'inline-flex',
     alignItems: 'center',
@@ -1654,12 +1657,20 @@ export function hudStepSegmentStateStyle(
     padding: '0 8px',
     boxSizing: 'border-box',
     borderLeft: borderLeft ? `1px solid ${cssVar('border')}` : 'none',
-    background: active ? `color-mix(in srgb, ${accent} 16%, transparent)` : cssVar('section-bg'),
-    boxShadow: active ? `inset 0 -2px 0 ${accent}` : undefined,
+    background: activeEmpty
+      ? `color-mix(in srgb, ${accent} 16%, transparent)`
+      : active && done
+        ? `color-mix(in srgb, ${STEP_DONE_GREEN} 10%, transparent)`
+        : cssVar('section-bg'),
+    boxShadow: activeEmpty
+      ? `inset 0 -2px 0 ${accent}`
+      : active && done
+        ? `inset 0 -2px 0 color-mix(in srgb, ${STEP_DONE_GREEN} 75%, transparent)`
+        : undefined,
     borderBottom: needsPick
       ? `1.5px dashed color-mix(in srgb, ${accent} 65%, transparent)`
       : undefined,
-    color: active ? accent : cssVar('text-muted'),
+    color: activeEmpty ? accent : cssVar('text-muted'),
     fontSize: 11,
     fontWeight: 500,
     letterSpacing: '0.02em',
@@ -1689,7 +1700,7 @@ export function hudStepHitStateBtnStyle(
     display: 'inline-flex',
     alignItems: 'center',
     gap: 5,
-    color: active
+    color: active && !done
       ? accent
       : done
         ? cssVar('text')
