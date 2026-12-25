@@ -72,7 +72,8 @@ export function UpdateBanner() {
       style={{
         position: 'fixed',
         left: 12,
-        bottom: STAMP_BOTTOM + 22,
+        bottom: STAMP_BOTTOM,
+        marginBottom: 22,
         zIndex: 92,
         display: 'inline-flex',
         alignItems: 'center',

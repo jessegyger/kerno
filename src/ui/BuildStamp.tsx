@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ExternalLink, Flame, History, Package, RefreshCw } from 'lucide-react';
 import { AdminBugsSlot } from '../cloud/adminBugsSlot';
 import { cssVar } from './theme';
@@ -6,6 +6,23 @@ import { STAMP_BOTTOM } from './chromeLayout';
 import { ToolHudShell } from './ToolHudShell';
 import { useSettingsStore } from './settingsStore';
 import { Z_MENU } from './windowFocus';
+
+export function clampPopoverAboveAnchor(opts: {
+  anchor: { left: number; right: number; top: number };
+  popoverWidth: number;
+  vw: number;
+  vh: number;
+  margin?: number;
+  gap?: number;
+}): { left: number; bottom: number; width: number } {
+  const { anchor, popoverWidth, vw, vh, margin = 8, gap = 8 } = opts;
+  const width = Math.max(120, Math.min(popoverWidth, Math.max(120, vw - margin * 2)));
+  const idealLeft = anchor.right - width;
+  const left = Math.round(Math.max(margin, Math.min(vw - width - margin, idealLeft)));
+  const rawBottom = vh - anchor.top + gap;
+  const bottom = Math.round(Math.max(margin, Math.min(Math.max(margin, vh - 96), rawBottom)));
+  return { left, bottom, width };
+}
 
 export interface ChangelogEntry {
   sha: string;
@@ -113,7 +130,33 @@ export const BuildStamp: React.FC = () => {
   const loadingOlderRef = useRef(false);
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [updatePopoverOpen, setUpdatePopoverOpen] = useState(false);
+  const [updatePopoverPos, setUpdatePopoverPos] = useState<{ left: number; bottom: number; width: number } | null>(null);
   const updateRef = useRef<HTMLDivElement>(null);
+
+  const syncUpdatePopoverPos = useCallback(() => {
+    const el = updateRef.current;
+    if (!el || typeof window === 'undefined') return;
+    const rect = el.getBoundingClientRect();
+    setUpdatePopoverPos(
+      clampPopoverAboveAnchor({
+        anchor: { left: rect.left, right: rect.right, top: rect.top },
+        popoverWidth: 196,
+        vw: window.innerWidth,
+        vh: window.innerHeight,
+      }),
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!updatePopoverOpen) return;
+    syncUpdatePopoverPos();
+    window.addEventListener('resize', syncUpdatePopoverPos);
+    window.addEventListener('orientationchange', syncUpdatePopoverPos);
+    return () => {
+      window.removeEventListener('resize', syncUpdatePopoverPos);
+      window.removeEventListener('orientationchange', syncUpdatePopoverPos);
+    };
+  }, [updatePopoverOpen, syncUpdatePopoverPos]);
 
   const loadOlderCommits = useCallback(() => {
     if (fullChangelog !== null) {
@@ -441,10 +484,19 @@ export const BuildStamp: React.FC = () => {
                 aria-label="Update available"
                 onPointerDown={(e) => e.stopPropagation()}
                 style={{
-                  position: 'absolute',
-                  right: 0,
-                  bottom: 'calc(100% + 8px)',
-                  width: 196,
+                  position: 'fixed',
+                  ...(updatePopoverPos
+                    ? {
+                        left: updatePopoverPos.left,
+                        bottom: updatePopoverPos.bottom,
+                        width: updatePopoverPos.width,
+                      }
+                    : {
+                        right: 8,
+                        bottom: `calc(${STAMP_BOTTOM} + 28px)`,
+                        width: 'min(196px, calc(100vw - 16px))',
+                      }),
+                  boxSizing: 'border-box',
                   padding: '9px 10px',
                   borderRadius: 9,
                   background: cssVar('surface-solid'),
@@ -491,7 +543,13 @@ export const BuildStamp: React.FC = () => {
               title="Update available — click to restart & update"
               aria-label="Update available"
               aria-expanded={updatePopoverOpen}
-              onClick={() => setUpdatePopoverOpen((v) => !v)}
+              onClick={() => {
+                setUpdatePopoverOpen((v) => {
+                  const next = !v;
+                  if (next) syncUpdatePopoverPos();
+                  return next;
+                });
+              }}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',

@@ -1,3 +1,4 @@
+import { clampPopoverAboveAnchor } from './BuildStamp';
 import { describe, expect, it } from 'vitest';
 import {
   PHONE_LAYOUT_MAX_PX,
@@ -111,5 +112,28 @@ describe('phone chrome', () => {
     publishToolbarBottom(null);
     expect(dockedRibbonClearance()).toBe(0);
     expect(toolbarClearance(36)).toBe(36);
+  });
+
+  it('clamps the BuildStamp update popover inside narrow phone screens instead of overflowing left', () => {
+    // On a 390px phone, the orange package icon sits near x=148..168 (left of version stamp)
+    const phone = clampPopoverAboveAnchor({
+      anchor: { left: 148, right: 168, top: 760 },
+      popoverWidth: 196,
+      vw: 390,
+      vh: 844,
+    });
+    expect(phone.left).toBe(8);
+    expect(phone.left + phone.width).toBeLessThanOrEqual(390 - 8);
+    expect(phone.bottom).toBe(844 - 760 + 8);
+
+    // On desktop, aligns right edge cleanly to the icon
+    const desktop = clampPopoverAboveAnchor({
+      anchor: { left: 1050, right: 1070, top: 740 },
+      popoverWidth: 196,
+      vw: 1280,
+      vh: 800,
+    });
+    expect(desktop.left).toBe(1070 - 196);
+    expect(desktop.width).toBe(196);
   });
 });
