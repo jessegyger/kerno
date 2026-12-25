@@ -170,13 +170,16 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('Bodies');
     expect(html).toContain('Faces');
     expect(html).toContain('Features');
+    expect(html).toContain('Pick plane');
     expect(html).toContain('References');
     expect(html).toContain('Symmetry');
+    expect(html).toContain('Mirror Half');
     expect(html).toContain('Side A');
     expect(html).toContain('Operation');
     expect(html).toContain('gcad-hud-segmented-connected');
     expect(html).toContain('aria-label="New construction plane"');
     expect(html).not.toContain('<span>Plane</span>');
+    expect(html).not.toContain('Show numpad');
   });
 
   it('renders ConstructionPlaneHud Quick Plane return indicator and Use Plane button', () => {

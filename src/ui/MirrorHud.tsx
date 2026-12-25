@@ -15,10 +15,17 @@ import {
   ToolHudShell,
   adaptiveModeBtnStyle,
   useHudLayout,
+  useIsPhoneHorizontal,
 } from './ToolHudShell';
 import { cssVar } from './theme';
-import { hudCommitBtnStyle, hudStepHitBtnStyle, hudStepSegmentStyle } from './hudStyles';
+import { hudAccent, hudCommitBtnStyle, hudStepHitBtnStyle, hudStepSegmentStyle } from './hudStyles';
 import { QuickPlaneButton, launchQuickPlane } from './QuickPlaneButton';
+
+const MIRROR_MODE_TABS = [
+  { id: 'bodies', label: 'Bodies', title: 'Mirror whole bodies or split halves' },
+  { id: 'faces', label: 'Faces', title: 'Mirror selected faces' },
+  { id: 'features', label: 'Features', title: 'Mirror selected timeline features' },
+] as const;
 
 const MIRROR_FEATURE_SCROLL_CSS = `
 .gcad-mirror-feat-scroll {
@@ -39,13 +46,51 @@ const MIRROR_FEATURE_SCROLL_CSS = `
 `;
 
 function planeLabel(plane: MirrorPlaneSelection | null): string {
-  if (!plane) return 'Mirror Plane';
+  if (!plane) return 'Pick plane';
   if (plane.kind === 'datum') return `Plane: ${plane.datum.toUpperCase()}`;
   if (plane.kind === 'construction') {
     const datum = useDocumentStore.getState().document.datums[plane.planeId];
     return `Plane: ${datum?.name ?? 'Construction'}`;
   }
   return 'Plane: Face';
+}
+
+function StepBadge({
+  step,
+  active,
+  done,
+}: {
+  step: 1 | 2;
+  active: boolean;
+  done: boolean;
+}) {
+  const accent = hudAccent('solid');
+  return (
+    <span
+      aria-hidden="true"
+      style={{
+        width: 14,
+        height: 14,
+        borderRadius: 999,
+        flexShrink: 0,
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontSize: 9.5,
+        fontWeight: 700,
+        lineHeight: 1,
+        border: `1px solid ${active || done ? accent : cssVar('border-strong')}`,
+        background: active
+          ? accent
+          : done
+            ? `color-mix(in srgb, ${accent} 18%, transparent)`
+            : 'transparent',
+        color: active ? cssVar('accent-text') : done ? accent : cssVar('text-muted'),
+      }}
+    >
+      {done ? <Check size={9} strokeWidth={3} /> : step}
+    </span>
+  );
 }
 
 function shortFeatureType(type: string): string {
@@ -107,14 +152,14 @@ export function MirrorHud() {
     type === 'bodies'
       ? objectCount > 0
         ? `Bodies (${objectCount})`
-        : 'Bodies'
+        : 'Select bodies'
       : type === 'features'
         ? objectCount > 0
           ? `Features (${objectCount})`
-          : 'Features'
+          : 'Select features'
         : objectCount > 0
           ? `Faces (${objectCount})`
-          : 'Faces';
+          : 'Select faces';
 
   const canCommit = objectCount > 0 && plane !== null;
   const displayError = error ?? previewError;
@@ -163,6 +208,15 @@ export function MirrorHud() {
       category="solid"
       toolId="mirror3d"
       title="Mirror"
+      hideNumpad
+      phoneHeaderSlot={
+        <HudTabs
+          ariaLabel="Mirror type"
+          activeId={type}
+          onChange={(id) => setType(id as MirrorType)}
+          tabs={MIRROR_MODE_TABS}
+        />
+      }
       onSubmit={commit}
       onClose={close}
       closeLabel="Cancel mirror"
@@ -243,183 +297,209 @@ function MirrorHudBody({
 }) {
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
+  const isPhoneHorizontal = useIsPhoneHorizontal();
+
+  const referencesRow = (
+    <HudPair gap={5} fullWidthInVertical>
+      <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
+        <HudSteps ariaLabel="Mirror selection step">
+          <span style={stepSegmentStyle(pick === 'objects', false, isVertical)}>
+            <button
+              type="button"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setPick('objects')}
+              aria-pressed={pick === 'objects'}
+              style={stepHitBtnStyle(pick === 'objects')}
+              title={`Step 1: Select ${type === 'bodies' ? 'bodies' : type === 'features' ? 'features' : 'faces'} to mirror (Tab to switch)`}
+            >
+              <StepBadge step={1} active={pick === 'objects'} done={objectCount > 0} />
+              <span style={stepTextStyle}>{objectLabel}</span>
+            </button>
+            {objectCount > 0 && (
+              <button
+                type="button"
+                aria-label="Clear selected objects"
+                title="Clear selected objects"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  clearObjects();
+                }}
+                style={clearBtnStyle}
+              >
+                ×
+              </button>
+            )}
+          </span>
+
+          <span style={stepSegmentStyle(pick === 'plane', true, isVertical)}>
+            <button
+              type="button"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setPick('plane')}
+              aria-pressed={pick === 'plane'}
+              style={stepHitBtnStyle(pick === 'plane')}
+              title="Step 2: Select a planar face or plane as the mirror plane (Tab to switch)"
+            >
+              <StepBadge step={2} active={pick === 'plane'} done={plane !== null} />
+              <span style={stepTextStyle}>{planeLabel(plane)}</span>
+            </button>
+            {plane !== null && (
+              <button
+                type="button"
+                aria-label="Clear mirror plane"
+                title="Clear mirror plane"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  clearPlane();
+                }}
+                style={clearBtnStyle}
+              >
+                ×
+              </button>
+            )}
+          </span>
+        </HudSteps>
+      </div>
+
+      {canQuickPlane && (
+        <QuickPlaneButton toolLabel="Mirror" onLaunch={onQuickPlane} />
+      )}
+    </HudPair>
+  );
+
+  const featureChecklistNode =
+    type === 'features' && pick === 'objects' ? (
+      <div
+        className="gcad-mirror-feat-scroll"
+        role="listbox"
+        aria-label="Features to mirror"
+        aria-multiselectable="true"
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 3,
+          maxHeight: isPhoneHorizontal ? 132 : 156,
+          width: isPhoneHorizontal ? '100%' : undefined,
+          minWidth: isPhoneHorizontal ? undefined : 200,
+          overflowY: 'auto',
+          padding: 4,
+          borderRadius: 7,
+          border: `1px solid ${cssVar('border')}`,
+          background: cssVar('chrome-inset'),
+          boxSizing: 'border-box',
+        }}
+      >
+        {featureList.length === 0 ? (
+          <div style={{ fontSize: 11, color: cssVar('text-muted'), padding: '6px 8px' }}>
+            No solid features available yet.
+          </div>
+        ) : (
+          featureList.map((feat) => {
+            const selected = featureIds.includes(feat.id);
+            return (
+              <button
+                key={feat.id}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => toggleFeaturePick(feat.id)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  width: '100%',
+                  padding: '4px 7px',
+                  borderRadius: 5,
+                  border: `1px solid ${selected ? cssVar('accent-border-strong') : 'transparent'}`,
+                  background: selected ? cssVar('accent-soft') : 'transparent',
+                  color: selected ? cssVar('accent') : cssVar('text'),
+                  fontSize: 11.5,
+                  fontWeight: selected ? 600 : 500,
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                }}
+              >
+                <span
+                  style={{
+                    width: 14,
+                    height: 14,
+                    flex: 'none',
+                    borderRadius: 3,
+                    border: `1px solid ${selected ? cssVar('accent') : cssVar('border')}`,
+                    background: selected ? cssVar('accent') : 'transparent',
+                    color: cssVar('accent-contrast'),
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  {selected ? <Check size={10} strokeWidth={3} /> : null}
+                </span>
+                <span
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {feat.name}
+                </span>
+                <span
+                  style={{
+                    flex: 'none',
+                    fontSize: 9.5,
+                    color: cssVar('text-faint'),
+                    fontWeight: 500,
+                  }}
+                >
+                  {shortFeatureType(feat.type)}
+                </span>
+              </button>
+            );
+          })
+        )}
+      </div>
+    ) : null;
 
   return (
     <>
-      <HudTabs
-        ariaLabel="Mirror type"
-        activeId={type}
-        onChange={(id) => setType(id as MirrorType)}
-        tabs={[
-          { id: 'bodies', label: 'Bodies', title: 'Mirror whole bodies or split halves' },
-          { id: 'faces', label: 'Faces', title: 'Mirror selected faces' },
-          { id: 'features', label: 'Features', title: 'Mirror selected timeline features' },
-        ]}
-      />
+      {!isPhoneHorizontal && (
+        <HudTabs
+          ariaLabel="Mirror type"
+          activeId={type}
+          onChange={(id) => setType(id as MirrorType)}
+          tabs={MIRROR_MODE_TABS}
+        />
+      )}
 
-      <HudSection title="References" divided={false}>
-        <HudPair gap={5} fullWidthInVertical>
-          <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
-            <HudSteps ariaLabel="Mirror selection step">
-              <span style={stepSegmentStyle(pick === 'objects', false, isVertical)}>
-                <button
-                  type="button"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => setPick('objects')}
-                  aria-pressed={pick === 'objects'}
-                  style={stepHitBtnStyle(pick === 'objects')}
-                  title={`Step 1: Select ${type === 'bodies' ? 'bodies' : type === 'features' ? 'features' : 'faces'} to mirror (Tab to switch)`}
-                >
-                  {objectLabel}
-                </button>
-                {objectCount > 0 && (
-                  <button
-                    type="button"
-                    aria-label="Clear selected objects"
-                    title="Clear selected objects"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      clearObjects();
-                    }}
-                    style={clearBtnStyle}
-                  >
-                    ×
-                  </button>
-                )}
-              </span>
-
-              <span style={stepSegmentStyle(pick === 'plane', true, isVertical)}>
-                <button
-                  type="button"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => setPick('plane')}
-                  aria-pressed={pick === 'plane'}
-                  style={stepHitBtnStyle(pick === 'plane')}
-                  title="Step 2: Select a planar face or plane as the mirror plane (Tab to switch)"
-                >
-                  {planeLabel(plane)}
-                </button>
-                {plane !== null && (
-                  <button
-                    type="button"
-                    aria-label="Clear mirror plane"
-                    title="Clear mirror plane"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      clearPlane();
-                    }}
-                    style={clearBtnStyle}
-                  >
-                    ×
-                  </button>
-                )}
-              </span>
-            </HudSteps>
+      {isPhoneHorizontal ? (
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'stretch',
+            gap: 5,
+            width: '100%',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
+            {referencesRow}
           </div>
-
-          {canQuickPlane && (
-            <QuickPlaneButton toolLabel="Mirror" onLaunch={onQuickPlane} />
-          )}
-        </HudPair>
-
-        {type === 'features' && pick === 'objects' && (
-          <div
-            className="gcad-mirror-feat-scroll"
-            role="listbox"
-            aria-label="Features to mirror"
-            aria-multiselectable="true"
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 3,
-              maxHeight: 156,
-              minWidth: 200,
-              overflowY: 'auto',
-              padding: 4,
-              borderRadius: 7,
-              border: `1px solid ${cssVar('border')}`,
-              background: cssVar('chrome-inset'),
-            }}
-          >
-            {featureList.length === 0 ? (
-              <div style={{ fontSize: 11, color: cssVar('text-muted'), padding: '6px 8px' }}>
-                No solid features available yet.
-              </div>
-            ) : (
-              featureList.map((feat) => {
-                const selected = featureIds.includes(feat.id);
-                return (
-                  <button
-                    key={feat.id}
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => toggleFeaturePick(feat.id)}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      width: '100%',
-                      padding: '4px 7px',
-                      borderRadius: 5,
-                      border: `1px solid ${selected ? cssVar('accent-border-strong') : 'transparent'}`,
-                      background: selected ? cssVar('accent-soft') : 'transparent',
-                      color: selected ? cssVar('accent') : cssVar('text'),
-                      fontSize: 11.5,
-                      fontWeight: selected ? 600 : 500,
-                      cursor: 'pointer',
-                      textAlign: 'left',
-                    }}
-                  >
-                    <span
-                      style={{
-                        width: 14,
-                        height: 14,
-                        flex: 'none',
-                        borderRadius: 3,
-                        border: `1px solid ${selected ? cssVar('accent') : cssVar('border')}`,
-                        background: selected ? cssVar('accent') : 'transparent',
-                        color: cssVar('accent-contrast'),
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                      }}
-                    >
-                      {selected ? <Check size={10} strokeWidth={3} /> : null}
-                    </span>
-                    <span
-                      style={{
-                        flex: 1,
-                        minWidth: 0,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {feat.name}
-                    </span>
-                    <span
-                      style={{
-                        flex: 'none',
-                        fontSize: 9.5,
-                        color: cssVar('text-faint'),
-                        fontWeight: 500,
-                      }}
-                    >
-                      {shortFeatureType(feat.type)}
-                    </span>
-                  </button>
-                );
-              })
-            )}
-          </div>
-        )}
-      </HudSection>
+          {featureChecklistNode}
+        </div>
+      ) : (
+        <HudSection title="References" divided={false}>
+          {referencesRow}
+          {featureChecklistNode}
+        </HudSection>
+      )}
 
       {type === 'bodies' && (
         <HudSection title="Symmetry">
@@ -517,12 +597,21 @@ function stepSegmentStyle(on: boolean, borderLeft: boolean, isVertical: boolean)
 function stepHitBtnStyle(on: boolean): React.CSSProperties {
   return {
     ...hudStepHitBtnStyle('solid', on),
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 5,
     whiteSpace: 'nowrap',
     minWidth: 0,
     overflow: 'hidden',
-    textOverflow: 'ellipsis',
   };
 }
+
+const stepTextStyle: React.CSSProperties = {
+  minWidth: 0,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+};
 
 const clearBtnStyle: React.CSSProperties = {
   marginLeft: 6,

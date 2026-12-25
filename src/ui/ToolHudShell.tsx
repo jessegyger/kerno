@@ -98,6 +98,8 @@ export interface ToolHudShellProps {
   forceVertical?: boolean;
   /** Compact inline slot rendered inside the top header bar when docked full-width on portrait phones. */
   phoneHeaderSlot?: React.ReactNode;
+  /** Hide the touch numpad toggle on tools that have no numeric inputs (e.g. Mirror). */
+  hideNumpad?: boolean;
   /** One-line status shown on this panel's pill while it is minimized. */
   minimizedSummary?: React.ReactNode;
   /** Optional override for the minimized pill's title text (pass "" to omit). */
@@ -195,9 +197,13 @@ const HUD_SCROLL_CSS = `
   border: none !important;
   border-radius: 0 !important;
   margin: 0 !important;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  position: relative;
+}
+.gcad-tool-hud-vertical .gcad-hud-segmented-connected > button {
   flex: 1 1 0%;
   min-width: 0;
-  position: relative;
 }
 .gcad-hud-segmented-connected > button + button {
   border-left: 1px solid var(--gcad-border) !important;
@@ -238,6 +244,7 @@ export function ToolHudShell({
   independentPosition = false,
   forceVertical = false,
   phoneHeaderSlot,
+  hideNumpad = false,
   minimizedSummary,
   minimizedTitle,
   minimizedIcon,
@@ -747,7 +754,7 @@ export function ToolHudShell({
         flex: '1 1 auto',
       };
 
-  const showToolNumpadBtn = !isPanel && deviceKind !== 'desktop';
+  const showToolNumpadBtn = !isPanel && !hideNumpad && deviceKind !== 'desktop';
   const handleToggleToolNumpad = () => {
     const store = useTouchKeysStore.getState();
     const opening = !store.numpadOpen;
@@ -1179,6 +1186,7 @@ export function HudTabs({
 }) {
   const layout = useHudLayout();
   const category = useHudCategory();
+  const isPhoneHorizontal = useIsPhoneHorizontal();
   const accent = hudAccent(category);
 
   if (layout === 'vertical') {
@@ -1281,8 +1289,8 @@ export function HudTabs({
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => onChange(tab.id)}
             style={{
-              height: 26,
-              padding: '0 8px',
+              height: isPhoneHorizontal ? 24 : 26,
+              padding: isPhoneHorizontal ? '0 7px' : '0 8px',
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -1292,7 +1300,7 @@ export function HudTabs({
               background: active ? cssVar('surface-solid') : 'transparent',
               boxShadow: active ? `inset 0 -2px 0 ${accent}` : 'none',
               color: active ? accent : cssVar('text-muted'),
-              fontSize: 11.5,
+              fontSize: isPhoneHorizontal ? 11 : 11.5,
               fontWeight: active ? 650 : 500,
               cursor: 'pointer',
               whiteSpace: 'nowrap',
