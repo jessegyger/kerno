@@ -67,7 +67,7 @@ const SECTIONS: { id: SettingsSection; label: string; icon: ReactNode; blurb: st
     id: 'keybindings',
     label: 'Keybindings',
     icon: <Keyboard size={15} />,
-    blurb: 'Customize keyboard shortcuts and load presets',
+    blurb: 'Multi-key, mouse button, and S Pen bindings for tools, navigation, and edit controls',
   },
   {
     id: 'import-export',

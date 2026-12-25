@@ -14,6 +14,12 @@ import {
 import { useSettingsStore } from './settingsStore';
 import { useTouchKeysStore } from './touchKeysStore';
 import { detectDeviceKind } from './deviceLayout';
+import {
+  normalizeShortcut,
+  parseKeybindingEntry,
+  serializeKeybindingList,
+  type KeybindingMap,
+} from './keybindings';
 
 export type ToolbarMenuId = 'sketch' | 'constraints' | 'solid' | 'primitives' | 'construction' | 'file';
 export type TouchKeyId = 'esc' | 'x' | 'del' | 'numpad' | 'enter' | 's' | 'shift';
@@ -45,8 +51,8 @@ export interface WorkspaceProfilePayload {
   buttonSize: number;
   workflowPreset: WorkflowPreset;
   toolbars: ToolbarInstance[];
-  /** Reserved for upcoming custom keybinding overrides (commandId -> shortcut). */
-  keybindings: Record<string, string>;
+  /** Custom keybinding overrides (commandId -> single shortcut string or list of bindings). */
+  keybindings: KeybindingMap;
   /** Saved per-tool HUD window positions and corner-resized dimensions. */
   toolHudLayout?: ToolHudLayoutSnapshot;
 }
@@ -212,11 +218,20 @@ export function sanitizeWorkspaceProfile(raw: unknown): WorkspaceProfilePayload 
   }
   if (toolbars.length === 0) return null;
 
-  const keybindings: Record<string, string> = {};
+  const keybindings: KeybindingMap = {};
   if (obj.keybindings && typeof obj.keybindings === 'object') {
     for (const [k, v] of Object.entries(obj.keybindings as Record<string, unknown>)) {
-      if (typeof v === 'string' && k.trim()) {
-        keybindings[k.trim().slice(0, 80)] = v.trim().slice(0, 40);
+      const cleanKey = k.trim().slice(0, 80);
+      if (!cleanKey) continue;
+      if (typeof v === 'string') {
+        keybindings[cleanKey] = v.trim().slice(0, 40);
+      } else if (Array.isArray(v)) {
+        const items = v
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => item.trim().slice(0, 40))
+          .filter(Boolean)
+          .slice(0, 6);
+        keybindings[cleanKey] = serializeKeybindingList(items);
       }
     }
   }
@@ -526,7 +541,7 @@ interface ToolbarStoreState {
   toolbars: ToolbarInstance[];
   buttonSize: number;
   workflowPreset: WorkflowPreset;
-  keybindings: Record<string, string>;
+  keybindings: KeybindingMap;
   customizing: boolean;
   /** Profile fetched from cloud; never auto-applied until the user clicks Apply. */
   cloudProfile: WorkspaceProfilePayload | null;
@@ -539,9 +554,12 @@ interface ToolbarStoreState {
   setToolbarButtonSize: (toolbarId: string, size: number | null) => void;
   setWorkflowPreset: (preset: WorkflowPreset) => void;
   setKeybinding: (toolId: string, shortcut: string) => void;
+  setKeybindings: (actionId: string, bindings: readonly string[]) => void;
+  addKeybinding: (actionId: string, binding: string, currentBindings?: readonly string[]) => void;
+  removeKeybinding: (actionId: string, binding: string, currentBindings?: readonly string[]) => void;
   resetKeybinding: (toolId: string) => void;
   resetAllKeybindings: () => void;
-  applyKeybindingsPreset: (preset: Record<string, string>) => void;
+  applyKeybindingsPreset: (preset: KeybindingMap) => void;
 
   moveToolbar: (
     id: string,
@@ -654,7 +672,48 @@ export const useToolbarStore = create<ToolbarStoreState>((set, get) => ({
   },
 
   setKeybinding: (toolId, shortcut) => {
-    const keybindings = { ...get().keybindings, [toolId]: shortcut.trim() };
+    const keybindings: KeybindingMap = { ...get().keybindings, [toolId]: shortcut.trim() };
+    set({ keybindings });
+    persistLocal({ ...get(), keybindings });
+  },
+
+  setKeybindings: (actionId, bindings) => {
+    const keybindings: KeybindingMap = {
+      ...get().keybindings,
+      [actionId]: serializeKeybindingList(bindings),
+    };
+    set({ keybindings });
+    persistLocal({ ...get(), keybindings });
+  },
+
+  addKeybinding: (actionId, binding, currentBindings) => {
+    const norm = normalizeShortcut(binding);
+    if (!norm) return;
+    const base =
+      currentBindings !== undefined
+        ? parseKeybindingEntry([...currentBindings])
+        : parseKeybindingEntry(get().keybindings[actionId]);
+    if (base.includes(norm)) return;
+    const next = [...base, norm].slice(0, 6);
+    const keybindings: KeybindingMap = {
+      ...get().keybindings,
+      [actionId]: serializeKeybindingList(next),
+    };
+    set({ keybindings });
+    persistLocal({ ...get(), keybindings });
+  },
+
+  removeKeybinding: (actionId, binding, currentBindings) => {
+    const norm = normalizeShortcut(binding);
+    const base =
+      currentBindings !== undefined
+        ? parseKeybindingEntry([...currentBindings])
+        : parseKeybindingEntry(get().keybindings[actionId]);
+    const next = base.filter((b) => b !== norm);
+    const keybindings: KeybindingMap = {
+      ...get().keybindings,
+      [actionId]: serializeKeybindingList(next),
+    };
     set({ keybindings });
     persistLocal({ ...get(), keybindings });
   },

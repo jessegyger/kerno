@@ -21,6 +21,8 @@ import {
 import { boundsOfImportFrame, boundsOfSolids, isBoundsWellFramed, nextImportFrame, solidsForImportFrame, type ImportFitWatch } from './frameView';
 import { ViewCubeHUD } from './ViewCubeHUD';
 import { ViewCubeAdjuster, type ViewCubeAdjustAnchor } from '../ui/ViewCubeAdjuster';
+import { useToolbarStore } from '../ui/toolbarStore';
+import { getCustomNavBindings } from '../ui/keybindings';
 import { drawnModelEdge, type RefinedRegionPatch } from '../kernel/adapter';
 import { syncCurveOutlines } from './curveOutline';
 import {
@@ -1315,6 +1317,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     });
   }, []);
   const navigationSettings = useSettingsStore((s) => s.navigation);
+  const keybindings = useToolbarStore((s) => s.keybindings);
   useEffect(() => {
     if (!cameraController) return;
     cameraController.setOptions({
@@ -1323,8 +1326,9 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
         useChamferStore.getState().active ||
         useExtrudeStore.getState().active,
       navigation: navigationSettings,
+      customNavBindings: getCustomNavBindings(keybindings),
     });
-  }, [cameraController, navigationSettings]);
+  }, [cameraController, navigationSettings, keybindings]);
 
   const selectionMode = useSelectionStore((s) => s.selectionMode);
   const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
@@ -16193,6 +16197,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         return;
       }
       closeFaceStack(false);
+      return;
+    }
+    if (cameraController?.isNavigating()) {
       return;
     }
     if (e.button === 2) {

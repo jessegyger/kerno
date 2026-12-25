@@ -147,7 +147,14 @@ import { ensureSketchSolver } from './sketch/solver';
 import { repeatLastCommand, runToolAction, sketchTools, startRegisteredTool } from './sketch/registry';
 import { editShortcut } from './ui/editKeys';
 import { useToolbarStore } from './ui/toolbarStore';
-import { findToolForShortcutEvent } from './ui/keybindings';
+import {
+  eventMatchesSystemAction,
+  matchCustomNavBinding,
+  resolveBindingTarget,
+  shortcutFromKeyboardEvent,
+  shortcutFromPointerEvent,
+  type SystemActionId,
+} from './ui/keybindings';
 import { deferSolidTextBrep, takeAcceptedSolidRecipe } from './sketch/solidTextPreview';
 import { stepTextRedo, stepTextUndo, useTextSession } from './sketch/textSession';
 import { spaceAction, targetOwnsSpace } from './ui/spaceRepeat';
@@ -282,25 +289,114 @@ export const App: React.FC = () => {
     regenerate(useDocumentStore.getState().document);
   }, [docRecipe, recipe, resetNonce, dragActive, regenerate, deferSolidTextBrepPreview]);
 
-  // Global Keyboard Shortcuts (Undo, Redo, Command Palette)
+  // Unified executor for built-in system keybinding actions (Undo, Redo, Fit/Home View, Save, Delete, Repeat, Command Palette).
+  const runSystemAction = useRef<(actionId: SystemActionId) => boolean>(() => false);
+  runSystemAction.current = (actionId: SystemActionId): boolean => {
+    if (actionId === 'edit.save') {
+      const designs = useDesignStore.getState();
+      if (!designs.isNamed()) designs.openNamePrompt();
+      else void designs.forceSave();
+      return true;
+    }
+    if (actionId === 'edit.undo') {
+      const assetPlace = useAssetPlaceStore.getState();
+      if (assetPlace.active && assetPlace.step === 'adjust') {
+        assetPlace.undo();
+        return true;
+      }
+      if (useTextSession.getState().active) {
+        void stepTextUndo();
+        return true;
+      }
+      if (useAppearanceStore.getState().active) {
+        useAppearanceStore.getState().undo();
+        return true;
+      }
+      const doc = useDocumentStore.getState();
+      if (doc.canUndo) doc.undo();
+      return true;
+    }
+    if (actionId === 'edit.redo') {
+      const assetPlace = useAssetPlaceStore.getState();
+      if (assetPlace.active && assetPlace.step === 'adjust') {
+        assetPlace.redo();
+        return true;
+      }
+      if (useTextSession.getState().active) {
+        void stepTextRedo();
+        return true;
+      }
+      if (useAppearanceStore.getState().active) {
+        useAppearanceStore.getState().redo();
+        return true;
+      }
+      const doc = useDocumentStore.getState();
+      if (doc.canRedo) doc.redo();
+      return true;
+    }
+    if (actionId === 'nav.fitView') {
+      window.dispatchEvent(new CustomEvent('gcad:fit-view'));
+      return true;
+    }
+    if (actionId === 'nav.homeView') {
+      window.dispatchEvent(new CustomEvent('gcad:reset-view'));
+      return true;
+    }
+    if (actionId === 'edit.repeat') {
+      repeatLastCommand();
+      return true;
+    }
+    if (actionId === 'edit.delete') {
+      const sketch = useSketchStore.getState();
+      return Boolean(
+        deleteSelectedConstraints() ||
+          (sketch.selectedSplinePoint &&
+            sketch.deleteSplinePoint(
+              sketch.selectedSplinePoint.sketchId,
+              sketch.selectedSplinePoint.splineId,
+              sketch.selectedSplinePoint.pointId,
+            )) ||
+          deleteSelectedLines() ||
+          deleteSelectedFillet(useKernelStore.getState().solids) ||
+          deleteSelectedHole(useKernelStore.getState().solids) ||
+          (kernelAcceptsModelEdits() && deleteSelectedBodiesAndFeatures()),
+      );
+    }
+    if (actionId === 'ui.commandPalette') {
+      setIsCommandPaletteOpen((prev) => !prev);
+      return true;
+    }
+    return false;
+  };
+
+  // Global Keyboard Shortcuts (Undo, Redo, Save, Navigation, Tools, Command Palette)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // The print dialog is modal: it owns Escape and holds the keyboard.
       if (usePrintStore.getState().active) return;
 
-      // Saving is automatic; this only skips the trailing wait. Works while typing too.
-      // The first save of an unnamed design asks for a name first.
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
+      const keybindings = useToolbarStore.getState().keybindings;
+      const target = e.target as HTMLElement | null;
+      const typing =
+        !!target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      // Saving is automatic; this only skips the trailing wait. Chord form works while typing too.
+      if (
+        !useSettingsStore.getState().open &&
+        eventMatchesSystemAction(e, 'edit.save', keybindings) &&
+        (!typing || e.ctrlKey || e.metaKey || e.altKey)
+      ) {
         e.preventDefault();
-        const designs = useDesignStore.getState();
-        if (!designs.isNamed()) designs.openNamePrompt();
-        else void designs.forceSave();
+        runSystemAction.current('edit.save');
         return;
       }
 
       const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
 
-      // 'S' key opens / toggles the Spotlight Command Palette (unless typing in input/textarea)
       if (e.key === 'Escape') {
         e.preventDefault();
         if (useDesignStore.getState().namePrompt) {
@@ -324,48 +420,52 @@ export const App: React.FC = () => {
       // A saved picture is on screen. Editing waits until the rebuilt model replaces it.
       if (!kernelAcceptsModelEdits()) return;
 
+      // Undo / Redo: support both default platform chords (Ctrl/Cmd+Z, Shift+Z, Y) and custom bindings.
+      const undoOverridden = Object.prototype.hasOwnProperty.call(keybindings, 'edit.undo');
+      const redoOverridden = Object.prototype.hasOwnProperty.call(keybindings, 'edit.redo');
       const shortcut = editShortcut(e, isMac);
-      if (shortcut.prevent) {
+      if (
+        shortcut.prevent &&
+        ((shortcut.action === 'undo' && !undoOverridden) ||
+          (shortcut.action === 'redo' && !redoOverridden) ||
+          (shortcut.action === null && (!undoOverridden || !redoOverridden)))
+      ) {
         e.preventDefault();
-        const assetPlace = useAssetPlaceStore.getState();
-        if (assetPlace.active && assetPlace.step === 'adjust') {
-          if (shortcut.action === 'redo') assetPlace.redo();
-          else if (shortcut.action === 'undo') assetPlace.undo();
-          return;
-        }
-        if (useTextSession.getState().active) {
-          if (shortcut.action === 'redo') {
-            void stepTextRedo();
-          } else if (shortcut.action === 'undo') void stepTextUndo();
-          return;
-        }
-        if (useAppearanceStore.getState().active) {
-          if (shortcut.action === 'redo') useAppearanceStore.getState().redo();
-          else if (shortcut.action === 'undo') useAppearanceStore.getState().undo();
-          return;
-        }
-        if (shortcut.action === 'redo') {
-          if (canRedo) redo();
-        } else if (shortcut.action === 'undo' && canUndo) undo();
+        if (shortcut.action === 'redo') runSystemAction.current('edit.redo');
+        else if (shortcut.action === 'undo') runSystemAction.current('edit.undo');
+        return;
+      }
+      if (
+        !e.repeat &&
+        (!typing || e.ctrlKey || e.metaKey || e.altKey) &&
+        eventMatchesSystemAction(e, 'edit.undo', keybindings)
+      ) {
+        e.preventDefault();
+        runSystemAction.current('edit.undo');
+        return;
+      }
+      if (
+        !e.repeat &&
+        (!typing || e.ctrlKey || e.metaKey || e.altKey) &&
+        eventMatchesSystemAction(e, 'edit.redo', keybindings)
+      ) {
+        e.preventDefault();
+        runSystemAction.current('edit.redo');
         return;
       }
 
-      const target = e.target as HTMLElement | null;
-      const typing =
-        !!target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable);
-      // A focused field owns the keys. A numeric input is where a variable name is typed,
+      // A focused field owns plain keys. A numeric input is where a variable name is typed,
       // so a tool letter must not switch tools or eat the character.
-      if (!typing && !isCommandPaletteOpen && !e.repeat) {
-        if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key === 'F6') {
-          e.preventDefault();
-          window.dispatchEvent(new CustomEvent('gcad:fit-view'));
-          return;
-        }
-        const keybindings = useToolbarStore.getState().keybindings;
+      if (typing) return;
+
+      const pressed = shortcutFromKeyboardEvent(e);
+
+      // Hold-to-orbit / pan / zoom keyboard bindings are owned by CadCameraController.
+      if (pressed && matchCustomNavBinding(pressed, keybindings)) {
+        return;
+      }
+
+      if (!isCommandPaletteOpen && !e.repeat) {
         const sketchNow = useSketchStore.getState();
         if (
           !e.ctrlKey &&
@@ -381,17 +481,19 @@ export const App: React.FC = () => {
           if (!startRegisteredTool('sketchMove')) sketchNow.startSketchMove();
           return;
         }
-        const tool = findToolForShortcutEvent(e, sketchTools(), keybindings);
-        if (tool) {
-          e.preventDefault();
-          tool.start();
-          return;
-        }
       }
-      if (typing) return;
 
-      // Space hides/shows selected bodies & sketches/planes when any are selected.
+      // Space hides/shows selected bodies & sketches/planes when any are selected
+      // (unless Space was explicitly rebound to another tool or action).
+      const spaceOverriddenElsewhere =
+        pressed === 'Space' &&
+        (() => {
+          const hit = resolveBindingTarget('Space', sketchTools(), keybindings);
+          return hit !== null && !(hit.kind === 'system' && hit.actionId === 'edit.repeat');
+        })();
+
       if (
+        !spaceOverriddenElsewhere &&
         e.key === ' ' &&
         !e.repeat &&
         !e.ctrlKey &&
@@ -410,20 +512,24 @@ export const App: React.FC = () => {
         }
       }
 
-      // Space repeats the last command. A text field or dimension box already returned above.
-      const space = spaceAction(e, {
-        targetOwnsKey: targetOwnsSpace(e.target),
-        dimensionEditing: useSketchStore.getState().editingDimension !== null,
-        paletteOpen: isCommandPaletteOpen,
-        overlayOpen:
-          useAssetStore.getState().open ||
-          useFusionLibraryStore.getState().open ||
-          useDesignStore.getState().namePrompt,
-      });
-      if (space !== 'pass') {
-        e.preventDefault();
-        if (space === 'repeat') repeatLastCommand();
-        return;
+      if (!spaceOverriddenElsewhere && pressed === 'Space') {
+        const repeatHasSpace = eventMatchesSystemAction(e, 'edit.repeat', keybindings);
+        if (repeatHasSpace) {
+          const space = spaceAction(e, {
+            targetOwnsKey: targetOwnsSpace(e.target),
+            dimensionEditing: useSketchStore.getState().editingDimension !== null,
+            paletteOpen: isCommandPaletteOpen,
+            overlayOpen:
+              useAssetStore.getState().open ||
+              useFusionLibraryStore.getState().open ||
+              useDesignStore.getState().namePrompt,
+          });
+          if (space !== 'pass') {
+            e.preventDefault();
+            if (space === 'repeat') repeatLastCommand();
+            return;
+          }
+        }
       }
 
       if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -440,56 +546,129 @@ export const App: React.FC = () => {
         }
       }
 
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        const sketch = useSketchStore.getState();
-        if (
-          deleteSelectedConstraints() ||
-          (sketch.selectedSplinePoint &&
-            sketch.deleteSplinePoint(
-              sketch.selectedSplinePoint.sketchId,
-              sketch.selectedSplinePoint.splineId,
-              sketch.selectedSplinePoint.pointId,
-            )) ||
-          deleteSelectedLines() ||
-          deleteSelectedFillet(useKernelStore.getState().solids) ||
-          deleteSelectedHole(useKernelStore.getState().solids) ||
-          (kernelAcceptsModelEdits() && deleteSelectedBodiesAndFeatures())
-        ) {
-          e.preventDefault();
-          return;
+      if (pressed && !e.repeat) {
+        const resolved = resolveBindingTarget(pressed, sketchTools(), keybindings);
+        if (resolved) {
+          if (resolved.kind === 'tool') {
+            if (!isCommandPaletteOpen) {
+              e.preventDefault();
+              resolved.tool.start();
+              return;
+            }
+          } else if (resolved.actionId === 'ui.commandPalette') {
+            e.preventDefault();
+            runSystemAction.current('ui.commandPalette');
+            return;
+          } else if (!isCommandPaletteOpen) {
+            if (resolved.actionId === 'edit.delete') {
+              if (runSystemAction.current('edit.delete')) {
+                e.preventDefault();
+                return;
+              }
+            } else if (
+              resolved.actionId !== 'nav.orbit' &&
+              resolved.actionId !== 'nav.pan' &&
+              resolved.actionId !== 'nav.zoom'
+            ) {
+              e.preventDefault();
+              runSystemAction.current(resolved.actionId);
+              return;
+            }
+          }
         }
       }
-
-      if ((e.key === 's' || e.key === 'S') && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
-        setIsCommandPaletteOpen((prev) => !prev);
-      }
-
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [undo, redo, canUndo, canRedo, isCommandPaletteOpen, closeSettings]);
 
-  // S Pen barrel button opens the S menu. The recognizer ignores finger
-  // long-press, mouse right-click, and the pen orbit button.
+  // S Pen side button + custom extra mouse button bindings (Mouse Back/Forward/Btn6, etc.).
+  // Respects user overrides: if `Pen:Side` is bound to Orbit/Pan/Zoom, CadCameraController owns
+  // the hold-drag and we only suppress browser contextmenu/auxclick. Otherwise triggers the bound
+  // tool or system action (defaulting to the Command Palette / S menu).
   useEffect(() => {
     let barrel = initialPenBarrelState;
     const onPointer = (event: Event) => {
+      if (useSettingsStore.getState().open || usePrintStore.getState().active) return;
+
       const pointer = event as Partial<PointerEvent>;
-      const step = stepPenBarrel(barrel, {
-        type: event.type,
-        pointerType: pointer.pointerType,
-        button: pointer.button,
-        buttons: pointer.buttons,
-        pressure: pointer.pressure,
-      });
-      barrel = step.state;
-      if (step.consume) {
+      const keybindings = useToolbarStore.getState().keybindings;
+
+      if (pointer.pointerType === 'pen') {
+        const penBoundToNav = matchCustomNavBinding('Pen:Side', keybindings) !== null;
+        const step = stepPenBarrel(barrel, {
+          type: event.type,
+          pointerType: pointer.pointerType,
+          button: pointer.button,
+          buttons: pointer.buttons,
+          pressure: pointer.pressure,
+        });
+        barrel = step.state;
+        if (penBoundToNav) {
+          // Let CadCameraController receive pointerdown/pointermove to orbit/pan/zoom;
+          // only block browser contextmenu/auxclick popups.
+          if (event.type === 'contextmenu' || event.type === 'auxclick') {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+          return;
+        }
+        if (step.consume) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        if (step.open) {
+          if (!kernelAcceptsModelEdits()) return;
+          const resolved = resolveBindingTarget('Pen:Side', sketchTools(), keybindings);
+          if (!resolved) return;
+          if (resolved.kind === 'tool') {
+            resolved.tool.start();
+          } else {
+            runSystemAction.current(resolved.actionId);
+          }
+        }
+        return;
+      }
+
+      // Extra mouse buttons (Back, Forward, Btn6, or custom mouse button overrides bound to tools/actions)
+      if (
+        (event.type === 'pointerdown' || event.type === 'auxclick') &&
+        pointer.pointerType !== 'touch' &&
+        typeof pointer.button === 'number' &&
+        pointer.button !== 0
+      ) {
+        const token = shortcutFromPointerEvent({
+          pointerType: pointer.pointerType ?? 'mouse',
+          button: pointer.button,
+          buttons: pointer.buttons,
+          pressure: pointer.pressure,
+          ctrlKey: pointer.ctrlKey,
+          metaKey: pointer.metaKey,
+          altKey: pointer.altKey,
+          shiftKey: pointer.shiftKey,
+        });
+        if (!token) return;
+        // Hold-to-orbit/pan/zoom mouse buttons are handled directly by CadCameraController.
+        if (matchCustomNavBinding(token, keybindings)) {
+          if (event.type === 'auxclick' && pointer.button >= 3) event.preventDefault();
+          return;
+        }
+        const resolved = resolveBindingTarget(token, sketchTools(), keybindings);
+        if (!resolved) return;
+        const el = event.target as HTMLElement | null;
+        if (el?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
         event.preventDefault();
         event.stopPropagation();
+        if (event.type === 'pointerdown') {
+          if (!kernelAcceptsModelEdits()) return;
+          if (resolved.kind === 'tool') {
+            resolved.tool.start();
+          } else {
+            runSystemAction.current(resolved.actionId);
+          }
+        }
       }
-      if (step.open) setIsCommandPaletteOpen(true);
     };
     const capture = true;
     window.addEventListener('pointerdown', onPointer, capture);

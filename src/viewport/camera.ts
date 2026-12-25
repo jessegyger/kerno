@@ -10,6 +10,12 @@ import {
   type NavigationSettings,
 } from './navigationConfig';
 import { useTouchShiftStore } from '../ui/touchShiftStore';
+import {
+  isPenSideBinding,
+  normalizeShortcut,
+  shortcutFromKeyboardEvent,
+  shortcutFromPointerEvent,
+} from '../ui/keybindings';
 
 /** Home is the front-right-top isometric, Z up. The plane picker always uses this. */
 export const HOME_VIEW_DIRECTION = new THREE.Vector3(1, -1, 1).normalize();
@@ -40,6 +46,12 @@ export function primaryPointerAction(
   return resolvePointerNavAction(e, navigation);
 }
 
+export interface CustomNavBindings {
+  orbit: string[];
+  pan: string[];
+  zoom: string[];
+}
+
 export interface CameraInputOptions {
   /**
    * Two-finger drag orbits. The print preview passes false so two fingers keep panning.
@@ -54,6 +66,8 @@ export interface CameraInputOptions {
   suppressShiftLeftOrbit?: () => boolean;
   /** User-configured navigation presets, mouse bindings, reverse zoom, and speeds. */
   navigation?: NavigationSettings;
+  /** Additional hold-to-orbit / pan / zoom bindings from Keybindings settings (keys, mouse buttons, S Pen side button). */
+  customNavBindings?: CustomNavBindings;
 }
 
 const SNAP_UP_AXES = [
@@ -118,6 +132,13 @@ export class CadCameraController {
   private cancelledTouches = new Set<number>();
   /** Shift is held, but the pointer has not moved far enough to turn the view. */
   private shiftClick: { id: number; x: number; y: number } | null = null;
+  /** Active camera drag started by holding the S Pen side button (hover or tip-down). */
+  private penBarrelNav: 'orbit' | 'pan' | 'zoom' | null = null;
+  /** True while a normal pen tip stroke (without barrel button) is on the glass. */
+  private penTipWithoutBarrel = false;
+  /** Active hold-to-navigate camera mode triggered by a custom keyboard keybinding. */
+  private keyNavMode: 'orbit' | 'pan' | 'zoom' | null = null;
+  private keyNavCode: string | null = null;
   private lastX = 0;
   private lastY = 0;
   private lastPinchDist = 1;
@@ -176,6 +197,17 @@ export class CadCameraController {
     return this.orbiting;
   }
 
+  /** True while orbiting, panning, drag-zooming, or holding a custom navigation key / S Pen button. */
+  public isNavigating(): boolean {
+    return (
+      this.orbiting ||
+      this.panning ||
+      this.dragZooming ||
+      this.penBarrelNav !== null ||
+      this.keyNavMode !== null
+    );
+  }
+
   /** Fingers currently down on this view. A second finger orbits or pinches. */
   public touchCount(): number {
     return this.touchPointers().length;
@@ -185,9 +217,31 @@ export class CadCameraController {
     return (2 * Math.PI) / Math.max(this.domElement.clientHeight, 1);
   }
 
+  private matchCustomBindingToken(token: string | null): 'orbit' | 'pan' | 'zoom' | null {
+    if (!token) return null;
+    const custom = this.options.customNavBindings;
+    if (!custom) return null;
+    const norm = normalizeShortcut(token);
+    if (!norm) return null;
+    if (custom.orbit.includes(norm)) return 'orbit';
+    if (custom.pan.includes(norm)) return 'pan';
+    if (custom.zoom.includes(norm)) return 'zoom';
+    return null;
+  }
+
+  private penSideNavAction(): 'orbit' | 'pan' | 'zoom' | null {
+    const custom = this.options.customNavBindings;
+    if (!custom) return null;
+    if (custom.orbit.some(isPenSideBinding)) return 'orbit';
+    if (custom.pan.some(isPenSideBinding)) return 'pan';
+    if (custom.zoom.some(isPenSideBinding)) return 'zoom';
+    return null;
+  }
+
   private bindEvents(): void {
     const el = this.domElement;
     el.addEventListener('pointerdown', this.onPointerDown);
+    el.addEventListener('auxclick', this.onAuxClick);
     el.addEventListener('wheel', this.onWheel, { passive: false });
     el.addEventListener('contextmenu', (e) => e.preventDefault());
     // Moves and lifts listen on the window. A parent that captures the pointer
@@ -199,12 +253,14 @@ export class CadCameraController {
       window.addEventListener('pointercancel', this.endPointer);
       window.addEventListener('blur', this.onWindowBlur);
       window.addEventListener('keydown', this.onKeyDown);
+      window.addEventListener('keyup', this.onKeyUp);
     }
   }
 
   public dispose(): void {
     const el = this.domElement;
     el.removeEventListener('pointerdown', this.onPointerDown);
+    el.removeEventListener('auxclick', this.onAuxClick);
     el.removeEventListener('wheel', this.onWheel);
     if (typeof window !== 'undefined') {
       window.removeEventListener('pointermove', this.onPointerMove);
@@ -212,8 +268,25 @@ export class CadCameraController {
       window.removeEventListener('pointercancel', this.endPointer);
       window.removeEventListener('blur', this.onWindowBlur);
       window.removeEventListener('keydown', this.onKeyDown);
+      window.removeEventListener('keyup', this.onKeyUp);
     }
   }
+
+  private onAuxClick = (e: MouseEvent): void => {
+    if (!this.inputEnabled) return;
+    const token = shortcutFromPointerEvent({
+      pointerType: 'mouse',
+      button: e.button,
+      buttons: e.buttons,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      altKey: e.altKey,
+      shiftKey: e.shiftKey,
+    });
+    if (this.matchCustomBindingToken(token)) {
+      e.preventDefault();
+    }
+  };
 
   private onWindowBlur = (): void => {
     this.resetInteractions();
@@ -222,6 +295,45 @@ export class CadCameraController {
   private onKeyDown = (e: KeyboardEvent): void => {
     if (e.key === 'Escape') {
       this.resetInteractions();
+      return;
+    }
+    if (!this.inputEnabled || e.repeat) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+    const token = shortcutFromKeyboardEvent(e);
+    const navAction = this.matchCustomBindingToken(token);
+    if (navAction) {
+      e.preventDefault();
+      this.keyNavMode = navAction;
+      this.keyNavCode = e.code || e.key.toLowerCase();
+    }
+  };
+
+  private onKeyUp = (e: KeyboardEvent): void => {
+    if (this.keyNavMode === null) return;
+    const code = e.code || e.key.toLowerCase();
+    if (
+      code === this.keyNavCode ||
+      e.key === 'Control' ||
+      e.key === 'Alt' ||
+      e.key === 'Shift' ||
+      e.key === 'Meta'
+    ) {
+      this.keyNavMode = null;
+      this.keyNavCode = null;
+      if (this.penBarrelNav === null) {
+        this.orbiting = false;
+        this.panning = false;
+        this.dragZooming = false;
+      }
     }
   };
 
@@ -235,8 +347,13 @@ export class CadCameraController {
     this.cancelledTouches.clear();
     this.orbiting = false;
     this.panning = false;
+    this.dragZooming = false;
     this.pinching = false;
     this.shiftClick = null;
+    this.penBarrelNav = null;
+    this.penTipWithoutBarrel = false;
+    this.keyNavMode = null;
+    this.keyNavCode = null;
   }
 
   private touchPointers() {
@@ -371,7 +488,35 @@ export class CadCameraController {
     }
 
     const nav = this.options.navigation ?? DEFAULT_NAVIGATION_SETTINGS;
-    const rawAction = primaryPointerAction(e, nav);
+    // Check custom hold-to-orbit/pan/zoom keybindings first (keyboard hold + drag, extra mouse buttons, S Pen side button).
+    let customAction: 'orbit' | 'pan' | 'zoom' | null = null;
+    if (this.keyNavMode !== null && e.button === 0 && e.pointerType !== 'touch') {
+      customAction = this.keyNavMode;
+    } else if (e.pointerType === 'pen' && this.penBarrelNav !== null) {
+      // Tip touched down while S Pen side button was already active in hover: continue the nav drag seamlessly.
+      customAction = this.penBarrelNav;
+    } else {
+      const ptrToken = shortcutFromPointerEvent({
+        pointerType: e.pointerType,
+        button: e.button,
+        buttons: e.buttons,
+        pressure: e.pressure,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        altKey: e.altKey,
+        shiftKey: e.shiftKey,
+      });
+      customAction = this.matchCustomBindingToken(ptrToken);
+      if (customAction && e.pointerType === 'pen') {
+        this.penBarrelNav = customAction;
+      }
+    }
+
+    if (e.pointerType === 'pen' && !customAction && e.button === 0 && (e.pressure ?? 0) > 0) {
+      this.penTipWithoutBarrel = true;
+    }
+
+    const rawAction = customAction ?? primaryPointerAction(e, nav);
     const action =
       rawAction === 'shift-orbit' && e.button === 0 && this.options.suppressShiftLeftOrbit?.()
         ? 'none'
@@ -386,6 +531,9 @@ export class CadCameraController {
     this.shiftClick = action === 'shift-orbit' ? { id: e.pointerId, x: e.clientX, y: e.clientY } : null;
 
     if (action === 'orbit' || action === 'pan' || action === 'zoom') {
+      if (customAction && e.button >= 3) {
+        e.preventDefault();
+      }
       this.flushPendingTarget();
       this.anim.active = false;
       try {
@@ -407,6 +555,60 @@ export class CadCameraController {
       this.cursorX = e.clientX;
       this.cursorY = e.clientY;
       this.cursorKnown = true;
+    }
+
+    // S Pen side button hold-to-orbit / pan / zoom (works both while hovering and while dragging on glass).
+    if (e.pointerType === 'pen') {
+      const penSideAction = this.penSideNavAction();
+      if (penSideAction) {
+        const buttons = e.buttons ?? 0;
+        const pressure = e.pressure ?? 0;
+        const isEraser = (buttons & 32) !== 0;
+        const isSecondary = (buttons & 2) !== 0;
+        const isHoverPrimary = (buttons & 1) !== 0 && pressure === 0 && !this.penTipWithoutBarrel;
+        const barrelHeld =
+          isEraser ||
+          isSecondary ||
+          isHoverPrimary ||
+          (this.penBarrelNav !== null && (buttons & 1) !== 0);
+
+        if (barrelHeld) {
+          if (this.penBarrelNav === null) {
+            this.penBarrelNav = penSideAction;
+            this.orbiting = penSideAction === 'orbit';
+            this.panning = penSideAction === 'pan';
+            this.dragZooming = penSideAction === 'zoom';
+            this.dragZoomX = e.clientX;
+            this.dragZoomY = e.clientY;
+            this.lastX = e.clientX;
+            this.lastY = e.clientY;
+            this.flushPendingTarget();
+            this.anim.active = false;
+            return;
+          }
+          const dx = e.clientX - this.lastX;
+          const dy = e.clientY - this.lastY;
+          if (this.penBarrelNav === 'orbit') {
+            this.orbit(dx, dy);
+          } else if (this.penBarrelNav === 'pan') {
+            this.pan(dx, dy);
+          } else if (this.penBarrelNav === 'zoom') {
+            const nav = this.options.navigation ?? DEFAULT_NAVIGATION_SETTINGS;
+            const zoomSign = nav.reverseZoom ? -1 : 1;
+            const speed = nav.zoomSpeed || 1;
+            this.zoomByScaleAt(Math.exp(dy * 0.006 * zoomSign * speed), this.dragZoomX, this.dragZoomY);
+          }
+          this.lastX = e.clientX;
+          this.lastY = e.clientY;
+          return;
+        } else if (this.penBarrelNav !== null) {
+          this.penBarrelNav = null;
+          this.orbiting = false;
+          this.panning = false;
+          this.dragZooming = false;
+          if (!tracked) return;
+        }
+      }
     }
 
     if (tracked) {
@@ -518,6 +720,12 @@ export class CadCameraController {
 
   private endPointer = (e: PointerEvent): void => {
     const held = this.pointers.get(e.pointerId);
+    if (e.pointerType === 'pen') {
+      this.penTipWithoutBarrel = false;
+      if (this.penBarrelNav !== null && ((e.buttons ?? 0) & (1 | 2 | 32)) === 0) {
+        this.penBarrelNav = null;
+      }
+    }
     // A fast pinch makes the browser cancel a finger that is still on the glass.
     // Dropping it freezes zoom. pointerup is the lift.
     if (
@@ -544,13 +752,13 @@ export class CadCameraController {
       this.lastMidY = stats.midY;
     } else if (touches.length < 2) {
       this.pinching = false;
-      if (!mouseStillDown) {
+      if (!mouseStillDown && this.penBarrelNav === null) {
         this.orbiting = false;
         this.panning = false;
         this.dragZooming = false;
       }
     }
-    if (this.pointers.size === 0) {
+    if (this.pointers.size === 0 && this.penBarrelNav === null) {
       this.orbiting = false;
       this.panning = false;
       this.dragZooming = false;

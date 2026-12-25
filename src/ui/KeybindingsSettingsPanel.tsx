@@ -1,83 +1,302 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { AlertTriangle, RotateCcw, Search, Sparkles, X } from 'lucide-react';
-import { sketchSections, type SketchToolDef } from '../sketch/registry';
+import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import {
+  AlertTriangle,
+  Command,
+  Hand,
+  Home,
+  Maximize2,
+  Mouse,
+  PenTool,
+  Plus,
+  Redo2,
+  Repeat,
+  RotateCcw,
+  RotateCw,
+  Save,
+  Search,
+  Sparkles,
+  Trash2,
+  Undo2,
+  X,
+  ZoomIn,
+} from 'lucide-react';
+import { sketchSections } from '../sketch/registry';
 import { cssVar } from './theme';
 import { useToolbarStore } from './toolbarStore';
 import {
   FUSION_360_KEYBINDINGS,
-  effectiveToolShortcut,
+  SYSTEM_KEYBINDING_ACTIONS,
+  effectiveSystemBindings,
+  effectiveToolBindings,
+  formatBindingLabel,
+  isPenSideBinding,
+  isPointerBinding,
   shortcutFromKeyboardEvent,
+  shortcutFromPointerEvent,
+  type SystemActionId,
 } from './keybindings';
+import { initialPenBarrelState, stepPenBarrel } from './penBarrel';
+
+interface BindableRow {
+  id: string;
+  label: string;
+  section: string;
+  icon: ReactNode;
+  defaults: string[];
+  hint?: string;
+}
+
+interface RecordingTarget {
+  actionId: string;
+  label: string;
+  /** Index in currentBindings to replace, or null to append a new binding. */
+  replaceIndex: number | null;
+  currentBindings: string[];
+}
+
+function systemActionIcon(id: SystemActionId): ReactNode {
+  switch (id) {
+    case 'nav.orbit':
+      return <RotateCw size={15} />;
+    case 'nav.pan':
+      return <Hand size={15} />;
+    case 'nav.zoom':
+      return <ZoomIn size={15} />;
+    case 'nav.fitView':
+      return <Maximize2 size={15} />;
+    case 'nav.homeView':
+      return <Home size={15} />;
+    case 'edit.undo':
+      return <Undo2 size={15} />;
+    case 'edit.redo':
+      return <Redo2 size={15} />;
+    case 'edit.repeat':
+      return <Repeat size={15} />;
+    case 'edit.delete':
+      return <Trash2 size={15} />;
+    case 'edit.save':
+      return <Save size={15} />;
+    case 'ui.commandPalette':
+      return <Command size={15} />;
+  }
+}
 
 export function KeybindingsSettingsPanel() {
   const keybindings = useToolbarStore((s) => s.keybindings);
-  const setKeybinding = useToolbarStore((s) => s.setKeybinding);
+  const setKeybindings = useToolbarStore((s) => s.setKeybindings);
+  const addKeybinding = useToolbarStore((s) => s.addKeybinding);
+  const removeKeybinding = useToolbarStore((s) => s.removeKeybinding);
   const resetKeybinding = useToolbarStore((s) => s.resetKeybinding);
   const resetAllKeybindings = useToolbarStore((s) => s.resetAllKeybindings);
   const applyKeybindingsPreset = useToolbarStore((s) => s.applyKeybindingsPreset);
 
   const [query, setQuery] = useState('');
-  const [recordingToolId, setRecordingToolId] = useState<string | null>(null);
+  const [recording, setRecording] = useState<RecordingTarget | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const sections = useMemo(() => sketchSections(), []);
+  const allSections = useMemo(() => {
+    const navRows: BindableRow[] = SYSTEM_KEYBINDING_ACTIONS.filter((a) => a.section === 'Navigation').map((a) => ({
+      id: a.id,
+      label: a.label,
+      section: 'Navigation',
+      icon: systemActionIcon(a.id),
+      defaults: [...a.defaults],
+      hint: a.hint,
+    }));
+    const editRows: BindableRow[] = SYSTEM_KEYBINDING_ACTIONS.filter((a) => a.section === 'Edit').map((a) => ({
+      id: a.id,
+      label: a.label,
+      section: 'Edit & General',
+      icon: systemActionIcon(a.id),
+      defaults: [...a.defaults],
+      hint: a.hint,
+    }));
+    const toolSecs = sketchSections().map((sec) => ({
+      section: sec.section === 'Draw' ? 'Sketch' : sec.section,
+      rows: sec.tools.map<BindableRow>((tool) => ({
+        id: tool.id,
+        label: tool.label,
+        section: sec.section === 'Draw' ? 'Sketch' : sec.section,
+        icon: tool.icon,
+        defaults: effectiveToolBindings(tool, {}),
+      })),
+    }));
+    return [
+      { section: 'Navigation', rows: navRows },
+      { section: 'Edit & General', rows: editRows },
+      ...toolSecs,
+    ];
+  }, []);
 
-  // Capture the next key/chord when recording a shortcut
+  const bindingsForRow = useCallback(
+    (row: BindableRow): string[] => {
+      if (SYSTEM_KEYBINDING_ACTIONS.some((a) => a.id === row.id)) {
+        return effectiveSystemBindings(row.id as SystemActionId, keybindings);
+      }
+      return Object.prototype.hasOwnProperty.call(keybindings, row.id)
+        ? effectiveToolBindings({ id: row.id, shortcut: undefined }, keybindings)
+        : row.defaults;
+    },
+    [keybindings],
+  );
+
+  const commitCapturedBinding = useCallback(
+    (target: RecordingTarget, captured: string) => {
+      if (target.replaceIndex !== null) {
+        const next = target.currentBindings.slice();
+        next[target.replaceIndex] = captured;
+        setKeybindings(target.actionId, next);
+      } else {
+        addKeybinding(target.actionId, captured, target.currentBindings);
+      }
+      setRecording(null);
+      setNotice(`Bound ${target.label} to ${formatBindingLabel(captured)}`);
+    },
+    [addKeybinding, setKeybindings],
+  );
+
+  // Capture the next keyboard key/chord, extra mouse button, or Samsung S Pen side button
   useEffect(() => {
-    if (!recordingToolId) return;
+    if (!recording) return;
+    let barrel = initialPenBarrelState;
+
+    const isRecorderControl = (target: EventTarget | null) =>
+      target instanceof Element && Boolean(target.closest('[data-kb-recorder-control]'));
+
     const onKeyDown = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
       if (e.key === 'Escape') {
-        setRecordingToolId(null);
-        return;
-      }
-      if (e.key === 'Backspace' || e.key === 'Delete') {
-        setKeybinding(recordingToolId, '');
-        setRecordingToolId(null);
-        setNotice('Shortcut cleared.');
+        setRecording(null);
         return;
       }
       const next = shortcutFromKeyboardEvent(e);
       if (!next) return;
-      setKeybinding(recordingToolId, next);
-      setRecordingToolId(null);
-      setNotice(`Bound to ${next}`);
+      commitCapturedBinding(recording, next);
     };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [recordingToolId, setKeybinding]);
 
-  // Detect duplicate active shortcuts across tools
-  const shortcutCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const sec of sections) {
-      for (const tool of sec.tools) {
-        const eff = effectiveToolShortcut(tool, keybindings);
-        if (eff) counts.set(eff, (counts.get(eff) ?? 0) + 1);
+    const onPointer = (event: Event) => {
+      if (isRecorderControl(event.target)) return;
+      const pointer = event as Partial<PointerEvent>;
+
+      if (pointer.pointerType === 'pen') {
+        const step = stepPenBarrel(barrel, {
+          type: event.type,
+          pointerType: pointer.pointerType,
+          button: pointer.button,
+          buttons: pointer.buttons,
+          pressure: pointer.pressure,
+        });
+        barrel = step.state;
+        const directToken = shortcutFromPointerEvent({
+          pointerType: pointer.pointerType,
+          button: pointer.button,
+          buttons: pointer.buttons,
+          pressure: pointer.pressure,
+          ctrlKey: pointer.ctrlKey,
+          metaKey: pointer.metaKey,
+          altKey: pointer.altKey,
+          shiftKey: pointer.shiftKey,
+        });
+        if (step.open || (event.type === 'pointerdown' && directToken)) {
+          event.preventDefault();
+          event.stopPropagation();
+          commitCapturedBinding(recording, directToken ?? 'Pen:Side');
+          return;
+        }
+        if (step.consume) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        return;
+      }
+
+      if (event.type === 'pointerdown' || event.type === 'auxclick' || event.type === 'contextmenu') {
+        const token = shortcutFromPointerEvent({
+          pointerType: pointer.pointerType ?? 'mouse',
+          button: pointer.button,
+          buttons: pointer.buttons,
+          pressure: pointer.pressure,
+          ctrlKey: pointer.ctrlKey,
+          metaKey: pointer.metaKey,
+          altKey: pointer.altKey,
+          shiftKey: pointer.shiftKey,
+        });
+        if (!token) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.type === 'pointerdown') {
+          commitCapturedBinding(recording, token);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('pointerdown', onPointer, true);
+    window.addEventListener('pointermove', onPointer, true);
+    window.addEventListener('pointerup', onPointer, true);
+    window.addEventListener('pointercancel', onPointer, true);
+    window.addEventListener('contextmenu', onPointer, true);
+    window.addEventListener('auxclick', onPointer, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('pointerdown', onPointer, true);
+      window.removeEventListener('pointermove', onPointer, true);
+      window.removeEventListener('pointerup', onPointer, true);
+      window.removeEventListener('pointercancel', onPointer, true);
+      window.removeEventListener('contextmenu', onPointer, true);
+      window.removeEventListener('auxclick', onPointer, true);
+    };
+  }, [recording, commitCapturedBinding]);
+
+  // Track which bindings are claimed by explicit user overrides vs defaults so overriding
+  // e.g. `Pen:Side` on Orbit cleanly shadows Command Palette's default without false conflict noise.
+  const { overriddenBindings, conflictBindings } = useMemo(() => {
+    const overrideCounts = new Map<string, number>();
+    const defaultCounts = new Map<string, number>();
+    for (const sec of allSections) {
+      for (const row of sec.rows) {
+        const isOverridden = Object.prototype.hasOwnProperty.call(keybindings, row.id);
+        const bindings = bindingsForRow(row);
+        const targetMap = isOverridden ? overrideCounts : defaultCounts;
+        for (const b of bindings) {
+          targetMap.set(b, (targetMap.get(b) ?? 0) + 1);
+        }
       }
     }
-    return counts;
-  }, [sections, keybindings]);
+    const overridden = new Set<string>(overrideCounts.keys());
+    const conflicts = new Set<string>();
+    for (const [b, c] of overrideCounts.entries()) {
+      if (c > 1) conflicts.add(b);
+    }
+    for (const [b, c] of defaultCounts.entries()) {
+      if (c > 1 && !overridden.has(b)) conflicts.add(b);
+    }
+    return { overriddenBindings: overridden, conflictBindings: conflicts };
+  }, [allSections, keybindings, bindingsForRow]);
 
   const filteredSections = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return sections;
-    return sections
+    if (!q) return allSections;
+    return allSections
       .map((sec) => ({
         ...sec,
-        tools: sec.tools.filter((tool) => {
-          const eff = effectiveToolShortcut(tool, keybindings).toLowerCase();
+        rows: sec.rows.filter((row) => {
+          const bindings = bindingsForRow(row);
+          const bindingMatch = bindings.some(
+            (b) => b.toLowerCase().includes(q) || formatBindingLabel(b).toLowerCase().includes(q),
+          );
           return (
-            tool.label.toLowerCase().includes(q) ||
-            tool.id.toLowerCase().includes(q) ||
+            row.label.toLowerCase().includes(q) ||
+            row.id.toLowerCase().includes(q) ||
             sec.section.toLowerCase().includes(q) ||
-            eff.includes(q)
+            (row.hint?.toLowerCase().includes(q) ?? false) ||
+            bindingMatch
           );
         }),
       }))
-      .filter((sec) => sec.tools.length > 0);
-  }, [sections, query, keybindings]);
+      .filter((sec) => sec.rows.length > 0);
+  }, [allSections, query, bindingsForRow]);
 
   const overrideCount = Object.keys(keybindings).length;
 
@@ -87,12 +306,12 @@ export function KeybindingsSettingsPanel() {
       <section style={cardStyle}>
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
           <div>
-            <div style={cardTitleStyle}>Keyboard Shortcuts</div>
+            <div style={cardTitleStyle}>Keybindings, Mouse &amp; S Pen Controls</div>
             <div style={cardSubStyle}>
-              Click any shortcut pill and press a key (or Shift/Alt/Ctrl chord). Press Backspace to clear, Esc to cancel. Saved with your Layout Export &amp; Synced Cloud Profile.
+              Assign one or multiple bindings to any command — keyboard keys/chords, extra mouse buttons (Middle, Back, Forward), or your Samsung S Pen side button. Click <strong>+</strong> to add another binding without replacing existing ones. Saved with your Layout Export &amp; Synced Cloud Profile.
             </div>
           </div>
-          <div style={{ display: 'inline-flex', gap: 8, flexShrink: 0 }}>
+          <div style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 8, flexShrink: 0 }}>
             <button
               type="button"
               onClick={() => {
@@ -109,7 +328,7 @@ export function KeybindingsSettingsPanel() {
               disabled={overrideCount === 0}
               onClick={() => {
                 resetAllKeybindings();
-                setNotice('Reset all shortcuts to default.');
+                setNotice('Reset all keybindings to default.');
               }}
               style={{
                 ...secondaryBtnStyle,
@@ -140,7 +359,7 @@ export function KeybindingsSettingsPanel() {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter commands or keys (e.g. Extrude, Fillet, E)…"
+            placeholder="Filter commands, keys, or buttons (e.g. Orbit, Pan, Undo, Line, S Pen)…"
             aria-label="Filter keybindings"
             style={{
               width: '100%',
@@ -178,7 +397,66 @@ export function KeybindingsSettingsPanel() {
           ) : null}
         </div>
 
-        {notice ? (
+        {/* Active live capture banner (especially helpful on tablet/mobile for S Pen & one-tap button picks) */}
+        {recording ? (
+          <div
+            data-kb-recorder-control="true"
+            style={{
+              marginTop: 10,
+              padding: '10px 12px',
+              borderRadius: 9,
+              border: `1px solid ${cssVar('accent')}`,
+              background: cssVar('accent-soft'),
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: cssVar('text') }}>
+                Listening for <span style={{ color: cssVar('accent') }}>{recording.label}</span> — press a key/chord, mouse button, or S Pen side button…
+              </div>
+              <button
+                type="button"
+                data-kb-recorder-control="true"
+                onClick={() => setRecording(null)}
+                style={{
+                  ...chipBtnStyle,
+                  borderColor: cssVar('border-strong'),
+                  background: cssVar('surface'),
+                }}
+              >
+                <X size={12} />
+                <span>Cancel</span>
+              </button>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+              <span style={{ fontSize: 11, color: cssVar('text-muted') }}>Quick pick:</span>
+              {(
+                [
+                  { token: 'Pen:Side', icon: <PenTool size={11} /> },
+                  { token: 'Mouse:Back', icon: <Mouse size={11} /> },
+                  { token: 'Mouse:Forward', icon: <Mouse size={11} /> },
+                  { token: 'Mouse:Middle', icon: <Mouse size={11} /> },
+                  { token: 'Mouse:Right', icon: <Mouse size={11} /> },
+                ] as const
+              ).map(({ token, icon }) => (
+                <button
+                  key={token}
+                  type="button"
+                  data-kb-recorder-control="true"
+                  onClick={() => commitCapturedBinding(recording, token)}
+                  style={chipBtnStyle}
+                >
+                  {icon}
+                  <span>{formatBindingLabel(token)}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        {notice && !recording ? (
           <div style={{ marginTop: 8, fontSize: 11.5, color: cssVar('accent') }}>{notice}</div>
         ) : null}
       </section>
@@ -196,38 +474,44 @@ export function KeybindingsSettingsPanel() {
               marginBottom: 8,
             }}
           >
-            {sec.section === 'Draw' ? 'Sketch' : sec.section}
+            {sec.section}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {sec.tools.map((tool: SketchToolDef) => {
-              const eff = effectiveToolShortcut(tool, keybindings);
-              const isOverridden = Object.prototype.hasOwnProperty.call(keybindings, tool.id);
-              const isRecording = recordingToolId === tool.id;
-              const hasConflict = Boolean(eff && (shortcutCounts.get(eff) ?? 0) > 1);
+            {sec.rows.map((row) => {
+              const bindings = bindingsForRow(row);
+              const isOverridden = Object.prototype.hasOwnProperty.call(keybindings, row.id);
+              const isRecordingRow = recording?.actionId === row.id;
+              const rowHasConflict = bindings.some((b) => conflictBindings.has(b));
 
               return (
                 <div
-                  key={tool.id}
+                  key={row.id}
                   style={{
                     display: 'flex',
+                    flexWrap: 'wrap',
                     alignItems: 'center',
-                    gap: 10,
-                    padding: '6px 8px',
+                    gap: 8,
+                    padding: '7px 9px',
                     borderRadius: 8,
-                    background: isRecording ? cssVar('accent-soft') : cssVar('section-bg'),
-                    border: `1px solid ${isRecording ? cssVar('accent-border') : 'transparent'}`,
+                    background: isRecordingRow ? cssVar('accent-soft') : cssVar('section-bg'),
+                    border: `1px solid ${isRecordingRow ? cssVar('accent-border') : 'transparent'}`,
                   }}
                 >
                   <span style={{ display: 'inline-flex', color: cssVar('text-muted'), flexShrink: 0 }}>
-                    {tool.icon}
+                    {row.icon}
                   </span>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 12.5, fontWeight: 500, color: cssVar('text') }}>{tool.label}</div>
+                  <div style={{ flex: '1 1 150px', minWidth: 0 }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 500, color: cssVar('text') }}>{row.label}</div>
+                    {row.hint ? (
+                      <div style={{ fontSize: 11, color: cssVar('text-faint'), lineHeight: 1.35, marginTop: 1 }}>
+                        {row.hint}
+                      </div>
+                    ) : null}
                   </div>
 
-                  {hasConflict ? (
+                  {rowHasConflict ? (
                     <span
-                      title={`Multiple commands are bound to ${eff}`}
+                      title="Multiple commands share one of these bindings"
                       style={{
                         display: 'inline-flex',
                         alignItems: 'center',
@@ -242,66 +526,182 @@ export function KeybindingsSettingsPanel() {
                     </span>
                   ) : null}
 
-                  <button
-                    type="button"
-                    aria-label={`Set shortcut for ${tool.label}`}
-                    onClick={() => setRecordingToolId(isRecording ? null : tool.id)}
-                    style={{
-                      minWidth: 74,
-                      height: 26,
-                      padding: '0 9px',
-                      borderRadius: 6,
-                      cursor: 'pointer',
-                      fontFamily: isRecording ? 'inherit' : 'ui-monospace, monospace',
-                      fontSize: 11.5,
-                      fontWeight: 600,
-                      border: `1px solid ${
-                        isRecording
-                          ? cssVar('accent')
-                          : isOverridden
-                            ? cssVar('accent-border')
-                            : cssVar('border-strong')
-                      }`,
-                      background: isRecording
-                        ? cssVar('accent')
-                        : eff
-                          ? cssVar('surface')
-                          : 'transparent',
-                      color: isRecording
-                        ? cssVar('accent-contrast')
-                        : eff
-                          ? cssVar('text')
-                          : cssVar('text-faint'),
-                    }}
-                  >
-                    {isRecording ? 'Press key…' : eff || 'Unbound'}
-                  </button>
+                  {/* Multi-binding pills + Add button */}
+                  <div style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: 5, justifyContent: 'flex-end' }}>
+                    {bindings.map((binding, idx) => {
+                      const isReplacingThis = isRecordingRow && recording.replaceIndex === idx;
+                      const isShadowedDefault = !isOverridden && overriddenBindings.has(binding);
+                      const isPointer = isPointerBinding(binding);
+                      const isPen = isPenSideBinding(binding);
+                      return (
+                        <div
+                          key={`${binding}-${idx}`}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            height: 26,
+                            borderRadius: 6,
+                            overflow: 'hidden',
+                            border: `1px solid ${
+                              isReplacingThis
+                                ? cssVar('accent')
+                                : isOverridden
+                                  ? cssVar('accent-border')
+                                  : cssVar('border-strong')
+                            }`,
+                            background: isReplacingThis ? cssVar('accent') : cssVar('surface'),
+                            opacity: isShadowedDefault ? 0.5 : 1,
+                          }}
+                          title={
+                            isShadowedDefault
+                              ? `${formatBindingLabel(binding)} is currently overridden by another command`
+                              : `Click to rebind ${formatBindingLabel(binding)}`
+                          }
+                        >
+                          <button
+                            type="button"
+                            data-kb-recorder-control="true"
+                            aria-label={`Change binding ${formatBindingLabel(binding)} for ${row.label}`}
+                            onClick={() =>
+                              setRecording(
+                                isReplacingThis
+                                  ? null
+                                  : {
+                                      actionId: row.id,
+                                      label: row.label,
+                                      replaceIndex: idx,
+                                      currentBindings: bindings,
+                                    },
+                              )
+                            }
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              height: '100%',
+                              padding: '0 7px',
+                              border: 'none',
+                              background: 'transparent',
+                              cursor: 'pointer',
+                              fontFamily: isReplacingThis ? 'inherit' : 'ui-monospace, monospace',
+                              fontSize: 11.5,
+                              fontWeight: 600,
+                              color: isReplacingThis ? cssVar('accent-contrast') : cssVar('text'),
+                              textDecoration: isShadowedDefault ? 'line-through' : 'none',
+                            }}
+                          >
+                            {!isReplacingThis && isPen ? <PenTool size={11} /> : null}
+                            {!isReplacingThis && isPointer && !isPen ? <Mouse size={11} /> : null}
+                            <span>{isReplacingThis ? 'Press…' : formatBindingLabel(binding)}</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-kb-recorder-control="true"
+                            aria-label={`Remove ${formatBindingLabel(binding)} from ${row.label}`}
+                            title={`Remove ${formatBindingLabel(binding)}`}
+                            onClick={() => {
+                              removeKeybinding(row.id, binding, bindings);
+                              setNotice(`Removed ${formatBindingLabel(binding)} from ${row.label}`);
+                            }}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              width: 20,
+                              height: '100%',
+                              padding: 0,
+                              border: 'none',
+                              borderLeft: `1px solid ${cssVar('border')}`,
+                              background: 'transparent',
+                              color: isReplacingThis ? cssVar('accent-contrast') : cssVar('text-faint'),
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <X size={11} />
+                          </button>
+                        </div>
+                      );
+                    })}
 
-                  {isOverridden ? (
+                    {/* Add another binding pill */}
                     <button
                       type="button"
-                      title={`Reset to default (${tool.shortcut || 'none'})`}
-                      aria-label={`Reset shortcut for ${tool.label}`}
-                      onClick={() => resetKeybinding(tool.id)}
+                      data-kb-recorder-control="true"
+                      aria-label={`Add binding for ${row.label}`}
+                      title={`Add key, mouse button, or S Pen binding for ${row.label}`}
+                      onClick={() =>
+                        setRecording(
+                          isRecordingRow && recording.replaceIndex === null
+                            ? null
+                            : {
+                                actionId: row.id,
+                                label: row.label,
+                                replaceIndex: null,
+                                currentBindings: bindings,
+                              },
+                        )
+                      }
                       style={{
-                        width: 24,
-                        height: 24,
-                        padding: 0,
-                        borderRadius: 6,
-                        border: `1px solid ${cssVar('border')}`,
-                        background: 'transparent',
-                        color: cssVar('text-muted'),
                         display: 'inline-flex',
                         alignItems: 'center',
                         justifyContent: 'center',
+                        gap: 3,
+                        height: 26,
+                        padding: bindings.length === 0 ? '0 9px' : '0 7px',
+                        borderRadius: 6,
                         cursor: 'pointer',
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        border: `1px dashed ${
+                          isRecordingRow && recording.replaceIndex === null
+                            ? cssVar('accent')
+                            : cssVar('border-strong')
+                        }`,
+                        background:
+                          isRecordingRow && recording.replaceIndex === null
+                            ? cssVar('accent')
+                            : 'transparent',
+                        color:
+                          isRecordingRow && recording.replaceIndex === null
+                            ? cssVar('accent-contrast')
+                            : cssVar('text-muted'),
                       }}
                     >
-                      <RotateCcw size={12} />
+                      <Plus size={12} />
+                      {isRecordingRow && recording.replaceIndex === null ? (
+                        <span>Press…</span>
+                      ) : bindings.length === 0 ? (
+                        <span>Add</span>
+                      ) : null}
                     </button>
-                  ) : (
-                    <span style={{ width: 24 }} />
-                  )}
+
+                    {isOverridden ? (
+                      <button
+                        type="button"
+                        title={`Reset to default (${row.defaults.map(formatBindingLabel).join(', ') || 'none'})`}
+                        aria-label={`Reset shortcut for ${row.label}`}
+                        onClick={() => {
+                          resetKeybinding(row.id);
+                          setNotice(`Reset ${row.label} to default.`);
+                        }}
+                        style={{
+                          width: 24,
+                          height: 24,
+                          padding: 0,
+                          borderRadius: 6,
+                          border: `1px solid ${cssVar('border')}`,
+                          background: 'transparent',
+                          color: cssVar('text-muted'),
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <RotateCcw size={12} />
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
               );
             })}
@@ -346,4 +746,19 @@ const secondaryBtnStyle: CSSProperties = {
   fontWeight: 500,
   cursor: 'pointer',
   whiteSpace: 'nowrap',
+};
+
+const chipBtnStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 4,
+  height: 24,
+  padding: '0 8px',
+  borderRadius: 6,
+  border: `1px solid ${cssVar('border-strong')}`,
+  background: cssVar('surface'),
+  color: cssVar('text'),
+  fontSize: 11,
+  fontWeight: 600,
+  cursor: 'pointer',
 };
