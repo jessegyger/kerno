@@ -22,7 +22,7 @@ export const AdminBugsSlot: React.FC = () => {
       aria-label="Report a Bug"
       aria-expanded={open}
       onMouseDown={(e) => e.preventDefault()}
-      onClick={toggleBugReport}
+      onClick={() => toggleBugReport()}
       style={{
         display: 'inline-flex',
         alignItems: 'center',

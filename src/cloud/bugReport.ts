@@ -1,8 +1,9 @@
 /**
- * Open-source local stub for in-app bug reporting.
+ * Open-source local stub for in-app bug reporting and reporter status updates.
  *
  * In `mycad.space`, Vite's `cloudOverlayPlugin` transparently overrides this module
- * with `mycad.space/src/cloud/bugReport.ts` to submit reports to `POST /api/bugs`.
+ * with `mycad.space/src/cloud/bugReport.ts` to submit reports to `POST /api/bugs`
+ * and fetch status updates / replies from `POST /api/bugs/mine`.
  */
 import type { BugDiagnosticsSnapshot } from '../core/diagnostics/bugLogs';
 
@@ -15,6 +16,7 @@ export const BUG_VIDEO_MAX_BYTES = 8 * 1024 * 1024;
 export const BUG_KRNO_MAX_BYTES = 5 * 1024 * 1024;
 
 export type BugStatus = 'open' | 'fixed' | 'archived' | 'ignored';
+export type ReporterVisibleStatus = 'open' | 'fixed' | 'closed';
 
 export interface BugScreenshotUpload {
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
@@ -48,8 +50,31 @@ export interface BugReportSubmission {
 export interface BugReportSubmitResult {
   ok: boolean;
   id?: string;
+  reporterToken?: string;
   error?: string;
   code?: string;
+}
+
+export interface MyBugReportItem {
+  id: string;
+  status: ReporterVisibleStatus;
+  createdAt: string;
+  updatedAt: string;
+  description: string;
+  publicReply: string | null;
+  publicUpdatedAt: string | null;
+  reporterSeenAt: string | null;
+  unread: boolean;
+  screenshotCount: number;
+  hasVideo: boolean;
+  hasKrno: boolean;
+  krnoName: string | null;
+}
+
+export interface MyBugReportsResponse {
+  unreadCount: number;
+  latestPublicUpdateAt: string | null;
+  reports: MyBugReportItem[];
 }
 
 export async function submitBugReport(_payload: BugReportSubmission): Promise<BugReportSubmitResult> {
@@ -60,7 +85,23 @@ export async function submitBugReport(_payload: BugReportSubmission): Promise<Bu
   };
 }
 
-/** No-op in open-source Kerno; overridden in mycad.space to refresh the admin badge count. */
+export function hasLocalReporterTokens(): boolean {
+  return false;
+}
+
+export async function fetchMyBugReports(): Promise<MyBugReportsResponse | null> {
+  return null;
+}
+
+export async function markMyBugReportsSeen(_ids?: string[]): Promise<boolean> {
+  return false;
+}
+
+export function onMyBugReportsChanged(_listener: () => void): () => void {
+  return () => {};
+}
+
+/** No-op in open-source Kerno; overridden in mycad.space to refresh badges. */
 export function notifyBugReportSubmitted(): void {
   // no-op
 }

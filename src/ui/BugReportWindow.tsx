@@ -13,10 +13,13 @@ import {
   ExternalLink,
   FileCode2,
   Film,
+  Inbox,
   Loader2,
   LogIn,
+  MessageSquare,
   Monitor,
   Paperclip,
+  RefreshCw,
   Send,
   Square,
   Trash2,
@@ -31,8 +34,11 @@ import {
   BUG_REPORT_CLOUD_ENABLED,
   BUG_SCREENSHOT_MAX_BYTES,
   BUG_VIDEO_MAX_BYTES,
+  fetchMyBugReports,
+  markMyBugReportsSeen,
   notifyBugReportSubmitted,
   submitBugReport,
+  type MyBugReportItem,
 } from '../cloud/bugReport';
 import { CLOUD_SYNC_BUILD_ENABLED, formatBytes } from '../cloud/plans';
 import { useCloudStore } from '../cloud/cloudStore';
@@ -358,8 +364,28 @@ function sourceLabel(src: CapturedScreenshot['source']): string {
   return 'Uploaded';
 }
 
+function formatReportAge(iso: string): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return iso.slice(0, 10);
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'just now';
+  const min = Math.floor(diffSec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h ago`;
+  const days = Math.floor(hr / 24);
+  if (days < 14) return `${days}d ago`;
+  try {
+    return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
+
 export const BugReportWindow: React.FC = () => {
   const open = useBugReportStore((s) => s.open);
+  const activeTab = useBugReportStore((s) => s.activeTab);
+  const setActiveTab = useBugReportStore((s) => s.setActiveTab);
   const hiddenForCapture = useBugReportStore((s) => s.hiddenForCapture);
   const closeBugReport = useBugReportStore((s) => s.closeBugReport);
   const setHiddenForCapture = useBugReportStore((s) => s.setHiddenForCapture);
@@ -387,12 +413,39 @@ export const BugReportWindow: React.FC = () => {
   const [copiedDiag, setCopiedDiag] = useState(false);
   const [diagSnapshot, setDiagSnapshot] = useState<BugDiagnosticsSnapshot | null>(null);
 
+  // My Reports state (cloud-only)
+  const [myReports, setMyReports] = useState<MyBugReportItem[]>([]);
+  const [myUnreadCount, setMyUnreadCount] = useState(0);
+  const [loadingMine, setLoadingMine] = useState(false);
+  const [expandedReportId, setExpandedReportId] = useState<string | null>(null);
+  const [highlightedUnreadIds, setHighlightedUnreadIds] = useState<Set<string>>(() => new Set());
+
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recordingStreamRef = useRef<MediaStream | null>(null);
   const recordingTimerRef = useRef<number | null>(null);
   const recordingStartedAtRef = useRef<number>(0);
+
+  const loadMyReports = useCallback(async (markSeenIfUnread: boolean) => {
+    if (!BUG_REPORT_CLOUD_ENABLED) return;
+    setLoadingMine(true);
+    try {
+      const res = await fetchMyBugReports();
+      if (!res) return;
+      setMyReports(res.reports);
+      setMyUnreadCount(res.unreadCount);
+      if (markSeenIfUnread && res.unreadCount > 0) {
+        const unreadIds = res.reports.filter((r) => r.unread).map((r) => r.id);
+        setHighlightedUnreadIds(new Set(unreadIds));
+        void markMyBugReportsSeen(unreadIds).then((ok) => {
+          if (ok) setMyUnreadCount(0);
+        });
+      }
+    } finally {
+      setLoadingMine(false);
+    }
+  }, []);
 
   // Clean up video object URL when replaced or unmounted
   const replaceVideo = useCallback((next: CapturedVideo | null) => {
@@ -411,13 +464,16 @@ export const BugReportWindow: React.FC = () => {
     };
   }, []);
 
-  // Refresh diagnostics snapshot whenever window opens
+  // Refresh diagnostics snapshot & My Reports whenever window opens or tab/user changes
   useEffect(() => {
     if (!open) return;
     setDiagSnapshot(buildDiagnosticsSnapshot());
     setSubmitError(null);
     setConfirmNoKrno(false);
-  }, [open]);
+    if (BUG_REPORT_CLOUD_ENABLED) {
+      void loadMyReports(activeTab === 'mine');
+    }
+  }, [open, activeTab, user?.id, loadMyReports]);
 
   // Compute serialized .krno size only while window is open
   const krnoInfo = useMemo(() => {
@@ -857,6 +913,7 @@ export const BugReportWindow: React.FC = () => {
         }
         setSubmittedId(res.id ?? 'submitted');
         notifyBugReportSubmitted();
+        void loadMyReports(false);
         showToast('Bug report submitted — thank you!');
       } catch {
         setSubmitError('Network error while submitting bug report.');
@@ -864,7 +921,7 @@ export const BugReportWindow: React.FC = () => {
         setSubmitting(false);
       }
     },
-    [description, contactEmail, user, honeypot, screenshots, video, krnoInfo, showToast],
+    [description, contactEmail, user, honeypot, screenshots, video, krnoInfo, showToast, loadMyReports],
   );
 
   const handleSubmitClick = () => {
@@ -1028,7 +1085,7 @@ export const BugReportWindow: React.FC = () => {
       >
         <ToolHudShell
           category="solid"
-          title="Report a Bug"
+          title={activeTab === 'mine' && BUG_REPORT_CLOUD_ENABLED ? 'My Bug Reports' : 'Report a Bug'}
           toolId="bug-report"
           icon={<Bug size={13} />}
           as="div"
@@ -1044,6 +1101,80 @@ export const BugReportWindow: React.FC = () => {
           closeTitle="Close bug reporter"
           dataTestId="bug-report-window"
         >
+          {BUG_REPORT_CLOUD_ENABLED ? (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 5,
+                paddingBottom: 7,
+                marginBottom: 2,
+                borderBottom: `1px solid ${cssVar('border')}`,
+                flex: 'none',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setActiveTab('new')}
+                style={{
+                  flex: 1,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 5,
+                  padding: '5px 8px',
+                  borderRadius: 7,
+                  border: `1px solid ${activeTab === 'new' ? cssVar('accent') : cssVar('border')}`,
+                  background: activeTab === 'new' ? cssVar('accent') : cssVar('surface-raised'),
+                  color: activeTab === 'new' ? cssVar('accent-text') : cssVar('text-muted'),
+                  fontSize: 11.5,
+                  fontWeight: activeTab === 'new' ? 700 : 500,
+                  cursor: 'pointer',
+                  fontFamily: 'inherit',
+                }}
+              >
+                <Bug size={11.5} />
+                <span>Report a Bug</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('mine')}
+                style={{
+                  flex: 1,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 5,
+                  padding: '5px 8px',
+                  borderRadius: 7,
+                  border: `1px solid ${activeTab === 'mine' ? cssVar('accent') : cssVar('border')}`,
+                  background: activeTab === 'mine' ? cssVar('accent') : cssVar('surface-raised'),
+                  color: activeTab === 'mine' ? cssVar('accent-text') : cssVar('text-muted'),
+                  fontSize: 11.5,
+                  fontWeight: activeTab === 'mine' ? 700 : 500,
+                  cursor: 'pointer',
+                  fontFamily: 'inherit',
+                }}
+              >
+                <Inbox size={11.5} />
+                <span>My Reports{myReports.length > 0 ? ` (${myReports.length})` : ''}</span>
+                {myUnreadCount > 0 ? (
+                  <span
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: '50%',
+                      background: '#22c55e',
+                      boxShadow: '0 0 6px rgba(34, 197, 94, 0.85)',
+                      flexShrink: 0,
+                    }}
+                  />
+                ) : null}
+              </button>
+            </div>
+          ) : null}
+
           <div
             className="gcad-tool-hud-scroll"
             onPointerDown={(e) => e.stopPropagation()}
@@ -1096,7 +1227,274 @@ export const BugReportWindow: React.FC = () => {
               }}
             />
 
-            {submittedId ? (
+            {BUG_REPORT_CLOUD_ENABLED && activeTab === 'mine' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <span style={{ fontSize: 11, color: cssVar('text-muted') }}>
+                    {myReports.length > 0
+                      ? `${myReports.length} submitted report${myReports.length === 1 ? '' : 's'}`
+                      : 'Track fixes and replies to your bug reports'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={loadingMine}
+                    onClick={() => void loadMyReports(true)}
+                    title="Refresh your bug reports"
+                    style={secondaryBtnStyle(loadingMine)}
+                  >
+                    <RefreshCw size={11} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+
+                {loadingMine && myReports.length === 0 ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: 14, fontSize: 12, color: cssVar('text-muted') }}>
+                    <Loader2 size={14} />
+                    <span>Loading your reports…</span>
+                  </div>
+                ) : myReports.length === 0 ? (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      textAlign: 'center',
+                      gap: 8,
+                      padding: '24px 12px',
+                      borderRadius: 8,
+                      background: cssVar('surface-raised'),
+                      border: `1px solid ${cssVar('border')}`,
+                    }}
+                  >
+                    <Inbox size={24} style={{ color: cssVar('text-faint') }} />
+                    <div style={{ fontSize: 12.5, fontWeight: 600, color: cssVar('text') }}>
+                      No bug reports yet
+                    </div>
+                    <div style={{ fontSize: 11.5, color: cssVar('text-muted'), lineHeight: 1.45 }}>
+                      {user
+                        ? 'Any bugs you report appear here so you get notified when they are fixed.'
+                        : 'Reports you submit from this browser (or while signed in) appear here so you get notified when they are fixed.'}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+                      {!user && CLOUD_SYNC_BUILD_ENABLED ? (
+                        <button
+                          type="button"
+                          onClick={() => openAuthModal('signin')}
+                          style={secondaryBtnStyle()}
+                        >
+                          <LogIn size={11.5} />
+                          <span>Sign in</span>
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('new')}
+                        style={primaryBtnStyle()}
+                      >
+                        <Bug size={11.5} />
+                        <span>Report a Bug</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  myReports.map((item) => {
+                    const isExpanded = expandedReportId === item.id;
+                    const isNew = item.unread || highlightedUnreadIds.has(item.id);
+                    const statusBadge =
+                      item.status === 'fixed'
+                        ? {
+                            label: 'Fixed',
+                            bg: 'rgba(34, 197, 94, 0.18)',
+                            color: '#86efac',
+                            border: 'rgba(74, 222, 128, 0.42)',
+                          }
+                        : item.status === 'closed'
+                          ? {
+                              label: 'Closed',
+                              bg: 'rgba(148, 163, 184, 0.16)',
+                              color: '#cbd5e1',
+                              border: 'rgba(148, 163, 184, 0.32)',
+                            }
+                          : {
+                              label: 'Open',
+                              bg: 'rgba(251, 191, 36, 0.15)',
+                              color: '#fde68a',
+                              border: 'rgba(251, 191, 36, 0.35)',
+                            };
+
+                    return (
+                      <div
+                        key={item.id}
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 7,
+                          padding: '9px 10px',
+                          borderRadius: 8,
+                          background: cssVar('surface-raised'),
+                          border: `1px solid ${
+                            isNew
+                              ? 'rgba(74, 222, 128, 0.5)'
+                              : item.status === 'fixed'
+                                ? 'rgba(74, 222, 128, 0.25)'
+                                : cssVar('border')
+                          }`,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                            <span
+                              style={{
+                                padding: '1px 7px',
+                                borderRadius: 999,
+                                fontSize: 10,
+                                fontWeight: 700,
+                                background: statusBadge.bg,
+                                color: statusBadge.color,
+                                border: `1px solid ${statusBadge.border}`,
+                              }}
+                            >
+                              {statusBadge.label}
+                            </span>
+                            {isNew ? (
+                              <span
+                                style={{
+                                  padding: '1px 6px',
+                                  borderRadius: 999,
+                                  fontSize: 9.5,
+                                  fontWeight: 700,
+                                  background: '#22c55e',
+                                  color: '#052e16',
+                                }}
+                              >
+                                UPDATED
+                              </span>
+                            ) : null}
+                            <span
+                              style={{
+                                fontSize: 10,
+                                color: cssVar('text-faint'),
+                                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                              }}
+                            >
+                              {item.id.slice(0, 10)}
+                            </span>
+                          </div>
+                          <span style={{ fontSize: 10, color: cssVar('text-faint') }}>
+                            {formatReportAge(item.createdAt)}
+                          </span>
+                        </div>
+
+                        <div
+                          onClick={() => setExpandedReportId(isExpanded ? null : item.id)}
+                          title={isExpanded ? 'Click to collapse' : 'Click to expand'}
+                          style={{
+                            fontSize: 11.5,
+                            lineHeight: 1.4,
+                            color: cssVar('text'),
+                            whiteSpace: isExpanded ? 'pre-wrap' : 'normal',
+                            display: '-webkit-box',
+                            WebkitLineClamp: isExpanded ? 100 : 3,
+                            WebkitBoxOrient: 'vertical',
+                            overflow: 'hidden',
+                            wordBreak: 'break-word',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {item.description}
+                        </div>
+
+                        {item.screenshotCount > 0 || item.hasVideo || item.hasKrno ? (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, fontSize: 10, color: cssVar('text-faint') }}>
+                            {item.screenshotCount > 0 ? (
+                              <span style={diagChipStyle()}>
+                                {item.screenshotCount} screenshot{item.screenshotCount === 1 ? '' : 's'}
+                              </span>
+                            ) : null}
+                            {item.hasVideo ? <span style={diagChipStyle()}>Video clip</span> : null}
+                            {item.hasKrno ? (
+                              <span style={diagChipStyle()}>{item.krnoName || '.krno'}</span>
+                            ) : null}
+                          </div>
+                        ) : null}
+
+                        {item.publicReply ? (
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 4,
+                              padding: '7px 9px',
+                              borderRadius: 7,
+                              background:
+                                item.status === 'fixed'
+                                  ? 'rgba(34, 197, 94, 0.12)'
+                                  : 'rgba(243, 220, 162, 0.1)',
+                              border: `1px solid ${
+                                item.status === 'fixed'
+                                  ? 'rgba(74, 222, 128, 0.35)'
+                                  : cssVar('accent-border')
+                              }`,
+                            }}
+                          >
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 6,
+                                fontSize: 10.5,
+                                fontWeight: 700,
+                                color: item.status === 'fixed' ? '#86efac' : cssVar('accent'),
+                              }}
+                            >
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                <MessageSquare size={11} />
+                                <span>Reply from Kerno</span>
+                              </span>
+                              {item.publicUpdatedAt ? (
+                                <span style={{ fontWeight: 500, fontSize: 9.5, opacity: 0.8 }}>
+                                  {formatReportAge(item.publicUpdatedAt)}
+                                </span>
+                              ) : null}
+                            </div>
+                            <div
+                              style={{
+                                fontSize: 11.5,
+                                lineHeight: 1.45,
+                                color: cssVar('text'),
+                                whiteSpace: 'pre-wrap',
+                                wordBreak: 'break-word',
+                                userSelect: 'text',
+                              }}
+                            >
+                              {item.publicReply}
+                            </div>
+                          </div>
+                        ) : item.status === 'fixed' ? (
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 6,
+                              padding: '6px 8px',
+                              borderRadius: 7,
+                              background: 'rgba(34, 197, 94, 0.1)',
+                              border: '1px solid rgba(74, 222, 128, 0.3)',
+                              fontSize: 11,
+                              color: '#86efac',
+                            }}
+                          >
+                            <CheckCircle2 size={12.5} style={{ flexShrink: 0 }} />
+                            <span>Marked fixed — refresh your tab to make sure you have the latest build!</span>
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            ) : submittedId ? (
               <div
                 style={{
                   display: 'flex',
@@ -1112,7 +1510,8 @@ export const BugReportWindow: React.FC = () => {
                   Bug report submitted
                 </div>
                 <div style={{ fontSize: 12, color: cssVar('text-muted'), lineHeight: 1.45 }}>
-                  Thanks for helping improve Kerno! Your report has been saved for review.
+                  Thanks for helping improve Kerno! You&apos;ll see a green notification dot here when
+                  it&apos;s fixed or replied to.
                 </div>
                 <div
                   style={{
@@ -1127,7 +1526,20 @@ export const BugReportWindow: React.FC = () => {
                 >
                   ID: {submittedId}
                 </div>
-                <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 8 }}>
+                  {BUG_REPORT_CLOUD_ENABLED ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleReset();
+                        setActiveTab('mine');
+                      }}
+                      style={secondaryBtnStyle()}
+                    >
+                      <Inbox size={12} />
+                      <span>My Reports</span>
+                    </button>
+                  ) : null}
                   <button type="button" onClick={handleReset} style={secondaryBtnStyle()}>
                     Report Another
                   </button>
