@@ -253,7 +253,7 @@ export function ConstructionPlaneHud() {
                 ? 'planeTangent'
                 : 'planeAtAngle';
 
-  const displayTitle = returnTo ? `${title} → ${returnTo.label}` : title;
+  const displayTitle = returnTo ? `Quick ${title}` : title;
 
   return (
     <ToolHudShell
@@ -268,6 +268,8 @@ export function ConstructionPlaneHud() {
       <ConstructionPlaneHudBody
         tool={tool}
         editingId={editingId}
+        returnToLabel={returnTo?.label ?? null}
+        onClose={close}
         ready={ready}
         datums={datums}
         offsetBase={offsetBase}
@@ -322,6 +324,8 @@ export function ConstructionPlaneHud() {
 function ConstructionPlaneHudBody({
   tool,
   editingId,
+  returnToLabel,
+  onClose,
   ready,
   datums,
   offsetBase,
@@ -371,6 +375,8 @@ function ConstructionPlaneHudBody({
 }: {
   tool: 'offset' | 'midplane' | 'angle' | 'alongPath' | 'twoEdges' | 'threePoints' | 'tangent';
   editingId: string | null;
+  returnToLabel: string | null;
+  onClose: () => void;
   ready: boolean;
   datums: Record<string, { name: string }>;
   offsetBase: OffsetPlaneBaseRef | null;
@@ -443,6 +449,35 @@ function ConstructionPlaneHudBody({
 
   return (
     <>
+      {returnToLabel ? (
+        <button
+          type="button"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={onClose}
+          title={`Cancel quick plane and return to ${returnToLabel} (Esc)`}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            alignSelf: isVertical ? 'stretch' : 'center',
+            justifyContent: isVertical ? 'flex-start' : 'center',
+            height: isVertical ? 26 : 24,
+            padding: '0 8px',
+            borderRadius: 6,
+            border: `1px solid color-mix(in srgb, ${hudAccent('construction')} 45%, transparent)`,
+            background: `color-mix(in srgb, ${hudAccent('construction')} 14%, transparent)`,
+            color: hudAccent('construction'),
+            fontSize: 11,
+            fontWeight: 600,
+            cursor: 'pointer',
+            whiteSpace: 'nowrap',
+            flexShrink: 0,
+          }}
+        >
+          <span aria-hidden="true">←</span>
+          <span>Back to {returnToLabel}</span>
+        </button>
+      ) : null}
       {tool === 'midplane' ? (
         <HudPair>
           <HudSegmented ariaLabel="Midplane faces" columns={2}>
@@ -777,9 +812,13 @@ function ConstructionPlaneHudBody({
           type="submit"
           disabled={!ready}
           style={commitBtn(!ready)}
-          title="Create construction plane (Enter)"
+          title={
+            returnToLabel
+              ? `Create plane and return to ${returnToLabel} (Enter)`
+              : 'Create construction plane (Enter)'
+          }
         >
-          {editingId ? 'Save' : 'OK'}
+          {returnToLabel ? 'Use Plane' : editingId ? 'Save' : 'OK'}
         </button>
       </HudActions>
     </>

@@ -41,6 +41,7 @@ function toolLabel(tool: SplitBodyToolRef | null): string {
 
 export function SplitBodyHud() {
   const active = useSplitBodyStore((s) => s.active);
+  const editingId = useSplitBodyStore((s) => s.editingId);
   const pick = useSplitBodyStore((s) => s.pick);
   const targetBodies = useSplitBodyStore((s) => s.targetBodies);
   const tool = useSplitBodyStore((s) => s.tool);
@@ -60,7 +61,6 @@ export function SplitBodyHud() {
   const displayError = error ?? previewError;
   const canCommit = targetBodies.length > 0 && tool !== null && !previewError;
 
-  const editingId = useSplitBodyStore((s) => s.editingId);
   const canQuickPlane = !editingId;
   const handleQuickPlane = (kind: Parameters<typeof launchQuickPlane>[0]) => {
     const cur = useSplitBodyStore.getState();

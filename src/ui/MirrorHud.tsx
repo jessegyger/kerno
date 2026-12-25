@@ -7,8 +7,11 @@ import type { MirrorOperation, MirrorType } from '../solid/mirror';
 import { useMirrorStore, type MirrorPlaneSelection } from '../solid/mirrorSession';
 import {
   HudActions,
+  HudPair,
+  HudSection,
   HudSegmented,
   HudSteps,
+  HudTabs,
   ToolHudShell,
   adaptiveModeBtnStyle,
   useHudLayout,
@@ -243,252 +246,251 @@ function MirrorHudBody({
 
   return (
     <>
-      <HudSegmented ariaLabel="Mirror type">
-        {(
-          [
-            ['bodies', 'Bodies'],
-            ['faces', 'Faces'],
-            ['features', 'Features'],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={type === id}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setType(id as MirrorType)}
-            style={adaptiveModeBtnStyle('solid', type === id, layout, { height: 26 })}
-          >
-            {label}
-          </button>
-        ))}
-      </HudSegmented>
+      <HudTabs
+        ariaLabel="Mirror type"
+        activeId={type}
+        onChange={(id) => setType(id as MirrorType)}
+        tabs={[
+          { id: 'bodies', label: 'Bodies', title: 'Mirror whole bodies or split halves' },
+          { id: 'faces', label: 'Faces', title: 'Mirror selected faces' },
+          { id: 'features', label: 'Features', title: 'Mirror selected timeline features' },
+        ]}
+      />
 
-      <HudSteps ariaLabel="Mirror selection step">
-        <span style={stepSegmentStyle(pick === 'objects', false, isVertical)}>
-          <button
-            type="button"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setPick('objects')}
-            aria-pressed={pick === 'objects'}
-            style={stepHitBtnStyle(pick === 'objects')}
-            title={`Step 1: Select ${type === 'bodies' ? 'bodies' : type === 'features' ? 'features' : 'faces'} to mirror (Tab to switch)`}
-          >
-            {objectLabel}
-          </button>
-          {objectCount > 0 && (
-            <button
-              type="button"
-              aria-label="Clear selected objects"
-              title="Clear selected objects"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                clearObjects();
-              }}
-              style={clearBtnStyle}
-            >
-              ×
-            </button>
-          )}
-        </span>
-
-        <span style={stepSegmentStyle(pick === 'plane', true, isVertical)}>
-          <button
-            type="button"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setPick('plane')}
-            aria-pressed={pick === 'plane'}
-            style={stepHitBtnStyle(pick === 'plane')}
-            title="Step 2: Select a planar face or plane as the mirror plane (Tab to switch)"
-          >
-            {planeLabel(plane)}
-          </button>
-          {plane !== null && (
-            <button
-              type="button"
-              aria-label="Clear mirror plane"
-              title="Clear mirror plane"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                clearPlane();
-              }}
-              style={clearBtnStyle}
-            >
-              ×
-            </button>
-          )}
-        </span>
-      </HudSteps>
-
-      {canQuickPlane && (
-        <QuickPlaneButton toolLabel="Mirror" onLaunch={onQuickPlane} />
-      )}
-
-      {type === 'features' && pick === 'objects' && (
-        <div
-          className="gcad-mirror-feat-scroll"
-          role="listbox"
-          aria-label="Features to mirror"
-          aria-multiselectable="true"
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 3,
-            maxHeight: 156,
-            minWidth: 200,
-            overflowY: 'auto',
-            padding: 4,
-            borderRadius: 7,
-            border: `1px solid ${cssVar('border')}`,
-            background: cssVar('chrome-inset'),
-          }}
-        >
-          {featureList.length === 0 ? (
-            <div style={{ fontSize: 11, color: cssVar('text-muted'), padding: '6px 8px' }}>
-              No solid features available yet.
-            </div>
-          ) : (
-            featureList.map((feat) => {
-              const selected = featureIds.includes(feat.id);
-              return (
+      <HudSection title="References" divided={false}>
+        <HudPair gap={5} fullWidthInVertical>
+          <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
+            <HudSteps ariaLabel="Mirror selection step">
+              <span style={stepSegmentStyle(pick === 'objects', false, isVertical)}>
                 <button
-                  key={feat.id}
                   type="button"
-                  role="option"
-                  aria-selected={selected}
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => toggleFeaturePick(feat.id)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    width: '100%',
-                    padding: '4px 7px',
-                    borderRadius: 5,
-                    border: `1px solid ${selected ? cssVar('accent-border-strong') : 'transparent'}`,
-                    background: selected ? cssVar('accent-soft') : 'transparent',
-                    color: selected ? cssVar('accent') : cssVar('text'),
-                    fontSize: 11.5,
-                    fontWeight: selected ? 600 : 500,
-                    cursor: 'pointer',
-                    textAlign: 'left',
-                  }}
+                  onClick={() => setPick('objects')}
+                  aria-pressed={pick === 'objects'}
+                  style={stepHitBtnStyle(pick === 'objects')}
+                  title={`Step 1: Select ${type === 'bodies' ? 'bodies' : type === 'features' ? 'features' : 'faces'} to mirror (Tab to switch)`}
                 >
-                  <span
-                    style={{
-                      width: 14,
-                      height: 14,
-                      flex: 'none',
-                      borderRadius: 3,
-                      border: `1px solid ${selected ? cssVar('accent') : cssVar('border')}`,
-                      background: selected ? cssVar('accent') : 'transparent',
-                      color: cssVar('accent-contrast'),
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}
-                  >
-                    {selected ? <Check size={10} strokeWidth={3} /> : null}
-                  </span>
-                  <span
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {feat.name}
-                  </span>
-                  <span
-                    style={{
-                      flex: 'none',
-                      fontSize: 9.5,
-                      color: cssVar('text-faint'),
-                      fontWeight: 500,
-                    }}
-                  >
-                    {shortFeatureType(feat.type)}
-                  </span>
+                  {objectLabel}
                 </button>
-              );
-            })
+                {objectCount > 0 && (
+                  <button
+                    type="button"
+                    aria-label="Clear selected objects"
+                    title="Clear selected objects"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      clearObjects();
+                    }}
+                    style={clearBtnStyle}
+                  >
+                    ×
+                  </button>
+                )}
+              </span>
+
+              <span style={stepSegmentStyle(pick === 'plane', true, isVertical)}>
+                <button
+                  type="button"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => setPick('plane')}
+                  aria-pressed={pick === 'plane'}
+                  style={stepHitBtnStyle(pick === 'plane')}
+                  title="Step 2: Select a planar face or plane as the mirror plane (Tab to switch)"
+                >
+                  {planeLabel(plane)}
+                </button>
+                {plane !== null && (
+                  <button
+                    type="button"
+                    aria-label="Clear mirror plane"
+                    title="Clear mirror plane"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      clearPlane();
+                    }}
+                    style={clearBtnStyle}
+                  >
+                    ×
+                  </button>
+                )}
+              </span>
+            </HudSteps>
+          </div>
+
+          {canQuickPlane && (
+            <QuickPlaneButton toolLabel="Mirror" onLaunch={onQuickPlane} />
           )}
-        </div>
-      )}
+        </HudPair>
+
+        {type === 'features' && pick === 'objects' && (
+          <div
+            className="gcad-mirror-feat-scroll"
+            role="listbox"
+            aria-label="Features to mirror"
+            aria-multiselectable="true"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 3,
+              maxHeight: 156,
+              minWidth: 200,
+              overflowY: 'auto',
+              padding: 4,
+              borderRadius: 7,
+              border: `1px solid ${cssVar('border')}`,
+              background: cssVar('chrome-inset'),
+            }}
+          >
+            {featureList.length === 0 ? (
+              <div style={{ fontSize: 11, color: cssVar('text-muted'), padding: '6px 8px' }}>
+                No solid features available yet.
+              </div>
+            ) : (
+              featureList.map((feat) => {
+                const selected = featureIds.includes(feat.id);
+                return (
+                  <button
+                    key={feat.id}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => toggleFeaturePick(feat.id)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      width: '100%',
+                      padding: '4px 7px',
+                      borderRadius: 5,
+                      border: `1px solid ${selected ? cssVar('accent-border-strong') : 'transparent'}`,
+                      background: selected ? cssVar('accent-soft') : 'transparent',
+                      color: selected ? cssVar('accent') : cssVar('text'),
+                      fontSize: 11.5,
+                      fontWeight: selected ? 600 : 500,
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 14,
+                        height: 14,
+                        flex: 'none',
+                        borderRadius: 3,
+                        border: `1px solid ${selected ? cssVar('accent') : cssVar('border')}`,
+                        background: selected ? cssVar('accent') : 'transparent',
+                        color: cssVar('accent-contrast'),
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      {selected ? <Check size={10} strokeWidth={3} /> : null}
+                    </span>
+                    <span
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {feat.name}
+                    </span>
+                    <span
+                      style={{
+                        flex: 'none',
+                        fontSize: 9.5,
+                        color: cssVar('text-faint'),
+                        fontWeight: 500,
+                      }}
+                    >
+                      {shortFeatureType(feat.type)}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
+      </HudSection>
 
       {type === 'bodies' && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 4,
-          }}
-        >
-          <button
-            type="button"
-            aria-pressed={halfMode}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setHalfMode(!halfMode)}
-            title="Split body at the mirror plane, keep one half, and mirror its features (holes, pockets, fillets) to the other side"
-            style={adaptiveModeBtnStyle('solid', halfMode, layout, { height: 26 })}
-          >
-            Mirror Half
-          </button>
-          {halfMode && (
+        <HudSection title="Symmetry">
+          <HudPair gap={5} fullWidthInVertical>
             <button
               type="button"
+              aria-pressed={halfMode}
               onMouseDown={(event) => event.preventDefault()}
-              onClick={flipHalfSide}
-              aria-label="Flip kept side"
-              title="Swap which side of the mirror plane is copied to the other side"
-              style={{
+              onClick={() => setHalfMode(!halfMode)}
+              title="Split body at the mirror plane, keep one half, and mirror its features (holes, pockets, fillets) to the other side"
+              style={adaptiveModeBtnStyle('solid', halfMode, layout, {
                 height: 26,
-                padding: '0 8px',
-                borderRadius: 6,
-                border: `1px solid ${cssVar('border')}`,
-                background: cssVar('section-bg'),
-                color: cssVar('text'),
-                fontSize: 11,
-                fontWeight: 600,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-              }}
+                ...(isVertical ? { flex: '1 1 0%' } : null),
+              })}
             >
-              <ArrowLeftRight size={12} />
-              <span>{halfSide === 1 ? 'Side A' : 'Side B'}</span>
+              Mirror Half
             </button>
-          )}
-        </div>
+            {halfMode && (
+              <button
+                type="button"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={flipHalfSide}
+                aria-label="Flip kept side"
+                title="Swap which side of the mirror plane is copied to the other side"
+                style={{
+                  height: isVertical ? 30 : 26,
+                  padding: '0 9px',
+                  borderRadius: 6,
+                  border: `1px solid ${cssVar('border')}`,
+                  background: cssVar('section-bg'),
+                  color: cssVar('text'),
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 5,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
+              >
+                <ArrowLeftRight size={12} />
+                <span>{halfSide === 1 ? 'Side A' : 'Side B'}</span>
+              </button>
+            )}
+          </HudPair>
+        </HudSection>
       )}
 
-      <HudSegmented ariaLabel="Mirror operation">
-        {(
-          [
-            ['join', 'Join'],
-            ['newBody', 'New Body'],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={operation === id}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setOperation(id as MirrorOperation)}
-            style={adaptiveModeBtnStyle('solid', operation === id, layout, { height: 26 })}
-          >
-            {label}
-          </button>
-        ))}
-      </HudSegmented>
+      <HudSection title="Operation">
+        <HudSegmented connected ariaLabel="Mirror operation">
+          {(
+            [
+              ['join', 'Join'],
+              ['newBody', 'New Body'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={operation === id}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setOperation(id as MirrorOperation)}
+              style={adaptiveModeBtnStyle('solid', operation === id, layout, { height: 26 })}
+            >
+              {label}
+            </button>
+          ))}
+        </HudSegmented>
+      </HudSection>
 
       <HudActions>
         <button
@@ -507,7 +509,7 @@ function MirrorHudBody({
 function stepSegmentStyle(on: boolean, borderLeft: boolean, isVertical: boolean): React.CSSProperties {
   const base = hudStepSegmentStyle('solid', on, borderLeft);
   if (isVertical) {
-    return { ...base, flex: '1 0 auto', justifyContent: 'space-between' };
+    return { ...base, flex: '1 1 0%', minWidth: 0, justifyContent: 'space-between', overflow: 'hidden' };
   }
   return base;
 }
@@ -516,6 +518,9 @@ function stepHitBtnStyle(on: boolean): React.CSSProperties {
   return {
     ...hudStepHitBtnStyle('solid', on),
     whiteSpace: 'nowrap',
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
   };
 }
 

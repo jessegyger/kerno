@@ -182,6 +182,37 @@ const HUD_SCROLL_CSS = `
 .gcad-tool-hud-body:not(:has(.gcad-hud-actions)) {
   padding-bottom: 10px !important;
 }
+.gcad-hud-segmented-connected {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 0;
+  border: 1px solid var(--gcad-border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--gcad-section-bg);
+}
+.gcad-hud-segmented-connected > button {
+  border: none !important;
+  border-radius: 0 !important;
+  margin: 0 !important;
+  flex: 1 1 0%;
+  min-width: 0;
+  position: relative;
+}
+.gcad-hud-segmented-connected > button + button {
+  border-left: 1px solid var(--gcad-border) !important;
+}
+.gcad-hud-segmented-connected > button[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 1px var(--gcad-hud-accent, var(--gcad-accent));
+  z-index: 1;
+}
+.gcad-hud-tab {
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.gcad-hud-tab:hover:not([aria-selected='true']) {
+  color: var(--gcad-text) !important;
+  background: color-mix(in srgb, var(--gcad-surface-solid) 55%, transparent) !important;
+}
 `;
 
 export function ToolHudShell({
@@ -528,6 +559,7 @@ export function ToolHudShell({
     });
   };
 
+  const numpadOpen = useTouchKeysStore((s) => s.numpadOpen);
   const accent = hudAccent(category);
   const isVertical = effectiveLayout === 'vertical';
   const resolvedIcon =
@@ -715,7 +747,6 @@ export function ToolHudShell({
         flex: '1 1 auto',
       };
 
-  const numpadOpen = useTouchKeysStore((s) => s.numpadOpen);
   const showToolNumpadBtn = !isPanel && deviceKind !== 'desktop';
   const handleToggleToolNumpad = () => {
     const store = useTouchKeysStore.getState();
@@ -1122,20 +1153,201 @@ export function HudPair({
   );
 }
 
+export interface HudTabItem {
+  id: string;
+  label: string;
+  count?: number;
+  title?: string;
+}
+
+/**
+ * Connected folder-tab strip for top-level mode switching inside a tool HUD.
+ * - Vertical card: spans edge-to-edge under the header; the active tab merges directly
+ *   into the body surface below with no bottom border and a 2px accent top cap.
+ * - Horizontal bar: compact inline connected tab strip with accent underline.
+ */
+export function HudTabs({
+  tabs,
+  activeId,
+  onChange,
+  ariaLabel,
+}: {
+  tabs: readonly HudTabItem[];
+  activeId: string;
+  onChange: (id: string) => void;
+  ariaLabel: string;
+}) {
+  const layout = useHudLayout();
+  const category = useHudCategory();
+  const accent = hudAccent(category);
+
+  if (layout === 'vertical') {
+    return (
+      <div
+        role="tablist"
+        aria-label={ariaLabel}
+        style={{
+          display: 'flex',
+          alignItems: 'flex-end',
+          gap: 3,
+          margin: '-8px -9px 1px -9px',
+          padding: '6px 8px 0 8px',
+          background: cssVar('chrome-inset'),
+          borderBottom: `1px solid ${cssVar('border')}`,
+        }}
+      >
+        {tabs.map((tab) => {
+          const active = tab.id === activeId;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              title={tab.title}
+              className="gcad-hud-tab"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => onChange(tab.id)}
+              style={{
+                flex: '1 1 0%',
+                minWidth: 0,
+                height: 29,
+                padding: '0 6px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 4,
+                borderRadius: '6px 6px 0 0',
+                borderTop: `1px solid ${active ? cssVar('border') : 'transparent'}`,
+                borderLeft: `1px solid ${active ? cssVar('border') : 'transparent'}`,
+                borderRight: `1px solid ${active ? cssVar('border') : 'transparent'}`,
+                borderBottom: active ? `1px solid ${cssVar('surface-solid')}` : '1px solid transparent',
+                marginBottom: active ? -1 : 0,
+                background: active ? cssVar('surface-solid') : 'transparent',
+                boxShadow: active ? `inset 0 2px 0 ${accent}` : 'none',
+                color: active ? accent : cssVar('text-muted'),
+                fontSize: 11.5,
+                fontWeight: active ? 650 : 500,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              <span>{tab.label}</span>
+              {typeof tab.count === 'number' && tab.count > 0 ? (
+                <span
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 600,
+                    opacity: active ? 0.9 : 0.7,
+                  }}
+                >
+                  ({tab.count})
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      role="tablist"
+      aria-label={ariaLabel}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'stretch',
+        gap: 0,
+        border: `1px solid ${cssVar('border')}`,
+        borderRadius: 6,
+        overflow: 'hidden',
+        background: cssVar('chrome-inset'),
+        flexShrink: 0,
+      }}
+    >
+      {tabs.map((tab, idx) => {
+        const active = tab.id === activeId;
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            title={tab.title}
+            className="gcad-hud-tab"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onChange(tab.id)}
+            style={{
+              height: 26,
+              padding: '0 8px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 4,
+              border: 'none',
+              borderLeft: idx > 0 ? `1px solid ${cssVar('border')}` : 'none',
+              background: active ? cssVar('surface-solid') : 'transparent',
+              boxShadow: active ? `inset 0 -2px 0 ${accent}` : 'none',
+              color: active ? accent : cssVar('text-muted'),
+              fontSize: 11.5,
+              fontWeight: active ? 650 : 500,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <span>{tab.label}</span>
+            {typeof tab.count === 'number' && tab.count > 0 ? (
+              <span style={{ fontSize: 10, fontWeight: 600, opacity: 0.85 }}>({tab.count})</span>
+            ) : null}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /**
  * Segmented mode / operation selector group.
  * - Vertical card: wrapping flex strip (`flex: 1 0 auto`) so button labels NEVER overflow or clip.
  * - Horizontal bar: compact inline strip.
+ * - When `connected` is true: renders as a seamless single-border connected strip with hairline dividers.
  */
 export function HudSegmented({
   ariaLabel,
+  connected = false,
   children,
 }: {
   ariaLabel?: string;
   columns?: number;
+  connected?: boolean;
   children: React.ReactNode;
 }) {
   const layout = useHudLayout();
+  const category = useHudCategory();
+  const accentStyle = connected
+    ? ({ '--gcad-hud-accent': hudAccent(category) } as React.CSSProperties)
+    : undefined;
+
+  if (connected) {
+    return (
+      <div
+        className="gcad-hud-segmented-connected"
+        role={ariaLabel ? 'group' : undefined}
+        aria-label={ariaLabel}
+        style={{
+          ...accentStyle,
+          display: layout === 'vertical' ? 'flex' : 'inline-flex',
+          width: layout === 'vertical' ? '100%' : 'auto',
+          flexShrink: 0,
+        }}
+      >
+        {children}
+      </div>
+    );
+  }
   if (layout === 'vertical') {
     return (
       <div

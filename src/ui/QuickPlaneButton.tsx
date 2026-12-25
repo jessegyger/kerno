@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus } from 'lucide-react';
 import {
   useConstructionPlaneStore,
   type QuickPlaneKind,
 } from '../construction/constructionPlaneSession';
 import { MenuItem, menuPanelStyle } from './Menu';
+import { useHudLayout } from './ToolHudShell';
 import { cssVar } from './theme';
 
 const QUICK_PLANE_OPTIONS: { kind: QuickPlaneKind; label: string; hint: string }[] = [
@@ -18,15 +18,47 @@ const QUICK_PLANE_OPTIONS: { kind: QuickPlaneKind; label: string; hint: string }
   { kind: 'tangent', label: 'Tangent Plane', hint: 'To cylinder face' },
 ];
 
+function PlanePlusIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 18 18"
+      fill="none"
+      aria-hidden="true"
+      style={{ display: 'block' }}
+    >
+      {/* Tilted construction plane diamond */}
+      <path
+        d="M9 3.2L15.2 7.2L9 11.2L2.8 7.2L9 3.2Z"
+        fill="currentColor"
+        fillOpacity={0.18}
+        stroke="currentColor"
+        strokeWidth={1.35}
+        strokeLinejoin="round"
+      />
+      {/* Corner + badge */}
+      <path
+        d="M13.5 11.2V16.2M11 13.7H16"
+        stroke="currentColor"
+        strokeWidth={1.7}
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 export function QuickPlaneButton({
   toolLabel,
   onLaunch,
-  title = 'Create a new construction plane and jump right back here with it selected',
+  title = 'New construction plane (returns here with it selected)',
 }: {
   toolLabel: string;
   onLaunch: (kind: QuickPlaneKind) => void;
   title?: string;
 }) {
+  const layout = useHudLayout();
+  const size = layout === 'vertical' ? 30 : 26;
   const [open, setOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -123,29 +155,29 @@ export function QuickPlaneButton({
         ref={btnRef}
         type="button"
         title={title}
+        aria-label="New construction plane"
         aria-haspopup="menu"
         aria-expanded={open}
         onMouseDown={(event) => event.preventDefault()}
         onClick={toggle}
         style={{
-          height: 26,
-          padding: '0 7px',
+          width: size,
+          height: size,
+          padding: 0,
           borderRadius: 6,
-          border: `1px solid ${open ? cssVar('accent') : cssVar('border')}`,
-          background: open ? cssVar('accent-soft') : cssVar('section-bg'),
-          color: open ? cssVar('accent') : cssVar('text'),
-          fontSize: 11,
-          fontWeight: 600,
+          border: `1px solid ${open ? cssVar('palette-construction') : cssVar('border')}`,
+          background: open
+            ? `color-mix(in srgb, ${cssVar('palette-construction')} 18%, transparent)`
+            : cssVar('section-bg'),
+          color: open ? cssVar('palette-construction') : cssVar('text-muted'),
           display: 'inline-flex',
           alignItems: 'center',
-          gap: 3,
+          justifyContent: 'center',
           cursor: 'pointer',
-          whiteSpace: 'nowrap',
           flexShrink: 0,
         }}
       >
-        <Plus size={12} strokeWidth={2.5} />
-        <span>Plane</span>
+        <PlanePlusIcon size={layout === 'vertical' ? 16 : 15} />
       </button>
       {menu}
     </>

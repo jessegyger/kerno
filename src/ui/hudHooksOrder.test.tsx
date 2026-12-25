@@ -1,0 +1,201 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import ts from 'typescript';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { useSplitBodyStore } from '../solid/splitBodySession';
+import { useMirrorStore } from '../solid/mirrorSession';
+import { useConstructionPlaneStore } from '../construction/constructionPlaneSession';
+import { SplitBodyHud } from './SplitBodyHud';
+import { MirrorHud } from './MirrorHud';
+import { ConstructionPlaneHud } from './ConstructionPlaneHud';
+
+const HOOK_NAME_RE = /^use[A-Z]/;
+
+function isHookCall(node: ts.Node): string | null {
+  if (!ts.isCallExpression(node)) return null;
+  const expr = node.expression;
+  if (ts.isIdentifier(expr) && HOOK_NAME_RE.test(expr.text)) return expr.text;
+  return null;
+}
+
+function collectHooksInNode(root: ts.Node): { name: string; pos: number }[] {
+  const hits: { name: string; pos: number }[] = [];
+  const visit = (node: ts.Node) => {
+    // Do not descend into nested functions/arrows/callbacks — those are not top-level hooks of this component.
+    if (
+      node !== root &&
+      (ts.isFunctionDeclaration(node) ||
+        ts.isFunctionExpression(node) ||
+        ts.isArrowFunction(node) ||
+        ts.isMethodDeclaration(node))
+    ) {
+      return;
+    }
+    const hook = isHookCall(node);
+    if (hook) hits.push({ name: hook, pos: node.getStart() });
+    ts.forEachChild(node, visit);
+  };
+  visit(root);
+  return hits;
+}
+
+function statementAlwaysReturns(stmt: ts.Statement): boolean {
+  if (ts.isReturnStatement(stmt)) return true;
+  if (ts.isBlock(stmt)) {
+    return stmt.statements.some((s) => statementAlwaysReturns(s));
+  }
+  return false;
+}
+
+function statementMayReturnEarly(stmt: ts.Statement): boolean {
+  if (ts.isReturnStatement(stmt)) return true;
+  if (ts.isIfStatement(stmt)) {
+    if (statementAlwaysReturns(stmt.thenStatement)) return true;
+    if (stmt.elseStatement && statementAlwaysReturns(stmt.elseStatement)) return true;
+  }
+  if (ts.isSwitchStatement(stmt)) {
+    return stmt.caseBlock.clauses.some((c) => c.statements.some((s) => statementMayReturnEarly(s)));
+  }
+  return false;
+}
+
+function findHooksAfterEarlyReturn(filePath: string): string[] {
+  const sourceText = fs.readFileSync(filePath, 'utf8');
+  const sf = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const violations: string[] = [];
+
+  const checkFunctionBody = (fnName: string, body: ts.Block) => {
+    if (!/^[A-Z]/.test(fnName)) return;
+    let firstReturnLine: number | null = null;
+    for (const stmt of body.statements) {
+      if (firstReturnLine !== null) {
+        const hooks = collectHooksInNode(stmt);
+        for (const h of hooks) {
+          const line = sf.getLineAndCharacterOfPosition(h.pos).line + 1;
+          violations.push(
+            `${path.basename(filePath)}:${line} (${fnName}) calls ${h.name}() after early return at line ${firstReturnLine}`,
+          );
+        }
+      } else if (statementMayReturnEarly(stmt)) {
+        // Ignore a final return statement that renders JSX with no following statements.
+        firstReturnLine = sf.getLineAndCharacterOfPosition(stmt.getStart()).line + 1;
+      }
+    }
+  };
+
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name && node.body) {
+      checkFunctionBody(node.name.text, node.body);
+    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      if (
+        (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer)) &&
+        ts.isBlock(node.initializer.body)
+      ) {
+        checkFunctionBody(node.name.text, node.initializer.body);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sf);
+  return violations;
+}
+
+function renderWithStoreState<T extends object>(
+  store: { getState: () => T; getInitialState: () => T; setState: (p: Partial<T>) => void },
+  patch: Partial<T>,
+  render: () => string,
+): string {
+  const initial = store.getInitialState();
+  const savedInitial = { ...initial };
+  const savedCurrent = { ...store.getState() };
+  store.setState(patch);
+  Object.assign(initial, store.getState());
+  try {
+    return render();
+  } finally {
+    Object.assign(initial, savedInitial);
+    store.setState(savedCurrent);
+  }
+}
+
+describe('HUD React rules-of-hooks guard', () => {
+  it('never calls a React hook after an early return in any src/ui/*Hud*.tsx component', () => {
+    const uiDir = path.resolve(__dirname);
+    const files = fs
+      .readdirSync(uiDir)
+      .filter((name) => name.endsWith('.tsx') && !name.includes('.test.') && name.includes('Hud'))
+      .sort()
+      .map((name) => path.join(uiDir, name));
+
+    expect(files.length).toBeGreaterThan(20);
+    const violations = files.flatMap((file) => findHooksAfterEarlyReturn(file));
+    expect(violations).toEqual([]);
+  });
+});
+
+describe('HUD smoke renders', () => {
+  it('renders SplitBodyHud cleanly when active and exposes QuickPlaneButton', () => {
+    const html = renderWithStoreState(
+      useSplitBodyStore,
+      { active: true, editingId: null, pick: 'tool', targetBodies: ['body_1'], tool: null, error: null },
+      () => renderToStaticMarkup(<SplitBodyHud />),
+    );
+    expect(html).toContain('Split Body');
+    expect(html).toContain('aria-label="New construction plane"');
+    expect(html).toContain('aria-label="Split Body selection step"');
+  });
+
+  it('renders MirrorHud pilot layout with folder tabs, labeled sections, icon-only quick plane, and connected operation toggle', () => {
+    const html = renderWithStoreState(
+      useMirrorStore,
+      {
+        active: true,
+        editingId: null,
+        type: 'bodies',
+        pick: 'objects',
+        operation: 'join',
+        halfMode: true,
+        halfSide: 1,
+        bodyIds: ['body_1'],
+        faces: [],
+        featureIds: [],
+        plane: null,
+        error: null,
+      },
+      () => renderToStaticMarkup(<MirrorHud />),
+    );
+    expect(html).toContain('role="tablist"');
+    expect(html).toContain('Bodies');
+    expect(html).toContain('Faces');
+    expect(html).toContain('Features');
+    expect(html).toContain('References');
+    expect(html).toContain('Symmetry');
+    expect(html).toContain('Side A');
+    expect(html).toContain('Operation');
+    expect(html).toContain('gcad-hud-segmented-connected');
+    expect(html).toContain('aria-label="New construction plane"');
+    expect(html).not.toContain('<span>Plane</span>');
+  });
+
+  it('renders ConstructionPlaneHud Quick Plane return indicator and Use Plane button', () => {
+    const html = renderWithStoreState(
+      useConstructionPlaneStore,
+      {
+        active: true,
+        tool: 'midplane',
+        editingId: null,
+        returnTo: { label: 'Mirror', onComplete: () => {} },
+        midplane1: null,
+        midplane2: null,
+        midplanePick: 1,
+        error: null,
+      },
+      () => renderToStaticMarkup(<ConstructionPlaneHud />),
+    );
+    expect(html).toContain('Quick Midplane');
+    expect(html).toContain('Back to Mirror');
+    expect(html).toContain('Use Plane');
+  });
+});

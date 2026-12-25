@@ -907,6 +907,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const splitBodyHoveredConstructionId = useSplitBodyStore((s) => s.hoveredConstructionId);
   const mirrorActive = useMirrorStore((s) => s.active);
   const mirrorType = useMirrorStore((s) => s.type);
+  const mirrorPick = useMirrorStore((s) => s.pick);
   const mirrorBodyIds = useMirrorStore((s) => s.bodyIds);
   const mirrorFaces = useMirrorStore((s) => s.faces);
   const mirrorPlane = useMirrorStore((s) => s.plane);
@@ -4703,7 +4704,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           (mirrorActive || patRectActive || patCircActive || patPathActive) && !!(previewSolids && previewSolids.length > 0);
         const isMirrorBody =
           !hasMirrorPreview &&
-          ((mirrorActive && mirrorType === 'bodies' && mirrorBodyIds.includes(solid.bodyId)) ||
+          ((mirrorActive &&
+            mirrorType === 'bodies' &&
+            mirrorPick !== 'plane' &&
+            mirrorBodyIds.includes(solid.bodyId)) ||
             (patRectActive && patRectType === 'bodies' && patRectBodyIds.includes(solid.bodyId)) ||
             (patCircActive && patCircType === 'bodies' && patCircBodyIds.includes(solid.bodyId)) ||
             (patPathActive && patPathType === 'bodies' && patPathBodyIds.includes(solid.bodyId)));
@@ -4753,7 +4757,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
                 ? patPathHoveredFace
                 : null;
         const activeHoveredBodyId = mirrorActive
-          ? mirrorHoveredBodyId
+          ? mirrorPick === 'plane'
+            ? null
+            : mirrorHoveredBodyId
           : patRectActive
             ? patRectHoveredBodyId
             : patCircActive
@@ -5167,7 +5173,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       });
     }
     applyPullHideRef.current();
-  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, extrudeActive, extrudeFace, extrudeDistance, document.bodies, document.printProfiles, document.faceAppearances, document.faceAppearanceAnchors, resolvedFaceAppsBySolid, document.appearanceAssignments, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAngleMaxHops, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, shellActive, shellTarget, shellBodyId, shellOpenings, shellHoveredBodyId, scaleActive, scaleBodies, scaleHoveredBodyId, scalePickStep, scaleRefFace, scaleHoveredFace, draftActive, draftFaces, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, splitBodyActive, splitBodyPick, splitBodyTargets, splitBodyTool, splitBodyHoveredBodyId, splitBodyHoveredFace, mirrorActive, mirrorType, mirrorBodyIds, mirrorFaces, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, patPathActive, patPathType, patPathBodyIds, patPathFaces, patPathHoveredBodyId, patPathHoveredFace, sectionActive, sectionHoveredFace, printOrientActive, printOrientHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
+  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, extrudeActive, extrudeFace, extrudeDistance, document.bodies, document.printProfiles, document.faceAppearances, document.faceAppearanceAnchors, resolvedFaceAppsBySolid, document.appearanceAssignments, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAngleMaxHops, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, shellActive, shellTarget, shellBodyId, shellOpenings, shellHoveredBodyId, scaleActive, scaleBodies, scaleHoveredBodyId, scalePickStep, scaleRefFace, scaleHoveredFace, draftActive, draftFaces, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, splitBodyActive, splitBodyPick, splitBodyTargets, splitBodyTool, splitBodyHoveredBodyId, splitBodyHoveredFace, mirrorActive, mirrorPick, mirrorType, mirrorBodyIds, mirrorFaces, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, patPathActive, patPathType, patPathBodyIds, patPathFaces, patPathHoveredBodyId, patPathHoveredFace, sectionActive, sectionHoveredFace, printOrientActive, printOrientHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
 
   /**
    * Faces picked on a solid, kept on screen through the body.
@@ -10784,27 +10790,39 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           if (!hasKernelNormals(targetFace.normals, targetFace.positions.length)) {
             geom.computeVertexNormals();
           }
+          const hoverColor = themeColor('solid-face-hover');
           const mat = new THREE.MeshStandardMaterial({
-            color: themeColor('solid-face-hover'),
-            opacity: 0.72,
+            color: hoverColor,
+            opacity: 0.42,
             transparent: true,
+            depthTest: false,
             depthWrite: false,
             roughness: 0.35,
             metalness: 0.05,
             side: THREE.DoubleSide,
-            polygonOffset: true,
-            polygonOffsetFactor: -2,
-            polygonOffsetUnits: -2,
           });
           const mesh = new THREE.Mesh(geom, mat);
           mesh.renderOrder = 12;
           mesh.raycast = () => null;
           group.add(mesh);
+
+          const outlineGeo = new THREE.EdgesGeometry(geom, 20);
+          const outlineMat = new THREE.LineBasicMaterial({
+            color: hoverColor,
+            depthTest: false,
+            depthWrite: false,
+            transparent: true,
+            opacity: 0.95,
+          });
+          const outline = new THREE.LineSegments(outlineGeo, outlineMat);
+          outline.renderOrder = 13;
+          outline.raycast = () => null;
+          group.add(outline);
         }
       }
     }
 
-    if (mirrorHoveredBodyId && previewSolids && previewSolids.length > 0) {
+    if (mirrorHoveredBodyId && mirrorPick !== 'plane' && previewSolids && previewSolids.length > 0) {
       const solid = solids.find((item) => item.bodyId === mirrorHoveredBodyId);
       if (solid && document.bodies[solid.bodyId]?.visible !== false) {
         for (const face of solid.faces) {
@@ -10835,7 +10853,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     applyClippingToObject(group, clipPlanesRef.current);
 
     return clear;
-  }, [mirrorActive, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, previewSolids, displaySolids, solids, document.bodies, document.datums]);
+  }, [mirrorActive, mirrorPick, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, previewSolids, displaySolids, solids, document.bodies, document.datums]);
 
   useEffect(() => {
     applyClippingToObject(solidGroupRef.current, activeClipPlanes);
