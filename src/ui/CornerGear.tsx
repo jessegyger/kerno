@@ -1,6 +1,7 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
-import { ArrowLeftRight, Download, Settings2 } from 'lucide-react';
+import { ArrowLeftRight, Bug, Download, Settings2 } from 'lucide-react';
 import { exportGcadFile } from '../core/io/fileActions';
+import { useBugReportStore } from './bugReportStore';
 import {
   ARC_END_DEG,
   ARC_RADIUS_NARROW_PX,
@@ -12,7 +13,7 @@ import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
 import { useToastStore } from './Toast';
 
-type MenuAction = 'import-export' | 'settings' | 'save-krno';
+type MenuAction = 'import-export' | 'settings' | 'save-krno' | 'report-bug';
 
 interface RadialItem {
   id: MenuAction;
@@ -25,6 +26,7 @@ const MENU_ITEMS: RadialItem[] = [
   { id: 'import-export', label: 'Import / Export', icon: <ArrowLeftRight size={14} /> },
   { id: 'settings', label: 'Settings', icon: <Settings2 size={14} /> },
   { id: 'save-krno', label: 'Save .krno', icon: <Download size={14} /> },
+  { id: 'report-bug', label: 'Report a Bug', icon: <Bug size={14} /> },
 ];
 
 /** Equal chip width so edge gaps track equal angular/chord spacing. */
@@ -42,6 +44,7 @@ export function CornerGear() {
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 640px)').matches : false,
   );
   const openSettings = useSettingsStore((s) => s.openSettings);
+  const openBugReport = useBugReportStore((s) => s.openBugReport);
   const showToast = useToastStore((s) => s.show);
 
   useEffect(() => {
@@ -89,6 +92,10 @@ export function CornerGear() {
     }
     if (action === 'settings') {
       openSettings('general');
+      return;
+    }
+    if (action === 'report-bug') {
+      openBugReport();
       return;
     }
     if (action === 'save-krno') {

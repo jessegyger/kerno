@@ -20,6 +20,7 @@ import { useFusionLibraryStore } from './fusion/fusionLibraryStore';
 import { CommandPalette } from './ui/CommandPalette';
 import { useAppearanceStore } from './ui/appearanceSession';
 import { BuildStamp } from './ui/BuildStamp';
+import { BugReportWindow } from './ui/BugReportWindow';
 import { PerfLogWindow } from './ui/PerfLogWindow';
 import { KernelBusyIndicator } from './ui/KernelBusyIndicator';
 import { LineToolHud } from './ui/LineToolHud';
@@ -831,6 +832,7 @@ export const App: React.FC = () => {
       <MinimizedWindowTray />
       <KernelBusyIndicator />
       <BuildStamp />
+      <BugReportWindow />
       {windowFileDropActive ? (
         <div
           style={{

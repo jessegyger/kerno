@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { create } from 'zustand';
+import { recordBugLog } from '../core/diagnostics/bugLogs';
 import { TOAST_BOTTOM } from './chromeLayout';
 import { cssVar } from './theme';
 
@@ -16,6 +17,7 @@ export const useToastStore = create<ToastState>((set) => ({
   message: null,
   kind: 'info',
   show: (message, ms = 2200, kind = 'info') => {
+    recordBugLog('toast', kind === 'error' ? `[error] ${message}` : message);
     if (hideTimer !== undefined) window.clearTimeout(hideTimer);
     set({ message, kind });
     hideTimer = window.setTimeout(() => {

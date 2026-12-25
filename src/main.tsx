@@ -7,12 +7,14 @@ import { enablePatches, enableMapSet } from 'immer';
 import { App } from './App';
 import { AppErrorBoundary } from './ui/AppErrorBoundary';
 import { installGcadBridge } from './core/commands/bridge';
+import { installBugLogCapture } from './core/diagnostics/bugLogs';
 import { installFusionWalkerApi } from './fusion/walkerApi';
 import { useDesignStore } from './session/designStore';
 import { initTheme } from './ui/themeStore';
 
 enablePatches();
 enableMapSet();
+installBugLogCapture();
 installGcadBridge();
 installFusionWalkerApi();
 initTheme();

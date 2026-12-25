@@ -7,19 +7,19 @@
  *   angle(i) = arcStart + i * (arcEnd - arcStart) / (N - 1)   when N > 1
  *   angle(0) = (arcStart + arcEnd) / 2                         when N === 1
  *
- * Current arc (desktop): 175° → 225° at R=170px
- *   N=3 angles: 175°, 200°, 225°  (Δθ = 25° equal)
- * Chosen so equal Δθ also yields near-even chip edge gaps on-screen
- * for a 1280×800 top-right corner (pills stay fully visible).
+ * Current arc (desktop): 175° → 250° at R=186px
+ *   N=4 angles: 175°, 200°, 225°, 250°  (Δθ = 25° equal)
+ * Chosen so equal Δθ also yields clear, non-overlapping chip gaps on-screen
+ * for desktop and narrow screens (pills stay fully visible).
  */
 
-/** Just below horizontal-left through the SW diagonal (stays on-screen). */
+/** Just below horizontal-left through the SSW wedge (stays on-screen). */
 export const ARC_START_DEG = 175;
-export const ARC_END_DEG = 225;
+export const ARC_END_DEG = 250;
 
 /** Radius from hub center to chip center (px). */
-export const ARC_RADIUS_PX = 170;
-export const ARC_RADIUS_NARROW_PX = 132;
+export const ARC_RADIUS_PX = 186;
+export const ARC_RADIUS_NARROW_PX = 156;
 
 export function menuItemAngleDeg(
   index: number,

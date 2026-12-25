@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ExternalLink, Flame, History, Package, RefreshCw } from 'lucide-react';
+import { AdminBugsSlot } from '../cloud/adminBugsSlot';
 import { cssVar } from './theme';
 import { STAMP_BOTTOM } from './chromeLayout';
 import { ToolHudShell } from './ToolHudShell';
@@ -561,6 +562,7 @@ export const BuildStamp: React.FC = () => {
             </span>
           </button>
         ) : null}
+        <AdminBugsSlot />
       </div>
     </>
   );

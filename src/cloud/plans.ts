@@ -60,6 +60,7 @@ export interface CloudUser {
   tier: PlanTier;
   subscriptionStatus: string | null;
   currentPeriodEnd: string | null;
+  isAdmin?: boolean;
 }
 
 export interface CloudUsage {

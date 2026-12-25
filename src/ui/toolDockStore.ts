@@ -102,7 +102,12 @@ export function defaultToolDockSpecForTool(
   vh: number,
   _deviceKind?: DeviceKind,
 ): ToolDockSpec | null {
-  if (toolId === 'perf-log' || toolId === 'changelog') {
+  if (
+    toolId === 'perf-log' ||
+    toolId === 'changelog' ||
+    toolId === 'bug-report' ||
+    toolId === 'admin-bugs'
+  ) {
     if (vw > PHONE_LAYOUT_MAX_PX && vw >= vh) {
       return {
         anchorX: 'right',
