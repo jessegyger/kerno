@@ -11,100 +11,32 @@ import { bindDraggedInput } from './dragInput';
 import {
   HudActions,
   HudField,
+  HudPair,
+  HudQtyStepper,
+  HudSection,
   HudSegmented,
+  HudStepBadge,
   HudSteps,
+  HudTabs,
   ToolHudShell,
   adaptiveFieldBoxStyle,
   adaptiveInputStyle,
   adaptiveModeBtnStyle,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
   useHudLayout,
+  useIsPhoneHorizontal,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
-import {
-  hudCommitBtnStyle,
-  hudModeBtnStyle,
-  hudStepHitBtnStyle,
-  hudStepSegmentStyle,
-  hudUnitStyle,
-} from './hudStyles';
+import { OriginPickerMark } from './marks';
+import { hudAccent, hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
 
-function QtyStepper({
-  value,
-  min = 2,
-  max = 100,
-  ariaLabel,
-  title,
-  onChange,
-}: {
-  value: string;
-  min?: number;
-  max?: number;
-  ariaLabel: string;
-  title: string;
-  onChange: (next: string) => void;
-}) {
-  const num = Number(value);
-  const current = Number.isFinite(num) ? Math.round(num) : min;
-  const step = (delta: number) => {
-    const next = Math.max(min, Math.min(max, current + delta));
-    onChange(String(next));
-  };
-  return (
-    <div
-      title={title}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        borderRadius: 6,
-        border: `1px solid ${cssVar('border')}`,
-        background: cssVar('input-bg'),
-        overflow: 'hidden',
-        height: 28,
-        minWidth: 92,
-      }}
-    >
-      <button
-        type="button"
-        aria-label={`Decrease ${ariaLabel}`}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => step(-1)}
-        style={qtyBtnStyle}
-      >
-        −
-      </button>
-      <input
-        type="text"
-        inputMode="numeric"
-        aria-label={ariaLabel}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        style={{
-          flex: 1,
-          minWidth: 36,
-          width: 38,
-          textAlign: 'center',
-          border: 'none',
-          outline: 'none',
-          background: 'transparent',
-          color: cssVar('text'),
-          fontSize: 12,
-          fontVariantNumeric: 'tabular-nums',
-          padding: '0 2px',
-        }}
-      />
-      <button
-        type="button"
-        aria-label={`Increase ${ariaLabel}`}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => step(1)}
-        style={qtyBtnStyle}
-      >
-        +
-      </button>
-    </div>
-  );
-}
+const PATTERN_CIRC_TYPE_TABS = [
+  { id: 'bodies', label: 'Bodies', title: 'Pattern whole bodies' },
+  { id: 'faces', label: 'Faces', title: 'Pattern selected faces' },
+] as const;
 
 export function PatternCircHud() {
   const active = usePatternCircStore((s) => s.active);
@@ -149,10 +81,10 @@ export function PatternCircHud() {
     type === 'bodies'
       ? objectCount > 0
         ? `Bodies (${objectCount})`
-        : 'Bodies'
+        : 'Select bodies'
       : objectCount > 0
         ? `Faces (${objectCount})`
-        : 'Faces';
+        : 'Select faces';
 
   const canCommit = objectCount > 0 && axis !== null;
   const displayError = error ?? previewError;
@@ -162,6 +94,14 @@ export function PatternCircHud() {
       category="solid"
       toolId="patternCirc3d"
       title="Circular Pattern"
+      phoneHeaderSlot={
+        <HudTabs
+          ariaLabel="Pattern object type"
+          activeId={type}
+          onChange={(id) => setType(id as PatternObjectType)}
+          tabs={PATTERN_CIRC_TYPE_TABS}
+        />
+      }
       onSubmit={commit}
       onClose={close}
       closeLabel="Cancel circular pattern"
@@ -223,204 +163,276 @@ function PatternCircHudBody(props: {
 }) {
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
+  const isPhoneHorizontal = useIsPhoneHorizontal();
+  const accent = hudAccent('solid');
+  const originBtnSize = isVertical ? 30 : 26;
   const [angleHot, setAngleHot] = useState(false);
 
-  const axisText = props.axis
-    ? 'Axis (1)'
-    : props.pick === 'axis'
-      ? 'Pick Axis…'
-      : 'Axis';
+  const axisText = props.axis ? 'Axis set' : 'Pick axis';
+
+  const stepsRow = (
+    <HudPair gap={5} fullWidthInVertical>
+      <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
+        <HudSteps ariaLabel="Circular pattern selection step">
+          <span
+            data-step-state={
+              props.objectCount > 0 ? 'done' : props.pick === 'objects' ? 'active' : 'missing'
+            }
+            style={hudStepSegmentStateStyle(
+              'solid',
+              props.pick === 'objects',
+              props.objectCount > 0,
+              false,
+              isVertical,
+            )}
+          >
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => props.setPick('objects')}
+              aria-pressed={props.pick === 'objects'}
+              aria-required={props.objectCount === 0 ? true : undefined}
+              style={hudStepHitStateBtnStyle('solid', props.pick === 'objects', props.objectCount > 0)}
+              title={
+                props.objectCount > 0
+                  ? `Step 1 complete (${props.objectCount} selected) — click to add/change`
+                  : `Required — Step 1: Select ${props.type} to pattern (Tab to switch)`
+              }
+            >
+              <HudStepBadge step={1} active={props.pick === 'objects'} done={props.objectCount > 0} />
+              <span style={hudStepTextStyle}>{props.objectLabel}</span>
+            </button>
+            {props.objectCount > 0 && (
+              <button
+                type="button"
+                aria-label="Clear selected objects"
+                title="Clear selected objects"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  props.clearObjects();
+                }}
+                style={clearBtnStyle}
+              >
+                ×
+              </button>
+            )}
+          </span>
+
+          <span
+            data-step-state={props.axis !== null ? 'done' : props.pick === 'axis' ? 'active' : 'missing'}
+            style={hudStepSegmentStateStyle(
+              'solid',
+              props.pick === 'axis',
+              props.axis !== null,
+              true,
+              isVertical,
+            )}
+          >
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => props.setPick('axis')}
+              aria-pressed={props.pick === 'axis'}
+              aria-required={props.axis === null ? true : undefined}
+              style={hudStepHitStateBtnStyle('solid', props.pick === 'axis', props.axis !== null)}
+              title={
+                props.axis !== null
+                  ? 'Step 2 complete — click to change pattern axis'
+                  : 'Required — Step 2: Pick a circular edge, linear edge, cylinder face, or origin axis (Tab to switch)'
+              }
+            >
+              <HudStepBadge step={2} active={props.pick === 'axis'} done={props.axis !== null} />
+              <span style={hudStepTextStyle}>{axisText}</span>
+            </button>
+            {props.axis && (
+              <button
+                type="button"
+                aria-label="Clear selected axis"
+                title="Clear selected axis"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  props.clearAxis();
+                }}
+                style={clearBtnStyle}
+              >
+                ×
+              </button>
+            )}
+          </span>
+        </HudSteps>
+      </div>
+
+      <button
+        type="button"
+        aria-label="Toggle origin axes picker"
+        aria-pressed={props.showOriginAxes}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={props.toggleOriginAxes}
+        title={
+          props.showOriginAxes
+            ? 'Hide origin X / Y / Z axes'
+            : 'Show origin X / Y / Z axes for picking'
+        }
+        style={{
+          width: originBtnSize,
+          height: originBtnSize,
+          boxSizing: 'border-box',
+          padding: 0,
+          borderRadius: 6,
+          border: `1px solid ${props.showOriginAxes ? accent : cssVar('border')}`,
+          background: props.showOriginAxes
+            ? `color-mix(in srgb, ${accent} 18%, transparent)`
+            : cssVar('section-bg'),
+          color: props.showOriginAxes ? accent : cssVar('text-muted'),
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          cursor: 'pointer',
+          flexShrink: 0,
+        }}
+      >
+        <OriginPickerMark size={isVertical ? 16 : 15} />
+      </button>
+    </HudPair>
+  );
+
+  const commitTitle = props.canCommit
+    ? 'Apply circular pattern (Enter)'
+    : props.objectCount === 0 && props.axis === null
+      ? `Select ${props.type} and pick an axis first`
+      : props.objectCount === 0
+        ? `Select ${props.type} to pattern first`
+        : 'Pick a pattern axis first';
 
   return (
     <>
-      <HudSegmented ariaLabel="Pattern object type">
-        {(
-          [
-            ['bodies', 'Bodies'],
-            ['faces', 'Faces'],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={props.type === id}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => props.setType(id)}
-            style={adaptiveModeBtnStyle('solid', props.type === id, layout, { height: 26 })}
-          >
-            {label}
-          </button>
-        ))}
-      </HudSegmented>
-
-      <HudSteps ariaLabel="Circular pattern selection step">
-        <span style={stepSegmentStyle(props.pick === 'objects', false, isVertical)}>
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => props.setPick('objects')}
-            aria-pressed={props.pick === 'objects'}
-            style={hudStepHitBtnStyle('solid', props.pick === 'objects')}
-            title="Step 1: Select bodies or faces to pattern (Tab to switch)"
-          >
-            {props.objectLabel}
-          </button>
-          {props.objectCount > 0 && (
-            <button
-              type="button"
-              aria-label="Clear selected objects"
-              title="Clear selected objects"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                props.clearObjects();
-              }}
-              style={clearBtnStyle}
-            >
-              ×
-            </button>
-          )}
-        </span>
-
-        <span style={stepSegmentStyle(props.pick === 'axis', true, isVertical)}>
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => props.setPick('axis')}
-            aria-pressed={props.pick === 'axis'}
-            style={hudStepHitBtnStyle('solid', props.pick === 'axis')}
-            title="Step 2: Pick a circular edge, linear edge, cylinder face, or origin axis (Tab to switch)"
-          >
-            {axisText}
-          </button>
-          {props.axis && (
-            <button
-              type="button"
-              aria-label="Clear selected axis"
-              title="Clear selected axis"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                props.clearAxis();
-              }}
-              style={clearBtnStyle}
-            >
-              ×
-            </button>
-          )}
-        </span>
-      </HudSteps>
-
-      <HudSegmented ariaLabel="Circular pattern type">
-        {(
-          [
-            ['full', 'Full'],
-            ['partial', 'Angle'],
-            ['symmetric', 'Symmetric'],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={props.patternType === id}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => props.setPatternType(id)}
-            style={adaptiveModeBtnStyle('solid', props.patternType === id, layout, { height: 26 })}
-          >
-            {label}
-          </button>
-        ))}
-      </HudSegmented>
-
-      <HudField label="Qty">
-        <QtyStepper
-          value={props.count}
-          min={2}
-          max={100}
-          ariaLabel="Circular pattern quantity"
-          title="Quantity"
-          onChange={props.setCount}
+      {!isPhoneHorizontal && (
+        <HudTabs
+          ariaLabel="Pattern object type"
+          activeId={props.type}
+          onChange={(id) => props.setType(id as PatternObjectType)}
+          tabs={PATTERN_CIRC_TYPE_TABS}
         />
-      </HudField>
-
-      {props.patternType !== 'full' && (
-        <HudField label="Angle">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', minWidth: 0 }}>
-            <label
-              style={{ ...adaptiveFieldBoxStyle('solid', angleHot, layout), flex: 1, minWidth: 0 }}
-              title="Angle in degrees"
-            >
-              <VariableOfferInput
-                ref={props.angleRef}
-                value={props.angle.replace(/deg|°$/i, '')}
-                placeholder="180"
-                aria-label="Circular pattern angle in degrees"
-                inputMode="decimal"
-                autoComplete="off"
-                spellCheck={false}
-                onFocus={() => setAngleHot(true)}
-                onBlur={() => setAngleHot(false)}
-                onChange={(e) => props.setAngle(e.target.value)}
-                style={adaptiveInputStyle(layout, 56)}
-              />
-              <span style={hudUnitStyle}>°</span>
-            </label>
-            {props.patternType === 'partial' && (
-              <button
-                type="button"
-                aria-label="Flip circular pattern direction"
-                title={props.flip ? 'Clockwise (click to flip)' : 'Counter-clockwise (click to flip)'}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={props.toggleFlip}
-                style={{ ...hudModeBtnStyle('solid', props.flip), height: 28, flexShrink: 0 }}
-              >
-                {props.flip ? 'CW ↻' : 'CCW ↺'}
-              </button>
-            )}
-          </div>
-        </HudField>
       )}
 
-      <HudSegmented ariaLabel="Origin axes visibility">
-        <button
-          type="button"
-          aria-pressed={props.showOriginAxes}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={props.toggleOriginAxes}
-          style={adaptiveModeBtnStyle('solid', props.showOriginAxes, layout, { height: 24 })}
-          title="Show or hide 3D Origin X / Y / Z axes for picking"
-        >
-          {props.showOriginAxes ? 'Origin Axes: On' : 'Show Origin Axes'}
-        </button>
-      </HudSegmented>
+      {isPhoneHorizontal ? (
+        <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
+          {stepsRow}
+        </div>
+      ) : (
+        stepsRow
+      )}
 
-      <HudSegmented ariaLabel="Pattern operation">
-        {(
-          [
-            ['newBody', 'New Body'],
-            ['join', 'Join'],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={props.operation === id}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => props.setOperation(id)}
-            style={adaptiveModeBtnStyle('solid', props.operation === id, layout, { height: 26 })}
-          >
-            {label}
-          </button>
-        ))}
-      </HudSegmented>
+      <HudSection title="Extent" divided={isVertical}>
+        <HudSegmented connected ariaLabel="Circular pattern type">
+          {(
+            [
+              ['full', 'Full'],
+              ['partial', 'Angle'],
+              ['symmetric', 'Symmetric'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={props.patternType === id}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => props.setPatternType(id)}
+              style={adaptiveModeBtnStyle('solid', props.patternType === id, layout, { height: 26 })}
+            >
+              {label}
+            </button>
+          ))}
+        </HudSegmented>
+
+        <HudField label="Qty">
+          <HudQtyStepper
+            value={props.count}
+            min={2}
+            max={100}
+            ariaLabel="Circular pattern quantity"
+            title="Quantity"
+            onChange={props.setCount}
+          />
+        </HudField>
+
+        {props.patternType !== 'full' && (
+          <HudField label="Angle">
+            <HudPair gap={5} fullWidthInVertical>
+              <label
+                style={{ ...adaptiveFieldBoxStyle('solid', angleHot, layout), flex: 1, minWidth: 0 }}
+                title="Angle in degrees"
+              >
+                <VariableOfferInput
+                  ref={props.angleRef}
+                  value={props.angle.replace(/deg|°$/i, '')}
+                  placeholder="180"
+                  aria-label="Circular pattern angle in degrees"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  spellCheck={false}
+                  onFocus={() => setAngleHot(true)}
+                  onBlur={() => setAngleHot(false)}
+                  onChange={(e) => props.setAngle(e.target.value)}
+                  style={adaptiveInputStyle(layout, 56)}
+                />
+                <span style={hudUnitStyle}>°</span>
+              </label>
+              {props.patternType === 'partial' && (
+                <button
+                  type="button"
+                  aria-label="Flip circular pattern direction"
+                  title={props.flip ? 'Clockwise (click to flip)' : 'Counter-clockwise (click to flip)'}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={props.toggleFlip}
+                  style={{
+                    ...hudModeBtnStyle('solid', props.flip),
+                    height: isVertical ? 30 : 26,
+                    padding: '0 8px',
+                    flexShrink: 0,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {props.flip ? 'CW ↻' : 'CCW ↺'}
+                </button>
+              )}
+            </HudPair>
+          </HudField>
+        )}
+      </HudSection>
+
+      <HudSection title="Operation">
+        <HudSegmented connected ariaLabel="Pattern operation">
+          {(
+            [
+              ['newBody', 'New Body'],
+              ['join', 'Join'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={props.operation === id}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => props.setOperation(id)}
+              style={adaptiveModeBtnStyle('solid', props.operation === id, layout, { height: 26 })}
+            >
+              {label}
+            </button>
+          ))}
+        </HudSegmented>
+      </HudSection>
 
       <HudActions>
         <button
           type="submit"
           disabled={!props.canCommit}
           style={{ ...hudCommitBtnStyle('solid', !props.canCommit), height: 26, padding: '0 11px' }}
+          title={commitTitle}
         >
           OK
         </button>
@@ -429,36 +441,12 @@ function PatternCircHudBody(props: {
   );
 }
 
-function stepSegmentStyle(
-  on: boolean,
-  borderLeft: boolean,
-  isVertical: boolean,
-): React.CSSProperties {
-  const base = hudStepSegmentStyle('solid', on, borderLeft);
-  if (isVertical) {
-    return { ...base, flex: '1 1 0', justifyContent: 'space-between', minWidth: 0 };
-  }
-  return base;
-}
-
-const qtyBtnStyle: React.CSSProperties = {
-  width: 26,
-  height: '100%',
-  border: 'none',
-  background: 'transparent',
-  color: cssVar('text-muted'),
-  cursor: 'pointer',
-  fontSize: 14,
-  lineHeight: 1,
-  padding: 0,
-  flexShrink: 0,
-};
-
 const clearBtnStyle: React.CSSProperties = {
-  marginLeft: 4,
+  marginLeft: 6,
   border: 'none',
   background: 'transparent',
   color: 'inherit',
+  opacity: 0.7,
   font: 'inherit',
   fontSize: 14,
   lineHeight: 1,

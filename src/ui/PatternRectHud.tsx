@@ -9,102 +9,30 @@ import {
 import { bindDraggedInput } from './dragInput';
 import {
   HudActions,
+  HudQtyStepper,
   HudSection,
   HudSegmented,
+  HudStepBadge,
   HudSteps,
+  HudTabs,
   ToolHudShell,
   adaptiveFieldBoxStyle,
   adaptiveInputStyle,
   adaptiveModeBtnStyle,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
   useHudLayout,
+  useIsPhoneHorizontal,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
-import {
-  hudCommitBtnStyle,
-  hudStepHitBtnStyle,
-  hudStepSegmentStyle,
-  hudUnitStyle,
-} from './hudStyles';
-import { cssVar } from './theme';
+import { hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
 import { LengthUnitLabel } from './UnitLabel';
 
-function QtyStepper({
-  value,
-  min = 1,
-  max = 100,
-  ariaLabel,
-  title,
-  onChange,
-}: {
-  value: string;
-  min?: number;
-  max?: number;
-  ariaLabel: string;
-  title: string;
-  onChange: (next: string) => void;
-}) {
-  const num = Number(value);
-  const current = Number.isFinite(num) ? Math.round(num) : min;
-  const step = (delta: number) => {
-    const next = Math.max(min, Math.min(max, current + delta));
-    onChange(String(next));
-  };
-  return (
-    <div
-      title={title}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        borderRadius: 6,
-        border: `1px solid ${cssVar('border')}`,
-        background: cssVar('input-bg'),
-        overflow: 'hidden',
-        height: 28,
-        width: 92,
-        flexShrink: 0,
-      }}
-    >
-      <button
-        type="button"
-        aria-label={`Decrease ${ariaLabel}`}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => step(-1)}
-        style={qtyBtnStyle}
-      >
-        −
-      </button>
-      <input
-        type="text"
-        inputMode="numeric"
-        aria-label={ariaLabel}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        style={{
-          flex: 1,
-          minWidth: 34,
-          width: 36,
-          textAlign: 'center',
-          border: 'none',
-          outline: 'none',
-          background: 'transparent',
-          color: cssVar('text'),
-          fontSize: 12,
-          fontVariantNumeric: 'tabular-nums',
-          padding: '0 2px',
-        }}
-      />
-      <button
-        type="button"
-        aria-label={`Increase ${ariaLabel}`}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => step(1)}
-        style={qtyBtnStyle}
-      >
-        +
-      </button>
-    </div>
-  );
-}
+const PATTERN_RECT_TYPE_TABS = [
+  { id: 'bodies', label: 'Bodies', title: 'Pattern whole bodies' },
+  { id: 'faces', label: 'Faces', title: 'Pattern selected faces' },
+] as const;
 
 export function PatternRectHud() {
   const active = usePatternRectStore((s) => s.active);
@@ -161,10 +89,10 @@ export function PatternRectHud() {
     type === 'bodies'
       ? objectCount > 0
         ? `Bodies (${objectCount})`
-        : 'Bodies'
+        : 'Select bodies'
       : objectCount > 0
         ? `Faces (${objectCount})`
-        : 'Faces';
+        : 'Select faces';
 
   const canCommit = objectCount > 0;
   const displayError = error ?? previewError;
@@ -174,6 +102,14 @@ export function PatternRectHud() {
       category="solid"
       toolId="patternRect3d"
       title="Rect Pattern"
+      phoneHeaderSlot={
+        <HudTabs
+          ariaLabel="Pattern object type"
+          activeId={type}
+          onChange={(id) => setType(id as PatternObjectType)}
+          tabs={PATTERN_RECT_TYPE_TABS}
+        />
+      }
       onSubmit={commit}
       onClose={close}
       closeLabel="Cancel rectangular pattern"
@@ -251,35 +187,40 @@ function PatternRectHudBody(props: {
 }) {
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
+  const isPhoneHorizontal = useIsPhoneHorizontal();
   const [hotField, setHotField] = useState<string | null>(null);
 
+  const axis1Done = Boolean(props.axis1Start && props.axis1End);
+  const axis1Active = props.pick === 'axis1Start' || props.pick === 'axis1End';
   const axis1PtLabel =
     props.pick === 'axis1Start'
-      ? 'Pick Start…'
+      ? 'Pick start…'
       : props.pick === 'axis1End'
         ? props.mode === 'first'
-          ? 'Pick Copy 2…'
-          : 'Pick End…'
-        : props.axis1Start && props.axis1End
-          ? 'Axis 1 ✓'
+          ? 'Pick copy 2…'
+          : 'Pick end…'
+        : axis1Done
+          ? 'Axis 1 set'
           : 'Pick Axis 1';
 
+  const axis2Done = Boolean(props.axis2Start && props.axis2End);
+  const axis2Active = props.pick === 'axis2Start' || props.pick === 'axis2End';
   const axis2PtLabel =
     props.pick === 'axis2Start'
-      ? 'Pick Start…'
+      ? 'Pick start…'
       : props.pick === 'axis2End'
         ? props.mode === 'first'
-          ? 'Pick Copy 2…'
-          : 'Pick End…'
-        : props.axis2Start && props.axis2End
-          ? 'Axis 2 ✓'
+          ? 'Pick copy 2…'
+          : 'Pick end…'
+        : axis2Done
+          ? 'Axis 2 set'
           : 'Pick Axis 2';
 
   const d2Num = Number(props.distance2.replace(/mm$/i, ''));
   const showAxis2Qty =
     props.mode === 'distance'
       ? (Number.isFinite(d2Num) && Math.abs(d2Num) > 1e-6) || Number(props.count2) > 1
-      : Boolean(props.axis2Start && props.axis2End) || Number(props.count2) > 1;
+      : axis2Done || Number(props.count2) > 1;
 
   const axisRowStyle: React.CSSProperties = {
     display: 'flex',
@@ -289,59 +230,34 @@ function PatternRectHudBody(props: {
     minWidth: 0,
   };
 
-  return (
-    <>
-      <HudSegmented ariaLabel="Pattern mode">
-        {(
-          [
-            ['distance', 'Distance'],
-            ['points', 'Between Points'],
-            ['first', 'First Point'],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={props.mode === id}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => props.setMode(id)}
-            style={adaptiveModeBtnStyle('solid', props.mode === id, layout, { height: 26 })}
-          >
-            {label}
-          </button>
-        ))}
-      </HudSegmented>
-
-      <HudSegmented ariaLabel="Pattern object type">
-        {(
-          [
-            ['bodies', 'Bodies'],
-            ['faces', 'Faces'],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={props.type === id}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => props.setType(id)}
-            style={adaptiveModeBtnStyle('solid', props.type === id, layout, { height: 26 })}
-          >
-            {label}
-          </button>
-        ))}
-      </HudSegmented>
-
+  const selectionRow = (
+    <div style={isVertical ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
       <HudSteps ariaLabel="Objects selection">
-        <span style={stepSegmentStyle(props.pick === 'objects', false, isVertical)}>
+        <span
+          data-step-state={props.objectCount > 0 ? 'done' : props.pick === 'objects' ? 'active' : 'missing'}
+          style={hudStepSegmentStateStyle(
+            'solid',
+            props.pick === 'objects',
+            props.objectCount > 0,
+            false,
+            isVertical,
+          )}
+        >
           <button
             type="button"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => props.setPick('objects')}
             aria-pressed={props.pick === 'objects'}
-            style={hudStepHitBtnStyle('solid', props.pick === 'objects')}
+            aria-required={props.objectCount === 0 ? true : undefined}
+            style={hudStepHitStateBtnStyle('solid', props.pick === 'objects', props.objectCount > 0)}
+            title={
+              props.objectCount > 0
+                ? `Selection complete (${props.objectCount} selected) — click to add/change`
+                : `Required — Select ${props.type} to pattern`
+            }
           >
-            {props.objectLabel}
+            <HudStepBadge step={1} active={props.pick === 'objects'} done={props.objectCount > 0} />
+            <span style={hudStepTextStyle}>{props.objectLabel}</span>
           </button>
           {props.objectCount > 0 && (
             <button
@@ -361,12 +277,60 @@ function PatternRectHudBody(props: {
           )}
         </span>
       </HudSteps>
+    </div>
+  );
+
+  return (
+    <>
+      {!isPhoneHorizontal && (
+        <HudTabs
+          ariaLabel="Pattern object type"
+          activeId={props.type}
+          onChange={(id) => props.setType(id as PatternObjectType)}
+          tabs={PATTERN_RECT_TYPE_TABS}
+        />
+      )}
+
+      {isPhoneHorizontal ? (
+        <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
+          {selectionRow}
+        </div>
+      ) : (
+        selectionRow
+      )}
+
+      <HudSection title="Mode" divided={isVertical}>
+        <HudSegmented connected ariaLabel="Pattern mode">
+          {(
+            [
+              ['distance', 'Distance'],
+              ['points', 'Between Points'],
+              ['first', 'First Point'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={props.mode === id}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => props.setMode(id)}
+              style={adaptiveModeBtnStyle('solid', props.mode === id, layout, {
+                height: 26,
+                padding: '0 7px',
+                fontSize: 11.5,
+              })}
+            >
+              {label}
+            </button>
+          ))}
+        </HudSegmented>
+      </HudSection>
 
       {props.mode === 'distance' ? (
         <>
           <HudSection title="Axis 1">
             <div style={axisRowStyle}>
-              <QtyStepper
+              <HudQtyStepper
                 value={props.count1}
                 min={1}
                 max={100}
@@ -379,7 +343,6 @@ function PatternRectHudBody(props: {
                   ...adaptiveFieldBoxStyle('solid', hotField === 'd1', layout),
                   flex: 1,
                   minWidth: 0,
-                  height: 28,
                 }}
               >
                 <VariableOfferInput
@@ -403,7 +366,7 @@ function PatternRectHudBody(props: {
           <HudSection title="Axis 2">
             <div style={axisRowStyle}>
               {showAxis2Qty && (
-                <QtyStepper
+                <HudQtyStepper
                   value={props.count2}
                   min={1}
                   max={100}
@@ -417,7 +380,6 @@ function PatternRectHudBody(props: {
                   ...adaptiveFieldBoxStyle('solid', hotField === 'd2', layout),
                   flex: 1,
                   minWidth: 0,
-                  height: 28,
                 }}
               >
                 <VariableOfferInput
@@ -438,36 +400,35 @@ function PatternRectHudBody(props: {
             </div>
           </HudSection>
 
-          <HudSegmented ariaLabel="Distance step type">
-            {(
-              [
-                ['total', 'Total'],
-                ['spacing', 'Spacing'],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={props.stepType === id}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => props.setStepType(id)}
-                style={adaptiveModeBtnStyle('solid', props.stepType === id, layout, { height: 26 })}
-              >
-                {label}
-              </button>
-            ))}
-          </HudSegmented>
+          <HudSection title="Step">
+            <HudSegmented connected ariaLabel="Distance step type">
+              {(
+                [
+                  ['total', 'Total'],
+                  ['spacing', 'Spacing'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={props.stepType === id}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => props.setStepType(id)}
+                  style={adaptiveModeBtnStyle('solid', props.stepType === id, layout, { height: 26 })}
+                >
+                  {label}
+                </button>
+              ))}
+            </HudSegmented>
+          </HudSection>
         </>
       ) : (
         <>
           <HudSection title="Axis 1">
             <HudSteps ariaLabel="Axis 1 points">
               <span
-                style={stepSegmentStyle(
-                  props.pick === 'axis1Start' || props.pick === 'axis1End',
-                  false,
-                  isVertical,
-                )}
+                data-step-state={axis1Done ? 'done' : axis1Active ? 'active' : 'missing'}
+                style={hudStepSegmentStateStyle('solid', axis1Active, axis1Done, false, isVertical)}
               >
                 <button
                   type="button"
@@ -475,12 +436,11 @@ function PatternRectHudBody(props: {
                   onClick={() =>
                     props.setPick(props.axis1Start && !props.axis1End ? 'axis1End' : 'axis1Start')
                   }
-                  style={hudStepHitBtnStyle(
-                    'solid',
-                    props.pick === 'axis1Start' || props.pick === 'axis1End',
-                  )}
+                  aria-required={!axis1Done ? true : undefined}
+                  style={hudStepHitStateBtnStyle('solid', axis1Active, axis1Done)}
                 >
-                  {axis1PtLabel}
+                  <HudStepBadge step={2} active={axis1Active} done={axis1Done} />
+                  <span style={hudStepTextStyle}>{axis1PtLabel}</span>
                 </button>
                 {(props.axis1Start || props.axis1End) && (
                   <button
@@ -501,7 +461,7 @@ function PatternRectHudBody(props: {
             </HudSteps>
 
             <div style={axisRowStyle}>
-              <QtyStepper
+              <HudQtyStepper
                 value={props.count1}
                 min={1}
                 max={100}
@@ -515,8 +475,7 @@ function PatternRectHudBody(props: {
                     ...adaptiveFieldBoxStyle('solid', hotField === 'd1', layout),
                     flex: 1,
                     minWidth: 0,
-                    height: 28,
-                    opacity: props.axis1Start && props.axis1End ? 1 : 0.45,
+                    opacity: axis1Done ? 1 : 0.45,
                   }}
                 >
                   <VariableOfferInput
@@ -527,7 +486,7 @@ function PatternRectHudBody(props: {
                     inputMode="decimal"
                     autoComplete="off"
                     spellCheck={false}
-                    disabled={!props.axis1Start || !props.axis1End}
+                    disabled={!axis1Done}
                     onFocus={() => setHotField('d1')}
                     onBlur={() => setHotField((f) => (f === 'd1' ? null : f))}
                     onChange={(e) => props.setDistance1(e.target.value)}
@@ -542,11 +501,8 @@ function PatternRectHudBody(props: {
           <HudSection title="Axis 2">
             <HudSteps ariaLabel="Axis 2 points">
               <span
-                style={stepSegmentStyle(
-                  props.pick === 'axis2Start' || props.pick === 'axis2End',
-                  false,
-                  isVertical,
-                )}
+                data-step-state={axis2Done ? 'done' : axis2Active ? 'active' : 'missing'}
+                style={hudStepSegmentStateStyle('solid', axis2Active, axis2Done, false, isVertical)}
               >
                 <button
                   type="button"
@@ -554,12 +510,10 @@ function PatternRectHudBody(props: {
                   onClick={() =>
                     props.setPick(props.axis2Start && !props.axis2End ? 'axis2End' : 'axis2Start')
                   }
-                  style={hudStepHitBtnStyle(
-                    'solid',
-                    props.pick === 'axis2Start' || props.pick === 'axis2End',
-                  )}
+                  style={hudStepHitStateBtnStyle('solid', axis2Active, axis2Done)}
                 >
-                  {axis2PtLabel}
+                  <HudStepBadge step={3} active={axis2Active} done={axis2Done} />
+                  <span style={hudStepTextStyle}>{axis2PtLabel}</span>
                 </button>
                 {(props.axis2Start || props.axis2End) && (
                   <button
@@ -581,7 +535,7 @@ function PatternRectHudBody(props: {
 
             <div style={axisRowStyle}>
               {showAxis2Qty && (
-                <QtyStepper
+                <HudQtyStepper
                   value={props.count2}
                   min={1}
                   max={100}
@@ -596,8 +550,7 @@ function PatternRectHudBody(props: {
                     ...adaptiveFieldBoxStyle('solid', hotField === 'd2', layout),
                     flex: 1,
                     minWidth: 0,
-                    height: 28,
-                    opacity: props.axis2Start && props.axis2End ? 1 : 0.45,
+                    opacity: axis2Done ? 1 : 0.45,
                   }}
                 >
                   <VariableOfferInput
@@ -608,7 +561,7 @@ function PatternRectHudBody(props: {
                     inputMode="decimal"
                     autoComplete="off"
                     spellCheck={false}
-                    disabled={!props.axis2Start || !props.axis2End}
+                    disabled={!axis2Done}
                     onFocus={() => setHotField('d2')}
                     onBlur={() => setHotField((f) => (f === 'd2' ? null : f))}
                     onChange={(e) => props.setDistance2(e.target.value)}
@@ -622,31 +575,38 @@ function PatternRectHudBody(props: {
         </>
       )}
 
-      <HudSegmented ariaLabel="Pattern operation">
-        {(
-          [
-            ['newBody', 'New Body'],
-            ['join', 'Join'],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={props.operation === id}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => props.setOperation(id)}
-            style={adaptiveModeBtnStyle('solid', props.operation === id, layout, { height: 26 })}
-          >
-            {label}
-          </button>
-        ))}
-      </HudSegmented>
+      <HudSection title="Operation">
+        <HudSegmented connected ariaLabel="Pattern operation">
+          {(
+            [
+              ['newBody', 'New Body'],
+              ['join', 'Join'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={props.operation === id}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => props.setOperation(id)}
+              style={adaptiveModeBtnStyle('solid', props.operation === id, layout, { height: 26 })}
+            >
+              {label}
+            </button>
+          ))}
+        </HudSegmented>
+      </HudSection>
 
       <HudActions>
         <button
           type="submit"
           disabled={!props.canCommit}
           style={{ ...hudCommitBtnStyle('solid', !props.canCommit), height: 26, padding: '0 11px' }}
+          title={
+            props.canCommit
+              ? 'Apply rectangular pattern (Enter)'
+              : `Select ${props.type} to pattern first`
+          }
         >
           OK
         </button>
@@ -655,36 +615,12 @@ function PatternRectHudBody(props: {
   );
 }
 
-function stepSegmentStyle(
-  on: boolean,
-  borderLeft: boolean,
-  isVertical: boolean,
-): React.CSSProperties {
-  const base = hudStepSegmentStyle('solid', on, borderLeft);
-  if (isVertical) {
-    return { ...base, flex: '1 1 0', justifyContent: 'space-between', minWidth: 0 };
-  }
-  return base;
-}
-
-const qtyBtnStyle: React.CSSProperties = {
-  width: 26,
-  height: '100%',
-  border: 'none',
-  background: 'transparent',
-  color: cssVar('text-muted'),
-  cursor: 'pointer',
-  fontSize: 14,
-  lineHeight: 1,
-  padding: 0,
-  flexShrink: 0,
-};
-
 const clearBtnStyle: React.CSSProperties = {
-  marginLeft: 4,
+  marginLeft: 6,
   border: 'none',
   background: 'transparent',
   color: 'inherit',
+  opacity: 0.7,
   font: 'inherit',
   fontSize: 14,
   lineHeight: 1,

@@ -1834,3 +1834,103 @@ export function adaptiveModeBtnStyle(
       : null),
   };
 }
+
+/**
+ * Shared integer quantity stepper with custom − / + buttons (never native number spinners)
+ * sized to match other HUD controls (`30px` vertical / `26px` horizontal).
+ */
+export function HudQtyStepper({
+  value,
+  min = 1,
+  max = 100,
+  ariaLabel,
+  title,
+  onChange,
+}: {
+  value: string;
+  min?: number;
+  max?: number;
+  ariaLabel: string;
+  title?: string;
+  onChange: (next: string) => void;
+}) {
+  const layout = useHudLayout();
+  const isVertical = layout === 'vertical';
+  const num = Number(value);
+  const current = Number.isFinite(num) ? Math.round(num) : min;
+  const step = (delta: number) => {
+    const next = Math.max(min, Math.min(max, current + delta));
+    onChange(String(next));
+  };
+  const btnStyle: React.CSSProperties = {
+    width: isVertical ? 28 : 24,
+    height: '100%',
+    border: 'none',
+    background: 'transparent',
+    color: cssVar('text-muted'),
+    cursor: 'pointer',
+    fontSize: 14,
+    lineHeight: 1,
+    padding: 0,
+    flexShrink: 0,
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+  };
+  return (
+    <div
+      title={title ?? ariaLabel}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        borderRadius: 6,
+        border: `1px solid ${cssVar('border')}`,
+        background: cssVar('input-bg'),
+        overflow: 'hidden',
+        boxSizing: 'border-box',
+        height: isVertical ? 30 : 26,
+        width: isVertical ? 96 : 86,
+        flexShrink: 0,
+      }}
+    >
+      <button
+        type="button"
+        aria-label={`Decrease ${ariaLabel}`}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => step(-1)}
+        style={btnStyle}
+      >
+        −
+      </button>
+      <input
+        type="text"
+        inputMode="numeric"
+        aria-label={ariaLabel}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        style={{
+          flex: 1,
+          minWidth: 32,
+          width: 34,
+          textAlign: 'center',
+          border: 'none',
+          outline: 'none',
+          background: 'transparent',
+          color: cssVar('text'),
+          fontSize: 12,
+          fontVariantNumeric: 'tabular-nums',
+          padding: '0 2px',
+        }}
+      />
+      <button
+        type="button"
+        aria-label={`Increase ${ariaLabel}`}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => step(1)}
+        style={btnStyle}
+      >
+        +
+      </button>
+    </div>
+  );
+}

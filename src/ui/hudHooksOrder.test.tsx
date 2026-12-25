@@ -8,12 +8,18 @@ import { useMirrorStore } from '../solid/mirrorSession';
 import { useRevolveStore } from '../solid/revolveSession';
 import { useMoveStore } from '../solid/moveSession';
 import { useCombineStore } from '../solid/combineSession';
+import { usePatternRectStore } from '../solid/patternRectSession';
+import { usePatternCircStore } from '../solid/patternCircSession';
+import { usePatternPathStore } from '../solid/patternPathSession';
 import { useConstructionPlaneStore } from '../construction/constructionPlaneSession';
 import { SplitBodyHud } from './SplitBodyHud';
 import { MirrorHud } from './MirrorHud';
 import { RevolveHud } from './RevolveHud';
 import { MoveHud } from './MoveHud';
 import { CombineHud } from './CombineHud';
+import { PatternRectHud } from './PatternRectHud';
+import { PatternCircHud } from './PatternCircHud';
+import { PatternPathHud } from './PatternPathHud';
 import { ConstructionPlaneHud } from './ConstructionPlaneHud';
 
 const HOOK_NAME_RE = /^use[A-Z]/;
@@ -219,6 +225,109 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('Clearance');
     expect(html).toContain('All Faces');
     expect(html).toContain('Pick Faces');
+  });
+
+  it('renders PatternRectHud with folder tabs, selection step badge, Mode/Step/Operation connected toggles', () => {
+    const html = renderWithStoreState(
+      usePatternRectStore,
+      {
+        active: true,
+        mode: 'distance',
+        stepType: 'total',
+        type: 'bodies',
+        pick: 'objects',
+        operation: 'newBody',
+        bodyIds: [],
+        faces: [],
+        count1: '3',
+        distance1: '20',
+        count2: '1',
+        distance2: '0',
+        error: null,
+      },
+      () => renderToStaticMarkup(<PatternRectHud />),
+    );
+    expect(html).toContain('Rect Pattern');
+    expect(html).toContain('role="tablist"');
+    expect(html).toContain('Select bodies');
+    expect(html).toContain('data-step-state="active"');
+    expect(html).toContain('aria-required="true"');
+    expect(html).toContain('Mode');
+    expect(html).toContain('Distance');
+    expect(html).toContain('Between Points');
+    expect(html).toContain('Axis 1');
+    expect(html).toContain('Axis 2');
+    expect(html).toContain('Step');
+    expect(html).toContain('Operation');
+    expect(html).toContain('gcad-hud-segmented-connected');
+  });
+
+  it('renders PatternCircHud with folder tabs, numbered steps, icon-only Origin toggle, and connected Extent/Operation', () => {
+    const html = renderWithStoreState(
+      usePatternCircStore,
+      {
+        active: true,
+        type: 'bodies',
+        pick: 'axis',
+        operation: 'newBody',
+        bodyIds: ['body_1'],
+        faces: [],
+        axis: null,
+        count: '4',
+        patternType: 'full',
+        angle: '180',
+        flip: false,
+        showOriginAxes: false,
+        error: null,
+      },
+      () => renderToStaticMarkup(<PatternCircHud />),
+    );
+    expect(html).toContain('Circular Pattern');
+    expect(html).toContain('role="tablist"');
+    expect(html).toContain('Bodies (1)');
+    expect(html).toContain('Pick axis');
+    expect(html).toContain('data-step-state="done"');
+    expect(html).toContain('data-step-state="active"');
+    expect(html).toContain('aria-label="Toggle origin axes picker"');
+    expect(html).toContain('Extent');
+    expect(html).toContain('Operation');
+    expect(html).toContain('gcad-hud-segmented-connected');
+  });
+
+  it('renders PatternPathHud with folder tabs, numbered steps, Tangent Chain checkbox, and connected toggles', () => {
+    const html = renderWithStoreState(
+      usePatternPathStore,
+      {
+        active: true,
+        type: 'bodies',
+        pick: 'path',
+        operation: 'newBody',
+        bodyIds: ['body_1'],
+        faces: [],
+        path: null,
+        tangentChain: true,
+        count: '4',
+        distance: '0',
+        spacingType: 'extent',
+        directionType: 'oneSide',
+        orientation: 'pathDirection',
+        startPoint: 0,
+        flip: false,
+        error: null,
+      },
+      () => renderToStaticMarkup(<PatternPathHud />),
+    );
+    expect(html).toContain('Path Pattern');
+    expect(html).toContain('role="tablist"');
+    expect(html).toContain('Bodies (1)');
+    expect(html).toContain('Pick path');
+    expect(html).toContain('data-step-state="done"');
+    expect(html).toContain('data-step-state="active"');
+    expect(html).toContain('Tangent Chain');
+    expect(html).toContain('Distribution');
+    expect(html).toContain('Align');
+    expect(html).toContain('Operation');
+    expect(html).toContain('gcad-hud-segmented-connected');
   });
 
   it('renders MirrorHud pilot layout with folder tabs, labeled sections, icon-only quick plane, and connected operation toggle', () => {

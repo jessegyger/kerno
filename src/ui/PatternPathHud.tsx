@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FlipHorizontal2 } from 'lucide-react';
 import { useKernelStore } from '../kernel/client';
 import { pathPolylineLength } from '../kernel/pattern';
@@ -6,123 +6,34 @@ import { usePatternPathStore, type PatternPathPickStep } from '../solid/patternP
 import { bindDraggedInput } from './dragInput';
 import {
   HudActions,
+  HudCheckbox,
   HudField,
+  HudPair,
+  HudQtyStepper,
+  HudSection,
   HudSegmented,
+  HudStepBadge,
+  HudSteps,
+  HudTabs,
   ToolHudShell,
   adaptiveFieldBoxStyle,
   adaptiveInputStyle,
   adaptiveModeBtnStyle,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
   useHudLayout,
+  useIsPhoneHorizontal,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
-import { hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
+import { hudAccent, hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
 import { LengthUnitLabel } from './UnitLabel';
 
-const qtyBtnStyle: React.CSSProperties = {
-  width: 26,
-  height: '100%',
-  border: 'none',
-  background: 'transparent',
-  color: cssVar('text-muted'),
-  cursor: 'pointer',
-  fontSize: 14,
-  lineHeight: 1,
-  padding: 0,
-  flexShrink: 0,
-};
-
-function QtyStepper({
-  value,
-  min = 2,
-  max = 100,
-  ariaLabel,
-  title,
-  onChange,
-}: {
-  value: string;
-  min?: number;
-  max?: number;
-  ariaLabel: string;
-  title: string;
-  onChange: (next: string) => void;
-}) {
-  const num = Number(value);
-  const current = Number.isFinite(num) ? Math.round(num) : min;
-  const step = (delta: number) => {
-    const next = Math.max(min, Math.min(max, current + delta));
-    onChange(String(next));
-  };
-  return (
-    <div
-      title={title}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        borderRadius: 6,
-        border: `1px solid ${cssVar('border')}`,
-        background: cssVar('input-bg'),
-        overflow: 'hidden',
-        height: 28,
-        minWidth: 92,
-      }}
-    >
-      <button
-        type="button"
-        aria-label={`Decrease ${ariaLabel}`}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => step(-1)}
-        style={qtyBtnStyle}
-      >
-        −
-      </button>
-      <input
-        type="text"
-        inputMode="numeric"
-        aria-label={ariaLabel}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        style={{
-          flex: 1,
-          minWidth: 36,
-          width: 38,
-          textAlign: 'center',
-          border: 'none',
-          outline: 'none',
-          background: 'transparent',
-          color: cssVar('text'),
-          fontSize: 12,
-          fontVariantNumeric: 'tabular-nums',
-          padding: '0 2px',
-        }}
-      />
-      <button
-        type="button"
-        aria-label={`Increase ${ariaLabel}`}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => step(1)}
-        style={qtyBtnStyle}
-      >
-        +
-      </button>
-    </div>
-  );
-}
-
-const clearBtnStyle: React.CSSProperties = {
-  width: 20,
-  height: 20,
-  padding: 0,
-  marginRight: 3,
-  border: 'none',
-  borderRadius: 4,
-  background: 'transparent',
-  color: cssVar('text-muted'),
-  fontSize: 13,
-  lineHeight: 1,
-  cursor: 'pointer',
-  flexShrink: 0,
-};
+const PATTERN_PATH_TYPE_TABS = [
+  { id: 'bodies', label: 'Bodies', title: 'Pattern whole bodies along path' },
+  { id: 'faces', label: 'Faces', title: 'Pattern selected faces along path' },
+] as const;
 
 export function PatternPathHud() {
   const active = usePatternPathStore((s) => s.active);
@@ -169,17 +80,17 @@ export function PatternPathHud() {
   }, [active]);
 
   const pathLabel = useMemo(() => {
-    if (!path) return 'Select path';
+    if (!path) return 'Pick path';
     const len = Math.round(pathPolylineLength(path.points, Boolean(path.closed)) * 10) / 10;
     const kindLabel =
       path.kind === 'sketch'
         ? path.itemIds && path.itemIds.length > 1
-          ? `Sketch chain (${path.itemIds.length})`
-          : 'Sketch curve'
+          ? `Sketch (${path.itemIds.length})`
+          : 'Sketch'
         : path.edgeNames && path.edgeNames.length > 1
-          ? `Edge chain (${path.edgeNames.length})`
-          : 'Solid edge';
-    return `${kindLabel} · ${len} mm`;
+          ? `Edges (${path.edgeNames.length})`
+          : 'Edge';
+    return `${kindLabel} · ${len}mm`;
   }, [path]);
 
   if (!active) return null;
@@ -190,7 +101,15 @@ export function PatternPathHud() {
     <ToolHudShell
       category="solid"
       toolId="patternPath3d"
-      title="Pattern Along Path"
+      title="Path Pattern"
+      phoneHeaderSlot={
+        <HudTabs
+          ariaLabel="Pattern object type"
+          activeId={type}
+          onChange={(id) => setType(id as 'bodies' | 'faces')}
+          tabs={PATTERN_PATH_TYPE_TABS}
+        />
+      }
       onSubmit={commit}
       onClose={close}
       closeLabel="Cancel pattern along path"
@@ -202,7 +121,7 @@ export function PatternPathHud() {
         operation={operation}
         bodyCount={bodyIds.length}
         faceCount={faces.length}
-        pathSelected={Boolean(path)}
+        pathSelected={Boolean(path && path.points.length >= 2)}
         pathLabel={pathLabel}
         tangentChain={tangentChain}
         count={count}
@@ -303,128 +222,84 @@ function PatternPathHudBody({
 }) {
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
+  const isPhoneHorizontal = useIsPhoneHorizontal();
+  const accent = hudAccent('solid');
   const distDisplay = distance.replace(/mm$/i, '').trim();
 
-  const renderTypeButton = (
-    tabType: 'bodies' | 'faces',
-    label: string,
-    selectedCount: number,
-    onClear: () => void,
-  ) => {
-    const activeTab = type === tabType;
-    const pickingObjects = activeTab && pick === 'objects';
-    const baseStyle = adaptiveModeBtnStyle('solid', activeTab, layout, { height: 26 });
-    return (
-      <div
-        style={{
-          ...baseStyle,
-          padding: 0,
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          overflow: 'hidden',
-          boxShadow: pickingObjects ? `inset 0 0 0 1px ${cssVar('palette-solid')}` : undefined,
-        }}
-      >
-        <button
-          type="button"
-          aria-pressed={activeTab}
-          title={`Select ${label.toLowerCase()} to pattern`}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => {
-            if (type !== tabType) setType(tabType);
-            else setPick('objects');
-          }}
-          style={{
-            flex: 1,
-            height: '100%',
-            padding: selectedCount > 0 && activeTab ? '0 2px 0 8px' : '0 8px',
-            border: 'none',
-            background: 'transparent',
-            color: 'inherit',
-            font: 'inherit',
-            cursor: 'pointer',
-            whiteSpace: 'nowrap',
-          }}
+  const objectCount = type === 'bodies' ? bodyCount : faceCount;
+  const objectLabel =
+    type === 'bodies'
+      ? objectCount > 0
+        ? `Bodies (${objectCount})`
+        : 'Select bodies'
+      : objectCount > 0
+        ? `Faces (${objectCount})`
+        : 'Select faces';
+  const clearObjects = type === 'bodies' ? clearBodies : clearFaces;
+  const canCommit = objectCount > 0 && pathSelected;
+
+  const stepsRow = (
+    <div style={isVertical ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
+      <HudSteps ariaLabel="Path pattern selection step">
+        <span
+          data-step-state={objectCount > 0 ? 'done' : pick === 'objects' ? 'active' : 'missing'}
+          style={hudStepSegmentStateStyle('solid', pick === 'objects', objectCount > 0, false, isVertical)}
         >
-          {selectedCount > 0 ? `${label} (${selectedCount})` : label}
-        </button>
-        {selectedCount > 0 && activeTab ? (
           <button
             type="button"
-            aria-label={`Clear selected ${label.toLowerCase()}`}
-            title={`Clear selected ${label.toLowerCase()}`}
             onMouseDown={(e) => e.preventDefault()}
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onClear();
-            }}
-            style={{
-              width: 18,
-              height: '100%',
-              padding: 0,
-              marginRight: 2,
-              border: 'none',
-              background: 'transparent',
-              color: 'inherit',
-              opacity: 0.75,
-              fontSize: 13,
-              lineHeight: 1,
-              cursor: 'pointer',
-              flexShrink: 0,
-            }}
+            onClick={() => setPick('objects')}
+            aria-pressed={pick === 'objects'}
+            aria-required={objectCount === 0 ? true : undefined}
+            style={hudStepHitStateBtnStyle('solid', pick === 'objects', objectCount > 0)}
+            title={
+              objectCount > 0
+                ? `Step 1 complete (${objectCount} selected) — click to add/change`
+                : `Required — Step 1: Select ${type} to pattern`
+            }
           >
-            ×
+            <HudStepBadge step={1} active={pick === 'objects'} done={objectCount > 0} />
+            <span style={hudStepTextStyle}>{objectLabel}</span>
           </button>
-        ) : null}
-      </div>
-    );
-  };
+          {objectCount > 0 && (
+            <button
+              type="button"
+              aria-label={`Clear selected ${type}`}
+              title={`Clear selected ${type}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                clearObjects();
+              }}
+              style={clearBtnStyle}
+            >
+              ×
+            </button>
+          )}
+        </span>
 
-  return (
-    <>
-      <HudSegmented ariaLabel="Pattern object type">
-        {renderTypeButton('bodies', 'Bodies', bodyCount, clearBodies)}
-        {renderTypeButton('faces', 'Faces', faceCount, clearFaces)}
-      </HudSegmented>
-
-      <HudField label="Path" hideLabelInHorizontal>
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            width: isVertical ? '100%' : 'auto',
-            height: 28,
-            borderRadius: 6,
-            border: `1px solid ${pick === 'path' ? cssVar('palette-solid') : cssVar('border')}`,
-            background: pick === 'path' ? cssVar('palette-solid-soft') : cssVar('input-bg'),
-            overflow: 'hidden',
-            boxSizing: 'border-box',
-          }}
+        <span
+          data-step-state={pathSelected ? 'done' : pick === 'path' ? 'active' : 'missing'}
+          style={hudStepSegmentStateStyle('solid', pick === 'path', pathSelected, true, isVertical)}
         >
           <button
             type="button"
-            aria-pressed={pick === 'path'}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setPick('path')}
-            style={{
-              flex: isVertical ? 1 : undefined,
-              height: '100%',
-              padding: '0 8px',
-              border: 'none',
-              background: 'transparent',
-              color: pathSelected ? cssVar('text') : cssVar('text-muted'),
-              fontSize: 11.5,
-              fontWeight: pick === 'path' ? 600 : 500,
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-              textAlign: isVertical ? 'left' : 'center',
-            }}
+            aria-pressed={pick === 'path'}
+            aria-required={!pathSelected ? true : undefined}
+            style={hudStepHitStateBtnStyle('solid', pick === 'path', pathSelected)}
+            title={
+              pathSelected
+                ? 'Step 2 complete — click to change path'
+                : 'Required — Step 2: Select a sketch curve or 3D edge path'
+            }
           >
-            {pathLabel}
+            <HudStepBadge step={2} active={pick === 'path'} done={pathSelected} />
+            <span style={hudStepTextStyle}>{pathLabel}</span>
           </button>
-          {pathSelected ? (
+          {pathSelected && (
             <button
               type="button"
               aria-label="Clear path"
@@ -439,99 +314,114 @@ function PatternPathHudBody({
             >
               ×
             </button>
-          ) : null}
-        </div>
-      </HudField>
+          )}
+        </span>
+      </HudSteps>
+    </div>
+  );
 
-      <HudField label="Chain" hideLabelInHorizontal>
-        <label
-          title="Automatically follow smooth tangent-connected curves and edges (stops at sharp corners; uncheck to pick one segment at a time)"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-            height: 24,
-            padding: '0 6px',
-            borderRadius: 5,
-            cursor: 'pointer',
-            fontSize: 11.5,
-            color: cssVar('text'),
-            userSelect: 'none',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          <input
-            type="checkbox"
-            checked={tangentChain}
-            onChange={(e) => setTangentChain(e.target.checked)}
-            style={{ margin: 0, cursor: 'pointer', accentColor: cssVar('accent') }}
-          />
-          <span>Tangent Chain</span>
-        </label>
-      </HudField>
+  const commitTitle = canCommit
+    ? 'Apply pattern along path (Enter)'
+    : objectCount === 0 && !pathSelected
+      ? `Select ${type} and a path first`
+      : objectCount === 0
+        ? `Select ${type} to pattern first`
+        : 'Select a path first';
 
-      <HudField label="Count">
-        <QtyStepper
-          value={count}
-          min={2}
-          max={100}
-          ariaLabel="Pattern count"
-          title="Number of instances along the path"
-          onChange={setCount}
+  return (
+    <>
+      {!isPhoneHorizontal && (
+        <HudTabs
+          ariaLabel="Pattern object type"
+          activeId={type}
+          onChange={(id) => setType(id as 'bodies' | 'faces')}
+          tabs={PATTERN_PATH_TYPE_TABS}
         />
-      </HudField>
+      )}
 
-      <HudField label={spacingType === 'extent' ? 'Distance' : 'Spacing'}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, width: layout === 'vertical' ? '100%' : 'auto' }}>
-          <label style={adaptiveFieldBoxStyle('solid', hotField === 'distance', layout)}>
-            <VariableOfferInput
-              ref={distanceRef}
-              value={distDisplay}
-              placeholder="0"
-              aria-label="Pattern distance along path"
-              inputMode="decimal"
-              autoComplete="off"
-              spellCheck={false}
-              onFocus={() => setHotField('distance')}
-              onBlur={() => setHotField(null)}
-              onChange={(e) => setDistance(e.target.value)}
-              style={adaptiveInputStyle(layout, 54, distDisplay)}
-            />
-            <LengthUnitLabel style={hudUnitStyle} />
-          </label>
-          <button
-            type="button"
-            aria-pressed={flip}
-            title="Reverse direction along path"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={toggleFlip}
-            style={{
-              height: 28,
-              width: 28,
-              flex: 'none',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              borderRadius: 6,
-              border: `1px solid ${flip ? cssVar('palette-solid') : cssVar('border')}`,
-              background: flip ? cssVar('palette-solid-soft') : cssVar('input-bg'),
-              color: flip ? cssVar('palette-solid') : cssVar('text-muted'),
-              cursor: 'pointer',
-            }}
-          >
-            <FlipHorizontal2 size={14} />
-          </button>
+      {isPhoneHorizontal ? (
+        <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
+          {stepsRow}
         </div>
-      </HudField>
+      ) : (
+        stepsRow
+      )}
 
-      <HudField label="Distribution" hideLabelInHorizontal>
-        <HudSegmented ariaLabel="Distribution mode">
+      <HudCheckbox
+        checked={tangentChain}
+        onChange={setTangentChain}
+        label="Tangent Chain"
+        title="Automatically follow smooth tangent-connected curves and edges (stops at sharp corners; uncheck to pick one segment at a time)"
+      />
+
+      <HudSection title="Distribution" divided={isVertical}>
+        <HudField label="Count">
+          <HudQtyStepper
+            value={count}
+            min={2}
+            max={100}
+            ariaLabel="Pattern count"
+            title="Number of instances along the path"
+            onChange={setCount}
+          />
+        </HudField>
+
+        <HudField label={spacingType === 'extent' ? 'Distance' : 'Spacing'}>
+          <HudPair gap={5} fullWidthInVertical>
+            <label
+              style={{ ...adaptiveFieldBoxStyle('solid', hotField === 'distance', layout), flex: 1, minWidth: 0 }}
+            >
+              <VariableOfferInput
+                ref={distanceRef}
+                value={distDisplay}
+                placeholder="0"
+                aria-label="Pattern distance along path"
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
+                onFocus={() => setHotField('distance')}
+                onBlur={() => setHotField(null)}
+                onChange={(e) => setDistance(e.target.value)}
+                style={adaptiveInputStyle(layout, 54, distDisplay)}
+              />
+              <LengthUnitLabel style={hudUnitStyle} />
+            </label>
+            <button
+              type="button"
+              aria-pressed={flip}
+              aria-label="Reverse direction along path"
+              title="Reverse direction along path"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={toggleFlip}
+              style={{
+                height: isVertical ? 30 : 26,
+                width: isVertical ? 30 : 26,
+                boxSizing: 'border-box',
+                flexShrink: 0,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                borderRadius: 6,
+                border: `1px solid ${flip ? accent : cssVar('border')}`,
+                background: flip
+                  ? `color-mix(in srgb, ${accent} 18%, transparent)`
+                  : cssVar('section-bg'),
+                color: flip ? accent : cssVar('text-muted'),
+                cursor: 'pointer',
+              }}
+            >
+              <FlipHorizontal2 size={14} />
+            </button>
+          </HudPair>
+        </HudField>
+
+        <HudSegmented connected ariaLabel="Distribution mode">
           <button
             type="button"
             aria-pressed={spacingType === 'extent'}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setSpacingType('extent')}
-            style={adaptiveModeBtnStyle('solid', spacingType === 'extent', layout)}
+            style={adaptiveModeBtnStyle('solid', spacingType === 'extent', layout, { height: 26 })}
           >
             Extent
           </button>
@@ -540,21 +430,19 @@ function PatternPathHudBody({
             aria-pressed={spacingType === 'spacing'}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setSpacingType('spacing')}
-            style={adaptiveModeBtnStyle('solid', spacingType === 'spacing', layout)}
+            style={adaptiveModeBtnStyle('solid', spacingType === 'spacing', layout, { height: 26 })}
           >
             Spacing
           </button>
         </HudSegmented>
-      </HudField>
 
-      <HudField label="Direction" hideLabelInHorizontal>
-        <HudSegmented ariaLabel="Direction mode">
+        <HudSegmented connected ariaLabel="Direction mode">
           <button
             type="button"
             aria-pressed={directionType === 'oneSide'}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setDirectionType('oneSide')}
-            style={adaptiveModeBtnStyle('solid', directionType === 'oneSide', layout)}
+            style={adaptiveModeBtnStyle('solid', directionType === 'oneSide', layout, { height: 26 })}
           >
             One Side
           </button>
@@ -563,22 +451,55 @@ function PatternPathHudBody({
             aria-pressed={directionType === 'symmetric'}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setDirectionType('symmetric')}
-            style={adaptiveModeBtnStyle('solid', directionType === 'symmetric', layout)}
+            style={adaptiveModeBtnStyle('solid', directionType === 'symmetric', layout, { height: 26 })}
           >
             Symmetric
           </button>
         </HudSegmented>
-      </HudField>
 
-      <HudField label="Align" hideLabelInHorizontal>
-        <HudSegmented ariaLabel="Alignment mode">
+        <HudField label="Start">
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              width: isVertical ? '100%' : 120,
+            }}
+          >
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.005}
+              value={startPoint}
+              aria-label="Start point along path"
+              onChange={(e) => setStartPoint(Number(e.target.value))}
+              style={{ flex: 1, accentColor: accent, cursor: 'pointer' }}
+            />
+            <span
+              style={{
+                fontSize: 11,
+                color: cssVar('text-muted'),
+                minWidth: 32,
+                textAlign: 'right',
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              {Math.round(startPoint * 100)}%
+            </span>
+          </div>
+        </HudField>
+      </HudSection>
+
+      <HudSection title="Align">
+        <HudSegmented connected ariaLabel="Alignment mode">
           <button
             type="button"
             aria-pressed={orientation === 'pathDirection'}
             title="Rotate copies to follow the path direction"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setOrientation('pathDirection')}
-            style={adaptiveModeBtnStyle('solid', orientation === 'pathDirection', layout)}
+            style={adaptiveModeBtnStyle('solid', orientation === 'pathDirection', layout, { height: 26 })}
           >
             Path
           </button>
@@ -588,7 +509,7 @@ function PatternPathHudBody({
             title="Follow path offset without rotating the copies"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setOrientation('keepOrientation')}
-            style={adaptiveModeBtnStyle('solid', orientation === 'keepOrientation', layout)}
+            style={adaptiveModeBtnStyle('solid', orientation === 'keepOrientation', layout, { height: 26 })}
           >
             Keep
           </button>
@@ -598,54 +519,21 @@ function PatternPathHudBody({
             title="Pure translation along path (Fusion-style Identical)"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setOrientation('identical')}
-            style={adaptiveModeBtnStyle('solid', orientation === 'identical', layout)}
+            style={adaptiveModeBtnStyle('solid', orientation === 'identical', layout, { height: 26 })}
           >
             Fixed
           </button>
         </HudSegmented>
-      </HudField>
+      </HudSection>
 
-      <HudField label="Start">
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            width: layout === 'vertical' ? '100%' : 120,
-          }}
-        >
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.005}
-            value={startPoint}
-            aria-label="Start point along path"
-            onChange={(e) => setStartPoint(Number(e.target.value))}
-            style={{ flex: 1, accentColor: cssVar('palette-solid'), cursor: 'pointer' }}
-          />
-          <span
-            style={{
-              fontSize: 11,
-              color: cssVar('text-muted'),
-              minWidth: 32,
-              textAlign: 'right',
-              fontVariantNumeric: 'tabular-nums',
-            }}
-          >
-            {Math.round(startPoint * 100)}%
-          </span>
-        </div>
-      </HudField>
-
-      <HudField label="Operation" hideLabelInHorizontal>
-        <HudSegmented ariaLabel="Pattern operation">
+      <HudSection title="Operation">
+        <HudSegmented connected ariaLabel="Pattern operation">
           <button
             type="button"
             aria-pressed={operation === 'newBody'}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setOperation('newBody')}
-            style={adaptiveModeBtnStyle('solid', operation === 'newBody', layout)}
+            style={adaptiveModeBtnStyle('solid', operation === 'newBody', layout, { height: 26 })}
           >
             New Body
           </button>
@@ -654,22 +542,37 @@ function PatternPathHudBody({
             aria-pressed={operation === 'join'}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setOperation('join')}
-            style={adaptiveModeBtnStyle('solid', operation === 'join', layout)}
+            style={adaptiveModeBtnStyle('solid', operation === 'join', layout, { height: 26 })}
           >
             Join
           </button>
         </HudSegmented>
-      </HudField>
+      </HudSection>
 
       <HudActions>
         <button
           type="submit"
-          style={hudCommitBtnStyle('solid')}
-          title="Apply pattern along path (Enter)"
+          disabled={!canCommit}
+          style={{ ...hudCommitBtnStyle('solid', !canCommit), height: 26, padding: '0 11px' }}
+          title={commitTitle}
         >
-          Apply
+          OK
         </button>
       </HudActions>
     </>
   );
 }
+
+const clearBtnStyle: React.CSSProperties = {
+  marginLeft: 6,
+  border: 'none',
+  background: 'transparent',
+  color: 'inherit',
+  opacity: 0.7,
+  font: 'inherit',
+  fontSize: 14,
+  lineHeight: 1,
+  padding: 0,
+  cursor: 'pointer',
+  flexShrink: 0,
+};
