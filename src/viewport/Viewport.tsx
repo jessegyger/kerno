@@ -410,12 +410,15 @@ import {
   noteCameraMoved,
   registerAiCameraControl,
   registerAiViewportCapture,
+  registerLiveViewportCapture,
   type AiCameraRequest,
   type AiCameraResult,
   registerBodyThumbnailCapture,
   registerThumbnailCapture,
   type AiViewportSnapshot,
   type AiViewportView,
+  type LiveViewportCaptureOptions,
+  type LiveViewportSnapshot,
 } from './thumbnailCapture';
 import { isOrthoFaceDirection, orthoViewHeight, orthoZoomForDistance, perspectiveReach } from './projection';
 import { useSettingsStore, type ProjectionMode } from '../ui/settingsStore';
@@ -2421,6 +2424,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     renderer.toneMappingExposure = 1.05;
     renderer.domElement.style.touchAction = 'none';
     renderer.domElement.style.display = 'block';
+    renderer.domElement.setAttribute('data-kerno-webgl-canvas', 'true');
     container.appendChild(renderer.domElement);
     rendererRef.current = renderer;
 
@@ -3775,6 +3779,74 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     };
     registerAiViewportCapture(captureForAi);
 
+    const captureLiveViewportForBug = async (
+      opts?: LiveViewportCaptureOptions,
+    ): Promise<LiveViewportSnapshot | null> => {
+      if (capturing) return null;
+      capturing = true;
+      const cssW = Math.max(1, Math.round(container.clientWidth || window.innerWidth || 1024));
+      const cssH = Math.max(1, Math.round(container.clientHeight || window.innerHeight || 768));
+      const maxDim = Math.max(256, Math.min(2000, opts?.maxDim ?? 1600));
+      const scale = Math.min(window.devicePixelRatio || 1, maxDim / Math.max(cssW, cssH), 1.5);
+      const outWidth = Math.max(1, Math.round(cssW * scale));
+      const outHeight = Math.max(1, Math.round(cssH * scale));
+      const includeOverlays = opts?.includeOverlays !== false;
+
+      const target = new THREE.WebGLRenderTarget(outWidth, outHeight, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        samples: 4,
+      });
+      target.texture.colorSpace = THREE.SRGBColorSpace;
+      const previousTarget = renderer.getRenderTarget();
+      const previousColor = renderer.getClearColor(new THREE.Color());
+      const previousAlpha = renderer.getClearAlpha();
+      const hidden = includeOverlays
+        ? []
+        : thumbnailOverlays().map((group) => ({ group, visible: group.visible }));
+      const lineMaterials = collectLineMaterials();
+      const lineResolutions = lineMaterials.map((material) => material.resolution!.clone());
+
+      const pixels = new Uint8Array(outWidth * outHeight * 4);
+      try {
+        for (const entry of hidden) entry.group.visible = false;
+        for (const material of lineMaterials) material.resolution!.set(outWidth, outHeight);
+        renderer.setRenderTarget(target);
+        renderer.setClearColor(new THREE.Color(themeColor('viewport-bg')), 1);
+        renderer.clear(true, true, true);
+        camera.updateMatrixWorld();
+        renderer.render(scene, camera);
+        renderer.readRenderTargetPixels(target, 0, 0, outWidth, outHeight, pixels);
+      } catch {
+        return null;
+      } finally {
+        renderer.setRenderTarget(previousTarget);
+        renderer.setClearColor(previousColor, previousAlpha);
+        for (const entry of hidden) entry.group.visible = entry.visible;
+        lineMaterials.forEach((material, index) => material.resolution!.copy(lineResolutions[index]));
+        target.dispose();
+        capturing = false;
+      }
+
+      const canvas = window.document.createElement('canvas');
+      canvas.width = outWidth;
+      canvas.height = outHeight;
+      const context = canvas.getContext('2d');
+      if (!context) return null;
+      const image = context.createImageData(outWidth, outHeight);
+      const rowBytes = outWidth * 4;
+      for (let y = 0; y < outHeight; y += 1) {
+        const from = (outHeight - 1 - y) * rowBytes;
+        image.data.set(pixels.subarray(from, from + rowBytes), y * rowBytes);
+      }
+      context.putImageData(image, 0, 0);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+      const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+      if (!base64) return null;
+      return { mimeType: 'image/jpeg', data: base64, width: outWidth, height: outHeight };
+    };
+    registerLiveViewportCapture(captureLiveViewportForBug);
+
     const controlCameraForAi = async (req: AiCameraRequest): Promise<AiCameraResult> => {
       const worldUp = new THREE.Vector3(0, 0, 1);
       const box = thumbnailBounds();
@@ -4126,6 +4198,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       window.removeEventListener('gcad:apply-design-view', onApplyDesignView);
       registerThumbnailCapture(null);
       registerAiViewportCapture(null);
+      registerLiveViewportCapture(null);
       registerAiCameraControl(null);
       registerBodyThumbnailCapture(null);
       window.removeEventListener('pagehide', persistCameraNow);

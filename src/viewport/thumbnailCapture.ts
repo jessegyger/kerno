@@ -15,6 +15,21 @@ export interface AiViewportSnapshot {
   view: AiViewportView;
 }
 export type AiViewportCapture = (view?: AiViewportView) => Promise<AiViewportSnapshot | null>;
+export interface LiveViewportCaptureOptions {
+  /** Keep 3D gizmos, drag arrows, sketch overlays, and grids visible. */
+  includeOverlays?: boolean;
+  /** Maximum pixel dimension (width or height). Defaults to 1600. */
+  maxDim?: number;
+}
+export interface LiveViewportSnapshot {
+  mimeType: 'image/jpeg';
+  data: string;
+  width: number;
+  height: number;
+}
+export type LiveViewportCapture = (
+  opts?: LiveViewportCaptureOptions,
+) => Promise<LiveViewportSnapshot | null>;
 export type AiCameraView = 'iso' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom' | 'fit';
 export interface AiCameraRequest {
   view?: AiCameraView;
@@ -32,6 +47,7 @@ export type AiCameraControl = (req: AiCameraRequest) => Promise<AiCameraResult>;
 let capture: ThumbnailCapture | null = null;
 let captureBodies: BodyThumbnailsCapture | null = null;
 let captureAiView: AiViewportCapture | null = null;
+let captureLiveView: LiveViewportCapture | null = null;
 let controlAiCam: AiCameraControl | null = null;
 
 export function registerThumbnailCapture(fn: ThumbnailCapture | null): void {
@@ -50,6 +66,17 @@ export function registerAiViewportCapture(fn: AiViewportCapture | null): void {
 export function captureAiViewport(view: AiViewportView = 'current'): Promise<AiViewportSnapshot | null> {
   if (!captureAiView) return Promise.resolve(null);
   return captureAiView(view).catch(() => null);
+}
+
+export function registerLiveViewportCapture(fn: LiveViewportCapture | null): void {
+  captureLiveView = fn;
+}
+
+export function captureLiveViewport(
+  opts?: LiveViewportCaptureOptions,
+): Promise<LiveViewportSnapshot | null> {
+  if (!captureLiveView) return Promise.resolve(null);
+  return captureLiveView(opts).catch(() => null);
 }
 
 export function registerAiCameraControl(fn: AiCameraControl | null): void {
