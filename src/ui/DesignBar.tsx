@@ -66,12 +66,14 @@ export function DesignBar() {
     observer.observe(el);
     el.addEventListener('transitionend', publish);
     window.addEventListener('resize', publish);
+    window.addEventListener('gcad:chrome', publish);
     return () => {
       window.cancelAnimationFrame(rafId);
       window.clearTimeout(timer);
       observer.disconnect();
       el.removeEventListener('transitionend', publish);
       window.removeEventListener('resize', publish);
+      window.removeEventListener('gcad:chrome', publish);
     };
   }, [chrome.phone, chrome.designTop, drawerOpen, drawerWidth, openTabIds, activeId]);
 

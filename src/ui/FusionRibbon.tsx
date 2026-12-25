@@ -30,9 +30,11 @@ import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
 import {
   avoidDesignBarTopOverlap,
+  computeFloatingRibbonClearance,
   TIMELINE_HEIGHT_PX,
   publishDockedRibbonBottom,
   publishToolbarBottom,
+  publishTopRightToolbarBottom,
   useChromeInsets,
   useDesignBarBounds,
 } from './chromeLayout';
@@ -314,38 +316,6 @@ export function FusionRibbon() {
   }, [openDropdown, contextMenu]);
 
   const isDockedTop = !chrome.phone && pos.dockedTop === true && !dragCoords;
-
-  useEffect(() => {
-    const el = wrapRef.current;
-    if (!el || (!chrome.phone && !isDockedTop)) {
-      publishToolbarBottom(null);
-      publishDockedRibbonBottom(null);
-      if (typeof window !== 'undefined') window.dispatchEvent(new Event('resize'));
-      return;
-    }
-    const publish = () => {
-      const bottom = el.getBoundingClientRect().bottom;
-      if (isDockedTop) {
-        publishDockedRibbonBottom(bottom);
-        // Leave room for the DesignBar tabs row directly below the docked ribbon.
-        publishToolbarBottom(bottom + 36);
-      } else {
-        publishDockedRibbonBottom(null);
-        publishToolbarBottom(bottom + 8);
-      }
-      window.dispatchEvent(new Event('resize'));
-    };
-    publish();
-    const obs = new ResizeObserver(publish);
-    obs.observe(el);
-    window.addEventListener('resize', publish);
-    return () => {
-      obs.disconnect();
-      window.removeEventListener('resize', publish);
-      publishToolbarBottom(null);
-      publishDockedRibbonBottom(null);
-    };
-  }, [chrome.phone, isDockedTop, chrome.toolbarTop, tab, inSketch, buttonSize, viewport.vw]);
 
   const { solidGroups, sketchGroups, allToolsById } = useMemo(() => {
     const sections = sketchSections();
@@ -768,6 +738,73 @@ export function FusionRibbon() {
 
   const left = dragCoords ? dragCoords.left : resizeState ? resizeState.left : resolvedLeft;
   const top = dragCoords ? dragCoords.top : resolvedTop;
+
+  // Publish live clearance for Browser, DesignBar, ViewCube, and default right-side Tool HUDs
+  // across docked-top, phone, and floating tablet/desktop Fusion Ribbon layouts.
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const publish = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      if (isDockedTop) {
+        publishDockedRibbonBottom(rect.bottom);
+        publishTopRightToolbarBottom(null);
+        // Leave room for the DesignBar tabs row directly below the docked ribbon.
+        const belowTabs = designBarBounds ? designBarBounds.bottom + 8 : 0;
+        publishToolbarBottom(Math.max(rect.bottom + 40, belowTabs));
+      } else if (chrome.phone) {
+        publishDockedRibbonBottom(null);
+        publishTopRightToolbarBottom(null);
+        publishToolbarBottom(rect.bottom + 8);
+      } else {
+        publishDockedRibbonBottom(null);
+        const clearance = computeFloatingRibbonClearance({
+          rect,
+          vw: window.innerWidth,
+          drawerBump,
+        });
+        publishToolbarBottom(clearance.toolbarBottom);
+        publishTopRightToolbarBottom(clearance.topRightBottom);
+      }
+    };
+    publish();
+    const raf = window.requestAnimationFrame(publish);
+    const obs = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(publish) : null;
+    obs?.observe(el);
+    el.addEventListener('transitionend', publish);
+    window.addEventListener('resize', publish);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      obs?.disconnect();
+      el.removeEventListener('transitionend', publish);
+      window.removeEventListener('resize', publish);
+    };
+  }, [
+    chrome.phone,
+    isDockedTop,
+    chrome.toolbarTop,
+    tab,
+    inSketch,
+    buttonSize,
+    viewport.vw,
+    viewport.vh,
+    drawerBump,
+    left,
+    top,
+    measuredW,
+    ribbonSize.width,
+    ribbonSize.height,
+    designBarBounds,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      publishToolbarBottom(null);
+      publishDockedRibbonBottom(null);
+      publishTopRightToolbarBottom(null);
+    };
+  }, []);
 
   const isContextSuppressed = () =>
     isBarDraggingRef.current ||

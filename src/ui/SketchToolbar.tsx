@@ -269,6 +269,7 @@ export function SketchToolbar() {
   // Publish phone toolbar bottom for mobile chrome layout, and top-right toolbar clearance
   // on tablet/desktop whenever tabs push a top toolbar into the ViewCube corner.
   useEffect(() => {
+    if (workflowPreset === 'fusion') return;
     const publish = () => {
       if (chrome.phone) {
         publishTopRightToolbarBottom(null);
@@ -304,10 +305,12 @@ export function SketchToolbar() {
       window.cancelAnimationFrame(raf);
       observer?.disconnect();
       window.removeEventListener('resize', publish);
-      publishToolbarBottom(null);
-      publishTopRightToolbarBottom(null);
+      if (useToolbarStore.getState().workflowPreset !== 'fusion') {
+        publishToolbarBottom(null);
+        publishTopRightToolbarBottom(null);
+      }
     };
-  }, [chrome.phone, chrome.toolbarTop, inSketch, openMenu, toolbars, buttonSize, designBarBounds, viewportSize, measuredSizes]);
+  }, [workflowPreset, chrome.phone, chrome.toolbarTop, inSketch, openMenu, toolbars, buttonSize, designBarBounds, viewportSize, measuredSizes]);
 
   // Dismiss open dropdown / context menu on outside click or Escape
   useEffect(() => {

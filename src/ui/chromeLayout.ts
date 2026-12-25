@@ -151,6 +151,27 @@ export function topRightToolbarClearance(): number {
   return currentTopRightToolbarBottom;
 }
 
+let currentToolbarBottom: number | null = null;
+let currentDockedRibbonBottom: number | null = null;
+
+/** Computes Browser and ViewCube clearance for a floating top ribbon on tablet/desktop. */
+export function computeFloatingRibbonClearance(opts: {
+  rect: { left: number; right: number; top: number; bottom: number; width: number; height: number };
+  vw: number;
+  drawerBump?: number;
+}): { toolbarBottom: number | null; topRightBottom: number | null } {
+  const { rect, vw, drawerBump = 0 } = opts;
+  if (rect.width <= 0 || rect.height <= 0) {
+    return { toolbarBottom: null, topRightBottom: null };
+  }
+  const overlapsBrowser = rect.top < 160 && rect.left < drawerBump + 220;
+  const overlapsViewCube = rect.top < 150 && rect.right > vw - 144;
+  return {
+    toolbarBottom: overlapsBrowser ? Math.ceil(rect.bottom + 8) : null,
+    topRightBottom: overlapsViewCube ? Math.ceil(rect.bottom + 8) : null,
+  };
+}
+
 /**
  * The world origin is the center of the canvas. On a phone that center has to
  * sit in the open view, under the toolbar, which means the canvas is the
@@ -158,20 +179,27 @@ export function topRightToolbarClearance(): number {
  */
 /** The toolbar's bottom edge, plus a gap. The browser and the view cube stay under it. */
 export function publishToolbarBottom(bottom: number | null): void {
+  const next = bottom !== null && Number.isFinite(bottom) && bottom > 0 ? Math.ceil(bottom) : null;
+  if (next === currentToolbarBottom) return;
+  currentToolbarBottom = next;
   if (typeof document === 'undefined') return;
-  if (bottom === null) document.documentElement.style.removeProperty('--gcad-toolbar-bottom');
-  else document.documentElement.style.setProperty('--gcad-toolbar-bottom', `${Math.ceil(bottom)}px`);
+  if (next === null) document.documentElement.style.removeProperty('--gcad-toolbar-bottom');
+  else document.documentElement.style.setProperty('--gcad-toolbar-bottom', `${next}px`);
   window.dispatchEvent(new Event('gcad:chrome'));
 }
 
 export function publishDockedRibbonBottom(bottom: number | null): void {
+  const next = bottom !== null && Number.isFinite(bottom) && bottom > 0 ? Math.ceil(bottom) : null;
+  if (next === currentDockedRibbonBottom) return;
+  currentDockedRibbonBottom = next;
   if (typeof document === 'undefined') return;
-  if (bottom === null) document.documentElement.style.removeProperty('--gcad-docked-ribbon-bottom');
-  else document.documentElement.style.setProperty('--gcad-docked-ribbon-bottom', `${Math.ceil(bottom)}px`);
+  if (next === null) document.documentElement.style.removeProperty('--gcad-docked-ribbon-bottom');
+  else document.documentElement.style.setProperty('--gcad-docked-ribbon-bottom', `${next}px`);
   window.dispatchEvent(new Event('gcad:chrome'));
 }
 
 export function dockedRibbonClearance(): number {
+  if (currentDockedRibbonBottom !== null) return currentDockedRibbonBottom;
   if (typeof document === 'undefined') return 0;
   const raw = document.documentElement.style.getPropertyValue('--gcad-docked-ribbon-bottom');
   const parsed = Number.parseFloat(raw);
@@ -179,6 +207,7 @@ export function dockedRibbonClearance(): number {
 }
 
 export function toolbarClearance(fallback: number): number {
+  if (currentToolbarBottom !== null) return currentToolbarBottom;
   if (typeof document === 'undefined') return fallback;
   const raw = document.documentElement.style.getPropertyValue('--gcad-toolbar-bottom');
   const parsed = Number.parseFloat(raw);

@@ -5,8 +5,13 @@ import {
   TOOLBAR_BLOCK_PX,
   avoidDesignBarTopOverlap,
   chromeInsets,
+  computeFloatingRibbonClearance,
+  dockedRibbonClearance,
   originClearsToolbar,
+  publishDockedRibbonBottom,
+  publishToolbarBottom,
   publishTopRightToolbarBottom,
+  toolbarClearance,
   topRightToolbarClearance,
 } from './chromeLayout';
 
@@ -72,5 +77,39 @@ describe('phone chrome', () => {
     expect(topRightToolbarClearance()).toBe(55);
     publishTopRightToolbarBottom(null);
     expect(topRightToolbarClearance()).toBe(0);
+  });
+
+  it('bumps both Browser and ViewCube when a floating Fusion ribbon spans top of tablet portrait', () => {
+    const tabletFloating = computeFloatingRibbonClearance({
+      rect: { left: 8, right: 792, top: 36, bottom: 118, width: 784, height: 82 },
+      vw: 800,
+    });
+    expect(tabletFloating.toolbarBottom).toBe(126);
+    expect(tabletFloating.topRightBottom).toBe(126);
+
+    // Wide desktop centered ribbon clears both Browser (<220) and ViewCube (>vw-144)
+    const wideDesktop = computeFloatingRibbonClearance({
+      rect: { left: 320, right: 1120, top: 6, bottom: 88, width: 800, height: 82 },
+      vw: 1440,
+    });
+    expect(wideDesktop.toolbarBottom).toBeNull();
+    expect(wideDesktop.topRightBottom).toBeNull();
+
+    // Bottom-docked floating ribbon clears both
+    const bottomDocked = computeFloatingRibbonClearance({
+      rect: { left: 8, right: 792, top: 900, bottom: 982, width: 784, height: 82 },
+      vw: 800,
+    });
+    expect(bottomDocked.toolbarBottom).toBeNull();
+    expect(bottomDocked.topRightBottom).toBeNull();
+
+    publishDockedRibbonBottom(82);
+    expect(dockedRibbonClearance()).toBe(82);
+    publishToolbarBottom(122);
+    expect(toolbarClearance(36)).toBe(122);
+    publishDockedRibbonBottom(null);
+    publishToolbarBottom(null);
+    expect(dockedRibbonClearance()).toBe(0);
+    expect(toolbarClearance(36)).toBe(36);
   });
 });

@@ -5,6 +5,7 @@ import {
   TIMELINE_HEIGHT_PX,
   TOOLBAR_BLOCK_PX,
   chromeInsets,
+  dockedRibbonClearance,
   toolbarClearance,
   topRightToolbarClearance,
 } from './chromeLayout';
@@ -72,9 +73,10 @@ export function defaultToolDockSpec(
 ): ToolDockSpec {
   if (vw > PHONE_LAYOUT_MAX_PX) {
     const chrome = chromeInsets(vw);
+    const dockedClear = dockedRibbonClearance();
     const topRightClear = topRightToolbarClearance();
     const viewCubeCenterY = Math.max(
-      chrome.viewCubeMarginY,
+      chrome.viewCubeMarginY + dockedClear,
       topRightClear > 0 ? topRightClear + 62 : 0,
     );
     const defaultTop =
@@ -127,9 +129,10 @@ export function defaultToolDockSpecForTool(
   }
   if (toolId === 'appearance') {
     const chrome = chromeInsets(vw);
+    const dockedClear = dockedRibbonClearance();
     const topRightClear = topRightToolbarClearance();
     const viewCubeCenterY = Math.max(
-      chrome.viewCubeMarginY,
+      chrome.viewCubeMarginY + dockedClear,
       topRightClear > 0 ? topRightClear + 62 : 0,
     );
     if (vw > PHONE_LAYOUT_MAX_PX) {
@@ -614,6 +617,7 @@ export function useViewportRect(): { width: number; height: number; deviceKind: 
     height: typeof window === 'undefined' ? 800 : window.innerHeight,
     deviceKind: detectDeviceKind(),
     topRightClear: topRightToolbarClearance(),
+    dockedClear: dockedRibbonClearance(),
   }));
 
   useEffect(() => {
@@ -622,13 +626,15 @@ export function useViewportRect(): { width: number; height: number; deviceKind: 
       const height = window.innerHeight;
       const deviceKind = detectDeviceKind();
       const topRightClear = topRightToolbarClearance();
+      const dockedClear = dockedRibbonClearance();
       setState((prev) =>
         prev.width === width &&
         prev.height === height &&
         prev.deviceKind === deviceKind &&
-        prev.topRightClear === topRightClear
+        prev.topRightClear === topRightClear &&
+        prev.dockedClear === dockedClear
           ? prev
-          : { width, height, deviceKind, topRightClear },
+          : { width, height, deviceKind, topRightClear, dockedClear },
       );
     };
     update();
