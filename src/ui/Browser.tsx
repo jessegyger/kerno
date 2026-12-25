@@ -939,6 +939,13 @@ export function Browser() {
         transition: 'left 160ms ease, top 160ms ease',
       }}
     >
+      <style>{`
+        .gcad-browser-scroll button,
+        .gcad-browser-scroll input,
+        .gcad-browser-scroll select {
+          pointer-events: auto;
+        }
+      `}</style>
       <div
         className="gcad-chrome-scroll gcad-browser-scroll"
         data-chrome-scroll="browser"
@@ -1054,6 +1061,7 @@ export function Browser() {
                 fontSize: 11,
                 color: cssVar('text-muted'),
                 width: 'max-content',
+                pointerEvents: 'auto',
               }}
             >
               <span>Units</span>
@@ -1104,6 +1112,7 @@ export function Browser() {
                   borderRadius: 5,
                   padding: '2px 6px',
                   width: 'max-content',
+                  pointerEvents: 'auto',
                 }}
               >
                 <span style={{ whiteSpace: 'nowrap' }}>Print Profiles</span>
@@ -1194,6 +1203,7 @@ export function Browser() {
                         borderRadius: 5,
                         background: cssVar('chrome-inset'),
                         width: 'max-content',
+                        pointerEvents: 'auto',
                       }}
                     >
                       <button
@@ -1318,6 +1328,7 @@ export function Browser() {
                               background: cssVar('chrome-inset'),
                               fontSize: 10,
                               color: cssVar('text-muted'),
+                              pointerEvents: 'auto',
                             }}
                           >
                             {mat.color ? (
@@ -2767,6 +2778,7 @@ export function Browser() {
                       flexDirection: 'column',
                       gap: 2,
                       paddingBottom: dragBodyId ? 6 : 0,
+                      pointerEvents: dragBodyId ? 'auto' : 'none',
                     }}
                   >
                     <button
@@ -4151,7 +4163,7 @@ const browserScroll: CSSProperties = {
   overflowX: 'hidden',
   overflowY: 'auto',
   overscrollBehavior: 'contain',
-  pointerEvents: 'auto',
+  pointerEvents: 'none',
   touchAction: 'pan-y',
 };
 
@@ -4162,6 +4174,7 @@ const browserScrollInner: CSSProperties = {
   gap: 8,
   direction: 'ltr',
   paddingLeft: 2,
+  pointerEvents: 'none',
 };
 
 const group: CSSProperties = {
@@ -4169,13 +4182,14 @@ const group: CSSProperties = {
   flexDirection: 'column',
   alignItems: 'flex-start',
   gap: 2,
-  pointerEvents: 'auto',
+  pointerEvents: 'none',
 };
 
 const headerRow: CSSProperties = {
   display: 'inline-flex',
   alignItems: 'center',
   gap: 2,
+  pointerEvents: 'auto',
 };
 
 function historyBtn(enabled: boolean): CSSProperties {
@@ -4230,6 +4244,7 @@ const header: CSSProperties = {
   fontWeight: 600,
   cursor: 'pointer',
   width: 'max-content',
+  pointerEvents: 'auto',
 };
 
 function chip(on: boolean, hidden: boolean): CSSProperties {
@@ -4246,6 +4261,7 @@ function chip(on: boolean, hidden: boolean): CSSProperties {
     color: on ? cssVar('accent') : hidden ? cssVar('text-faint') : cssVar('text'),
     width: 'max-content',
     maxWidth: 220,
+    pointerEvents: 'auto',
   };
 }
 

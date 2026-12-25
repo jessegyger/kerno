@@ -39,12 +39,15 @@ describe('timeline and browser scroll chrome', () => {
     expect(timelineBarPadding(true)).toBe(`${TIMELINE_THUMB_PX}px 8px 0`);
   });
 
-  it('caps the browser above the timeline and scrolls inside it', () => {
+  it('caps the browser above the timeline, scrolls inside it, and keeps empty browser space click-through', () => {
     const html = renderToStaticMarkup(<Browser />);
     expect(html).toContain('data-chrome-scroll="browser"');
     expect(html).toContain('gcad-chrome-scroll');
     expect(html).toContain('overflow-y:auto');
     expect(html).toContain('100dvh');
     expect(html).toContain('aria-label="Browser"');
+    const scrollTag = html.match(/<div[^>]*data-chrome-scroll="browser"[^>]*>/)?.[0] ?? '';
+    expect(scrollTag).toContain('pointer-events:none');
+    expect(html).toContain('pointer-events:auto');
   });
 });
