@@ -31,11 +31,15 @@ import {
   HudCheckbox,
   HudSection,
   HudSegmented,
-  HudStatusPill,
+  HudStepBadge,
+  HudSteps,
   ToolHudShell,
   adaptiveFieldBoxStyle,
   adaptiveInputStyle,
   adaptiveModeBtnStyle,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
   useHudLayout,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
@@ -215,6 +219,7 @@ export function ThreadHud() {
       toolId="thread"
       title={editingId ? 'Edit Thread' : 'Thread'}
       onSubmit={commit}
+      onReset={resetSettings}
       onClose={close}
       closeLabel="Cancel thread"
       error={shown}
@@ -272,7 +277,6 @@ export function ThreadHud() {
         setXray={setXray}
         acceptAllSuggestedMates={acceptAllSuggestedMates}
         matchExistingThread={matchExistingThread}
-        resetSettings={resetSettings}
       />
     </ToolHudShell>
   );
@@ -328,7 +332,6 @@ function ThreadHudBody({
   setXray,
   acceptAllSuggestedMates,
   matchExistingThread,
-  resetSettings,
 }: {
   series: ThreadSeries;
   size: string;
@@ -379,7 +382,6 @@ function ThreadHudBody({
   setXray: (xray: boolean) => void;
   acceptAllSuggestedMates: () => void;
   matchExistingThread: (featureId: string) => void;
-  resetSettings: () => void;
 }) {
   const layout = useHudLayout();
   const sizes = threadSizesFor(series);
@@ -444,27 +446,49 @@ function ThreadHudBody({
       {/* Target face(s) + X-Ray see-through toggle */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <HudStatusPill>
-            {activeFaces.length > 0 ? (
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={clearFace}
-                title="Clear selected faces (or click a face in viewport to toggle it)"
+          <HudSteps ariaLabel="Thread selection step">
+            <span
+              data-step-state={activeFaces.length > 0 ? 'done' : 'active'}
+              style={hudStepSegmentStateStyle('solid', activeFaces.length === 0, activeFaces.length > 0, false, true)}
+            >
+              <span
+                aria-required={activeFaces.length === 0 ? true : undefined}
                 style={{
-                  ...adaptiveModeBtnStyle('solid', true, layout),
-                  maxWidth: 165,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
+                  ...hudStepHitStateBtnStyle('solid', activeFaces.length === 0, activeFaces.length > 0),
+                  cursor: 'default',
                 }}
+                title={
+                  activeFaces.length > 0
+                    ? 'Click more cylindrical faces in the viewport to add, or × to clear'
+                    : 'Required — Click a cylindrical face'
+                }
               >
-                {selectionLabel} ×
-              </button>
-            ) : (
-              <span style={{ fontSize: 12, color: cssVar('text-faint') }}>Pick a cylinder face</span>
-            )}
-          </HudStatusPill>
+                <HudStepBadge step={1} active={activeFaces.length === 0} done={activeFaces.length > 0} />
+                <span style={hudStepTextStyle}>{activeFaces.length > 0 ? selectionLabel : 'Pick a cylinder face'}</span>
+              </span>
+              {activeFaces.length > 0 && (
+                <button
+                  type="button"
+                  aria-label="Clear selected faces"
+                  title="Clear selected faces (or click a face in viewport to toggle it)"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={clearFace}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    color: cssVar('text-muted'),
+                    cursor: 'pointer',
+                    padding: '0 6px 0 2px',
+                    fontSize: 13,
+                    lineHeight: 1,
+                    flexShrink: 0,
+                  }}
+                >
+                  ×
+                </button>
+              )}
+            </span>
+          </HudSteps>
         </div>
         <button
           type="button"
@@ -475,8 +499,9 @@ function ThreadHudBody({
           style={{
             ...adaptiveModeBtnStyle('solid', xray, layout),
             flex: '0 0 auto',
+            height: 30,
             fontSize: 10.5,
-            padding: '3px 6px',
+            padding: '0 8px',
             whiteSpace: 'nowrap',
           }}
         >
@@ -556,7 +581,7 @@ function ThreadHudBody({
       )}
 
       {/* Series */}
-      <HudSegmented ariaLabel="Thread series">
+      <HudSegmented connected ariaLabel="Thread series">
         {SERIES.map((item) => (
           <button
             key={item}
@@ -564,7 +589,7 @@ function ThreadHudBody({
             aria-pressed={series === item}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setSeries(item)}
-            style={adaptiveModeBtnStyle('solid', series === item, layout)}
+            style={{ ...adaptiveModeBtnStyle('solid', series === item, layout), height: 28, fontSize: 11, padding: '0 4px' }}
           >
             {threadSeriesLabel(item)}
           </button>
@@ -633,7 +658,7 @@ function ThreadHudBody({
       {/* 3D-Print Clearance */}
       <HudSection title="Clearance">
         <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-          <HudSegmented ariaLabel="Thread clearance preset">
+          <HudSegmented connected ariaLabel="Thread clearance preset">
             {FITS.map((item) => (
               <button
                 key={item.value}
@@ -642,7 +667,7 @@ function ThreadHudBody({
                 title={item.title}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setFit(item.value)}
-                style={adaptiveModeBtnStyle('solid', !clearance.trim() && fit === item.value, layout)}
+                style={{ ...adaptiveModeBtnStyle('solid', !clearance.trim() && fit === item.value, layout), height: 26, padding: '0 4px' }}
               >
                 {item.label}
               </button>
@@ -712,7 +737,7 @@ function ThreadHudBody({
 
       {/* Flank angle profile */}
       <HudSection title="Flank">
-        <HudSegmented ariaLabel="Thread profile">
+        <HudSegmented connected ariaLabel="Thread profile">
           {PROFILES.map((item) => (
             <button
               key={item.value}
@@ -721,7 +746,7 @@ function ThreadHudBody({
               title={item.title}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setProfile(item.value)}
-              style={adaptiveModeBtnStyle('solid', profile === item.value, layout)}
+              style={{ ...adaptiveModeBtnStyle('solid', profile === item.value, layout), height: 26, fontSize: 11, padding: '0 4px' }}
             >
               {item.label}
             </button>
@@ -731,13 +756,13 @@ function ThreadHudBody({
 
       {/* Side + Hand */}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 6 }}>
-        <HudSegmented ariaLabel="Thread side">
+        <HudSegmented connected ariaLabel="Thread side">
           <button
             type="button"
             aria-pressed={side === 'external'}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setSide('external')}
-            style={adaptiveModeBtnStyle('solid', side === 'external', layout)}
+            style={{ ...adaptiveModeBtnStyle('solid', side === 'external', layout), height: 26, fontSize: 11, padding: '0 6px' }}
           >
             External
           </button>
@@ -746,19 +771,19 @@ function ThreadHudBody({
             aria-pressed={side === 'internal'}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setSide('internal')}
-            style={adaptiveModeBtnStyle('solid', side === 'internal', layout)}
+            style={{ ...adaptiveModeBtnStyle('solid', side === 'internal', layout), height: 26, fontSize: 11, padding: '0 6px' }}
           >
             Internal
           </button>
         </HudSegmented>
 
-        <HudSegmented ariaLabel="Thread hand">
+        <HudSegmented connected ariaLabel="Thread hand">
           <button
             type="button"
             aria-pressed={hand === 'right'}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setHand('right')}
-            style={adaptiveModeBtnStyle('solid', hand === 'right', layout)}
+            style={{ ...adaptiveModeBtnStyle('solid', hand === 'right', layout), height: 26, fontSize: 11, padding: '0 7px' }}
           >
             RH
           </button>
@@ -767,7 +792,7 @@ function ThreadHudBody({
             aria-pressed={hand === 'left'}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setHand('left')}
-            style={adaptiveModeBtnStyle('solid', hand === 'left', layout)}
+            style={{ ...adaptiveModeBtnStyle('solid', hand === 'left', layout), height: 26, fontSize: 11, padding: '0 7px' }}
           >
             LH
           </button>
@@ -867,25 +892,22 @@ function ThreadHudBody({
 
       <HudActions>
         <button
-          type="button"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={resetSettings}
-          title="Reset thread size, pitch, depth, clearance, and span to defaults"
-          style={{
-            ...adaptiveModeBtnStyle('solid', false, layout),
-            flex: '0 0 auto',
-            fontSize: 11,
-            padding: '5px 9px',
-          }}
-        >
-          Reset
-        </button>
-        <button
           type="submit"
-          disabled={commitProbing}
+          disabled={commitProbing || activeFaces.length === 0}
+          title={
+            commitProbing
+              ? 'Applying thread…'
+              : activeFaces.length === 0
+                ? 'Pick a cylindrical face first'
+                : 'Apply thread (Enter)'
+          }
           style={{
             ...hudCommitBtnStyle('solid'),
-            ...(commitProbing ? { opacity: 0.65, cursor: 'wait' } : {}),
+            ...(commitProbing
+              ? { opacity: 0.65, cursor: 'wait' }
+              : activeFaces.length === 0
+                ? { opacity: 0.5, cursor: 'not-allowed' }
+                : {}),
           }}
         >
           {commitProbing ? 'Working…' : 'OK'}

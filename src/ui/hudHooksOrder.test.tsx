@@ -16,6 +16,9 @@ import { useDraftStore } from '../solid/draftSession';
 import { useScaleStore } from '../solid/scaleSession';
 import { useFilletStore } from '../solid/filletSession';
 import { useChamferStore } from '../solid/chamferSession';
+import { useExtrudeStore } from '../solid/session';
+import { useHoleStore } from '../solid/holeSession';
+import { useThreadStore } from '../solid/threadSession';
 import { useConstructionPlaneStore } from '../construction/constructionPlaneSession';
 import { SplitBodyHud } from './SplitBodyHud';
 import { MirrorHud } from './MirrorHud';
@@ -30,6 +33,9 @@ import { DraftHud } from './DraftHud';
 import { ScaleHud } from './ScaleHud';
 import { FilletHud } from './FilletHud';
 import { ChamferHud } from './ChamferHud';
+import { ExtrudeHud } from './ExtrudeHud';
+import { HoleHud } from './HoleHud';
+import { ThreadHud } from './ThreadHud';
 import { ConstructionPlaneHud } from './ConstructionPlaneHud';
 
 const HOOK_NAME_RE = /^use[A-Z]/;
@@ -576,6 +582,91 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('New Body');
     expect(html).toContain('gcad-hud-segmented-connected');
     expect(html).not.toContain('>References<');
+  });
+
+  it('renders ExtrudeHud with Push / Pull / Extrude tabs, selection step badge, and connected toggles', () => {
+    const html = renderWithStoreState(
+      useExtrudeStore,
+      {
+        active: true,
+        editingId: null,
+        editOriginFace: null,
+        pullMode: 'extrude',
+        offsetType: 'auto',
+        distance: '10',
+        distance2: '10',
+        taper: '0',
+        taper2: '0',
+        span: 'one',
+        operation: 'new',
+        face: null,
+        faces: [],
+        error: null,
+      },
+      () => renderToStaticMarkup(<ExtrudeHud />),
+    );
+    expect(html).toContain('Push / Pull');
+    expect(html).toContain('Extrude');
+    expect(html).toContain('role="tablist"');
+    expect(html).toContain('Select profile or face');
+    expect(html).toContain('data-step-state="active"');
+    expect(html).toContain('aria-required="true"');
+    expect(html).toContain('Operation');
+    expect(html).toContain('Direction');
+    expect(html).toContain('gcad-hud-segmented-connected');
+    expect(html).toContain('title="Select a profile or face first"');
+  });
+
+  it('renders HoleHud keeping vertical layout with step badge, connected strips, and OK button', () => {
+    const html = renderWithStoreState(
+      useHoleStore,
+      {
+        active: true,
+        editingId: null,
+        placement: null,
+        spots: [],
+        purpose: 'clearance',
+        depthMode: 'through',
+        chartOpen: true,
+        error: null,
+      },
+      () => renderToStaticMarkup(<HoleHud />),
+    );
+    expect(html).toContain('gcad-tool-hud-vertical');
+    expect(html).toContain('aria-label="Hole selection step"');
+    expect(html).toContain('Click a face or point');
+    expect(html).toContain('data-step-state="active"');
+    expect(html).toContain('aria-required="true"');
+    expect(html).toContain('gcad-hud-segmented-connected');
+    expect(html).toContain('gcad-tool-hud-scroll');
+    expect(html).toContain('>OK<');
+    expect(html).not.toContain('>Apply<');
+  });
+
+  it('renders ThreadHud keeping vertical layout with step badge, connected strips, and header Reset', () => {
+    const html = renderWithStoreState(
+      useThreadStore,
+      {
+        active: true,
+        editingId: null,
+        series: 'metric',
+        size: 'M8',
+        face: null,
+        faces: [],
+        mateFace: null,
+        error: null,
+      },
+      () => renderToStaticMarkup(<ThreadHud />),
+    );
+    expect(html).toContain('gcad-tool-hud-vertical');
+    expect(html).toContain('aria-label="Thread selection step"');
+    expect(html).toContain('Pick a cylinder face');
+    expect(html).toContain('data-step-state="active"');
+    expect(html).toContain('aria-required="true"');
+    expect(html).toContain('gcad-hud-segmented-connected');
+    expect(html).toContain('aria-label="Reset Thread"');
+    expect(html).not.toContain('>Reset<');
+    expect(html).toContain('>OK<');
   });
 
   it('renders ConstructionPlaneHud Quick Plane return indicator and Use Plane button', () => {

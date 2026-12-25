@@ -39,11 +39,15 @@ import {
   HudActions,
   HudSection,
   HudSegmented,
-  HudStatusPill,
+  HudStepBadge,
+  HudSteps,
   ToolHudShell,
   adaptiveFieldBoxStyle,
   adaptiveInputStyle,
   adaptiveModeBtnStyle,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
   useHudLayout,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
@@ -604,23 +608,31 @@ function HoleHudBody({
 
   return (
     <>
-      {/* Status pill + X-Ray toggle (matches ThreadHud) */}
+      {/* Step badge + X-Ray toggle */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <HudStatusPill filled={placed}>
+          <HudSteps ariaLabel="Hole selection step">
             <span
-              style={{
-                padding: '0 4px',
-                fontSize: 12,
-                color: placed ? cssVar('text') : cssVar('text-muted'),
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
+              data-step-state={placed ? 'done' : 'active'}
+              style={hudStepSegmentStateStyle('solid', !placed, placed, false, true)}
             >
-              {statusText}
+              <span
+                aria-required={!placed ? true : undefined}
+                style={{
+                  ...hudStepHitStateBtnStyle('solid', !placed, placed),
+                  cursor: 'default',
+                }}
+                title={
+                  placed
+                    ? 'Placement selected — adjust parameters or click another face/point'
+                    : 'Required — Click a face or sketch point'
+                }
+              >
+                <HudStepBadge step={1} active={!placed} done={placed} />
+                <span style={hudStepTextStyle}>{statusText}</span>
+              </span>
             </span>
-          </HudStatusPill>
+          </HudSteps>
         </div>
         <button
           type="button"
@@ -631,8 +643,9 @@ function HoleHudBody({
           style={{
             ...adaptiveModeBtnStyle('solid', xray, layout),
             flex: '0 0 auto',
+            height: 30,
             fontSize: 10.5,
-            padding: '3px 7px',
+            padding: '0 8px',
             whiteSpace: 'nowrap',
           }}
         >
@@ -642,7 +655,7 @@ function HoleHudBody({
 
       {/* Purpose */}
       <HudSection title="Purpose" divided={false}>
-        <HudSegmented ariaLabel="Hole purpose">
+        <HudSegmented connected ariaLabel="Hole purpose">
           {PURPOSES.map((item) => (
             <button
               key={item.value}
@@ -653,8 +666,9 @@ function HoleHudBody({
               onClick={() => setPurpose(item.value)}
               style={{
                 ...adaptiveModeBtnStyle('solid', purpose === item.value, layout),
-                fontSize: 11,
-                padding: '4px 4px',
+                height: 28,
+                fontSize: 10.5,
+                padding: '0 2px',
               }}
             >
               {item.label}
@@ -681,7 +695,7 @@ function HoleHudBody({
             </select>
           </HudSection>
           <HudSection title="Fit" divided={false}>
-            <HudSegmented ariaLabel="Clearance fit">
+            <HudSegmented connected ariaLabel="Clearance fit">
               {CLEARANCE_FITS.map((fit) => (
                 <button
                   key={fit}
@@ -692,8 +706,9 @@ function HoleHudBody({
                   onClick={() => setClearanceFit(fit)}
                   style={{
                     ...adaptiveModeBtnStyle('solid', clearanceFit === fit, layout),
+                    height: 26,
                     fontSize: 10.5,
-                    padding: '4px 3px',
+                    padding: '0 3px',
                   }}
                 >
                   {CLEARANCE_LABELS[fit].label}
@@ -721,7 +736,7 @@ function HoleHudBody({
             </select>
           </HudSection>
           <HudSection title="Plastic Grip" divided={false}>
-            <HudSegmented ariaLabel="Self-tap plastic fit">
+            <HudSegmented connected ariaLabel="Self-tap plastic fit">
               {SELFTAP_FITS.map((fit) => (
                 <button
                   key={fit}
@@ -732,8 +747,9 @@ function HoleHudBody({
                   onClick={() => setSelfTapFit(fit)}
                   style={{
                     ...adaptiveModeBtnStyle('solid', selfTapFit === fit, layout),
+                    height: 26,
                     fontSize: 10.5,
-                    padding: '4px 3px',
+                    padding: '0 3px',
                   }}
                 >
                   {SELFTAP_FIT_LABEL[fit].label}
@@ -746,7 +762,7 @@ function HoleHudBody({
 
       {purpose === 'tap' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-          <HudSegmented ariaLabel="Tap thread standard">
+          <HudSegmented connected ariaLabel="Tap thread standard">
             {TAP_STANDARDS.map((std) => (
               <button
                 key={std.value}
@@ -756,8 +772,9 @@ function HoleHudBody({
                 onClick={() => setTapStandard(std.value)}
                 style={{
                   ...adaptiveModeBtnStyle('solid', tapStandard === std.value, layout),
+                  height: 26,
                   fontSize: 10,
-                  padding: '4px 2px',
+                  padding: '0 2px',
                 }}
               >
                 {std.label}
@@ -810,7 +827,7 @@ function HoleHudBody({
               </option>
             ))}
           </select>
-          <HudSegmented ariaLabel="Press fit class">
+          <HudSegmented connected ariaLabel="Press fit class">
             {PRESS_FITS.map((fit) => (
               <button
                 key={fit}
@@ -821,8 +838,9 @@ function HoleHudBody({
                 onClick={() => setPressFit(fit)}
                 style={{
                   ...adaptiveModeBtnStyle('solid', pressFit === fit, layout),
+                  height: 26,
                   fontSize: 9.5,
-                  padding: '4px 2px',
+                  padding: '0 2px',
                 }}
               >
                 {PRESS_FIT_LABEL[fit]}
@@ -836,7 +854,7 @@ function HoleHudBody({
       {purpose !== 'custom' && (
         <HudSection title="3D-Print Tolerance" divided={false}>
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 82px', gap: 5, alignItems: 'center' }}>
-            <HudSegmented ariaLabel="3D-print tolerance preset">
+            <HudSegmented connected ariaLabel="3D-print tolerance preset">
               {PRINT_TOL_PRESETS.map((p) => {
                 const activeTol = Math.abs(tolNum - p.mm) < 1e-4;
                 return (
@@ -849,8 +867,9 @@ function HoleHudBody({
                     onClick={() => setPrintTol(String(p.mm))}
                     style={{
                       ...adaptiveModeBtnStyle('solid', activeTol, layout),
+                      height: 26,
                       fontSize: 10,
-                      padding: '4px 2px',
+                      padding: '0 2px',
                     }}
                   >
                     {p.label}
@@ -953,13 +972,13 @@ function HoleHudBody({
         </HudSection>
 
         <HudSection title="Depth Mode" divided={false}>
-          <HudSegmented ariaLabel="Hole depth">
+          <HudSegmented connected ariaLabel="Hole depth">
             <button
               type="button"
               aria-pressed={depthMode === 'through'}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => setDepthMode('through')}
-              style={{ ...adaptiveModeBtnStyle('solid', depthMode === 'through', layout), fontSize: 11, padding: '4px 3px' }}
+              style={{ ...adaptiveModeBtnStyle('solid', depthMode === 'through', layout), height: 26, fontSize: 11, padding: '0 3px' }}
             >
               Through
             </button>
@@ -968,7 +987,7 @@ function HoleHudBody({
               aria-pressed={depthMode === 'blind'}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => setDepthMode('blind')}
-              style={{ ...adaptiveModeBtnStyle('solid', depthMode === 'blind', layout), fontSize: 11, padding: '4px 3px' }}
+              style={{ ...adaptiveModeBtnStyle('solid', depthMode === 'blind', layout), height: 26, fontSize: 11, padding: '0 3px' }}
             >
               Blind
             </button>
@@ -1022,7 +1041,7 @@ function HoleHudBody({
 
       {/* Seat / Shape (Simple / Counterbore / Countersink) */}
       <HudSection title="Seat Shape" divided={false}>
-        <HudSegmented ariaLabel="Hole seat shape">
+        <HudSegmented connected ariaLabel="Hole seat shape">
           {SEAT_OPTIONS.map((item) => {
             const activeSeat = seatKind === item.kind;
             return (
@@ -1060,7 +1079,7 @@ function HoleHudBody({
       {/* 3D-Print Teardrop Roof (for support-free horizontal bores) */}
       {(printProfile || teardrop !== 'off') && (
         <HudSection title="3D-Print Roof" divided={false}>
-          <HudSegmented ariaLabel="3D-print horizontal hole roof">
+          <HudSegmented connected ariaLabel="3D-print horizontal hole roof">
             {(
               [
                 ['off', 'Round', 'Standard circular bore'],
@@ -1078,8 +1097,9 @@ function HoleHudBody({
                   onClick={() => setTeardrop(mode)}
                   style={{
                     ...adaptiveModeBtnStyle('solid', isSelected, layout),
+                    height: 26,
                     fontSize: 10.5,
-                    padding: '4px 4px',
+                    padding: '0 4px',
                   }}
                 >
                   {label}
@@ -1185,13 +1205,13 @@ function HoleHudBody({
       {/* Placement mode */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <HudSegmented ariaLabel="Hole placement">
+          <HudSegmented connected ariaLabel="Hole placement">
             <button
               type="button"
               aria-pressed={placementMode === 'single'}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => setPlacementMode('single')}
-              style={{ ...adaptiveModeBtnStyle('solid', placementMode === 'single', layout), fontSize: 11, padding: '4px 6px' }}
+              style={{ ...adaptiveModeBtnStyle('solid', placementMode === 'single', layout), height: 26, fontSize: 11, padding: '0 6px' }}
             >
               Single
             </button>
@@ -1200,7 +1220,7 @@ function HoleHudBody({
               aria-pressed={placementMode === 'multiple'}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => setPlacementMode('multiple')}
-              style={{ ...adaptiveModeBtnStyle('solid', placementMode === 'multiple', layout), fontSize: 11, padding: '4px 6px' }}
+              style={{ ...adaptiveModeBtnStyle('solid', placementMode === 'multiple', layout), height: 26, fontSize: 11, padding: '0 6px' }}
             >
               Multiple{spotCount > 1 ? ` (${spotCount})` : ''}
             </button>
@@ -1273,7 +1293,7 @@ function HoleHudBody({
             gap: 5,
           }}
         >
-          <HudSegmented ariaLabel="Drill table category">
+          <HudSegmented connected ariaLabel="Drill table category">
             {([
               ['metric', 'Metric'],
               ['imperial', 'UNC/F'],
@@ -1289,15 +1309,16 @@ function HoleHudBody({
                 onClick={() => setChartTab(tab)}
                 style={{
                   ...adaptiveModeBtnStyle('solid', chartTab === tab, layout),
+                  height: 26,
                   fontSize: 9.5,
-                  padding: '3px 2px',
+                  padding: '0 2px',
                 }}
               >
                 {label}
               </button>
             ))}
           </HudSegmented>
-          <div style={{ maxHeight: 168, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <div className="gcad-tool-hud-scroll" style={{ maxHeight: 168, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
             {(chartTab === 'metric' || chartTab === 'imperial') &&
               TAP_DRILL_TABLE.filter((e) =>
                 chartTab === 'metric'
@@ -1427,7 +1448,7 @@ function HoleHudBody({
           }}
         >
           <HudSection title="Drill Point (Blind)" divided={false}>
-            <HudSegmented ariaLabel="Drill point">
+            <HudSegmented connected ariaLabel="Drill point">
               {DRILL_POINTS.map((item) => (
                 <button
                   key={item}
@@ -1435,7 +1456,7 @@ function HoleHudBody({
                   aria-pressed={drillPoint === item}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => setDrillPoint(item)}
-                  style={{ ...adaptiveModeBtnStyle('solid', drillPoint === item, layout), fontSize: 11, padding: '4px 4px' }}
+                  style={{ ...adaptiveModeBtnStyle('solid', drillPoint === item, layout), height: 26, fontSize: 11, padding: '0 4px' }}
                 >
                   {item === 'flat' ? 'Flat' : `${item}°`}
                 </button>
@@ -1445,7 +1466,7 @@ function HoleHudBody({
 
           <HudSection title="Start Offset" divided={false}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-              <HudSegmented ariaLabel="Start offset">
+              <HudSegmented connected ariaLabel="Start offset">
                 {OFFSET_MODES.map((item) => (
                   <button
                     key={item}
@@ -1453,7 +1474,7 @@ function HoleHudBody({
                     aria-pressed={offsetMode === item}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => setOffsetMode(item)}
-                    style={{ ...adaptiveModeBtnStyle('solid', offsetMode === item, layout), fontSize: 11, padding: '4px 4px' }}
+                    style={{ ...adaptiveModeBtnStyle('solid', offsetMode === item, layout), height: 26, fontSize: 11, padding: '0 4px' }}
                   >
                     {item === 'none' ? 'At face' : 'Below face'}
                   </button>
@@ -1492,8 +1513,18 @@ function HoleHudBody({
       )}
 
       <HudActions>
-        <button type="submit" style={hudCommitBtnStyle('solid')} title="Apply hole (Enter)">
-          Apply
+        <button
+          type="submit"
+          disabled={!placed && spotCount === 0}
+          style={{
+            ...hudCommitBtnStyle('solid'),
+            height: 26,
+            padding: '0 11px',
+            ...(!placed && spotCount === 0 ? { opacity: 0.5, cursor: 'not-allowed' } : {}),
+          }}
+          title={!placed && spotCount === 0 ? 'Click a face or sketch point first' : 'Apply hole (Enter)'}
+        >
+          OK
         </button>
       </HudActions>
     </>

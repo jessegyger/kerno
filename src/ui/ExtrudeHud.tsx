@@ -30,11 +30,18 @@ import {
   HudPair,
   HudSection,
   HudSegmented,
+  HudStepBadge,
+  HudSteps,
+  HudTabs,
   ToolHudShell,
   adaptiveFieldBoxStyle,
   adaptiveInputStyle,
   adaptiveModeBtnStyle,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
   useHudLayout,
+  useIsPhoneHorizontal,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudAccent, hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
@@ -269,17 +276,58 @@ export function ExtrudeHud() {
 
   if (!active) return null;
 
+  const canBranchFromEdit = Boolean(editingId && editOriginFace);
+  const showPullTabs = !editingId && (isFacePull || isPushPullMode || (selected === 0 && !face));
+  const modeTabs = canBranchFromEdit ? (
+    <HudTabs
+      ariaLabel="Edit existing extrude or create new feature on face"
+      activeId="edit"
+      onChange={(id) => {
+        if (id === 'push-pull') branchFromEdit('push-pull');
+        else if (id === 'extrude') branchFromEdit('extrude');
+      }}
+      tabs={[
+        { id: 'edit', label: 'Edit Extrude', title: 'Edit the existing Extrude distance, taper, and direction' },
+        { id: 'push-pull', label: 'New Offset', title: 'Create a new tip-level Push / Pull (Offset Face) on this face' },
+        { id: 'extrude', label: 'New Extrude', title: 'Create a new Extrude (Join / Cut / New body) straight off this face' },
+      ]}
+    />
+  ) : showPullTabs ? (
+    <HudTabs
+      ariaLabel="Push / Pull or Extrude"
+      activeId={pullMode}
+      onChange={(id) => setPullMode(id as FacePullMode)}
+      tabs={[
+        { id: 'push-pull', label: 'Push / Pull', title: 'Offset face along adjacent slanted or curved walls' },
+        ...(hasOpposingWallPair || pullMode === 'slide'
+          ? [
+              {
+                id: 'slide',
+                label: 'Move Wall',
+                title: 'Move both faces of a thin wall together while keeping wall thickness constant',
+              } as const,
+            ]
+          : []),
+        { id: 'extrude', label: 'Extrude', title: 'Extrude straight along the face normal' },
+      ]}
+    />
+  ) : null;
+
   return (
     <ToolHudShell
       category="solid"
       toolId="extrude"
       title={isPushPullMode ? (pullMode === 'slide' ? 'Move Wall' : 'Push / Pull') : 'Extrude'}
+      phoneHeaderSlot={modeTabs}
       onSubmit={commit}
       onClose={close}
       closeLabel={isPushPullMode ? 'Cancel push / pull' : 'Cancel extrude'}
       error={error}
     >
       <ExtrudeHudBody
+        modeTabs={modeTabs}
+        selectedCount={selected}
+        faceCount={faces.length > 0 ? faces.length : face ? 1 : 0}
         isFacePull={isFacePull}
         isPushPullMode={isPushPullMode}
         hasOpposingWallPair={hasOpposingWallPair}
@@ -355,9 +403,11 @@ export function ExtrudeHud() {
 }
 
 function ExtrudeHudBody({
+  modeTabs,
+  selectedCount,
+  faceCount,
   isFacePull,
   isPushPullMode,
-  hasOpposingWallPair,
   pullMode,
   offsetType,
   hasSketchBinding,
@@ -366,9 +416,6 @@ function ExtrudeHudBody({
   bindingAtTip,
   autoResolvedOffset,
   isEditing,
-  canBranchFromEdit,
-  branchFromEdit,
-  setPullMode,
   setOffsetType,
   distance,
   distance2,
@@ -408,6 +455,9 @@ function ExtrudeHudBody({
   hasBody,
   disabled,
 }: {
+  modeTabs: React.ReactNode;
+  selectedCount: number;
+  faceCount: number;
   isFacePull: boolean;
   isPushPullMode: boolean;
   hasOpposingWallPair: boolean;
@@ -462,6 +512,8 @@ function ExtrudeHudBody({
   disabled: boolean;
 }) {
   const layout = useHudLayout();
+  const isVertical = layout === 'vertical';
+  const isPhoneHorizontal = useIsPhoneHorizontal();
   const [layersHot, setLayersHot] = useState(false);
   const [layersDraft, setLayersDraft] = useState<string | null>(null);
   const displayLayers =
@@ -500,75 +552,60 @@ function ExtrudeHudBody({
         ['new', 'New body'],
       ] as const);
 
+  const selectionDone = !disabled;
+  const selectionLabel = disabled
+    ? isPushPullMode
+      ? 'Select face'
+      : 'Select profile or face'
+    : selectedCount > 0
+      ? `${selectedCount} profile${selectedCount === 1 ? '' : 's'}`
+      : faceCount > 1
+        ? `${faceCount} faces`
+        : 'Face';
+  const selectionRow = (
+    <div style={isVertical || isPhoneHorizontal ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
+      <HudSteps ariaLabel="Extrude selection step">
+        <span
+          data-step-state={selectionDone ? 'done' : 'active'}
+          style={hudStepSegmentStateStyle('solid', !selectionDone, selectionDone, false, isVertical)}
+        >
+          <span
+            aria-required={!selectionDone ? true : undefined}
+            style={{
+              ...hudStepHitStateBtnStyle('solid', !selectionDone, selectionDone),
+              cursor: 'default',
+            }}
+            title={
+              selectionDone
+                ? isPushPullMode
+                  ? 'Face selected — drag arrow or enter offset distance'
+                  : 'Profile or face selected — click more to add'
+                : 'Required — Select a sketch profile or solid face'
+            }
+          >
+            <HudStepBadge step={1} active={!selectionDone} done={selectionDone} />
+            <span style={hudStepTextStyle}>{selectionLabel}</span>
+          </span>
+        </span>
+      </HudSteps>
+    </div>
+  );
+
   return (
     <>
-      {canBranchFromEdit ? (
-        <HudSection title="Mode" divided={false}>
-          <HudSegmented ariaLabel="Edit existing extrude or create new feature on face">
-            <button
-              type="button"
-              aria-pressed={true}
-              onMouseDown={(e) => e.preventDefault()}
-              style={adaptiveModeBtnStyle('solid', true, layout)}
-              title="Edit the existing Extrude distance, taper, and direction"
-            >
-              Edit Extrude
-            </button>
-            <button
-              type="button"
-              aria-pressed={false}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => branchFromEdit('push-pull')}
-              style={adaptiveModeBtnStyle('solid', false, layout)}
-              title="Create a new tip-level Push / Pull (Offset Face) on this face"
-            >
-              New Offset
-            </button>
-            <button
-              type="button"
-              aria-pressed={false}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => branchFromEdit('extrude')}
-              style={adaptiveModeBtnStyle('solid', false, layout)}
-              title="Create a new Extrude (Join / Cut / New body) straight off this face"
-            >
-              New Extrude
-            </button>
-          </HudSegmented>
-        </HudSection>
-      ) : !isEditing && (isFacePull || isPushPullMode || disabled) ? (
-        <HudSection title="Mode" divided={false}>
-          <HudSegmented ariaLabel="Push / Pull or Extrude">
-            {([
-              ['push-pull', 'Push / Pull'],
-              ...(hasOpposingWallPair || pullMode === 'slide' ? ([['slide', 'Move Wall']] as const) : []),
-              ['extrude', 'Extrude'],
-            ] as readonly (readonly [FacePullMode, string])[]).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={pullMode === id}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setPullMode(id)}
-                style={adaptiveModeBtnStyle('solid', pullMode === id, layout)}
-                title={
-                  id === 'slide'
-                    ? 'Move both faces of a thin wall together while keeping wall thickness constant'
-                    : id === 'push-pull'
-                      ? 'Offset face along adjacent slanted or curved walls'
-                      : 'Extrude straight along the face normal'
-                }
-              >
-                {label}
-              </button>
-            ))}
-          </HudSegmented>
-        </HudSection>
-      ) : null}
+      {!isPhoneHorizontal && modeTabs}
+
+      {isPhoneHorizontal ? (
+        <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
+          {selectionRow}
+        </div>
+      ) : (
+        selectionRow
+      )}
 
       {isPushPullMode && pullMode === 'push-pull' && !isEditing ? (
         <HudSection title="Offset Type" divided={false}>
-          <HudSegmented ariaLabel="Push / Pull offset type">
+          <HudSegmented connected ariaLabel="Push / Pull offset type">
             {([
               [
                 'auto',
@@ -616,13 +653,14 @@ function ExtrudeHudBody({
                     isExplicit,
                     layout,
                     isDisabled
-                      ? { opacity: 0.38, cursor: 'not-allowed' }
+                      ? { opacity: 0.38, cursor: 'not-allowed', height: isVertical ? 28 : 26 }
                       : isAutoChosen
                         ? {
-                            border: `1px solid color-mix(in srgb, ${solidAccent} 65%, transparent)`,
-                            background: `color-mix(in srgb, ${solidAccent} 6%, transparent)`,
+                            height: isVertical ? 28 : 26,
+                            boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${solidAccent} 65%, transparent)`,
+                            background: `color-mix(in srgb, ${solidAccent} 8%, transparent)`,
                           }
-                        : undefined,
+                        : { height: isVertical ? 28 : 26 },
                   )}
                   title={tip}
                 >
@@ -655,7 +693,7 @@ function ExtrudeHudBody({
             type="button"
             onClick={flip}
             onMouseDown={(e) => e.preventDefault()}
-            style={hudModeBtnStyle('solid', false)}
+            style={{ ...hudModeBtnStyle('solid', false), height: isVertical ? 30 : 26, padding: '0 9px' }}
             title="Flip direction"
           >
             Flip
@@ -770,7 +808,7 @@ function ExtrudeHudBody({
               aria-pressed={layerSnap}
               onMouseDown={(e) => e.preventDefault()}
               onClick={onToggleLayerSnap}
-              style={hudModeBtnStyle('solid', layerSnap)}
+              style={{ ...hudModeBtnStyle('solid', layerSnap), height: isVertical ? 30 : 26, padding: '0 9px' }}
               title={`Snap drag to ${layerHeightMm} mm layer height`}
             >
               Snap
@@ -907,7 +945,7 @@ function ExtrudeHudBody({
       })() : null}
 
       <HudSection title="Operation" divided={false}>
-        <HudSegmented ariaLabel="Extrude mode">
+        <HudSegmented connected ariaLabel="Extrude mode">
           {opChoices.map(([id, label]) => {
             const isDisabled = id === 'cut' && !hasBody;
             return (
@@ -922,7 +960,9 @@ function ExtrudeHudBody({
                   'solid',
                   operation === id,
                   layout,
-                  isDisabled ? { opacity: 0.38, cursor: 'not-allowed' } : undefined,
+                  isDisabled
+                    ? { opacity: 0.38, cursor: 'not-allowed', height: isVertical ? 28 : 26 }
+                    : { height: isVertical ? 28 : 26 },
                 )}
               >
                 {label}
@@ -934,7 +974,7 @@ function ExtrudeHudBody({
 
       {!isFacePull && !isPushPullMode ? (
         <HudSection title="Direction" divided={false}>
-          <HudSegmented ariaLabel="Extrude direction">
+          <HudSegmented connected ariaLabel="Extrude direction">
             {([
               ['one', '1 Side'],
               ['symmetric', 'Symmetric'],
@@ -946,7 +986,7 @@ function ExtrudeHudBody({
                 aria-pressed={span === id}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setSpan(id as ExtrudeSpan)}
-                style={adaptiveModeBtnStyle('solid', span === id, layout)}
+                style={adaptiveModeBtnStyle('solid', span === id, layout, { height: isVertical ? 28 : 26 })}
               >
                 {label}
               </button>
@@ -991,7 +1031,15 @@ function ExtrudeHudBody({
       ) : null}
 
       <HudActions>
-        <button type="submit" style={commitBtn} disabled={disabled}>
+        <button
+          type="submit"
+          style={{
+            ...commitBtn,
+            ...(disabled ? { opacity: 0.5, cursor: 'not-allowed' } : {}),
+          }}
+          disabled={disabled}
+          title={disabled ? 'Select a profile or face first' : 'Apply (Enter)'}
+        >
           OK
         </button>
       </HudActions>
