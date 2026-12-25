@@ -14811,6 +14811,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         liveGizmo.setAngleDeg(a1 * frac);
         liveGizmo.setSecondAngleDeg(revolveSpan === 'two' ? a2 * frac : null);
       }
+      markSceneDirtyRef.current?.();
     };
 
     const initialFrac = shouldAnimate
@@ -14866,6 +14867,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         revolveOperation,
       );
       applyClippingToObject(previewGroup, clipPlanesRef.current);
+      markSceneDirtyRef.current?.();
     }
 
     return () => {
