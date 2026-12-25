@@ -265,9 +265,13 @@ async function captureFullAppScreenshot(): Promise<CapturedScreenshot | null> {
       ignoreElements: (el) => {
         if (!(el instanceof Element)) return false;
         if (el.hasAttribute('data-bug-report-ignore')) return true;
+        const tag = el.tagName;
+        if (tag === 'NOSCRIPT' || tag === 'SCRIPT' || tag === 'TEMPLATE') return true;
         return false;
       },
       onclone: (clonedDoc) => {
+        // Remove <noscript> (which renders its raw fallback text at (0,0) in html2canvas's scriptless iframe)
+        clonedDoc.querySelectorAll('noscript, script, template').forEach((n) => n.remove());
         const makeTransparent = (el: HTMLElement | null) => {
           if (!el) return;
           el.style.setProperty('background', 'transparent', 'important');
