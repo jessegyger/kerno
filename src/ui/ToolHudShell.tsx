@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { AlertTriangle, Calculator, Check, GripHorizontal, Minus } from 'lucide-react';
-import { sketchTools } from '../sketch/registry';
+import { AlertTriangle, Calculator, Check, GripHorizontal, Minus, RotateCcw } from 'lucide-react';
+import { sketchTools, startRegisteredTool } from '../sketch/registry';
+import { useSelectionStore } from '../session/selection';
 import { cssVar } from './theme';
 import { TIMELINE_HEIGHT_PX } from './chromeLayout';
 import { useHudErrorStore } from './hudErrorStore';
@@ -79,6 +80,7 @@ export interface ToolHudShellProps {
   icon?: React.ReactNode;
   as?: 'form' | 'div';
   onSubmit?: (e: React.FormEvent) => void;
+  onReset?: () => void;
   onClose?: () => void;
   closeLabel?: string;
   closeTitle?: string;
@@ -229,6 +231,7 @@ export function ToolHudShell({
   icon,
   as = 'form',
   onSubmit,
+  onReset,
   onClose,
   closeLabel = 'Close tool',
   closeTitle = 'Close (Esc)',
@@ -814,6 +817,32 @@ export function ToolHudShell({
     </HudWindowButton>
   ) : null;
 
+  const isRegisteredTool =
+    !isPanel && toolId ? sketchTools().some((t) => t.id === toolId) : false;
+  const canResetTool =
+    !isPanel && Boolean(onReset || (onClose && isRegisteredTool && !/^edit\b/i.test(title)));
+  const handleResetTool = () => {
+    if (onReset) {
+      onReset();
+      return;
+    }
+    if (!onClose || !toolId) return;
+    onClose();
+    useSelectionStore.getState().clear();
+    window.setTimeout(() => {
+      startRegisteredTool(toolId);
+    }, 0);
+  };
+  const resetToolButton = canResetTool ? (
+    <HudWindowButton
+      ariaLabel={`Reset ${title}`}
+      title="Reset tool to beginning"
+      onClick={handleResetTool}
+    >
+      <RotateCcw size={13} />
+    </HudWindowButton>
+  ) : null;
+
   const content = (
     <HudShellContext.Provider value={{ layout: effectiveLayout, category, isPhoneHorizontal }}>
       <style>{HUD_SCROLL_CSS}</style>
@@ -951,6 +980,7 @@ export function ToolHudShell({
                 </HudWindowButton>
               </>
             ) : null}
+            {resetToolButton}
             {onClose ? (
               <HudCloseButton onClick={onClose} title={closeTitle} ariaLabel={closeLabel} />
             ) : null}
@@ -991,6 +1021,8 @@ export function ToolHudShell({
       ) : null}
 
       {!hasTopHeaderBar && numpadToggleButton}
+
+      {!hasTopHeaderBar && resetToolButton}
 
       {!hasTopHeaderBar && onClose ? (
         <HudCloseButton onClick={onClose} title={closeTitle} ariaLabel={closeLabel} />

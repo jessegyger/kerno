@@ -11,6 +11,9 @@ import { useCombineStore } from '../solid/combineSession';
 import { usePatternRectStore } from '../solid/patternRectSession';
 import { usePatternCircStore } from '../solid/patternCircSession';
 import { usePatternPathStore } from '../solid/patternPathSession';
+import { useShellStore } from '../solid/shellSession';
+import { useDraftStore } from '../solid/draftSession';
+import { useScaleStore } from '../solid/scaleSession';
 import { useConstructionPlaneStore } from '../construction/constructionPlaneSession';
 import { SplitBodyHud } from './SplitBodyHud';
 import { MirrorHud } from './MirrorHud';
@@ -20,6 +23,9 @@ import { CombineHud } from './CombineHud';
 import { PatternRectHud } from './PatternRectHud';
 import { PatternCircHud } from './PatternCircHud';
 import { PatternPathHud } from './PatternPathHud';
+import { ShellHud } from './ShellHud';
+import { DraftHud } from './DraftHud';
+import { ScaleHud } from './ScaleHud';
 import { ConstructionPlaneHud } from './ConstructionPlaneHud';
 
 const HOOK_NAME_RE = /^use[A-Z]/;
@@ -328,6 +334,110 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('Align');
     expect(html).toContain('Operation');
     expect(html).toContain('gcad-hud-segmented-connected');
+  });
+
+  it('renders ShellHud with folder tabs, numbered step badge, and Thickness section', () => {
+    const html = renderWithStoreState(
+      useShellStore,
+      {
+        active: true,
+        target: 'face',
+        bodyId: 'body_1',
+        openings: [],
+        thickness: '2',
+        error: null,
+      },
+      () => renderToStaticMarkup(<ShellHud />),
+    );
+    expect(html).toContain('Shell');
+    expect(html).toContain('role="tablist"');
+    expect(html).toContain('Face');
+    expect(html).toContain('Body');
+    expect(html).toContain('Click faces to open');
+    expect(html).toContain('data-step-state="active"');
+    expect(html).toContain('aria-required="true"');
+    expect(html).toContain('Thickness');
+  });
+
+  it('renders DraftHud with folder tabs, numbered steps, Tangent Chain checkbox, and connected toggles', () => {
+    const html = renderWithStoreState(
+      useDraftStore,
+      {
+        active: true,
+        draftType: 'fixedPlane',
+        pickStep: 'pull',
+        pullPlane: null,
+        partingTool: null,
+        faces: [],
+        fixedEdges: [],
+        tangentChain: true,
+        flipPullDirection: false,
+        angleMode: 'relative',
+        direction: 'oneSide',
+        partingLineType: 'move',
+        angle: '5',
+        angle2: '5',
+        error: null,
+      },
+      () => renderToStaticMarkup(<DraftHud />),
+    );
+    expect(html).toContain('Draft');
+    expect(html).toContain('role="tablist"');
+    expect(html).toContain('Fixed Plane');
+    expect(html).toContain('Parting Line');
+    expect(html).toContain('Pull plane');
+    expect(html).toContain('Select faces');
+    expect(html).toContain('Tangent Chain');
+    expect(html).toContain('gcad-hud-segmented-connected');
+  });
+
+  it('renders ScaleHud with selection step badge, connected Type/Origin toggles, and Scale section', () => {
+    const html = renderWithStoreState(
+      useScaleStore,
+      {
+        active: true,
+        editingId: null,
+        pickStep: 'bodies',
+        bodies: [],
+        mode: 'uniform',
+        factor: '1',
+        sx: '1',
+        sy: '1',
+        sz: '1',
+        anchor: 'center',
+        anchorPoint: null,
+        refFace: null,
+        deltaDistance: '0',
+        error: null,
+      },
+      () => renderToStaticMarkup(<ScaleHud />),
+    );
+    expect(html).toContain('Scale');
+    expect(html).toContain('Select bodies');
+    expect(html).toContain('data-step-state="active"');
+    expect(html).toContain('aria-required="true"');
+    expect(html).toContain('Type');
+    expect(html).toContain('Origin');
+    expect(html).toContain('Reference');
+    expect(html).toContain('gcad-hud-segmented-connected');
+  });
+
+  it('hides the fallback Reset tool button while in Edit mode', () => {
+    const html = renderWithStoreState(
+      useScaleStore,
+      {
+        active: true,
+        editingId: 'feat_1',
+        pickStep: 'bodies',
+        bodies: ['body_1'],
+        mode: 'uniform',
+        factor: '1',
+        error: null,
+      },
+      () => renderToStaticMarkup(<ScaleHud />),
+    );
+    expect(html).toContain('Edit Scale');
+    expect(html).not.toContain('aria-label="Reset Edit Scale"');
   });
 
   it('renders MirrorHud pilot layout with folder tabs, labeled sections, icon-only quick plane, and connected operation toggle', () => {

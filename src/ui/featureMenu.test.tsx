@@ -63,4 +63,19 @@ describe('FeatureMenu', () => {
     expect(html.indexOf('Repeat Line')).toBeLessThan(html.indexOf('Quick sketch tools'));
     expect(html.indexOf('Quick sketch tools')).toBeLessThan(html.indexOf('Selection Mode'));
   });
+
+  it('renders Show Grid checkbox when gridToggle is passed on open workspace', () => {
+    const html = renderToStaticMarkup(
+      <FeatureMenu
+        x={10}
+        y={10}
+        onClose={() => {}}
+        gridToggle={{ visible: true, onToggle: () => {} }}
+        onResetOrbit={() => {}}
+      />,
+    );
+    expect(html).toContain('Show Grid');
+    expect(html).toContain('role="menuitemcheckbox"');
+    expect(html.indexOf('Reset Orbit')).toBeLessThan(html.indexOf('Show Grid'));
+  });
 });

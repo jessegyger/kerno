@@ -4,7 +4,7 @@
  */
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowDownToLine, Check, Crosshair, Download, Focus, Layers, Orbit, Pencil, RotateCcw } from 'lucide-react';
+import { ArrowDownToLine, Check, Crosshair, Download, Focus, Grid3X3, Layers, Orbit, Pencil, RotateCcw } from 'lucide-react';
 import '../core/commands/coreCommands';
 import type { FeatureNode } from '../core/document/types';
 import { useDocumentStore } from '../core/commands/store';
@@ -208,6 +208,7 @@ export function FeatureMenu({
   onClose,
   repeatAction,
   selectionMode,
+  gridToggle,
   onCreateSketch,
   onSetPrintBottom,
   onSelectThrough,
@@ -230,6 +231,7 @@ export function FeatureMenu({
   repeatAction?: { label: string; onClick: () => void };
   sketchQuickTools?: { id: string; label: string; icon: ReactNode; onClick: () => void }[];
   selectionMode?: { mode: SelectionMode; onChange: (mode: SelectionMode) => void };
+  gridToggle?: { visible: boolean; onToggle: () => void };
   onCreateSketch?: () => void;
   onSetPrintBottom?: () => void;
   onSelectThrough?: () => void;
@@ -291,6 +293,7 @@ export function FeatureMenu({
     repeatAction ||
       hasQuickTools ||
       selectionMode ||
+      gridToggle ||
       onCreateSketch ||
       onSetPrintBottom ||
       sketchConstructionAction ||
@@ -309,6 +312,7 @@ export function FeatureMenu({
     (repeatAction ? 1 : 0) +
     (hasQuickTools ? 1 : 0) +
     (selectionMode ? 3 : 0) +
+    (gridToggle ? 1 : 0) +
     (onCreateSketch ? 1 : 0) +
     (onSetPrintBottom ? 1 : 0) +
     (sketchConstructionAction ? 1 : 0) +
@@ -607,6 +611,25 @@ export function FeatureMenu({
     );
   }
 
+  const gridSection: ReactNode[] = [];
+  if (gridToggle) {
+    gridSection.push(
+      <MenuItem
+        key="toggle-grid"
+        role="menuitemcheckbox"
+        active={gridToggle.visible}
+        onClick={() => {
+          gridToggle.onToggle();
+          onClose();
+        }}
+      >
+        <Grid3X3 size={14} style={{ flex: 'none', color: gridToggle.visible ? cssVar('accent') : cssVar('text-muted') }} />
+        <span style={{ flex: 1 }}>Show Grid</span>
+        {gridToggle.visible ? <Check size={13} style={{ flex: 'none' }} /> : null}
+      </MenuItem>,
+    );
+  }
+
   const bodySection: ReactNode[] = [];
   if (onSelectThrough) {
     bodySection.push(
@@ -699,6 +722,7 @@ export function FeatureMenu({
     constraintSection,
     selectionSection,
     orbitSection,
+    gridSection,
     bodySection,
     featureSection,
   ].filter((s) => s.length > 0);

@@ -19721,6 +19721,17 @@ function disposeThreeObject(obj: THREE.Object3D): void {
                 }
               : undefined
           }
+          gridToggle={
+            !solidMenu.bodyId && !(solidMenu.sketchCurves && solidMenu.sketchCurves.length > 0)
+              ? {
+                  visible: useSettingsStore.getState().showGroundGrid,
+                  onToggle: () => {
+                    const s = useSettingsStore.getState();
+                    s.setShowGroundGrid(!s.showGroundGrid);
+                  },
+                }
+              : undefined
+          }
           onCreateSketch={
             solidMenu.sketchFace && sketchMode !== 'draw'
               ? () => {

@@ -10,18 +10,28 @@ import {
   HudActions,
   HudField,
   HudPair,
-  HudSegmented,
-  HudStatusPill,
+  HudSection,
+  HudStepBadge,
+  HudSteps,
+  HudTabs,
   ToolHudShell,
   adaptiveFieldBoxStyle,
   adaptiveInputStyle,
-  adaptiveModeBtnStyle,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
   useHudLayout,
+  useIsPhoneHorizontal,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
 import { LengthUnitLabel, useDisplayLengthUnit } from './UnitLabel';
+
+const SHELL_TARGET_TABS = [
+  { id: 'face', label: 'Face', title: 'Open selected faces and hollow inward' },
+  { id: 'body', label: 'Body', title: 'Create a closed hollow shell' },
+] as const;
 
 /** Shell uses the unified draggable ToolHudShell layout. */
 export function ShellHud() {
@@ -81,6 +91,14 @@ export function ShellHud() {
       category="solid"
       toolId="shell"
       title="Shell"
+      phoneHeaderSlot={
+        <HudTabs
+          ariaLabel="Shell target"
+          activeId={target}
+          onChange={(id) => setTarget(id as 'face' | 'body')}
+          tabs={SHELL_TARGET_TABS}
+        />
+      }
       onSubmit={commit}
       onClose={close}
       closeLabel="Cancel shell"
@@ -88,6 +106,7 @@ export function ShellHud() {
     >
       <ShellHudBody
         target={target}
+        hasBody={Boolean(bodyId)}
         openingsCount={openings.length}
         thickness={thickness}
         thicknessMm={thicknessMm}
@@ -115,6 +134,7 @@ export function ShellHud() {
 
 function ShellHudBody({
   target,
+  hasBody,
   openingsCount,
   thickness,
   thicknessMm,
@@ -130,6 +150,7 @@ function ShellHudBody({
   clearOpenings,
 }: {
   target: 'face' | 'body';
+  hasBody: boolean;
   openingsCount: number;
   thickness: string;
   thicknessMm: number;
@@ -145,6 +166,8 @@ function ShellHudBody({
   clearOpenings: () => void;
 }) {
   const layout = useHudLayout();
+  const isVertical = layout === 'vertical';
+  const isPhoneHorizontal = useIsPhoneHorizontal();
   const [wallsHot, setWallsHot] = useState(false);
   const [wallsDraft, setWallsDraft] = useState<string | null>(null);
   const displayWalls =
@@ -163,176 +186,218 @@ function ShellHudBody({
   const stepWalls = (delta: number) => {
     if (!lineWidthMm || lineWidthMm <= 0) return;
     const current = thicknessMm / lineWidthMm;
-    const base = Math.abs(current - Math.round(current)) < 0.01
-      ? Math.round(current)
-      : delta > 0
-        ? Math.floor(current)
-        : Math.ceil(current);
+    const base =
+      Math.abs(current - Math.round(current)) < 0.01
+        ? Math.round(current)
+        : delta > 0
+          ? Math.floor(current)
+          : Math.ceil(current);
     const next = Math.max(1, base + delta);
     setWallsDraft(null);
     applyWallCount(next);
   };
-  return (
-    <>
-      <HudSegmented ariaLabel="Shell target">
-        <button
-          type="button"
-          aria-pressed={target === 'face'}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => setTarget('face')}
-          style={adaptiveModeBtnStyle('solid', target === 'face', layout)}
-        >
-          Face
-        </button>
-        <button
-          type="button"
-          aria-pressed={target === 'body'}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => setTarget('body')}
-          style={adaptiveModeBtnStyle('solid', target === 'body', layout)}
-        >
-          Body
-        </button>
-      </HudSegmented>
 
-      <HudStatusPill filled={target === 'body' || openingsCount > 0}>
+  const stepDone = target === 'body' ? hasBody : openingsCount > 0;
+  const stepText =
+    target === 'body'
+      ? hasBody
+        ? 'Closed shell'
+        : 'Select body'
+      : openingsCount === 0
+        ? 'Click faces to open'
+        : `${openingsCount} open face${openingsCount === 1 ? '' : 's'}`;
+  const canCommit = target === 'face' ? openingsCount > 0 && hasBody : hasBody;
+
+  const selectionRow = (
+    <div style={isVertical ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
+      <HudSteps ariaLabel="Shell selection step">
         <span
-          style={{
-            padding: layout === 'vertical' ? 0 : '0 6px',
-            fontSize: 12,
-            color: target === 'body' || openingsCount > 0 ? cssVar('text') : cssVar('text-muted'),
-          }}
+          data-step-state={stepDone ? 'done' : 'active'}
+          style={hudStepSegmentStateStyle('solid', !stepDone, stepDone, false, isVertical)}
         >
-          {target === 'body'
-            ? 'Closed shell'
-            : openingsCount === 0
-              ? 'Click faces to open'
-              : `${openingsCount} open face${openingsCount === 1 ? '' : 's'}`}
-        </span>
-        {openingsCount > 0 ? (
-          <button
-            type="button"
-            aria-label="No opening"
-            title="No opening"
-            onClick={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              clearOpenings();
+          <span
+            aria-required={!stepDone ? true : undefined}
+            style={{
+              ...hudStepHitStateBtnStyle('solid', !stepDone, stepDone),
+              cursor: 'default',
             }}
-            style={clearBtn}
+            title={
+              target === 'body'
+                ? hasBody
+                  ? 'Body selected for closed hollow shell'
+                  : 'Required — Click a solid body to shell'
+                : openingsCount > 0
+                  ? `${openingsCount} opening face${openingsCount === 1 ? '' : 's'} selected`
+                  : 'Required — Click faces to open'
+            }
           >
-            ×
-          </button>
-        ) : null}
-      </HudStatusPill>
-
-      <HudField label="Thickness" hideLabelInHorizontal>
-        <label style={adaptiveFieldBoxStyle('solid', hot, layout)}>
-          <VariableOfferInput
-            ref={thicknessRef}
-            value={thickness.replace(/mm$/i, '')}
-            placeholder="2"
-            aria-label="Shell thickness in millimeters"
-            inputMode="decimal"
-            autoComplete="off"
-            spellCheck={false}
-            onFocus={() => setHot(true)}
-            onBlur={() => setHot(false)}
-            onChange={(event) => setThickness(event.target.value, 'type')}
-            style={adaptiveInputStyle(layout, 52, thickness.replace(/mm$/i, ''))}
-          />
-          <LengthUnitLabel style={hudUnitStyle} />
-        </label>
-      </HudField>
-
-      {lineWidthMm !== null ? (
-        <HudField label="Walls" hideLabelInHorizontal>
-          <HudPair>
-            <label
-              style={{ ...adaptiveFieldBoxStyle('solid', wallsHot, layout), gap: 2, paddingRight: 3 }}
-              title={`Wall count at ${lineWidthMm} mm extrusion line width — type a count to set thickness`}
-            >
-              <input
-                type="text"
-                inputMode="decimal"
-                value={displayWalls}
-                placeholder="3"
-                aria-label="Shell thickness in print walls"
-                autoComplete="off"
-                spellCheck={false}
-                onFocus={(e) => {
-                  setWallsHot(true);
-                  setWallsDraft(formatCountRatio(thicknessMm / lineWidthMm));
-                  e.currentTarget.select();
-                }}
-                onBlur={() => {
-                  setWallsHot(false);
-                  setWallsDraft(null);
-                }}
-                onChange={(event) => {
-                  const txt = event.target.value;
-                  setWallsDraft(txt);
-                  const trimmed = txt.trim();
-                  if (!trimmed || trimmed === '.') return;
-                  const parsed = Number(trimmed);
-                  if (Number.isFinite(parsed) && parsed > 0) {
-                    applyWallCount(parsed);
-                  }
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === 'ArrowUp') {
-                    event.preventDefault();
-                    stepWalls(1);
-                  } else if (event.key === 'ArrowDown') {
-                    event.preventDefault();
-                    stepWalls(-1);
-                  }
-                }}
-                style={adaptiveInputStyle(layout, 40, displayWalls)}
-              />
-              <span style={hudUnitStyle} title={`${lineWidthMm} mm per wall`}>
-                W
-              </span>
-              <span style={wallStepperColStyle}>
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label="Increase walls by 1"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => stepWalls(1)}
-                  style={wallStepperBtnStyle}
-                >
-                  ▲
-                </button>
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label="Decrease walls by 1"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => stepWalls(-1)}
-                  style={wallStepperBtnStyle}
-                >
-                  ▼
-                </button>
-              </span>
-            </label>
+            <HudStepBadge step={1} active={!stepDone} done={stepDone} />
+            <span style={hudStepTextStyle}>{stepText}</span>
+          </span>
+          {target === 'face' && openingsCount > 0 ? (
             <button
               type="button"
-              aria-pressed={wallSnap}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={onToggleWallSnap}
-              style={hudModeBtnStyle('solid', wallSnap)}
-              title={`Snap drag to ${lineWidthMm} mm walls`}
+              aria-label="Clear opening faces"
+              title="Clear opening faces"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                clearOpenings();
+              }}
+              style={clearBtn}
             >
-              Snap
+              ×
             </button>
-          </HudPair>
+          ) : null}
+        </span>
+      </HudSteps>
+    </div>
+  );
+
+  const commitTitle = canCommit
+    ? 'Apply shell (Enter)'
+    : target === 'face' && openingsCount === 0
+      ? 'Select at least one face to open first'
+      : 'Select a solid body first';
+
+  return (
+    <>
+      {!isPhoneHorizontal && (
+        <HudTabs
+          ariaLabel="Shell target"
+          activeId={target}
+          onChange={(id) => setTarget(id as 'face' | 'body')}
+          tabs={SHELL_TARGET_TABS}
+        />
+      )}
+
+      {isPhoneHorizontal ? (
+        <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
+          {selectionRow}
+        </div>
+      ) : (
+        selectionRow
+      )}
+
+      <HudSection title="Thickness" divided={isVertical}>
+        <HudField label="Thickness" hideLabelInHorizontal>
+          <label style={adaptiveFieldBoxStyle('solid', hot, layout)}>
+            <VariableOfferInput
+              ref={thicknessRef}
+              value={thickness.replace(/mm$/i, '')}
+              placeholder="2"
+              aria-label="Shell thickness in millimeters"
+              inputMode="decimal"
+              autoComplete="off"
+              spellCheck={false}
+              onFocus={() => setHot(true)}
+              onBlur={() => setHot(false)}
+              onChange={(event) => setThickness(event.target.value, 'type')}
+              style={adaptiveInputStyle(layout, 52, thickness.replace(/mm$/i, ''))}
+            />
+            <LengthUnitLabel style={hudUnitStyle} />
+          </label>
         </HudField>
-      ) : null}
+
+        {lineWidthMm !== null ? (
+          <HudField label="Walls" hideLabelInHorizontal>
+            <HudPair>
+              <label
+                style={{ ...adaptiveFieldBoxStyle('solid', wallsHot, layout), gap: 2, paddingRight: 3 }}
+                title={`Wall count at ${lineWidthMm} mm extrusion line width — type a count to set thickness`}
+              >
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={displayWalls}
+                  placeholder="3"
+                  aria-label="Shell thickness in print walls"
+                  autoComplete="off"
+                  spellCheck={false}
+                  onFocus={(e) => {
+                    setWallsHot(true);
+                    setWallsDraft(formatCountRatio(thicknessMm / lineWidthMm));
+                    e.currentTarget.select();
+                  }}
+                  onBlur={() => {
+                    setWallsHot(false);
+                    setWallsDraft(null);
+                  }}
+                  onChange={(event) => {
+                    const txt = event.target.value;
+                    setWallsDraft(txt);
+                    const trimmed = txt.trim();
+                    if (!trimmed || trimmed === '.') return;
+                    const parsed = Number(trimmed);
+                    if (Number.isFinite(parsed) && parsed > 0) {
+                      applyWallCount(parsed);
+                    }
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'ArrowUp') {
+                      event.preventDefault();
+                      stepWalls(1);
+                    } else if (event.key === 'ArrowDown') {
+                      event.preventDefault();
+                      stepWalls(-1);
+                    }
+                  }}
+                  style={adaptiveInputStyle(layout, 40, displayWalls)}
+                />
+                <span style={hudUnitStyle} title={`${lineWidthMm} mm per wall`}>
+                  W
+                </span>
+                <span style={wallStepperColStyle}>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    aria-label="Increase walls by 1"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => stepWalls(1)}
+                    style={wallStepperBtnStyle}
+                  >
+                    ▲
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    aria-label="Decrease walls by 1"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => stepWalls(-1)}
+                    style={wallStepperBtnStyle}
+                  >
+                    ▼
+                  </button>
+                </span>
+              </label>
+              <button
+                type="button"
+                aria-pressed={wallSnap}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={onToggleWallSnap}
+                style={{
+                  ...hudModeBtnStyle('solid', wallSnap),
+                  height: isVertical ? 30 : 26,
+                  flexShrink: 0,
+                }}
+                title={`Snap drag to ${lineWidthMm} mm walls`}
+              >
+                Snap
+              </button>
+            </HudPair>
+          </HudField>
+        ) : null}
+      </HudSection>
 
       <HudActions>
-        <button type="submit" style={hudCommitBtnStyle('solid')} title="Apply shell (Enter)">
-          Apply
+        <button
+          type="submit"
+          disabled={!canCommit}
+          style={{ ...hudCommitBtnStyle('solid', !canCommit), height: 26, padding: '0 11px' }}
+          title={commitTitle}
+        >
+          OK
         </button>
       </HudActions>
     </>
@@ -340,17 +405,17 @@ function ShellHudBody({
 }
 
 const clearBtn: React.CSSProperties = {
-  width: 20,
-  height: 20,
-  padding: 0,
-  marginRight: 3,
+  marginLeft: 6,
   border: 'none',
-  borderRadius: 4,
   background: 'transparent',
-  color: cssVar('text-muted'),
+  color: 'inherit',
+  opacity: 0.7,
+  font: 'inherit',
   fontSize: 14,
   lineHeight: 1,
+  padding: 0,
   cursor: 'pointer',
+  flexShrink: 0,
 };
 
 const wallStepperColStyle: React.CSSProperties = {
