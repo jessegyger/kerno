@@ -103,6 +103,7 @@ export interface TextSessionState {
   activeMoveAxis: 'u' | 'v' | null;
 
   open: () => void;
+  openSolid: () => void;
   close: () => void;
   cancel: () => void;
   clearPendingSolidPreview: () => void;
@@ -123,15 +124,18 @@ export interface TextSessionState {
   editSolidFeature: (feature: FeatureNode) => void;
   previewLive: (text: SketchText) => void;
   commitLive: (label?: string) => void;
-  applyStylePatch: (patch: {
-    content?: string;
-    fontId?: string;
-    bold?: boolean;
-    italic?: boolean;
-    sizeMm?: number;
-    tracking?: number;
-    angleDeg?: number;
-  }) => Promise<void>;
+  applyStylePatch: (
+    patch: {
+      content?: string;
+      fontId?: string;
+      bold?: boolean;
+      italic?: boolean;
+      sizeMm?: number;
+      tracking?: number;
+      angleDeg?: number;
+    },
+    opts?: { preview?: boolean },
+  ) => Promise<void>;
   setSizeMmText: (value: string) => void;
   setDepthText: (value: string) => void;
   setBrepPreview: (on: boolean) => void;
@@ -831,39 +835,44 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
   activeMoveAxis: null,
 
   open: () => {
-    activateTool('text', 'Draw');
-    textSessionGen += 1;
     const sketchId = currentActiveSketchId();
-    if (sketchId) {
-      trackedSketchTextId = null;
-      solidDraftUndo = [];
-      solidDraftRedo = [];
-      sketchCancelUndoMark = useDocumentStore.getState().undoStack.length;
-      useSelectionStore.getState().clearRegions();
-      useSelectionStore.getState().hoverRegion(null);
-      useSelectionStore.getState().setFace(null);
-      set({
-        active: true,
-        mode: 'sketch',
-        sketchId,
-        activeTextId: null,
-        liveText: null,
-        solidTarget: null,
-        solidText: null,
-        pendingSolidPreview: null,
-        viewFrame: null,
-        editingFeatureId: null,
-        boxDraftStart: null,
-        boxDraftEnd: null,
-        error: null,
-        brepPreview: false,
-        meshMode: false,
-        editingExisting: false,
-        droppedSolids: null,
-      });
+    if (!sketchId) {
+      get().openSolid();
       return;
     }
+    activateTool('text', 'Draw');
+    textSessionGen += 1;
+    trackedSketchTextId = null;
+    solidDraftUndo = [];
+    solidDraftRedo = [];
+    sketchCancelUndoMark = useDocumentStore.getState().undoStack.length;
+    useSelectionStore.getState().clearRegions();
+    useSelectionStore.getState().hoverRegion(null);
+    useSelectionStore.getState().setFace(null);
+    set({
+      active: true,
+      mode: 'sketch',
+      sketchId,
+      activeTextId: null,
+      liveText: null,
+      solidTarget: null,
+      solidText: null,
+      pendingSolidPreview: null,
+      viewFrame: null,
+      editingFeatureId: null,
+      boxDraftStart: null,
+      boxDraftEnd: null,
+      error: null,
+      brepPreview: false,
+      meshMode: false,
+      editingExisting: false,
+      droppedSolids: null,
+    });
+  },
 
+  openSolid: () => {
+    activateTool('solidText', 'Solid');
+    textSessionGen += 1;
     trackedSolidTextId = null;
     solidDraftUndo = [];
     solidDraftRedo = [];
@@ -905,6 +914,7 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
 
   close: () => {
     deactivateTool('text');
+    deactivateTool('solidText');
     trackedSketchTextId = null;
     trackedSolidTextId = null;
     sketchCancelUndoMark = null;
@@ -1266,7 +1276,7 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
     const text = feature.params.text as SketchText | undefined;
     const depth = feature.params.depth;
     if (!bodyId || !face || !frame || !text) return;
-    activateTool('text', 'Draw');
+    activateTool('solidText', 'Solid');
     textSessionGen += 1;
     trackedSolidTextId = feature.id;
     solidIdByGen.set(textSessionGen, feature.id);
@@ -1357,8 +1367,9 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
     });
   },
 
-  applyStylePatch: async (patch) => {
+  applyStylePatch: async (patch, opts) => {
     const state = get();
+    const isPreview = Boolean(opts?.preview);
     const nextContent = patch.content !== undefined ? patch.content : state.content;
     const nextFontId = patch.fontId !== undefined ? patch.fontId : state.fontId;
     const nextBold = patch.bold !== undefined ? patch.bold : state.bold;
@@ -1431,8 +1442,12 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
       const updated: SketchText = { ...current, ...style, contours: geometry.contours, bbox: geometry.bbox };
       if (mode === 'solid') {
         if (captured.gen === textSessionGen && useTextSession.getState().active) {
-          pushSolidDraftUndo();
+          if (!isPreview) pushSolidDraftUndo();
           useTextSession.setState({ solidText: updated, liveText: null, loading: false });
+        }
+      } else if (isPreview) {
+        if (captured.gen === textSessionGen && useTextSession.getState().active) {
+          useTextSession.setState({ liveText: updated, loading: false });
         }
       } else {
         commitSketch(updated, label, captured);
@@ -1528,7 +1543,14 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
 registerToolSession({
   id: 'text',
   section: 'Draw',
-  isActive: () => useTextSession.getState().active,
+  isActive: () => useTextSession.getState().active && useTextSession.getState().mode === 'sketch',
+  close: () => useTextSession.getState().cancel(),
+});
+
+registerToolSession({
+  id: 'solidText',
+  section: 'Solid',
+  isActive: () => useTextSession.getState().active && useTextSession.getState().mode === 'solid',
   close: () => useTextSession.getState().cancel(),
 });
 

@@ -19,6 +19,11 @@ import { useChamferStore } from '../solid/chamferSession';
 import { useExtrudeStore } from '../solid/session';
 import { useHoleStore } from '../solid/holeSession';
 import { useThreadStore } from '../solid/threadSession';
+import { useTextSession } from '../sketch/textSession';
+import { sketchTools, toolForFeature } from '../sketch/registry';
+import '../sketch/textTool';
+import { toolColorFor } from './toolbarCatalog';
+import { cssVar } from './theme';
 import { useConstructionPlaneStore } from '../construction/constructionPlaneSession';
 import { SplitBodyHud } from './SplitBodyHud';
 import { MirrorHud } from './MirrorHud';
@@ -36,6 +41,7 @@ import { ChamferHud } from './ChamferHud';
 import { ExtrudeHud } from './ExtrudeHud';
 import { HoleHud } from './HoleHud';
 import { ThreadHud } from './ThreadHud';
+import { TextHud } from './TextHud';
 import { ConstructionPlaneHud } from './ConstructionPlaneHud';
 
 const HOOK_NAME_RE = /^use[A-Z]/;
@@ -669,6 +675,55 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('aria-label="Reset Thread"');
     expect(html).not.toContain('>Reset<');
     expect(html).toContain('>OK<');
+  });
+
+  it('registers solidText under Solid with solid accent color and maps solid.text to it', () => {
+    const solidTextTool = sketchTools().find((t) => t.id === 'solidText');
+    expect(solidTextTool).toBeTruthy();
+    expect(solidTextTool?.section).toBe('Solid');
+    expect(solidTextTool?.family).toBe('solid');
+    expect(solidTextTool?.featureType).toBe('solid.text');
+    expect(toolForFeature('solid.text')?.id).toBe('solidText');
+    expect(toolColorFor('solidText', 'Solid')).toBe(cssVar('palette-solid'));
+  });
+
+  it('renders TextHud font combobox with Previous/Next arrows in both solid and sketch modes', () => {
+    const solidHtml = renderWithStoreState(
+      useTextSession,
+      {
+        active: true,
+        mode: 'solid',
+        fontId: 'inter',
+        solidTarget: null,
+        solidText: null,
+        liveText: null,
+        error: null,
+      },
+      () => renderToStaticMarkup(<TextHud />),
+    );
+    expect(solidHtml).toContain('Solid Text');
+    expect(solidHtml).toContain('role="combobox"');
+    expect(solidHtml).toContain('aria-label="Font family"');
+    expect(solidHtml).toContain('aria-label="Previous font"');
+    expect(solidHtml).toContain('aria-label="Next font"');
+    expect(solidHtml).toContain('Inter');
+
+    const sketchHtml = renderWithStoreState(
+      useTextSession,
+      {
+        active: true,
+        mode: 'sketch',
+        fontId: 'inter',
+        activeTextId: null,
+        liveText: null,
+        error: null,
+      },
+      () => renderToStaticMarkup(<TextHud />),
+    );
+    expect(sketchHtml).toContain('>Text<');
+    expect(sketchHtml).toContain('role="combobox"');
+    expect(sketchHtml).toContain('aria-label="Previous font"');
+    expect(sketchHtml).toContain('aria-label="Next font"');
   });
 
   it('renders ConstructionPlaneHud Quick Plane return indicator and Use Plane button', () => {

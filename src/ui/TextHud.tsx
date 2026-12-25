@@ -1,11 +1,13 @@
-import { useEffect, useRef, type CSSProperties, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { bindDraggedInput } from './dragInput';
-import { SKETCH_FONTS, fontById, type FontCategory } from '../sketch/fonts';
+import { SKETCH_FONTS, fontById, type FontCategory, type FontDef } from '../sketch/fonts';
 import { findActiveTextItem, useTextSession } from '../sketch/textSession';
 import { useDocumentStore } from '../core/commands/store';
 import { lengthMm, parameterContext } from '../core/expressions/parameters';
 import { evaluateExpression } from '../core/expressions/evaluator';
 import {
+  hudAccent,
   hudCancelBtnStyle,
   hudCommitBtnStyle,
   hudInputStyle,
@@ -43,15 +45,9 @@ const CATEGORY_ORDER: { key: FontCategory; label: string }[] = [
   { key: 'mono', label: 'Monospace' },
 ];
 
-const selectStyle: CSSProperties = {
-  background: cssVar('chrome'),
-  color: cssVar('text'),
-  border: `1px solid ${cssVar('border')}`,
-  borderRadius: 6,
-  padding: '4px 6px',
-  fontSize: 12,
-  maxWidth: 165,
-};
+const ORDERED_FONTS: FontDef[] = CATEGORY_ORDER.flatMap((cat) =>
+  SKETCH_FONTS.filter((f) => f.category === cat.key),
+);
 
 const nudgeColStyle: CSSProperties = {
   display: 'inline-flex',
@@ -71,6 +67,369 @@ const nudgeBtnStyle: CSSProperties = {
   padding: '0 2px',
   opacity: 0.78,
 };
+
+const FONT_HOVER_DEBOUNCE_MS = 55;
+
+function FontFamilyPicker({
+  fontId,
+  category,
+  loading,
+  isVertical,
+  onPreview,
+  onSelect,
+}: {
+  fontId: string;
+  category: 'solid' | 'sketch';
+  loading: boolean;
+  isVertical: boolean;
+  onPreview: (nextFontId: string) => void;
+  onSelect: (nextFontId: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [menuRect, setMenuRect] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    maxHeight: number;
+    openUp: boolean;
+  } | null>(null);
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const optionRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const committedFontRef = useRef(fontId);
+  const hoverTimerRef = useRef<number | null>(null);
+  const currentFont = useMemo(() => fontById(fontId), [fontId]);
+  const accent = hudAccent(category);
+
+  const clearHoverTimer = useCallback(() => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  }, []);
+
+  const closeAndRevert = useCallback(() => {
+    clearHoverTimer();
+    const committed = committedFontRef.current;
+    setOpen(false);
+    setHoveredId(null);
+    if (committed && committed !== fontId) {
+      onPreview(committed);
+    }
+  }, [clearHoverTimer, fontId, onPreview]);
+
+  const commitFont = useCallback(
+    (nextId: string) => {
+      clearHoverTimer();
+      committedFontRef.current = nextId;
+      setHoveredId(null);
+      setOpen(false);
+      onSelect(nextId);
+    },
+    [clearHoverTimer, onSelect],
+  );
+
+  const schedulePreview = useCallback(
+    (nextId: string) => {
+      clearHoverTimer();
+      setHoveredId(nextId);
+      hoverTimerRef.current = window.setTimeout(() => {
+        hoverTimerRef.current = null;
+        onPreview(nextId);
+      }, FONT_HOVER_DEBOUNCE_MS);
+    },
+    [clearHoverTimer, onPreview],
+  );
+
+  const cycleFont = useCallback(
+    (delta: -1 | 1) => {
+      clearHoverTimer();
+      if (ORDERED_FONTS.length === 0) return;
+      const idx = ORDERED_FONTS.findIndex((f) => f.id === fontId);
+      const base = idx >= 0 ? idx : 0;
+      const nextIdx = (base + delta + ORDERED_FONTS.length) % ORDERED_FONTS.length;
+      const nextFont = ORDERED_FONTS[nextIdx];
+      if (!nextFont) return;
+      committedFontRef.current = nextFont.id;
+      setHoveredId(null);
+      onSelect(nextFont.id);
+    },
+    [clearHoverTimer, fontId, onSelect],
+  );
+
+  const updateMenuPosition = useCallback(() => {
+    const el = rootRef.current;
+    if (!el || typeof window === 'undefined') return;
+    const rect = el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const spaceBelow = vh - rect.bottom - 10;
+    const spaceAbove = rect.top - 10;
+    const openUp = spaceBelow < 180 && spaceAbove > spaceBelow;
+    const avail = Math.max(120, Math.min(264, openUp ? spaceAbove : spaceBelow));
+    const width = Math.max(200, Math.min(vw - 16, Math.max(rect.width, 210)));
+    const left = Math.max(8, Math.min(rect.left, vw - width - 8));
+    const top = openUp ? rect.top - 4 : rect.bottom + 4;
+    setMenuRect({ left, top, width, maxHeight: avail, openUp });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updateMenuPosition();
+    const selectedBtn = optionRefs.current.get(committedFontRef.current);
+    selectedBtn?.scrollIntoView({ block: 'nearest' });
+  }, [open, updateMenuPosition]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && (rootRef.current?.contains(target) || menuRef.current?.contains(target))) return;
+      closeAndRevert();
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeAndRevert();
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        const curId = hoveredId ?? fontId;
+        const idx = ORDERED_FONTS.findIndex((f) => f.id === curId);
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        const nextIdx = ((idx >= 0 ? idx : 0) + delta + ORDERED_FONTS.length) % ORDERED_FONTS.length;
+        const next = ORDERED_FONTS[nextIdx];
+        if (!next) return;
+        schedulePreview(next.id);
+        optionRefs.current.get(next.id)?.scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        commitFont(hoveredId ?? fontId);
+      }
+    };
+    const handleResize = () => updateMenuPosition();
+    window.addEventListener('pointerdown', handlePointerDown, true);
+    window.addEventListener('keydown', handleKeyDown, true);
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('scroll', handleResize, true);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown, true);
+      window.removeEventListener('keydown', handleKeyDown, true);
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('scroll', handleResize, true);
+    };
+  }, [open, hoveredId, fontId, closeAndRevert, commitFont, schedulePreview, updateMenuPosition]);
+
+  useEffect(() => () => clearHoverTimer(), [clearHoverTimer]);
+
+  const menuNode =
+    open && menuRect && typeof document !== 'undefined'
+      ? createPortal(
+          <div
+            ref={menuRef}
+            role="listbox"
+            aria-label="Font family options"
+            data-font-picker-menu="true"
+            className="gcad-tool-hud-scroll"
+            onPointerLeave={(e) => {
+              if (e.pointerType === 'touch') return;
+              schedulePreview(committedFontRef.current);
+            }}
+            style={{
+              position: 'fixed',
+              left: menuRect.left,
+              top: menuRect.top,
+              width: menuRect.width,
+              maxHeight: menuRect.maxHeight,
+              transform: menuRect.openUp ? 'translateY(-100%)' : undefined,
+              overflowY: 'auto',
+              zIndex: 10000,
+              padding: 4,
+              borderRadius: 8,
+              border: `1px solid ${cssVar('border-strong')}`,
+              background: cssVar('surface-solid'),
+              boxShadow: '0 10px 28px rgba(0, 0, 0, 0.36)',
+              boxSizing: 'border-box',
+              scrollbarWidth: 'thin',
+              scrollbarColor: `${cssVar('border-strong')} transparent`,
+            }}
+          >
+            {CATEGORY_ORDER.map((cat) => {
+              const fonts = SKETCH_FONTS.filter((f) => f.category === cat.key);
+              if (fonts.length === 0) return null;
+              return (
+                <div key={cat.key} role="group" aria-label={cat.label}>
+                  <div
+                    style={{
+                      padding: '4px 7px 2px',
+                      fontSize: 9.5,
+                      fontWeight: 700,
+                      letterSpacing: '0.04em',
+                      textTransform: 'uppercase',
+                      color: cssVar('text-faint'),
+                      userSelect: 'none',
+                    }}
+                  >
+                    {cat.label}
+                  </div>
+                  {fonts.map((f) => {
+                    const isSelected = committedFontRef.current === f.id;
+                    const isActive = (hoveredId ?? fontId) === f.id;
+                    return (
+                      <button
+                        key={f.id}
+                        ref={(el) => {
+                          if (el) optionRefs.current.set(f.id, el);
+                          else optionRefs.current.delete(f.id);
+                        }}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onPointerEnter={(e) => {
+                          if (e.pointerType === 'touch') return;
+                          schedulePreview(f.id);
+                        }}
+                        onClick={() => commitFont(f.id)}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          width: '100%',
+                          padding: '6px 8px',
+                          border: 'none',
+                          borderRadius: 5,
+                          background: isActive
+                            ? `color-mix(in srgb, ${accent} 18%, transparent)`
+                            : 'transparent',
+                          color: isActive || isSelected ? cssVar('text') : cssVar('text-muted'),
+                          fontSize: 12,
+                          fontWeight: isSelected ? 600 : 400,
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{f.family}</span>
+                        {isSelected && (
+                          <span style={{ color: accent, fontSize: 11, marginLeft: 8, flexShrink: 0 }}>✓</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>,
+          document.body,
+        )
+      : null;
+
+  return (
+    <div
+      ref={rootRef}
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        flex: isVertical ? 1 : undefined,
+        minWidth: 0,
+        maxWidth: isVertical ? '100%' : 185,
+        height: 28,
+        background: cssVar('chrome'),
+        border: `1px solid ${open ? accent : cssVar('border')}`,
+        borderRadius: 6,
+        paddingLeft: 7,
+        paddingRight: 3,
+        gap: 2,
+        boxSizing: 'border-box',
+        opacity: loading ? 0.72 : 1,
+      }}
+    >
+      <button
+        type="button"
+        role="combobox"
+        aria-label="Font family"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        title="Click to browse fonts (hover to preview live)"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          if (open) {
+            closeAndRevert();
+          } else {
+            committedFontRef.current = fontId;
+            setHoveredId(fontId);
+            setOpen(true);
+          }
+        }}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 4,
+          flex: 1,
+          minWidth: 0,
+          height: '100%',
+          padding: 0,
+          border: 'none',
+          background: 'transparent',
+          color: cssVar('text'),
+          fontSize: 12,
+          fontFamily: 'inherit',
+          textAlign: 'left',
+          cursor: 'pointer',
+        }}
+      >
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {currentFont.family}
+        </span>
+        <span style={{ fontSize: 9, color: cssVar('text-muted'), flexShrink: 0, opacity: 0.8 }}>
+          {open ? '▴' : '▾'}
+        </span>
+      </button>
+      <span
+        style={{
+          ...nudgeColStyle,
+          marginLeft: 1,
+          paddingLeft: 3,
+          borderLeft: `1px solid ${cssVar('border')}`,
+          height: 20,
+          justifyContent: 'center',
+        }}
+      >
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label="Previous font"
+          title="Previous font"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => cycleFont(-1)}
+          style={nudgeBtnStyle}
+        >
+          ▲
+        </button>
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label="Next font"
+          title="Next font"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => cycleFont(1)}
+          style={nudgeBtnStyle}
+        >
+          ▼
+        </button>
+      </span>
+      {menuNode}
+    </div>
+  );
+}
 
 export function TextHud() {
   const active = useTextSession((s) => s.active);
@@ -174,7 +533,7 @@ export function TextHud() {
     <ToolHudShell
       as="div"
       category={category}
-      toolId="text"
+      toolId={isSolid ? 'solidText' : 'text'}
       title={isSolid ? 'Solid Text' : 'Text'}
       onClose={cancel}
       closeLabel={isSolid ? 'Cancel solid text' : 'Cancel text tool'}
@@ -275,15 +634,18 @@ function TextHudBody({
   angleDeg: number;
   sizeMmText: string;
   loading: boolean;
-  applyStylePatch: (patch: {
-    content?: string;
-    fontId?: string;
-    bold?: boolean;
-    italic?: boolean;
-    tracking?: number;
-    angleDeg?: number;
-    sizeMm?: number;
-  }) => Promise<void>;
+  applyStylePatch: (
+    patch: {
+      content?: string;
+      fontId?: string;
+      bold?: boolean;
+      italic?: boolean;
+      tracking?: number;
+      angleDeg?: number;
+      sizeMm?: number;
+    },
+    opts?: { preview?: boolean },
+  ) => Promise<void>;
   setSizeMmText: (text: string) => void;
   setDepthText: (text: string) => void;
   setWrapMode: (mode: 'flat' | 'curved' | 'view' | 'plane') => void;
@@ -389,32 +751,14 @@ function TextHudBody({
       />
 
       <HudPair fullWidthInVertical>
-        <select
-          value={fontId}
-          aria-label="Font family"
-          onChange={(e) => void applyStylePatch({ fontId: e.target.value })}
-          style={{
-            ...selectStyle,
-            flex: isVertical ? 1 : undefined,
-            minWidth: 0,
-            maxWidth: isVertical ? '100%' : 165,
-            opacity: loading ? 0.7 : 1,
-          }}
-        >
-          {CATEGORY_ORDER.map((cat) => {
-            const fonts = SKETCH_FONTS.filter((f) => f.category === cat.key);
-            if (fonts.length === 0) return null;
-            return (
-              <optgroup key={cat.key} label={cat.label}>
-                {fonts.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.family}
-                  </option>
-                ))}
-              </optgroup>
-            );
-          })}
-        </select>
+        <FontFamilyPicker
+          fontId={fontId}
+          category={category}
+          loading={loading}
+          isVertical={isVertical}
+          onPreview={(nextId) => void applyStylePatch({ fontId: nextId }, { preview: true })}
+          onSelect={(nextId) => void applyStylePatch({ fontId: nextId })}
+        />
 
         {hasBold && (
           <button

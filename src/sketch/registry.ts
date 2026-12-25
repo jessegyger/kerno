@@ -235,6 +235,7 @@ const SOLID_TOOL_ORDER = [
   'sweep',
   'hole',
   'thread',
+  'solidText',
   'mirror3d',
   'patternRect3d',
   'patternCirc3d',

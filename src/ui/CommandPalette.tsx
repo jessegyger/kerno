@@ -48,6 +48,7 @@ const TOOL_ALIASES: Record<string, string[]> = {
   torus: ['torus', 'donut', 'doughnut', 'ring', 'o-ring', 'primitive', 'shape', 'prebaked', 'solid'],
   coil: ['coil', 'spring', 'helix', 'spiral', 'screw', 'primitive', 'shape', 'prebaked', 'solid'],
   thread: ['thread', 'screw', 'tap', 'bolt', 'helix', 'fdm', 'print', 'metric', 'unc', 'unf'],
+  solidText: ['text', 'solid text', '3d text', 'emboss', 'engrave', 'label', 'font'],
 };
 
 function sectionColor(section: string, toolId?: string): string {

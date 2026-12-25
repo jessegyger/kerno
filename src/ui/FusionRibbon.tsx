@@ -88,7 +88,7 @@ const RIBBON_POS_KEY = 'gcad:fusionRibbonPos:v2';
 const RIBBON_PINNED_KEY = 'gcad:fusionRibbonPinned:v1';
 
 const SOLID_CREATE_PRIMARY = ['extrude', 'revolve', 'sweep', 'loft', 'hole'];
-const SOLID_CREATE_ALL = new Set(['extrude', 'revolve', 'sweep', 'loft', 'pipe', 'coil', 'hole', 'thread', 'mirror', 'mirror3d', 'patternRect3d', 'patternCirc3d', 'patternPath3d', 'text']);
+const SOLID_CREATE_ALL = new Set(['extrude', 'revolve', 'sweep', 'loft', 'pipe', 'coil', 'hole', 'thread', 'mirror', 'mirror3d', 'patternRect3d', 'patternCirc3d', 'patternPath3d', 'text', 'solidText']);
 const SOLID_MODIFY_PRIMARY = ['pushPull', 'fillet', 'chamfer3d', 'shell', 'combine'];
 
 const SKETCH_CREATE_PRIMARY = ['line', 'rectangle', 'circle', 'arc', 'mirror', 'dimension.distance'];
