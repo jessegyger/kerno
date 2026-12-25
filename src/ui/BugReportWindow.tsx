@@ -265,8 +265,32 @@ async function captureFullAppScreenshot(): Promise<CapturedScreenshot | null> {
       ignoreElements: (el) => {
         if (!(el instanceof Element)) return false;
         if (el.hasAttribute('data-bug-report-ignore')) return true;
-        if (el.hasAttribute('data-kerno-webgl-canvas')) return true;
         return false;
+      },
+      onclone: (clonedDoc) => {
+        const makeTransparent = (el: HTMLElement | null) => {
+          if (!el) return;
+          el.style.setProperty('background', 'transparent', 'important');
+          el.style.setProperty('background-color', 'transparent', 'important');
+          el.style.setProperty('background-image', 'none', 'important');
+        };
+        makeTransparent(clonedDoc.documentElement);
+        makeTransparent(clonedDoc.body);
+        const clonedGl = clonedDoc.querySelector<HTMLElement>('[data-kerno-webgl-canvas="true"]');
+        if (clonedGl) {
+          let ancestor: HTMLElement | null = clonedGl.parentElement;
+          while (ancestor) {
+            makeTransparent(ancestor);
+            ancestor = ancestor.parentElement;
+          }
+          clonedGl.remove();
+        } else {
+          const root = clonedDoc.getElementById('root');
+          makeTransparent(root);
+          if (root?.firstElementChild instanceof HTMLElement) {
+            makeTransparent(root.firstElementChild);
+          }
+        }
       },
     });
     ctx.drawImage(uiCanvas, 0, 0, outW, outH);
