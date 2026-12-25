@@ -10,18 +10,25 @@ import {
   HudPair,
   HudSection,
   HudSegmented,
+  HudStepBadge,
   HudSteps,
   ToolHudShell,
   adaptiveFieldBoxStyle,
   adaptiveInputStyle,
   adaptiveModeBtnStyle,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
   useHudLayout,
+  useIsPhoneHorizontal,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
-import { hudCommitBtnStyle, hudModeBtnStyle, hudStatusPillStyle, hudUnitStyle } from './hudStyles';
+import { OriginPickerMark } from './marks';
+import { cssVar } from './theme';
+import { hudAccent, hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
 
 function axisLabel(axis: RevolveAxisRef | null): string {
-  if (!axis) return 'Select axis';
+  if (!axis) return 'Pick axis';
   if (axis.kind === 'datum') {
     if (axis.id === 'dat_axis_x') return 'X Axis';
     if (axis.id === 'dat_axis_y') return 'Y Axis';
@@ -29,7 +36,7 @@ function axisLabel(axis: RevolveAxisRef | null): string {
     return 'Axis';
   }
   if (axis.kind === 'edge') return 'Edge';
-  if (axis.kind === 'sketchLine') return 'Sketch Line';
+  if (axis.kind === 'sketchLine') return 'Line';
   if (axis.kind === 'cylinderFace') return 'Cyl Axis';
   return 'Axis';
 }
@@ -195,25 +202,34 @@ function RevolveHudBody({
 }) {
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
+  const isPhoneHorizontal = useIsPhoneHorizontal();
+  const accent = hudAccent('solid');
+  const originBtnSize = isVertical ? 30 : 26;
+  const canCommit = hasProfile && !!axis;
 
-  return (
-    <>
-      <HudPair>
-        <HudSteps>
-          <div
-            style={{
-              ...hudStatusPillStyle('solid', pick === 'profiles', hasProfile),
-              ...(isVertical ? { flex: '1 0 auto', justifyContent: 'space-between', borderRadius: '6px 0 0 6px' } : { borderRadius: '6px 0 0 6px' }),
-            }}
+  const stepsRow = (
+    <HudPair gap={5} fullWidthInVertical>
+      <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
+        <HudSteps ariaLabel="Revolve selection step">
+          <span
+            data-step-state={hasProfile ? 'done' : pick === 'profiles' ? 'active' : 'missing'}
+            style={hudStepSegmentStateStyle('solid', pick === 'profiles', hasProfile, false, isVertical)}
           >
             <button
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setPick('profiles')}
-              style={pillBtnStyle}
-              title="Click sketch loops or a planar solid face"
+              aria-pressed={pick === 'profiles'}
+              aria-required={!hasProfile ? true : undefined}
+              style={hudStepHitStateBtnStyle('solid', pick === 'profiles', hasProfile)}
+              title={
+                hasProfile
+                  ? 'Step 1 complete — click to add/change profiles'
+                  : 'Required — Step 1: Click sketch loops or a planar solid face'
+              }
             >
-              {isVertical ? profileText : `Profile: ${profileText}`}
+              <HudStepBadge step={1} active={pick === 'profiles'} done={hasProfile} />
+              <span style={hudStepTextStyle}>{profileText}</span>
             </button>
             {hasProfile ? (
               <button
@@ -231,22 +247,27 @@ function RevolveHudBody({
                 ×
               </button>
             ) : null}
-          </div>
+          </span>
 
-          <div
-            style={{
-              ...hudStatusPillStyle('solid', pick === 'axis', !!axis),
-              ...(isVertical ? { flex: '1 0 auto', justifyContent: 'space-between', borderLeft: 'none', borderRadius: '0 6px 6px 0' } : { borderLeft: 'none', borderRadius: '0 6px 6px 0' }),
-            }}
+          <span
+            data-step-state={axis ? 'done' : pick === 'axis' ? 'active' : 'missing'}
+            style={hudStepSegmentStateStyle('solid', pick === 'axis', !!axis, true, isVertical)}
           >
             <button
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setPick('axis')}
-              style={pillBtnStyle}
-              title="Pick a sketch line, solid edge, cylindrical face, or X/Y/Z axis"
+              aria-pressed={pick === 'axis'}
+              aria-required={!axis ? true : undefined}
+              style={hudStepHitStateBtnStyle('solid', pick === 'axis', !!axis)}
+              title={
+                axis
+                  ? 'Step 2 complete — click to change revolve axis'
+                  : 'Required — Step 2: Pick a sketch line, solid edge, cylindrical face, or X/Y/Z axis'
+              }
             >
-              {isVertical ? axisLabel(axis) : `Axis: ${axisLabel(axis)}`}
+              <HudStepBadge step={2} active={pick === 'axis'} done={!!axis} />
+              <span style={hudStepTextStyle}>{axisLabel(axis)}</span>
             </button>
             {axis ? (
               <button
@@ -263,97 +284,136 @@ function RevolveHudBody({
                 ×
               </button>
             ) : null}
-          </div>
+          </span>
         </HudSteps>
+      </div>
 
-        <button
-          type="button"
-          aria-pressed={showOriginAxes}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={toggleOriginAxes}
-          style={{ ...hudModeBtnStyle('solid', showOriginAxes), flexShrink: 0 }}
-          title="Show or hide origin X / Y / Z axes for picking"
-        >
-          Origin
-        </button>
-      </HudPair>
+      <button
+        type="button"
+        aria-label="Toggle origin axes picker"
+        aria-pressed={showOriginAxes}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={toggleOriginAxes}
+        title={
+          showOriginAxes
+            ? 'Hide origin X / Y / Z axes'
+            : 'Show origin X / Y / Z axes for picking'
+        }
+        style={{
+          width: originBtnSize,
+          height: originBtnSize,
+          boxSizing: 'border-box',
+          padding: 0,
+          borderRadius: 6,
+          border: `1px solid ${showOriginAxes ? accent : cssVar('border')}`,
+          background: showOriginAxes
+            ? `color-mix(in srgb, ${accent} 18%, transparent)`
+            : cssVar('section-bg'),
+          color: showOriginAxes ? accent : cssVar('text-muted'),
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          cursor: 'pointer',
+          flexShrink: 0,
+        }}
+      >
+        <OriginPickerMark size={isVertical ? 16 : 15} />
+      </button>
+    </HudPair>
+  );
 
-      <HudSegmented ariaLabel="Revolve sides">
-        {([
-          ['one', '1 Side'],
-          ['two', '2 Sides'],
-        ] as const).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={span === id}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => setSpan(id as RevolveSpan)}
-            style={adaptiveModeBtnStyle('solid', span === id, layout)}
-          >
-            {label}
-          </button>
-        ))}
-      </HudSegmented>
+  return (
+    <>
+      {isPhoneHorizontal ? (
+        <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
+          {stepsRow}
+        </div>
+      ) : (
+        stepsRow
+      )}
 
-      <HudField label={span === 'two' ? 'Angle 1' : 'Angle'} hideLabelInHorizontal>
-        <HudPair>
-          <label style={adaptiveFieldBoxStyle('solid', angle1Hot, layout)}>
-            <VariableOfferInput
-              ref={angle1Ref}
-              value={angle}
-              placeholder="360"
-              aria-label={span === 'two' ? 'Side 1 revolve angle in degrees' : 'Revolve angle in degrees'}
-              inputMode="decimal"
-              autoComplete="off"
-              spellCheck={false}
-              onFocus={() => setAngle1Hot(true)}
-              onBlur={() => setAngle1Hot(false)}
-              onChange={(event) => setAngle(event.target.value, 'type')}
-              style={adaptiveInputStyle(layout, 54, angle)}
-            />
-            <span style={hudUnitStyle}>deg</span>
-          </label>
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={flip}
-            style={{ ...hudModeBtnStyle('solid', false), flexShrink: 0 }}
-            title={span === 'two' ? 'Swap Side 1 and Side 2 angles' : 'Flip revolve direction'}
-          >
-            Flip
-          </button>
-        </HudPair>
-      </HudField>
+      <HudSection title="Extent" divided={isVertical}>
+        <HudSegmented connected ariaLabel="Revolve sides">
+          {([
+            ['one', '1 Side'],
+            ['two', '2 Sides'],
+          ] as const).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={span === id}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setSpan(id as RevolveSpan)}
+              style={adaptiveModeBtnStyle('solid', span === id, layout, { height: 26 })}
+            >
+              {label}
+            </button>
+          ))}
+        </HudSegmented>
 
-      {span === 'two' ? (
-        <HudField label="Angle 2" hideLabelInHorizontal>
-          <label style={adaptiveFieldBoxStyle('solid', angle2Hot, layout)}>
-            <VariableOfferInput
-              ref={angle2Ref}
-              value={angle2}
-              placeholder="90"
-              aria-label="Side 2 revolve angle in degrees"
-              inputMode="decimal"
-              autoComplete="off"
-              spellCheck={false}
-              onFocus={() => setAngle2Hot(true)}
-              onBlur={() => setAngle2Hot(false)}
-              onChange={(event) => setAngle2(event.target.value, 'type')}
-              style={adaptiveInputStyle(layout, 54, angle2)}
-            />
-            <span style={hudUnitStyle}>deg</span>
-          </label>
+        <HudField label={span === 'two' ? 'Angle 1' : 'Angle'} hideLabelInHorizontal>
+          <HudPair>
+            <label style={adaptiveFieldBoxStyle('solid', angle1Hot, layout)}>
+              <VariableOfferInput
+                ref={angle1Ref}
+                value={angle}
+                placeholder="360"
+                aria-label={span === 'two' ? 'Side 1 revolve angle in degrees' : 'Revolve angle in degrees'}
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
+                onFocus={() => setAngle1Hot(true)}
+                onBlur={() => setAngle1Hot(false)}
+                onChange={(event) => setAngle(event.target.value, 'type')}
+                style={adaptiveInputStyle(layout, 54, angle)}
+              />
+              <span style={hudUnitStyle}>deg</span>
+            </label>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={flip}
+              style={{
+                ...hudModeBtnStyle('solid', false),
+                height: isVertical ? 30 : 26,
+                flexShrink: 0,
+              }}
+              title={span === 'two' ? 'Swap Side 1 and Side 2 angles' : 'Flip revolve direction'}
+            >
+              Flip
+            </button>
+          </HudPair>
         </HudField>
-      ) : null}
 
-      <HudSection title="Operation" divided={false}>
-        <HudSegmented ariaLabel="Revolve operation">
+        {span === 'two' ? (
+          <HudField label="Angle 2" hideLabelInHorizontal>
+            <label style={adaptiveFieldBoxStyle('solid', angle2Hot, layout)}>
+              <VariableOfferInput
+                ref={angle2Ref}
+                value={angle2}
+                placeholder="90"
+                aria-label="Side 2 revolve angle in degrees"
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
+                onFocus={() => setAngle2Hot(true)}
+                onBlur={() => setAngle2Hot(false)}
+                onChange={(event) => setAngle2(event.target.value, 'type')}
+                style={adaptiveInputStyle(layout, 54, angle2)}
+              />
+              <span style={hudUnitStyle}>deg</span>
+            </label>
+          </HudField>
+        ) : null}
+      </HudSection>
+
+      <HudSection title="Operation">
+        <HudSegmented connected ariaLabel="Revolve operation">
           {([
             ['join', 'Join'],
             ['cut', 'Cut'],
             ['intersect', 'Intersect'],
-            ['new', 'New body'],
+            ['new', 'New Body'],
           ] as const).map(([id, label]) => {
             const disabled = (id === 'cut' || id === 'intersect') && !hasBody;
             return (
@@ -365,7 +425,11 @@ function RevolveHudBody({
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setOperation(id as RevolveOperation)}
                 style={{
-                  ...adaptiveModeBtnStyle('solid', operation === id, layout),
+                  ...adaptiveModeBtnStyle('solid', operation === id, layout, {
+                    height: 26,
+                    padding: '0 7px',
+                    fontSize: 11.5,
+                  }),
                   opacity: disabled ? 0.42 : 1,
                   cursor: disabled ? 'default' : 'pointer',
                 }}
@@ -380,8 +444,17 @@ function RevolveHudBody({
       <HudActions>
         <button
           type="submit"
-          disabled={!hasProfile || !axis}
-          style={hudCommitBtnStyle('solid', !hasProfile || !axis)}
+          disabled={!canCommit}
+          style={{ ...hudCommitBtnStyle('solid', !canCommit), height: 26, padding: '0 11px' }}
+          title={
+            canCommit
+              ? 'Apply revolve (Enter)'
+              : !hasProfile && !axis
+                ? 'Select a profile and pick an axis first'
+                : !hasProfile
+                  ? 'Select a profile first'
+                  : 'Pick an axis first'
+          }
         >
           OK
         </button>
@@ -390,29 +463,16 @@ function RevolveHudBody({
   );
 }
 
-const pillBtnStyle: CSSProperties = {
-  height: '100%',
-  padding: '0 7px',
-  border: 'none',
-  background: 'transparent',
-  color: 'inherit',
-  font: 'inherit',
-  fontSize: 12,
-  fontWeight: 500,
-  cursor: 'pointer',
-  whiteSpace: 'nowrap',
-};
-
 const clearBtnStyle: CSSProperties = {
-  height: '100%',
-  padding: '0 6px 0 2px',
+  marginLeft: 6,
   border: 'none',
   background: 'transparent',
   color: 'inherit',
   opacity: 0.7,
   font: 'inherit',
-  fontSize: 13,
+  fontSize: 14,
   lineHeight: 1,
+  padding: 0,
   cursor: 'pointer',
   flexShrink: 0,
 };

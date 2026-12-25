@@ -9,15 +9,19 @@ import {
   HudPair,
   HudSection,
   HudSegmented,
+  HudStepBadge,
   HudSteps,
   HudTabs,
   ToolHudShell,
   adaptiveModeBtnStyle,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
   useHudLayout,
   useIsPhoneHorizontal,
 } from './ToolHudShell';
 import { cssVar } from './theme';
-import { hudAccent, hudCommitBtnStyle, hudStepHitBtnStyle, hudStepSegmentStyle } from './hudStyles';
+import { hudCommitBtnStyle } from './hudStyles';
 import { QuickPlaneButton, launchQuickPlane } from './QuickPlaneButton';
 
 const MIRROR_MODE_TABS = [
@@ -34,75 +38,6 @@ function planeLabel(plane: MirrorPlaneSelection | null): string {
     return `Plane: ${datum?.name ?? 'Construction'}`;
   }
   return 'Plane: Face';
-}
-
-function StepBadge({
-  step,
-  active,
-  done,
-}: {
-  step: 1 | 2;
-  active: boolean;
-  done: boolean;
-}) {
-  const accent = hudAccent('solid');
-  const needsPick = !done && !active;
-  const stroke = done
-    ? accent
-    : active
-      ? accent
-      : `color-mix(in srgb, ${accent} 80%, ${cssVar('text-muted')})`;
-  const fill = active
-    ? accent
-    : done
-      ? `color-mix(in srgb, ${accent} 18%, transparent)`
-      : 'transparent';
-  const textFill = active
-    ? cssVar('accent-text')
-    : `color-mix(in srgb, ${accent} 88%, ${cssVar('text')})`;
-
-  return (
-    <svg
-      width={15}
-      height={15}
-      viewBox="0 0 16 16"
-      aria-hidden="true"
-      style={{ display: 'block', flexShrink: 0 }}
-    >
-      <circle
-        cx="8"
-        cy="8"
-        r="6.75"
-        fill={fill}
-        stroke={stroke}
-        strokeWidth={needsPick ? 1.25 : 1}
-        strokeDasharray={needsPick ? '2.3 1.9' : undefined}
-      />
-      {done ? (
-        <path
-          d="M4.8 8.2L7 10.4L11.4 5.7"
-          fill="none"
-          stroke={accent}
-          strokeWidth={1.8}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      ) : (
-        <text
-          x="8"
-          y="8"
-          textAnchor="middle"
-          dominantBaseline="central"
-          fill={textFill}
-          fontSize="9.5"
-          fontWeight="700"
-          style={{ fontFamily: 'inherit', userSelect: 'none' }}
-        >
-          {step}
-        </text>
-      )}
-    </svg>
-  );
 }
 
 export function MirrorHud() {
@@ -279,7 +214,7 @@ function MirrorHudBody({
         <HudSteps ariaLabel="Mirror selection step">
           <span
             data-step-state={objectCount > 0 ? 'done' : pick === 'objects' ? 'active' : 'missing'}
-            style={stepSegmentStyle(pick === 'objects', objectCount > 0, false, isVertical)}
+            style={hudStepSegmentStateStyle('solid', pick === 'objects', objectCount > 0, false, isVertical)}
           >
             <button
               type="button"
@@ -287,7 +222,7 @@ function MirrorHudBody({
               onClick={() => setPick('objects')}
               aria-pressed={pick === 'objects'}
               aria-required={objectCount === 0 ? true : undefined}
-              style={stepHitBtnStyle(pick === 'objects', objectCount > 0)}
+              style={hudStepHitStateBtnStyle('solid', pick === 'objects', objectCount > 0)}
               title={
                 objectCount > 0
                   ? `Step 1 complete (${objectCount} selected) — click to add/change`
@@ -296,8 +231,8 @@ function MirrorHudBody({
                     : `Required — Step 1: Select ${type === 'bodies' ? 'bodies' : 'faces'} to mirror (Tab to switch)`
               }
             >
-              <StepBadge step={1} active={pick === 'objects'} done={objectCount > 0} />
-              <span style={stepTextStyle}>{objectLabel}</span>
+              <HudStepBadge step={1} active={pick === 'objects'} done={objectCount > 0} />
+              <span style={hudStepTextStyle}>{objectLabel}</span>
             </button>
             {objectCount > 0 && (
               <button
@@ -319,7 +254,7 @@ function MirrorHudBody({
 
           <span
             data-step-state={plane !== null ? 'done' : pick === 'plane' ? 'active' : 'missing'}
-            style={stepSegmentStyle(pick === 'plane', plane !== null, true, isVertical)}
+            style={hudStepSegmentStateStyle('solid', pick === 'plane', plane !== null, true, isVertical)}
           >
             <button
               type="button"
@@ -327,15 +262,15 @@ function MirrorHudBody({
               onClick={() => setPick('plane')}
               aria-pressed={pick === 'plane'}
               aria-required={plane === null ? true : undefined}
-              style={stepHitBtnStyle(pick === 'plane', plane !== null)}
+              style={hudStepHitStateBtnStyle('solid', pick === 'plane', plane !== null)}
               title={
                 plane !== null
                   ? 'Step 2 complete — click to change mirror plane'
                   : 'Required — Step 2: Select a planar face or plane as the mirror plane (Tab to switch)'
               }
             >
-              <StepBadge step={2} active={pick === 'plane'} done={plane !== null} />
-              <span style={stepTextStyle}>{planeLabel(plane)}</span>
+              <HudStepBadge step={2} active={pick === 'plane'} done={plane !== null} />
+              <span style={hudStepTextStyle}>{planeLabel(plane)}</span>
             </button>
             {plane !== null && (
               <button
@@ -379,9 +314,7 @@ function MirrorHudBody({
           {referencesRow}
         </div>
       ) : (
-        <HudSection title="References" divided={false}>
-          {referencesRow}
-        </HudSection>
+        referencesRow
       )}
 
       {type === 'bodies' && (
@@ -476,59 +409,6 @@ function MirrorHudBody({
     </>
   );
 }
-
-function stepSegmentStyle(
-  on: boolean,
-  done: boolean,
-  borderLeft: boolean,
-  isVertical: boolean,
-): React.CSSProperties {
-  const accent = hudAccent('solid');
-  const needsPick = !done && !on;
-  const base = hudStepSegmentStyle('solid', on, borderLeft);
-  return {
-    ...base,
-    height: '100%',
-    padding: '0 8px',
-    boxSizing: 'border-box',
-    boxShadow: on ? `inset 0 -2px 0 ${accent}` : undefined,
-    borderBottom: needsPick
-      ? `1.5px dashed color-mix(in srgb, ${accent} 65%, transparent)`
-      : undefined,
-    ...(isVertical
-      ? { flex: '1 1 0%', minWidth: 0, justifyContent: 'space-between', overflow: 'hidden' }
-      : null),
-  };
-}
-
-function stepHitBtnStyle(on: boolean, done: boolean): React.CSSProperties {
-  const accent = hudAccent('solid');
-  const needsPick = !done && !on;
-  return {
-    ...hudStepHitBtnStyle('solid', on),
-    height: '100%',
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 5,
-    color: on
-      ? accent
-      : done
-        ? cssVar('text')
-        : needsPick
-          ? `color-mix(in srgb, ${accent} 58%, ${cssVar('text')})`
-          : cssVar('text-faint'),
-    whiteSpace: 'nowrap',
-    minWidth: 0,
-    overflow: 'hidden',
-  };
-}
-
-const stepTextStyle: React.CSSProperties = {
-  minWidth: 0,
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
-};
 
 const clearBtnStyle: React.CSSProperties = {
   marginLeft: 6,

@@ -202,7 +202,7 @@ const HUD_SCROLL_CSS = `
   position: relative;
 }
 .gcad-tool-hud-vertical .gcad-hud-segmented-connected > button {
-  flex: 1 1 0%;
+  flex: 1 0 auto;
   min-width: 0;
 }
 .gcad-hud-segmented-connected > button + button {
@@ -1559,6 +1559,155 @@ export function HudSteps({
     </div>
   );
 }
+
+/**
+ * Mathematically centered SVG numbered step badge shared by all tool HUDs.
+ * - `active`: solid accent circle with step number
+ * - `done`: soft accent circle with centered checkmark
+ * - `!done && !active`: hollow dashed accent circle signaling a required empty step
+ */
+export function HudStepBadge({
+  step,
+  active,
+  done,
+  category,
+}: {
+  step: number;
+  active: boolean;
+  done: boolean;
+  category?: HudCategory;
+}) {
+  const ctxCat = useHudCategory();
+  const accent = hudAccent(category ?? ctxCat);
+  const needsPick = !done && !active;
+  const stroke = done
+    ? accent
+    : active
+      ? accent
+      : `color-mix(in srgb, ${accent} 80%, ${cssVar('text-muted')})`;
+  const fill = active
+    ? accent
+    : done
+      ? `color-mix(in srgb, ${accent} 18%, transparent)`
+      : 'transparent';
+  const textFill = active
+    ? cssVar('accent-text')
+    : `color-mix(in srgb, ${accent} 88%, ${cssVar('text')})`;
+
+  return (
+    <svg
+      width={15}
+      height={15}
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      style={{ display: 'block', flexShrink: 0 }}
+    >
+      <circle
+        cx="8"
+        cy="8"
+        r="6.75"
+        fill={fill}
+        stroke={stroke}
+        strokeWidth={needsPick ? 1.25 : 1}
+        strokeDasharray={needsPick ? '2.3 1.9' : undefined}
+      />
+      {done ? (
+        <path
+          d="M4.8 8.2L7 10.4L11.4 5.7"
+          fill="none"
+          stroke={accent}
+          strokeWidth={1.8}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ) : (
+        <text
+          x="8"
+          y="8"
+          textAnchor="middle"
+          dominantBaseline="central"
+          fill={textFill}
+          fontSize="9.5"
+          fontWeight="700"
+          style={{ fontFamily: 'inherit', userSelect: 'none' }}
+        >
+          {step}
+        </text>
+      )}
+    </svg>
+  );
+}
+
+export function hudStepSegmentStateStyle(
+  category: HudCategory,
+  active: boolean,
+  done: boolean,
+  borderLeft: boolean,
+  isVertical: boolean,
+): React.CSSProperties {
+  const accent = hudAccent(category);
+  const needsPick = !done && !active;
+  return {
+    display: 'inline-flex',
+    alignItems: 'center',
+    height: '100%',
+    padding: '0 8px',
+    boxSizing: 'border-box',
+    borderLeft: borderLeft ? `1px solid ${cssVar('border')}` : 'none',
+    background: active ? `color-mix(in srgb, ${accent} 16%, transparent)` : cssVar('section-bg'),
+    boxShadow: active ? `inset 0 -2px 0 ${accent}` : undefined,
+    borderBottom: needsPick
+      ? `1.5px dashed color-mix(in srgb, ${accent} 65%, transparent)`
+      : undefined,
+    color: active ? accent : cssVar('text-muted'),
+    fontSize: 11,
+    fontWeight: 500,
+    letterSpacing: '0.02em',
+    whiteSpace: 'nowrap',
+    ...(isVertical
+      ? { flex: '1 1 0%', minWidth: 0, justifyContent: 'space-between', overflow: 'hidden' }
+      : null),
+  };
+}
+
+export function hudStepHitStateBtnStyle(
+  category: HudCategory,
+  active: boolean,
+  done: boolean,
+): React.CSSProperties {
+  const accent = hudAccent(category);
+  const needsPick = !done && !active;
+  return {
+    border: 'none',
+    background: 'transparent',
+    font: 'inherit',
+    fontSize: 11,
+    fontWeight: active ? 600 : 500,
+    padding: 0,
+    cursor: 'pointer',
+    height: '100%',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 5,
+    color: active
+      ? accent
+      : done
+        ? cssVar('text')
+        : needsPick
+          ? `color-mix(in srgb, ${accent} 58%, ${cssVar('text')})`
+          : cssVar('text-faint'),
+    whiteSpace: 'nowrap',
+    minWidth: 0,
+    overflow: 'hidden',
+  };
+}
+
+export const hudStepTextStyle: React.CSSProperties = {
+  minWidth: 0,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+};
 
 /**
  * Status/selection prompt badge that wraps cleanly if needed without scrolling horizontally.

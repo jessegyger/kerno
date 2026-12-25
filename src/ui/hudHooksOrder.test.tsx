@@ -5,9 +5,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { useSplitBodyStore } from '../solid/splitBodySession';
 import { useMirrorStore } from '../solid/mirrorSession';
+import { useRevolveStore } from '../solid/revolveSession';
 import { useConstructionPlaneStore } from '../construction/constructionPlaneSession';
 import { SplitBodyHud } from './SplitBodyHud';
 import { MirrorHud } from './MirrorHud';
+import { RevolveHud } from './RevolveHud';
 import { ConstructionPlaneHud } from './ConstructionPlaneHud';
 
 const HOOK_NAME_RE = /^use[A-Z]/;
@@ -174,7 +176,7 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('data-step-state="done"');
     expect(html).toContain('data-step-state="missing"');
     expect(html).toContain('aria-required="true"');
-    expect(html).toContain('References');
+    expect(html).not.toContain('>References<');
     expect(html).toContain('Symmetry');
     expect(html).toContain('Mirror Half');
     expect(html).toContain('Side A');
@@ -183,6 +185,38 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('aria-label="New construction plane"');
     expect(html).not.toContain('<span>Plane</span>');
     expect(html).not.toContain('Show numpad');
+  });
+
+  it('renders RevolveHud with numbered steps, icon-only Origin toggle, Extent, and connected Operation row', () => {
+    const html = renderWithStoreState(
+      useRevolveStore,
+      {
+        active: true,
+        pick: 'profiles',
+        face: null,
+        axis: null,
+        span: 'one',
+        angle: '360',
+        angle2: '90',
+        operation: 'new',
+        showOriginAxes: false,
+        error: null,
+      },
+      () => renderToStaticMarkup(<RevolveHud />),
+    );
+    expect(html).toContain('Revolve');
+    expect(html).toContain('Select profile');
+    expect(html).toContain('Pick axis');
+    expect(html).toContain('data-step-state="active"');
+    expect(html).toContain('data-step-state="missing"');
+    expect(html).toContain('aria-label="Toggle origin axes picker"');
+    expect(html).toContain('Extent');
+    expect(html).toContain('1 Side');
+    expect(html).toContain('2 Sides');
+    expect(html).toContain('Operation');
+    expect(html).toContain('New Body');
+    expect(html).toContain('gcad-hud-segmented-connected');
+    expect(html).not.toContain('>References<');
   });
 
   it('renders ConstructionPlaneHud Quick Plane return indicator and Use Plane button', () => {
