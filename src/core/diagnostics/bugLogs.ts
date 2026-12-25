@@ -14,6 +14,38 @@ export interface BugLogEntry {
   message: string;
 }
 
+export interface BugDiagnosticsSettings {
+  themeMode: string;
+  themeOverrideCount: number;
+  projection: string;
+  displayUnit: string;
+  touchKeys: string;
+  quickActions: string;
+  autoLookAtSketch: boolean;
+  showGroundGrid: boolean;
+  gridSnap: boolean;
+  workflowPreset: string;
+  toolbarButtonSize: number;
+  toolbars: Array<{
+    id: string;
+    dock: string;
+    orientation: string;
+    itemCount: number;
+  }>;
+  graphics: Record<string, unknown>;
+  navigation: {
+    preset: string;
+    orbitMode: string;
+    orbit: string;
+    orbitAlt: string;
+    pan: string;
+    panAlt: string;
+    dragZoom: string;
+    reverseZoom: boolean;
+  };
+  customKeybindings: Record<string, string | string[]>;
+}
+
 export interface BugDiagnosticsSnapshot {
   capturedAt: string;
   appVersion: string;
@@ -63,6 +95,7 @@ export interface BugDiagnosticsSnapshot {
       detail?: string;
     }>;
   };
+  settings?: BugDiagnosticsSettings;
   recentToasts: BugLogEntry[];
   recentLogs: BugLogEntry[];
 }
@@ -282,6 +315,7 @@ export interface CollectDiagnosticsInput {
     ms: number;
     detail?: string;
   }>;
+  settings?: BugDiagnosticsSettings;
 }
 
 export function collectBugDiagnostics(input: CollectDiagnosticsInput): BugDiagnosticsSnapshot {
@@ -355,6 +389,7 @@ export function collectBugDiagnostics(input: CollectDiagnosticsInput): BugDiagno
         ...(p.detail ? { detail: p.detail.slice(0, 120) } : {}),
       })),
     },
+    ...(input.settings ? { settings: input.settings } : {}),
     recentToasts: getRecentToastLogs(),
     recentLogs: getRecentBugLogs(),
   };

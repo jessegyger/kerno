@@ -57,7 +57,10 @@ import { useSketchStore } from '../sketch/store';
 import { captureAiViewport, captureLiveViewport } from '../viewport/thumbnailCapture';
 import { APP_VERSION, KERNEL_VERSION } from './BuildStamp';
 import { useBugReportStore } from './bugReportStore';
+import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
+import { useThemeStore } from './themeStore';
+import { useToolbarStore } from './toolbarStore';
 import { useToastStore } from './Toast';
 import { ToolHudShell } from './ToolHudShell';
 
@@ -348,6 +351,18 @@ function buildDiagnosticsSnapshot(): BugDiagnosticsSnapshot {
     });
   const sketchCount = doc.features.filter((f) => f.type === 'sketch').length;
   const activeSketchId = sketchState.sketchId ?? null;
+  const settingsState = useSettingsStore.getState();
+  const toolbarState = useToolbarStore.getState();
+  const themeState = useThemeStore.getState();
+  const navCfg = settingsState.navigation;
+  const customKeybindings: Record<string, string | string[]> = {};
+  for (const [k, v] of Object.entries(toolbarState.keybindings ?? {})) {
+    if (typeof v === 'string' && v.trim()) {
+      customKeybindings[k] = v;
+    } else if (Array.isArray(v) && v.length > 0) {
+      customKeybindings[k] = v.filter((entry): entry is string => typeof entry === 'string');
+    }
+  }
 
   return collectBugDiagnostics({
     appVersion: APP_VERSION,
@@ -370,6 +385,37 @@ function buildDiagnosticsSnapshot(): BugDiagnosticsSnapshot {
       ms: e.ms,
       detail: e.detail,
     })),
+    settings: {
+      themeMode: themeState.mode,
+      themeOverrideCount: Object.keys(themeState.overrides ?? {}).length,
+      projection: settingsState.projection,
+      displayUnit: settingsState.displayUnit,
+      touchKeys: settingsState.touchKeys,
+      quickActions: settingsState.quickActions,
+      autoLookAtSketch: settingsState.autoLookAtSketch,
+      showGroundGrid: settingsState.showGroundGrid,
+      gridSnap: sketchState.gridSnap,
+      workflowPreset: toolbarState.workflowPreset,
+      toolbarButtonSize: toolbarState.buttonSize,
+      toolbars: toolbarState.toolbars.slice(0, 10).map((tb) => ({
+        id: tb.id,
+        dock: tb.dock,
+        orientation: tb.orientation,
+        itemCount: tb.items.length,
+      })),
+      graphics: { ...settingsState.graphicsQuality },
+      navigation: {
+        preset: navCfg.preset,
+        orbitMode: navCfg.orbitMode,
+        orbit: navCfg.orbit,
+        orbitAlt: navCfg.orbitAlt,
+        pan: navCfg.pan,
+        panAlt: navCfg.panAlt,
+        dragZoom: navCfg.dragZoom,
+        reverseZoom: navCfg.reverseZoom,
+      },
+      customKeybindings,
+    },
   });
 }
 
