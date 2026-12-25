@@ -379,7 +379,7 @@ function FilletHudBody({
             {(
               [
                 ['constant', 'Constant', 'Constant radius along the entire edge'],
-                ['twoDistances', 'Two Distance', 'Independent distances along each adjacent face (works with all profiles)'],
+                ['twoDistances', '2 Distance', 'Independent distances along each adjacent face (works with all profiles)'],
                 ['chordLength', 'Chord', 'Constant surface width (chord) across the blend even when face angles vary'],
                 ['variable', 'Variable', 'Taper smoothly from Start R to End R along the edge'],
               ] as const
@@ -394,8 +394,8 @@ function FilletHudBody({
                 style={{
                   ...adaptiveModeBtnStyle('solid', filletType === id, layout, {
                     height: 26,
-                    padding: isPhoneHorizontal ? '0 6px' : '0 7px',
-                    fontSize: isPhoneHorizontal ? 11 : 11.5,
+                    padding: isVertical ? '0 4px' : isPhoneHorizontal ? '0 5px' : '0 7px',
+                    fontSize: isVertical || isPhoneHorizontal ? 10.5 : 11.5,
                   }),
                   whiteSpace: 'nowrap',
                 }}

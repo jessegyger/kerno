@@ -428,6 +428,8 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('data-step-state="active"');
     expect(html).toContain('aria-required="true"');
     expect(html).toContain('Type');
+    expect(html).toContain('2 Distance');
+    expect(html).not.toContain('Two Distance');
     expect(html).toContain('Profile');
     expect(html).toContain('Corner');
     expect(html).toContain('Tangent Chain');
