@@ -1,7 +1,6 @@
 import React from 'react';
-import { ArrowLeftRight, Check } from 'lucide-react';
+import { ArrowLeftRight } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
-import type { FeatureNode } from '../core/document/types';
 import { useKernelStore } from '../kernel/client';
 import type { MirrorOperation, MirrorType } from '../solid/mirror';
 import { useMirrorStore, type MirrorPlaneSelection } from '../solid/mirrorSession';
@@ -24,26 +23,8 @@ import { QuickPlaneButton, launchQuickPlane } from './QuickPlaneButton';
 const MIRROR_MODE_TABS = [
   { id: 'bodies', label: 'Bodies', title: 'Mirror whole bodies or split halves' },
   { id: 'faces', label: 'Faces', title: 'Mirror selected faces' },
-  { id: 'features', label: 'Features', title: 'Mirror selected timeline features' },
+  { id: 'features', label: 'Features', title: 'Mirror features by clicking them on the body or timeline' },
 ] as const;
-
-const MIRROR_FEATURE_SCROLL_CSS = `
-.gcad-mirror-feat-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: var(--gcad-border-strong) transparent;
-}
-.gcad-mirror-feat-scroll::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
-}
-.gcad-mirror-feat-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-.gcad-mirror-feat-scroll::-webkit-scrollbar-thumb {
-  background: var(--gcad-border-strong);
-  border-radius: 999px;
-}
-`;
 
 function planeLabel(plane: MirrorPlaneSelection | null): string {
   if (!plane) return 'Pick plane';
@@ -66,66 +47,62 @@ function StepBadge({
 }) {
   const accent = hudAccent('solid');
   const needsPick = !done && !active;
+  const stroke = done
+    ? accent
+    : active
+      ? accent
+      : `color-mix(in srgb, ${accent} 80%, ${cssVar('text-muted')})`;
+  const fill = active
+    ? accent
+    : done
+      ? `color-mix(in srgb, ${accent} 18%, transparent)`
+      : 'transparent';
+  const textFill = active
+    ? cssVar('accent-text')
+    : `color-mix(in srgb, ${accent} 88%, ${cssVar('text')})`;
+
   return (
-    <span
+    <svg
+      width={15}
+      height={15}
+      viewBox="0 0 16 16"
       aria-hidden="true"
-      style={{
-        width: 14,
-        height: 14,
-        borderRadius: 999,
-        flexShrink: 0,
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        fontSize: 9.5,
-        fontWeight: 700,
-        lineHeight: 1,
-        boxSizing: 'border-box',
-        border: done
-          ? `1px solid ${accent}`
-          : active
-            ? `1px solid ${accent}`
-            : `1.5px dashed color-mix(in srgb, ${accent} 80%, ${cssVar('text-muted')})`,
-        background: active
-          ? accent
-          : done
-            ? `color-mix(in srgb, ${accent} 18%, transparent)`
-            : 'transparent',
-        color: active
-          ? cssVar('accent-text')
-          : done
-            ? accent
-            : needsPick
-              ? `color-mix(in srgb, ${accent} 85%, ${cssVar('text')})`
-              : cssVar('text-muted'),
-      }}
+      style={{ display: 'block', flexShrink: 0 }}
     >
-      {done ? <Check size={9} strokeWidth={3} /> : step}
-    </span>
+      <circle
+        cx="8"
+        cy="8"
+        r="6.75"
+        fill={fill}
+        stroke={stroke}
+        strokeWidth={needsPick ? 1.25 : 1}
+        strokeDasharray={needsPick ? '2.3 1.9' : undefined}
+      />
+      {done ? (
+        <path
+          d="M4.8 8.2L7 10.4L11.4 5.7"
+          fill="none"
+          stroke={accent}
+          strokeWidth={1.8}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ) : (
+        <text
+          x="8"
+          y="8"
+          textAnchor="middle"
+          dominantBaseline="central"
+          fill={textFill}
+          fontSize="9.5"
+          fontWeight="700"
+          style={{ fontFamily: 'inherit', userSelect: 'none' }}
+        >
+          {step}
+        </text>
+      )}
+    </svg>
   );
-}
-
-function shortFeatureType(type: string): string {
-  const raw = type.includes('.') ? type.split('.').pop() ?? type : type;
-  return raw
-    .replace(/([A-Z])/g, ' $1')
-    .replace(/^./, (c) => c.toUpperCase())
-    .trim();
-}
-
-function eligibleMirrorFeatures(
-  features: FeatureNode[],
-  rollbackIndex: number | null,
-  editingId: string | null,
-): FeatureNode[] {
-  const slice = rollbackIndex !== null ? features.slice(0, rollbackIndex) : features;
-  return slice.filter((f) => {
-    if (f.suppressed) return false;
-    if (editingId && f.id === editingId) return false;
-    if (f.type === 'sketch' || f.type.startsWith('sketch.')) return false;
-    if (f.type.startsWith('construction.')) return false;
-    return true;
-  });
 }
 
 export function MirrorHud() {
@@ -142,15 +119,12 @@ export function MirrorHud() {
   const plane = useMirrorStore((s) => s.plane);
   const error = useMirrorStore((s) => s.error);
   const previewError = useKernelStore((s) => s.previewError);
-  const docFeatures = useDocumentStore((s) => s.document.features);
-  const rollbackIndex = useDocumentStore((s) => s.document.rollbackIndex);
 
   const setType = useMirrorStore((s) => s.setType);
   const setPick = useMirrorStore((s) => s.setPick);
   const setOperation = useMirrorStore((s) => s.setOperation);
   const setHalfMode = useMirrorStore((s) => s.setHalfMode);
   const flipHalfSide = useMirrorStore((s) => s.flipHalfSide);
-  const toggleFeaturePick = useMirrorStore((s) => s.toggleFeaturePick);
   const clearObjects = useMirrorStore((s) => s.clearObjects);
   const clearPlane = useMirrorStore((s) => s.clearPlane);
   const commit = useMirrorStore((s) => s.commit);
@@ -175,8 +149,6 @@ export function MirrorHud() {
 
   const canCommit = objectCount > 0 && plane !== null;
   const displayError = error ?? previewError;
-  const featureList =
-    type === 'features' ? eligibleMirrorFeatures(docFeatures, rollbackIndex, editingId) : [];
 
   const canQuickPlane = !editingId;
   const handleQuickPlane = (kind: Parameters<typeof launchQuickPlane>[0]) => {
@@ -234,7 +206,6 @@ export function MirrorHud() {
       closeLabel="Cancel mirror"
       error={displayError}
     >
-      <style>{MIRROR_FEATURE_SCROLL_CSS}</style>
       <MirrorHudBody
         type={type}
         pick={pick}
@@ -243,8 +214,6 @@ export function MirrorHud() {
         halfSide={halfSide}
         objectCount={objectCount}
         objectLabel={objectLabel}
-        featureList={featureList}
-        featureIds={featureIds}
         plane={plane}
         canCommit={canCommit}
         canQuickPlane={canQuickPlane}
@@ -254,7 +223,6 @@ export function MirrorHud() {
         setOperation={setOperation}
         setHalfMode={setHalfMode}
         flipHalfSide={flipHalfSide}
-        toggleFeaturePick={toggleFeaturePick}
         clearObjects={clearObjects}
         clearPlane={clearPlane}
       />
@@ -270,8 +238,6 @@ function MirrorHudBody({
   halfSide,
   objectCount,
   objectLabel,
-  featureList,
-  featureIds,
   plane,
   canCommit,
   canQuickPlane,
@@ -281,7 +247,6 @@ function MirrorHudBody({
   setOperation,
   setHalfMode,
   flipHalfSide,
-  toggleFeaturePick,
   clearObjects,
   clearPlane,
 }: {
@@ -292,8 +257,6 @@ function MirrorHudBody({
   halfSide: 1 | -1;
   objectCount: number;
   objectLabel: string;
-  featureList: FeatureNode[];
-  featureIds: string[];
   plane: MirrorPlaneSelection | null;
   canCommit: boolean;
   canQuickPlane: boolean;
@@ -303,7 +266,6 @@ function MirrorHudBody({
   setOperation: (op: MirrorOperation) => void;
   setHalfMode: (halfMode: boolean) => void;
   flipHalfSide: () => void;
-  toggleFeaturePick: (featureId: string) => void;
   clearObjects: () => void;
   clearPlane: () => void;
 }) {
@@ -329,7 +291,9 @@ function MirrorHudBody({
               title={
                 objectCount > 0
                   ? `Step 1 complete (${objectCount} selected) — click to add/change`
-                  : `Required — Step 1: Select ${type === 'bodies' ? 'bodies' : type === 'features' ? 'features' : 'faces'} to mirror (Tab to switch)`
+                  : type === 'features'
+                    ? 'Required — Step 1: Click features on the body or in the timeline (Tab to switch)'
+                    : `Required — Step 1: Select ${type === 'bodies' ? 'bodies' : 'faces'} to mirror (Tab to switch)`
               }
             >
               <StepBadge step={1} active={pick === 'objects'} done={objectCount > 0} />
@@ -399,103 +363,6 @@ function MirrorHudBody({
     </HudPair>
   );
 
-  const featureChecklistNode =
-    type === 'features' && pick === 'objects' ? (
-      <div
-        className="gcad-mirror-feat-scroll"
-        role="listbox"
-        aria-label="Features to mirror"
-        aria-multiselectable="true"
-        style={{
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 3,
-          maxHeight: isPhoneHorizontal ? 132 : 156,
-          width: isPhoneHorizontal ? '100%' : undefined,
-          minWidth: isPhoneHorizontal ? undefined : 200,
-          overflowY: 'auto',
-          padding: 4,
-          borderRadius: 7,
-          border: `1px solid ${cssVar('border')}`,
-          background: cssVar('chrome-inset'),
-          boxSizing: 'border-box',
-        }}
-      >
-        {featureList.length === 0 ? (
-          <div style={{ fontSize: 11, color: cssVar('text-muted'), padding: '6px 8px' }}>
-            No solid features available yet.
-          </div>
-        ) : (
-          featureList.map((feat) => {
-            const selected = featureIds.includes(feat.id);
-            return (
-              <button
-                key={feat.id}
-                type="button"
-                role="option"
-                aria-selected={selected}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => toggleFeaturePick(feat.id)}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  width: '100%',
-                  padding: '4px 7px',
-                  borderRadius: 5,
-                  border: `1px solid ${selected ? cssVar('accent-border-strong') : 'transparent'}`,
-                  background: selected ? cssVar('accent-soft') : 'transparent',
-                  color: selected ? cssVar('accent') : cssVar('text'),
-                  fontSize: 11.5,
-                  fontWeight: selected ? 600 : 500,
-                  cursor: 'pointer',
-                  textAlign: 'left',
-                }}
-              >
-                <span
-                  style={{
-                    width: 14,
-                    height: 14,
-                    flex: 'none',
-                    borderRadius: 3,
-                    border: `1px solid ${selected ? cssVar('accent') : cssVar('border')}`,
-                    background: selected ? cssVar('accent') : 'transparent',
-                    color: cssVar('accent-contrast'),
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  {selected ? <Check size={10} strokeWidth={3} /> : null}
-                </span>
-                <span
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {feat.name}
-                </span>
-                <span
-                  style={{
-                    flex: 'none',
-                    fontSize: 9.5,
-                    color: cssVar('text-faint'),
-                    fontWeight: 500,
-                  }}
-                >
-                  {shortFeatureType(feat.type)}
-                </span>
-              </button>
-            );
-          })
-        )}
-      </div>
-    ) : null;
-
   return (
     <>
       {!isPhoneHorizontal && (
@@ -508,24 +375,12 @@ function MirrorHudBody({
       )}
 
       {isPhoneHorizontal ? (
-        <div
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'stretch',
-            gap: 5,
-            width: '100%',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
-            {referencesRow}
-          </div>
-          {featureChecklistNode}
+        <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
+          {referencesRow}
         </div>
       ) : (
         <HudSection title="References" divided={false}>
           {referencesRow}
-          {featureChecklistNode}
         </HudSection>
       )}
 

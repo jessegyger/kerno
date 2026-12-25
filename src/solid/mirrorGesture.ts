@@ -3,7 +3,12 @@ import type { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gestur
 import { faceFromHit, solidFaceUserData } from '../viewport/pointerMath';
 import { intersectUnclipped } from '../viewport/sectionMesh';
 import { faceCentroidFromPositions } from './moveSnap';
-import { useMirrorStore, type MirrorFaceSelection } from './mirrorSession';
+import { useDocumentStore } from '../core/commands/store';
+import {
+  mirrorFeatureIdForFace,
+  useMirrorStore,
+  type MirrorFaceSelection,
+} from './mirrorSession';
 
 function pickGroup(host: ToolGestureHost): THREE.Object3D | null {
   return host.mirrorPickGroup ?? host.solidGroup;
@@ -71,7 +76,23 @@ function claimPointerDown(_event: ToolPointer, host: ToolGestureHost): boolean {
 
   if (state.pick === 'objects') {
     if (state.type === 'features') {
-      return false;
+      const faceHit = hitSolidFace(host);
+      if (!faceHit) return false;
+      const face = extractMirrorFace(faceHit);
+      if (!face) return false;
+      const doc = useDocumentStore.getState().document;
+      const featureId = mirrorFeatureIdForFace(
+        face.faceName,
+        doc.features,
+        doc.rollbackIndex,
+        state.editingId,
+      );
+      if (!featureId) {
+        state.setError('That face does not belong to a mirrorable feature.');
+        return true;
+      }
+      state.toggleFeaturePick(featureId);
+      return true;
     }
     if (state.type === 'bodies') {
       const bodyId = hitBodyId(host);
@@ -123,9 +144,17 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
     if (state.type === 'features') {
       state.setHoveredBody(null);
       state.setHoveredFace(null);
-      host.setCursor('');
-      return false;
+      const faceHit = hitSolidFace(host);
+      const face = faceHit ? extractMirrorFace(faceHit) : null;
+      const doc = useDocumentStore.getState().document;
+      const featureId = face
+        ? mirrorFeatureIdForFace(face.faceName, doc.features, doc.rollbackIndex, state.editingId)
+        : null;
+      state.setHoveredFeature(featureId);
+      host.setCursor(featureId ? 'pointer' : '');
+      return true;
     }
+    state.setHoveredFeature(null);
     if (state.type === 'bodies') {
       const bodyId = hitBodyId(host);
       state.setHoveredFace(null);
@@ -152,6 +181,7 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
 
   // Step 2: Mirror Plane hover (construction planes or planar faces)
   state.setHoveredBody(null);
+  state.setHoveredFeature(null);
   const cpId = hitConstructionPlaneId(host);
   if (cpId) {
     state.setHoveredConstructionId(cpId);

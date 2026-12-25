@@ -40,6 +40,7 @@ import '../solid/headlessFeatureTools';
 import '../sketch/textTool';
 import '../construction/constructionPlaneTools';
 import { ConstructionMark, SketchMark } from './marks';
+import { isEligibleMirrorFeature, useMirrorStore } from '../solid/mirrorSession';
 import { FeatureMenu, featureForFace } from './featureMenu';
 import { cssVar } from './theme';
 import { TIMELINE_BOTTOM, TIMELINE_HEIGHT_PX } from './chromeLayout';
@@ -147,6 +148,11 @@ export const Timeline: React.FC = () => {
   const select = useSelectionStore((s) => s.selectFeature);
   const selectionItems = useSelectionStore((s) => s.items);
   const selectedId = featureIdForSelection(selectionItems, document.features, solids);
+  const mirrorPickingFeatures = useMirrorStore(
+    (s) => s.active && s.type === 'features' && s.pick === 'objects',
+  );
+  const mirrorFeatureIds = useMirrorStore((s) => s.featureIds);
+  const mirrorEditingId = useMirrorStore((s) => s.editingId);
   const rowRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
@@ -702,7 +708,12 @@ export const Timeline: React.FC = () => {
         {document.features.map((feature, index) => {
           const rolled = document.rollbackIndex !== null && index >= document.rollbackIndex;
           const hidden = feature.visible === false;
-          const selected = selectedId === feature.id;
+          const eligibleForMirror =
+            mirrorPickingFeatures &&
+            isEligibleMirrorFeature(feature, index, document.rollbackIndex, mirrorEditingId);
+          const selected = mirrorPickingFeatures
+            ? mirrorFeatureIds.includes(feature.id)
+            : selectedId === feature.id;
           const report = reports.find((item) => item.id === feature.id);
           return (
             <button
@@ -717,20 +728,45 @@ export const Timeline: React.FC = () => {
                   ? `${feature.name} (hidden)`
                   : report?.statusMessage
                     ? `${feature.name}: ${report.statusMessage}`
-                    : feature.name
+                    : eligibleForMirror
+                      ? `${feature.name} (click to toggle for Mirror)`
+                      : feature.name
               }
-              onMouseEnter={() => hover(feature.id)}
-              onMouseLeave={() => hover(null)}
+              onMouseEnter={() => {
+                if (eligibleForMirror) {
+                  useMirrorStore.getState().setHoveredFeature(feature.id);
+                } else {
+                  hover(feature.id);
+                }
+              }}
+              onMouseLeave={() => {
+                if (mirrorPickingFeatures) {
+                  useMirrorStore.getState().setHoveredFeature(null);
+                } else {
+                  hover(null);
+                }
+              }}
               onPointerDown={(event) => onFeaturePointerDown(event, feature, index)}
               onPointerMove={onFeaturePointerMove}
               onPointerUp={onFeaturePointerUp}
               onPointerCancel={onFeaturePointerUp}
               onClick={() => {
                 if (suppressClickRef.current) return;
-                if (!waiting) select(feature.id);
+                if (waiting) return;
+                if (mirrorPickingFeatures) {
+                  if (eligibleForMirror) {
+                    useMirrorStore.getState().toggleFeaturePick(feature.id);
+                  } else {
+                    useMirrorStore
+                      .getState()
+                      .setError(`${feature.name} cannot be mirrored.`);
+                  }
+                  return;
+                }
+                select(feature.id);
               }}
               onDoubleClick={() => {
-                if (waiting) return;
+                if (waiting || mirrorPickingFeatures) return;
                 if (feature.type === 'sketch') editSketch(feature.id);
                 else {
                   useSelectionStore.getState().clearFeature();

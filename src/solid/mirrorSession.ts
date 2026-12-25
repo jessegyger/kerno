@@ -127,6 +127,7 @@ interface MirrorSession {
   plane: MirrorPlaneSelection | null;
   hoveredBodyId: string | null;
   hoveredFace: MirrorHoveredFace | null;
+  hoveredFeatureId: string | null;
   hoveredConstructionId: string | null;
   error: string | null;
 
@@ -140,6 +141,7 @@ interface MirrorSession {
   flipHalfSide: () => void;
   setHoveredBody: (bodyId: string | null) => void;
   setHoveredFace: (face: MirrorHoveredFace | null) => void;
+  setHoveredFeature: (featureId: string | null) => void;
   setHoveredConstructionId: (id: string | null) => void;
   setError: (error: string | null) => void;
   toggleBodyPick: (bodyId: string) => void;
@@ -150,6 +152,34 @@ interface MirrorSession {
   clearPlane: () => void;
   syncPreview: () => void;
   commit: () => void;
+}
+
+export function isEligibleMirrorFeature(
+  feature: FeatureNode,
+  index: number,
+  rollbackIndex: number | null,
+  editingId: string | null,
+): boolean {
+  if (rollbackIndex !== null && index >= rollbackIndex) return false;
+  if (feature.suppressed) return false;
+  if (editingId && feature.id === editingId) return false;
+  if (feature.type === 'sketch' || feature.type.startsWith('sketch.')) return false;
+  if (feature.type.startsWith('construction.')) return false;
+  return true;
+}
+
+export function mirrorFeatureIdForFace(
+  faceName: string | undefined,
+  features: FeatureNode[],
+  rollbackIndex: number | null,
+  editingId: string | null,
+): string | null {
+  if (!faceName || !faceName.includes('/')) return null;
+  const ownerId = faceName.split('/')[0];
+  if (!ownerId) return null;
+  const idx = features.findIndex((f) => f.id === ownerId);
+  if (idx < 0) return null;
+  return isEligibleMirrorFeature(features[idx], idx, rollbackIndex, editingId) ? ownerId : null;
 }
 
 function defaultState() {
@@ -167,6 +197,7 @@ function defaultState() {
     plane: null as MirrorPlaneSelection | null,
     hoveredBodyId: null as string | null,
     hoveredFace: null as MirrorHoveredFace | null,
+    hoveredFeatureId: null as string | null,
     hoveredConstructionId: null as string | null,
     error: null as string | null,
   };
@@ -310,6 +341,7 @@ export const useMirrorStore = create<MirrorSession>((set, get) => ({
       featureIds: [],
       hoveredBodyId: null,
       hoveredFace: null,
+      hoveredFeatureId: null,
       hoveredConstructionId: null,
       error: null,
     });
@@ -317,7 +349,14 @@ export const useMirrorStore = create<MirrorSession>((set, get) => ({
   },
 
   setPick: (pick) =>
-    set({ pick, hoveredBodyId: null, hoveredFace: null, hoveredConstructionId: null, error: null }),
+    set({
+      pick,
+      hoveredBodyId: null,
+      hoveredFace: null,
+      hoveredFeatureId: null,
+      hoveredConstructionId: null,
+      error: null,
+    }),
 
   setOperation: (operation) => {
     if (get().operation === operation) return;
@@ -344,6 +383,11 @@ export const useMirrorStore = create<MirrorSession>((set, get) => ({
   setHoveredFace: (hoveredFace) => {
     if (sameHoveredFace(get().hoveredFace, hoveredFace)) return;
     set({ hoveredFace });
+  },
+
+  setHoveredFeature: (hoveredFeatureId) => {
+    if (get().hoveredFeatureId === hoveredFeatureId) return;
+    set({ hoveredFeatureId });
   },
 
   setHoveredConstructionId: (hoveredConstructionId) => {
