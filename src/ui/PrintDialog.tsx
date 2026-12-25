@@ -853,7 +853,10 @@ function PrintPreview({
     let pressed: { x: number; y: number } | null = null;
     let rightPress: { x: number; y: number; moved: boolean } | null = null;
     /** Left-drag on empty bed orbits; parts and gizmos keep the left button. */
-    let emptyOrbit: { x: number; y: number } | null = null;
+    let emptyOrbit: { pointerId: number; x: number; y: number } | null = null;
+    const activeTouches = new Set<number>();
+    const capturedPointers = new Set<number>();
+    let multiTouchActive = false;
     let brushPainting: {
       bodyId: string;
       erase: boolean;
@@ -930,6 +933,88 @@ function PrintPreview({
       new THREE.Vector3(axis === 0 ? 1 : 0, axis === 1 ? 1 : 0, axis === 2 ? 1 : 0);
     const showReadout = (text: string | null) => setReadoutRef.current(text);
 
+    // Touch pointers already have implicit capture per W3C spec; explicit capture on touch
+    // can conflict with Android multi-touch gestures and pointercancel cleanup.
+    const capturePointer = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') return;
+      try {
+        renderer.domElement.setPointerCapture(event.pointerId);
+        capturedPointers.add(event.pointerId);
+      } catch {
+        // ignore synthetic/uncapturable pointers
+      }
+    };
+    const releasePointer = (pointerId?: number) => {
+      const ids = pointerId !== undefined ? [pointerId] : [...capturedPointers];
+      for (const id of ids) {
+        capturedPointers.delete(id);
+        try {
+          if (renderer.domElement.hasPointerCapture(id)) {
+            renderer.domElement.releasePointerCapture(id);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    };
+    const abortActiveInteractions = () => {
+      if (gizmoDrag) {
+        if (gizmoDrag.kind === 'translate') {
+          for (const entry of gizmoDrag.startObjects) {
+            entry.object.position.copy(entry.position);
+          }
+          world.gizmo.setOrigin([
+            gizmoDrag.startOrigin.x,
+            gizmoDrag.startOrigin.y,
+            gizmoDrag.startOrigin.z,
+          ]);
+        } else {
+          for (const entry of gizmoDrag.entries) {
+            entry.object.quaternion.copy(entry.startQ);
+            entry.object.position
+              .copy(entry.pivotWorld)
+              .sub(entry.pivotLocal.clone().applyQuaternion(entry.startQ));
+          }
+          world.gizmo.setRingAngleDeg(gizmoDrag.axis, gizmoDrag.startRingDeg);
+        }
+        gizmoDrag = null;
+      }
+      if (freeDrag) {
+        for (const entry of freeDrag.startObjects) {
+          entry.object.position.copy(entry.position);
+        }
+        world.gizmo.setOrigin([
+          freeDrag.startOrigin.x,
+          freeDrag.startOrigin.y,
+          freeDrag.startOrigin.z,
+        ]);
+        freeDrag = null;
+      }
+      if (drag) {
+        drag.object.position.copy(drag.startObject);
+        if (drag.startGizmo) {
+          world.gizmo.setOrigin([drag.startGizmo.x, drag.startGizmo.y, drag.startGizmo.z]);
+        }
+        drag = null;
+      }
+      if (brushPainting) {
+        brushPainting = null;
+        usePrintStore.getState().endBrushStroke();
+      }
+      planeSweeping = null;
+      emptyOrbit = null;
+      pressed = null;
+      if (world.dropHighlightPlateId !== null) {
+        world.dropHighlightPlateId = null;
+        world.syncBedForCamera();
+      }
+      showReadout(null);
+      releasePointer();
+      const s = usePrintStore.getState();
+      renderer.domElement.style.cursor =
+        s.layOnFace || s.mirrorFace || s.paintTool ? 'crosshair' : 'default';
+    };
+
     const insideCanvas = (clientX: number, clientY: number) => {
       const rect = renderer.domElement.getBoundingClientRect();
       return (
@@ -995,17 +1080,28 @@ function PrintPreview({
     });
 
     const onPointerDown = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') {
+        activeTouches.add(event.pointerId);
+        if (activeTouches.size >= 2 || controls.isPointerNavigating()) {
+          multiTouchActive = true;
+          abortActiveInteractions();
+          return;
+        }
+        if (multiTouchActive) return;
+      }
+      if (controls.isPointerNavigating()) {
+        abortActiveInteractions();
+        return;
+      }
       if (event.button === 2) {
         rightPress = { x: event.clientX, y: event.clientY, moved: false };
         return;
       }
-      if (event.button !== 0) return;
+      if (event.pointerType !== 'touch' && event.button !== 0) return;
       pressed = { x: event.clientX, y: event.clientY };
       if (emptyOrbit) {
+        releasePointer(emptyOrbit.pointerId);
         emptyOrbit = null;
-        if (renderer.domElement.hasPointerCapture(event.pointerId)) {
-          renderer.domElement.releasePointerCapture(event.pointerId);
-        }
       }
       const state = usePrintStore.getState();
       const origins = computePlateOrigins(state.plates);
@@ -1054,7 +1150,7 @@ function PrintPreview({
               startOrigin: world.gizmo.origin.clone(),
               delta: [0, 0],
             };
-            renderer.domElement.setPointerCapture(event.pointerId);
+            capturePointer(event);
             renderer.domElement.style.cursor = 'grabbing';
             return;
           }
@@ -1092,7 +1188,7 @@ function PrintPreview({
                 startOrigin: world.gizmo.origin.clone(),
                 delta: 0,
               };
-              renderer.domElement.setPointerCapture(event.pointerId);
+              capturePointer(event);
               renderer.domElement.style.cursor = 'grabbing';
               return;
             }
@@ -1151,7 +1247,7 @@ function PrintPreview({
                 startRingDeg: world.gizmo.getRingAngleDeg(handle.axis),
                 delta: 0,
               };
-              renderer.domElement.setPointerCapture(event.pointerId);
+              capturePointer(event);
               renderer.domElement.style.cursor = 'grabbing';
               return;
             }
@@ -1163,13 +1259,9 @@ function PrintPreview({
       if (state.paintTool !== null) {
         if (!hit || hit.faceIndex == null) {
           if (!event.shiftKey) {
-          emptyOrbit = { x: event.clientX, y: event.clientY };
-          try {
-            renderer.domElement.setPointerCapture(event.pointerId);
-          } catch {
-            // ignore synthetic/uncapturable pointers
+            emptyOrbit = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+            capturePointer(event);
           }
-        }
           return;
         }
         const bodyId = hit.object.userData.bodyId as string | undefined;
@@ -1208,7 +1300,7 @@ function PrintPreview({
             prevClientY: event.clientY,
           };
           clearHighlight();
-          renderer.domElement.setPointerCapture(event.pointerId);
+          capturePointer(event);
           renderer.domElement.style.cursor = 'crosshair';
           return;
         }
@@ -1247,7 +1339,7 @@ function PrintPreview({
         } else {
           clearHighlight();
         }
-        renderer.domElement.setPointerCapture(event.pointerId);
+        capturePointer(event);
         renderer.domElement.style.cursor = 'crosshair';
         return;
       }
@@ -1255,12 +1347,8 @@ function PrintPreview({
         // Plain left on empty bed orbits. Shift+left is already orbit via the
         // shared camera controller.
         if (!event.shiftKey) {
-          emptyOrbit = { x: event.clientX, y: event.clientY };
-          try {
-            renderer.domElement.setPointerCapture(event.pointerId);
-          } catch {
-            // ignore synthetic/uncapturable pointers
-          }
+          emptyOrbit = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+          capturePointer(event);
         }
         return;
       }
@@ -1310,21 +1398,35 @@ function PrintPreview({
         depth: body.depth,
         moved: false,
       };
-      renderer.domElement.setPointerCapture(event.pointerId);
+      capturePointer(event);
       renderer.domElement.style.cursor = 'grabbing';
     };
     const onPointerMove = (event: PointerEvent) => {
+      if (
+        event.pointerType === 'touch' &&
+        (activeTouches.size >= 2 || multiTouchActive || controls.isPointerNavigating())
+      ) {
+        if (emptyOrbit || drag || freeDrag || gizmoDrag || brushPainting || planeSweeping) {
+          abortActiveInteractions();
+        }
+        return;
+      }
       if (emptyOrbit) {
-        if (event.pointerType === 'mouse' && typeof event.buttons === 'number' && (event.buttons & 1) === 0) {
+        if (event.pointerId !== emptyOrbit.pointerId) return;
+        if (controls.isPointerNavigating()) {
+          releasePointer(emptyOrbit.pointerId);
           emptyOrbit = null;
           pressed = null;
-          if (renderer.domElement.hasPointerCapture(event.pointerId)) {
-            renderer.domElement.releasePointerCapture(event.pointerId);
-          }
+          return;
+        }
+        if (event.pointerType === 'mouse' && typeof event.buttons === 'number' && (event.buttons & 1) === 0) {
+          releasePointer(emptyOrbit.pointerId);
+          emptyOrbit = null;
+          pressed = null;
           return;
         }
         controls.orbit(event.clientX - emptyOrbit.x, event.clientY - emptyOrbit.y);
-        emptyOrbit = { x: event.clientX, y: event.clientY };
+        emptyOrbit = { pointerId: emptyOrbit.pointerId, x: event.clientX, y: event.clientY };
         return;
       }
       const state = usePrintStore.getState();
@@ -1594,29 +1696,35 @@ function PrintPreview({
       }
     };
     const onPointerUp = (event: PointerEvent) => {
-      if (event.button !== 0) return;
+      if (event.pointerType === 'touch') {
+        activeTouches.delete(event.pointerId);
+        if (multiTouchActive) {
+          if (activeTouches.size === 0) multiTouchActive = false;
+          pressed = null;
+          if (emptyOrbit) {
+            releasePointer(emptyOrbit.pointerId);
+            emptyOrbit = null;
+          }
+          return;
+        }
+      }
+      if (event.pointerType !== 'touch' && event.button !== 0) return;
       const start = pressed;
       pressed = null;
-      if (emptyOrbit) {
+      if (emptyOrbit && emptyOrbit.pointerId === event.pointerId) {
+        releasePointer(emptyOrbit.pointerId);
         emptyOrbit = null;
-        if (renderer.domElement.hasPointerCapture(event.pointerId)) {
-          renderer.domElement.releasePointerCapture(event.pointerId);
-        }
       }
       if (planeSweeping) {
         planeSweeping = null;
-        if (renderer.domElement.hasPointerCapture(event.pointerId)) {
-          renderer.domElement.releasePointerCapture(event.pointerId);
-        }
+        releasePointer(event.pointerId);
         renderer.domElement.style.cursor = 'crosshair';
         return;
       }
       if (brushPainting) {
         brushPainting = null;
         usePrintStore.getState().endBrushStroke();
-        if (renderer.domElement.hasPointerCapture(event.pointerId)) {
-          renderer.domElement.releasePointerCapture(event.pointerId);
-        }
+        releasePointer(event.pointerId);
         renderer.domElement.style.cursor = 'crosshair';
         return;
       }
@@ -1624,9 +1732,7 @@ function PrintPreview({
       if (gizmoDrag) {
         const current = gizmoDrag;
         gizmoDrag = null;
-        if (renderer.domElement.hasPointerCapture(event.pointerId)) {
-          renderer.domElement.releasePointerCapture(event.pointerId);
-        }
+        releasePointer(event.pointerId);
         renderer.domElement.style.cursor = 'default';
         showReadout(null);
         if (current.kind === 'translate') {
@@ -1664,9 +1770,7 @@ function PrintPreview({
         freeDrag = null;
         world.dropHighlightPlateId = null;
         world.syncBedForCamera();
-        if (renderer.domElement.hasPointerCapture(event.pointerId)) {
-          renderer.domElement.releasePointerCapture(event.pointerId);
-        }
+        releasePointer(event.pointerId);
         renderer.domElement.style.cursor = 'default';
         showReadout(null);
         if (Math.abs(current.delta[0]) > 0.01 || Math.abs(current.delta[1]) > 0.01) {
@@ -1689,9 +1793,7 @@ function PrintPreview({
         drag = null;
         world.dropHighlightPlateId = null;
         world.syncBedForCamera();
-        if (renderer.domElement.hasPointerCapture(event.pointerId)) {
-          renderer.domElement.releasePointerCapture(event.pointerId);
-        }
+        releasePointer(event.pointerId);
         renderer.domElement.style.cursor = state.layOnFace || state.mirrorFace ? 'crosshair' : 'default';
         if (current.moved) {
           const point = new THREE.Vector3();
@@ -1756,6 +1858,7 @@ function PrintPreview({
     const onContextMenu = (event: MouseEvent) => {
       event.preventDefault();
       event.stopPropagation();
+      if (activeTouches.size >= 2 || multiTouchActive) return;
       const press = rightPress;
       rightPress = null;
       if (press?.moved) return;
@@ -1826,17 +1929,24 @@ function PrintPreview({
       openBadgeEditRef.current({ plateId, x: sx, y: sy });
     };
     const onWindowPointerEnd = (event: PointerEvent) => {
-      if (emptyOrbit) {
+      if (event.pointerType === 'touch') {
+        activeTouches.delete(event.pointerId);
+        if (activeTouches.size === 0) multiTouchActive = false;
+      }
+      if (event.type === 'pointercancel') {
+        abortActiveInteractions();
+        return;
+      }
+      if (emptyOrbit && emptyOrbit.pointerId === event.pointerId) {
+        releasePointer(emptyOrbit.pointerId);
         emptyOrbit = null;
         pressed = null;
-        if (renderer.domElement.hasPointerCapture(event.pointerId)) {
-          renderer.domElement.releasePointerCapture(event.pointerId);
-        }
       }
     };
     const onWindowBlur = () => {
-      emptyOrbit = null;
-      pressed = null;
+      activeTouches.clear();
+      multiTouchActive = false;
+      abortActiveInteractions();
     };
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointercancel', onWindowPointerEnd);
@@ -2613,6 +2723,7 @@ function ToolButton({
   label,
   active = false,
   disabled = false,
+  compact = false,
   onClick,
   title,
 }: {
@@ -2620,6 +2731,7 @@ function ToolButton({
   label: string;
   active?: boolean;
   disabled?: boolean;
+  compact?: boolean;
   onClick: () => void;
   title: string;
 }) {
@@ -2635,9 +2747,9 @@ function ToolButton({
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
-        gap: 3,
-        height: 56,
-        borderRadius: 9,
+        gap: compact ? 2 : 3,
+        height: compact ? 46 : 56,
+        borderRadius: compact ? 8 : 9,
         cursor: disabled ? 'default' : 'pointer',
         background: active ? cssVar('accent-soft') : cssVar('section-bg'),
         border: `1px solid ${active ? cssVar('accent-border-strong') : cssVar('border')}`,
@@ -3296,9 +3408,14 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
   const [dialogWidth, setDialogWidth] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280,
   );
-  const layoutMode: PrintDialogLayoutMode = printDialogLayoutMode(dialogWidth);
+  const [dialogHeight, setDialogHeight] = useState(() =>
+    typeof window !== 'undefined' ? window.innerHeight : 860,
+  );
+  const layoutMode: PrintDialogLayoutMode = printDialogLayoutMode(dialogWidth, dialogHeight);
   const isPhone = layoutMode === 'phone';
-  const isTablet = layoutMode === 'tablet';
+  const isTabletPortrait = layoutMode === 'tablet-portrait';
+  const isTabletLandscape = layoutMode === 'tablet-landscape';
+  const isTablet = isTabletPortrait || isTabletLandscape;
   const isCompact = layoutMode !== 'desktop';
   const fillViewport = viewportWidth < 1080;
 
@@ -3365,6 +3482,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
     if (!el) return;
     const update = () => {
       if (el.clientWidth > 0) setDialogWidth(el.clientWidth);
+      if (el.clientHeight > 0) setDialogHeight(el.clientHeight);
     };
     update();
     const observer = new ResizeObserver(update);
@@ -3971,19 +4089,23 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
     </>
   );
 
+  const toolIconSize = isTabletPortrait ? 17 : 20;
   const toolsAndSelectedContent = (
     <>
       <Section title="Tools">
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-            gap: 6,
+            gridTemplateColumns: isTabletPortrait
+              ? 'repeat(6, minmax(0, 1fr))'
+              : 'repeat(3, minmax(0, 1fr))',
+            gap: isTabletPortrait ? 5 : 6,
           }}
         >
           <ToolButton
-            icon={<Move3d size={20} />}
+            icon={<Move3d size={toolIconSize} />}
             label="Move"
+            compact={isTabletPortrait}
             active={moveMode}
             disabled={onAnyPlate.length === 0}
             title="Move and rotate the selected parts"
@@ -3995,8 +4117,9 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             }}
           />
           <ToolButton
-            icon={<MirrorRectangular size={20} />}
+            icon={<MirrorRectangular size={toolIconSize} />}
             label="Mirror"
+            compact={isTabletPortrait}
             active={mirrorFace}
             disabled={onAnyPlate.length === 0}
             title="Hover a face and click to mirror by it"
@@ -4012,8 +4135,9 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             }}
           />
           <ToolButton
-            icon={<Layers size={20} />}
+            icon={<Layers size={toolIconSize} />}
             label="Lay"
+            compact={isTabletPortrait}
             active={layOnFace}
             disabled={onAnyPlate.length === 0}
             title="Lay a part flat on a face"
@@ -4029,22 +4153,25 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             }}
           />
           <ToolButton
-            icon={<RotateCcw size={20} />}
+            icon={<RotateCcw size={toolIconSize} />}
             label="Reset"
+            compact={isTabletPortrait}
             disabled={!canTransform}
             title="Upright, back in the middle of the plate"
             onClick={() => resetBodies(placedSelected.map((body) => body.bodyId))}
           />
           <ToolButton
-            icon={<Trash size={20} />}
+            icon={<Trash size={toolIconSize} />}
             label="Remove"
+            compact={isTabletPortrait}
             disabled={selectedIds.length === 0}
             title="Take the selected parts off the plate"
             onClick={() => removeFromPlate(selectedIds)}
           />
           <ToolButton
-            icon={<LayoutGrid size={20} />}
+            icon={<LayoutGrid size={toolIconSize} />}
             label="Arrange"
+            compact={isTabletPortrait}
             disabled={onActivePlate.length === 0}
             title="Auto-orient for minimal overhangs and pack parts onto this plate (0°, 90°, 45°)"
             onClick={() => arrange(undefined, { autoOrient: true })}
@@ -4064,11 +4191,19 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
       <Section title="Selected parts">
         {selectedBodies.length > 0 ? (
           <>
-            <div style={{ fontSize: 12, fontWeight: 600 }}>
-              {selected ? selected.name : `${selectedBodies.length} parts selected`}
-            </div>
-            {selected ? (
-              <>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'baseline',
+                flexWrap: 'wrap',
+                gap: isTabletPortrait ? 8 : 4,
+                flexDirection: isTabletPortrait ? 'row' : 'column',
+              }}
+            >
+              <div style={{ fontSize: 12, fontWeight: 600 }}>
+                {selected ? selected.name : `${selectedBodies.length} parts selected`}
+              </div>
+              {selected ? (
                 <div
                   style={{
                     fontSize: 11,
@@ -4081,58 +4216,114 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                     ? ` · ${selected.triangles.toLocaleString()} tris`
                     : ''}
                 </div>
+              ) : null}
+            </div>
+            {selected ? (
+              <>
                 {!selected.selected ? (
                   <div style={{ fontSize: 10, color: cssVar('text-faint') }}>
                     Not on the plate. Check it in Bodies to place it.
                   </div>
                 ) : null}
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                  <ValueField
-                    label="X"
-                    value={selected.position[0]}
-                    suffix="mm"
-                    disabled={!selected.selected}
-                    onChange={(x) => moveBody(selected.bodyId, x, selected.position[1])}
-                  />
-                  <ValueField
-                    label="Y"
-                    value={selected.position[1]}
-                    suffix="mm"
-                    disabled={!selected.selected}
-                    onChange={(y) => moveBody(selected.bodyId, selected.position[0], y)}
-                  />
-                </div>
-                {rotation ? (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                {isTabletPortrait ? (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
                     <ValueField
                       label="X"
-                      value={rotation[0]}
-                      suffix="°"
+                      value={selected.position[0]}
+                      suffix="mm"
                       disabled={!selected.selected}
-                      onChange={(rx) =>
-                        setBodyEuler(selected.bodyId, rx, rotation[1], rotation[2])
-                      }
+                      onChange={(x) => moveBody(selected.bodyId, x, selected.position[1])}
                     />
                     <ValueField
                       label="Y"
-                      value={rotation[1]}
-                      suffix="°"
+                      value={selected.position[1]}
+                      suffix="mm"
                       disabled={!selected.selected}
-                      onChange={(ry) =>
-                        setBodyEuler(selected.bodyId, rotation[0], ry, rotation[2])
-                      }
+                      onChange={(y) => moveBody(selected.bodyId, selected.position[0], y)}
                     />
-                    <ValueField
-                      label="Z"
-                      value={rotation[2]}
-                      suffix="°"
-                      disabled={!selected.selected}
-                      onChange={(rz) =>
-                        setBodyEuler(selected.bodyId, rotation[0], rotation[1], rz)
-                      }
-                    />
+                    {rotation ? (
+                      <>
+                        <ValueField
+                          label="X"
+                          value={rotation[0]}
+                          suffix="°"
+                          disabled={!selected.selected}
+                          onChange={(rx) =>
+                            setBodyEuler(selected.bodyId, rx, rotation[1], rotation[2])
+                          }
+                        />
+                        <ValueField
+                          label="Y"
+                          value={rotation[1]}
+                          suffix="°"
+                          disabled={!selected.selected}
+                          onChange={(ry) =>
+                            setBodyEuler(selected.bodyId, rotation[0], ry, rotation[2])
+                          }
+                        />
+                        <ValueField
+                          label="Z"
+                          value={rotation[2]}
+                          suffix="°"
+                          disabled={!selected.selected}
+                          onChange={(rz) =>
+                            setBodyEuler(selected.bodyId, rotation[0], rotation[1], rz)
+                          }
+                        />
+                      </>
+                    ) : null}
                   </div>
-                ) : null}
+                ) : (
+                  <>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                      <ValueField
+                        label="X"
+                        value={selected.position[0]}
+                        suffix="mm"
+                        disabled={!selected.selected}
+                        onChange={(x) => moveBody(selected.bodyId, x, selected.position[1])}
+                      />
+                      <ValueField
+                        label="Y"
+                        value={selected.position[1]}
+                        suffix="mm"
+                        disabled={!selected.selected}
+                        onChange={(y) => moveBody(selected.bodyId, selected.position[0], y)}
+                      />
+                    </div>
+                    {rotation ? (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                        <ValueField
+                          label="X"
+                          value={rotation[0]}
+                          suffix="°"
+                          disabled={!selected.selected}
+                          onChange={(rx) =>
+                            setBodyEuler(selected.bodyId, rx, rotation[1], rotation[2])
+                          }
+                        />
+                        <ValueField
+                          label="Y"
+                          value={rotation[1]}
+                          suffix="°"
+                          disabled={!selected.selected}
+                          onChange={(ry) =>
+                            setBodyEuler(selected.bodyId, rotation[0], ry, rotation[2])
+                          }
+                        />
+                        <ValueField
+                          label="Z"
+                          value={rotation[2]}
+                          suffix="°"
+                          disabled={!selected.selected}
+                          onChange={(rz) =>
+                            setBodyEuler(selected.bodyId, rotation[0], rotation[1], rz)
+                          }
+                        />
+                      </div>
+                    ) : null}
+                  </>
+                )}
               </>
             ) : (
               <div style={{ fontSize: 10, color: cssVar('text-muted') }}>
@@ -4149,95 +4340,99 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
     </>
   );
 
-  const plateAndFileContent = (
-    <>
-      <Section title={plates.length > 1 ? `Build plate · ${activePlate?.name ?? ''}` : 'Build plate'}>
-        <select
-          aria-label="Plate preset"
-          value={plateSelectValue}
-          onChange={(event) => {
-            const val = event.target.value;
-            if (val.startsWith('profile:')) {
-              const id = val.slice('profile:'.length);
-              const dp = docProfiles.find((item) => item.id === id);
-              if (dp) {
-                setPlate({ width: dp.printer.bedX, depth: dp.printer.bedY, height: dp.printer.bedZ });
-                if (activePlate) renamePlate(activePlate.id, dp.printer.name);
-              }
-            } else if (val.startsWith('saved:')) {
-              const id = val.slice('saved:'.length);
-              const sp = extraSavedPrinters.find((item) => item.id === id);
-              if (sp) {
-                setPlate({ width: sp.bedX, depth: sp.bedY, height: sp.bedZ });
-                if (activePlate) renamePlate(activePlate.id, sp.name);
-              }
-            } else if (val.startsWith('preset:')) {
-              const id = val.slice('preset:'.length);
-              const preset = PRINTER_PRESETS.find((item) => item.presetId === id);
-              if (preset) {
-                setPlate({ width: preset.bedX, depth: preset.bedY, height: preset.bedZ });
-                if (activePlate) renamePlate(activePlate.id, preset.name);
-              }
+  const buildPlateSection = (
+    <Section title={plates.length > 1 ? `Build plate · ${activePlate?.name ?? ''}` : 'Build plate'}>
+      <select
+        aria-label="Plate preset"
+        value={plateSelectValue}
+        onChange={(event) => {
+          const val = event.target.value;
+          if (val.startsWith('profile:')) {
+            const id = val.slice('profile:'.length);
+            const dp = docProfiles.find((item) => item.id === id);
+            if (dp) {
+              setPlate({ width: dp.printer.bedX, depth: dp.printer.bedY, height: dp.printer.bedZ });
+              if (activePlate) renamePlate(activePlate.id, dp.printer.name);
             }
-          }}
-          style={{
-            height: 30,
-            borderRadius: 6,
-            border: `1px solid ${cssVar('border')}`,
-            background: cssVar('input-bg'),
-            color: cssVar('text'),
-            fontSize: 12,
-            padding: '0 6px',
-          }}
-        >
-          {docProfiles.length > 0 ? (
-            <optgroup label="Design Print Profiles" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
-              {docProfiles.map((dp) => (
-                <option
-                  key={dp.id}
-                  value={`profile:${dp.id}`}
-                  style={{ background: cssVar('surface-solid'), color: cssVar('text') }}
-                >
-                  {dp.printer.name} ({dp.printer.bedX} × {dp.printer.bedY})
-                </option>
-              ))}
-            </optgroup>
-          ) : null}
-          {extraSavedPrinters.length > 0 ? (
-            <optgroup label="My Printers" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
-              {extraSavedPrinters.map((sp) => (
-                <option
-                  key={sp.id}
-                  value={`saved:${sp.id}`}
-                  style={{ background: cssVar('surface-solid'), color: cssVar('text') }}
-                >
-                  {sp.name} ({sp.bedX} × {sp.bedY})
-                </option>
-              ))}
-            </optgroup>
-          ) : null}
-          <optgroup label="Printer Presets" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
-            {PRINTER_PRESETS.map((preset) => (
+          } else if (val.startsWith('saved:')) {
+            const id = val.slice('saved:'.length);
+            const sp = extraSavedPrinters.find((item) => item.id === id);
+            if (sp) {
+              setPlate({ width: sp.bedX, depth: sp.bedY, height: sp.bedZ });
+              if (activePlate) renamePlate(activePlate.id, sp.name);
+            }
+          } else if (val.startsWith('preset:')) {
+            const id = val.slice('preset:'.length);
+            const preset = PRINTER_PRESETS.find((item) => item.presetId === id);
+            if (preset) {
+              setPlate({ width: preset.bedX, depth: preset.bedY, height: preset.bedZ });
+              if (activePlate) renamePlate(activePlate.id, preset.name);
+            }
+          }
+        }}
+        style={{
+          height: 30,
+          width: '100%',
+          minWidth: 0,
+          borderRadius: 6,
+          border: `1px solid ${cssVar('border')}`,
+          background: cssVar('input-bg'),
+          color: cssVar('text'),
+          fontSize: 12,
+          padding: '0 6px',
+        }}
+      >
+        {docProfiles.length > 0 ? (
+          <optgroup label="Design Print Profiles" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
+            {docProfiles.map((dp) => (
               <option
-                key={preset.presetId}
-                value={`preset:${preset.presetId}`}
+                key={dp.id}
+                value={`profile:${dp.id}`}
                 style={{ background: cssVar('surface-solid'), color: cssVar('text') }}
               >
-                {preset.name} ({preset.bedX} × {preset.bedY})
+                {dp.printer.name} ({dp.printer.bedX} × {dp.printer.bedY})
               </option>
             ))}
           </optgroup>
-          <option value="custom" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
-            Custom
-          </option>
-        </select>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          <PlateNumber label="W" value={plate.width} onChange={(width) => setPlate({ width })} />
-          <PlateNumber label="D" value={plate.depth} onChange={(depth) => setPlate({ depth })} />
-          <PlateNumber label="H" value={plate.height} onChange={(height) => setPlate({ height })} />
-        </div>
-      </Section>
+        ) : null}
+        {extraSavedPrinters.length > 0 ? (
+          <optgroup label="My Printers" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
+            {extraSavedPrinters.map((sp) => (
+              <option
+                key={sp.id}
+                value={`saved:${sp.id}`}
+                style={{ background: cssVar('surface-solid'), color: cssVar('text') }}
+              >
+                {sp.name} ({sp.bedX} × {sp.bedY})
+              </option>
+            ))}
+          </optgroup>
+        ) : null}
+        <optgroup label="Printer Presets" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
+          {PRINTER_PRESETS.map((preset) => (
+            <option
+              key={preset.presetId}
+              value={`preset:${preset.presetId}`}
+              style={{ background: cssVar('surface-solid'), color: cssVar('text') }}
+            >
+              {preset.name} ({preset.bedX} × {preset.bedY})
+            </option>
+          ))}
+        </optgroup>
+        <option value="custom" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
+          Custom
+        </option>
+      </select>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: isTabletPortrait ? 6 : 8 }}>
+        <PlateNumber label="W" value={plate.width} onChange={(width) => setPlate({ width })} />
+        <PlateNumber label="D" value={plate.depth} onChange={(depth) => setPlate({ depth })} />
+        <PlateNumber label="H" value={plate.height} onChange={(height) => setPlate({ height })} />
+      </div>
+    </Section>
+  );
 
+  const qualityAndFileSections = (
+    <>
       <Section title="Mesh quality">
         <div style={{ display: 'flex', gap: 4 }}>
           {(Object.keys(PRINT_QUALITIES) as PrintQuality[]).map((key) => (
@@ -4252,10 +4447,12 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             </button>
           ))}
         </div>
-        <div style={{ fontSize: 10, color: cssVar('text-faint') }}>
-          {PRINT_QUALITIES[quality].detail}
-          {loading ? ' · building…' : ''}
-        </div>
+        {!isTabletPortrait ? (
+          <div style={{ fontSize: 10, color: cssVar('text-faint') }}>
+            {PRINT_QUALITIES[quality].detail}
+            {loading ? ' · building…' : ''}
+          </div>
+        ) : null}
       </Section>
 
       <Section title="File">
@@ -4285,14 +4482,23 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             </button>
           </div>
         ) : null}
-        <div style={{ fontSize: 10, color: cssVar('text-faint') }}>
-          {format === '3mf'
-            ? plates.length > 1 && exportScope === 'all'
-              ? 'Exports a ZIP with one standard 3MF per plate (preserves colors without touching slicer profiles).'
-              : 'Every body stays a separate object in one file.'
-            : 'One merged mesh for this plate. Use 3MF for multiple plates or bodies.'}
-        </div>
+        {!isTabletPortrait ? (
+          <div style={{ fontSize: 10, color: cssVar('text-faint') }}>
+            {format === '3mf'
+              ? plates.length > 1 && exportScope === 'all'
+                ? 'Exports a ZIP with one standard 3MF per plate (preserves colors without touching slicer profiles).'
+                : 'Every body stays a separate object in one file.'
+              : 'One merged mesh for this plate. Use 3MF for multiple plates or bodies.'}
+          </div>
+        ) : null}
       </Section>
+    </>
+  );
+
+  const plateAndFileContent = (
+    <>
+      {buildPlateSection}
+      {qualityAndFileSections}
     </>
   );
 
@@ -4340,7 +4546,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
     ) : null;
 
   const tabletReopenOverlay =
-    isTablet && !tabletDrawerOpen ? (
+    isTabletLandscape && !tabletDrawerOpen ? (
       <button
         type="button"
         title="Show print controls panel"
@@ -4701,7 +4907,74 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
               </div>
             ) : null}
           </div>
-        ) : isTablet ? (
+        ) : isTabletPortrait ? (
+          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            <PrintPreview
+              compact={false}
+              bottomOverlay={activeToolBanner}
+              onOpenMenu={setContextMenu}
+              onRegisterActions={(actions) => {
+                previewActionsRef.current = actions;
+              }}
+            />
+            {/* Tablet portrait static bottom dock: Bodies + Tools/Selected/Plate visible together */}
+            <div
+              data-tablet-portrait-dock="true"
+              style={{
+                flex: 'none',
+                height: 'min(38vh, 360px)',
+                minHeight: 260,
+                display: 'grid',
+                gridTemplateColumns: 'minmax(225px, 0.85fr) minmax(0, 1.45fr)',
+                borderTop: `1px solid ${cssVar('border-muted')}`,
+                background: cssVar('nav-bg'),
+                overflow: 'hidden',
+              }}
+            >
+              <div
+                style={{
+                  minWidth: 0,
+                  minHeight: 0,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  borderRight: `1px solid ${cssVar('border-muted')}`,
+                }}
+              >
+                {bodiesPanelContent}
+              </div>
+              <div
+                className="gcad-print-scroll"
+                style={{
+                  minWidth: 0,
+                  minHeight: 0,
+                  overflowY: 'auto',
+                  padding: '10px 12px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                {toolsAndSelectedContent}
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'minmax(0, 1.05fr) minmax(0, 0.95fr)',
+                    gap: 10,
+                    paddingTop: 8,
+                    borderTop: `1px solid ${cssVar('border-muted')}`,
+                  }}
+                >
+                  <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {buildPlateSection}
+                  </div>
+                  <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    {qualityAndFileSections}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : isTabletLandscape ? (
           <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'row' }}>
             <PrintPreview
               compact={dialogWidth < 860}

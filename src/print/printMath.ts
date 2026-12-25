@@ -545,6 +545,8 @@ interface RotatedHull {
   depth: number;
   area: number;
   normals: [number, number][];
+  /** Up to 6 longest-edge outward normals used for tight-nesting candidate slides. */
+  primaryNormals: [number, number][];
 }
 
 function cross2D(o: [number, number], a: [number, number], b: [number, number]): number {
@@ -572,6 +574,34 @@ function convexHull2D(pts: [number, number][]): [number, number][] {
   lower.pop();
   upper.pop();
   return lower.concat(upper);
+}
+
+/**
+ * Reduce high-vertex rounded/filleted 2D convex hulls to at most `maxVertices`
+ * by iteratively removing the vertex whose triangle with its neighbors has the
+ * smallest area. Sharp corners and long straight sides stay exact while dense
+ * arc tessellations cannot explode SAT / sliding cost on mobile CPUs.
+ */
+function simplifyConvexHull2D(hull: [number, number][], maxVertices = 24): [number, number][] {
+  if (hull.length <= maxVertices) return hull;
+  const pts = hull.slice();
+  while (pts.length > maxVertices) {
+    let minIdx = 0;
+    let minArea = Infinity;
+    const n = pts.length;
+    for (let i = 0; i < n; i += 1) {
+      const prev = pts[(i - 1 + n) % n];
+      const curr = pts[i];
+      const next = pts[(i + 1) % n];
+      const twiceArea = Math.abs(cross2D(prev, curr, next));
+      if (twiceArea < minArea) {
+        minArea = twiceArea;
+        minIdx = i;
+      }
+    }
+    pts.splice(minIdx, 1);
+  }
+  return pts;
 }
 
 function polygonArea2D(poly: [number, number][]): number {
@@ -652,7 +682,7 @@ export function footprintHull2D(
     }
   }
 
-  const hull = convexHull2D(pts);
+  const hull = simplifyConvexHull2D(convexHull2D(pts), 24);
   if (hull.length >= 3) return hull;
   // Degenerate line/point fallback: return tiny AABB rectangle
   const hw = Math.max(0.5, (maxX - minX) * 0.5);
@@ -666,11 +696,12 @@ export function footprintHull2D(
 }
 
 function buildRotatedHull(hull: [number, number][], angleDeg: number): RotatedHull {
+  const simplified = simplifyConvexHull2D(hull, 24);
   const rad = (angleDeg * Math.PI) / 180;
   const c = Math.cos(rad);
   const s = Math.sin(rad);
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  const raw: [number, number][] = hull.map(([x, y]) => {
+  const raw: [number, number][] = simplified.map(([x, y]) => {
     const rx = x * c - y * s;
     const ry = x * s + y * c;
     if (rx < minX) minX = rx;
@@ -683,6 +714,7 @@ function buildRotatedHull(hull: [number, number][], angleDeg: number): RotatedHu
   const cy = (minY + maxY) * 0.5;
   const points: [number, number][] = raw.map(([x, y]) => [x - cx, y - cy]);
   const normals: [number, number][] = [];
+  const edgeEntries: { nx: number; ny: number; len: number }[] = [];
   for (let i = 0; i < points.length; i += 1) {
     const a = points[i];
     const b = points[(i + 1) % points.length];
@@ -693,8 +725,17 @@ function buildRotatedHull(hull: [number, number][], angleDeg: number): RotatedHu
     // Outward normal for CCW polygon
     const nx = ey / len;
     const ny = -ex / len;
-    if (!normals.some(([px, py]) => Math.abs(px * nx + py * ny) > 0.999)) {
+    if (!normals.some(([px, py]) => Math.abs(px * nx + py * ny) > 0.996)) {
       normals.push([nx, ny]);
+    }
+    edgeEntries.push({ nx, ny, len });
+  }
+  edgeEntries.sort((a, b) => b.len - a.len);
+  const primaryNormals: [number, number][] = [];
+  for (const entry of edgeEntries) {
+    if (primaryNormals.length >= 6) break;
+    if (!primaryNormals.some(([px, py]) => Math.abs(px * entry.nx + py * entry.ny) > 0.985)) {
+      primaryNormals.push([entry.nx, entry.ny]);
     }
   }
   return {
@@ -704,6 +745,7 @@ function buildRotatedHull(hull: [number, number][], angleDeg: number): RotatedHu
     depth: maxY - minY,
     area: polygonArea2D(points),
     normals,
+    primaryNormals,
   };
 }
 
@@ -789,6 +831,10 @@ export function smartArrangeOnPlate(
     return { bodyId: item.bodyId, hulls, area: h0.area, maxDim: Math.max(h0.width, h0.depth) };
   });
 
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const overBudget = () => nowMs() - startedAt > 350;
+
   const tryPack = (
     allowedAngles: number[],
     activeMargin: number,
@@ -843,17 +889,28 @@ export function smartArrangeOnPlate(
         const maxCy = plate.depth - activeMargin - hull.depth * 0.5;
 
         const candidates: [number, number][] = [];
+        const seen = new Set<number>();
+        const pushCandidate = (cx: number, cy: number) => {
+          if (cx < minCx - 1e-4 || cx > maxCx + 1e-4 || cy < minCy - 1e-4 || cy > maxCy + 1e-4) {
+            return;
+          }
+          const key = (Math.round(cx) + 4096) * 16384 + (Math.round(cy) + 4096);
+          if (seen.has(key)) return;
+          seen.add(key);
+          candidates.push([cx, cy]);
+        };
+
         if (placed.length === 0) {
           // Place the first item right at the center of the bed
-          candidates.push([bedCx, bedCy]);
+          pushCandidate(bedCx, bedCy);
         } else {
-          // 1. Tight-nest candidates sliding directly off each already-placed hull's edge normals
+          // 1. Tight-nest candidates sliding directly off each already-placed hull's primary edges
           for (const p of placed) {
             const dirs: [number, number][] = [];
-            for (const [nx, ny] of p.hull.normals) {
+            for (const [nx, ny] of p.hull.primaryNormals) {
               dirs.push([nx, ny], [-nx, -ny]);
             }
-            for (const [nx, ny] of hull.normals) {
+            for (const [nx, ny] of hull.primaryNormals) {
               dirs.push([nx, ny], [-nx, -ny]);
             }
             for (const [nx, ny] of dirs) {
@@ -864,23 +921,19 @@ export function smartArrangeOnPlate(
               const shift = needed - baseProj;
               const tx = -ny;
               const ty = nx;
-              for (const slide of [0, -12, 12, -28, 28, -50, 50]) {
-                const cx = p.x + nx * shift + tx * slide;
-                const cy = p.y + ny * shift + ty * slide;
-                if (cx >= minCx - 1e-4 && cx <= maxCx + 1e-4 && cy >= minCy - 1e-4 && cy <= maxCy + 1e-4) {
-                  candidates.push([cx, cy]);
-                }
+              for (const slide of [0, -14, 14, -32, 32, -52, 52]) {
+                pushCandidate(p.x + nx * shift + tx * slide, p.y + ny * shift + ty * slide);
               }
             }
           }
           // 2. Coarse grid sweep over the bed as a general fallback
-          const stepsX = Math.min(20, Math.max(4, Math.ceil((maxCx - minCx) / 10)));
-          const stepsY = Math.min(20, Math.max(4, Math.ceil((maxCy - minCy) / 10)));
+          const stepsX = Math.min(18, Math.max(4, Math.ceil((maxCx - minCx) / 12)));
+          const stepsY = Math.min(18, Math.max(4, Math.ceil((maxCy - minCy) / 12)));
           for (let iy = 0; iy <= stepsY; iy += 1) {
             const cy = stepsY === 0 ? minCy : minCy + ((maxCy - minCy) * iy) / stepsY;
             for (let ix = 0; ix <= stepsX; ix += 1) {
               const cx = stepsX === 0 ? minCx : minCx + ((maxCx - minCx) * ix) / stepsX;
-              candidates.push([cx, cy]);
+              pushCandidate(cx, cy);
             }
           }
         }
@@ -960,22 +1013,26 @@ export function smartArrangeOnPlate(
   if (ortho.overflow.length === 0) return ortho;
 
   // Strategy 2: Allow 45° / -45° diagonal nesting (longest-first + diagonal-preferring)
-  const candidates: SmartArrangeResult[] = [
-    ortho,
-    tryPack([0, 90, 45, -45], margin, 'length'),
-    tryPack([45, -45, 0, 90], margin, 'length'),
-  ];
-  for (const res of candidates) {
-    if (res.overflow.length === 0) return res;
+  const candidates: SmartArrangeResult[] = [ortho];
+  const diagA = tryPack([0, 90, 45, -45], margin, 'length');
+  if (diagA.overflow.length === 0) return diagA;
+  candidates.push(diagA);
+  if (!overBudget()) {
+    const diagB = tryPack([45, -45, 0, 90], margin, 'length');
+    if (diagB.overflow.length === 0) return diagB;
+    candidates.push(diagB);
   }
 
   // Strategy 3: If parts barely miss the bed margin, retry with a tighter 2mm edge margin
-  if (margin > 2) {
+  if (margin > 2 && !overBudget()) {
     const tightA = tryPack([0, 90, 45, -45], 2, 'length');
     if (tightA.overflow.length === 0) return tightA;
-    const tightB = tryPack([45, -45, 0, 90], 2, 'length');
-    if (tightB.overflow.length === 0) return tightB;
-    candidates.push(tightA, tightB);
+    candidates.push(tightA);
+    if (!overBudget()) {
+      const tightB = tryPack([45, -45, 0, 90], 2, 'length');
+      if (tightB.overflow.length === 0) return tightB;
+      candidates.push(tightB);
+    }
   }
 
   candidates.sort((a, b) => a.overflow.length - b.overflow.length);

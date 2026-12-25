@@ -223,4 +223,37 @@ describe('print plate math', () => {
     const placed = placeOnPlate(tallBox, quaternionFromTuple(q), 100, 100);
     expect(placed.height).toBeLessThanOrEqual(40.1);
   });
+
+  it('smartArrangeOnPlate stays fast on dense rounded/filleted hulls without hanging', () => {
+    const roundedRectHull = (w: number, d: number, r: number, segs = 24): [number, number][] => {
+      const pts: [number, number][] = [];
+      const corners: [number, number, number][] = [
+        [w / 2 - r, d / 2 - r, 0],
+        [-w / 2 + r, d / 2 - r, Math.PI / 2],
+        [-w / 2 + r, -d / 2 + r, Math.PI],
+        [w / 2 - r, -d / 2 + r, (3 * Math.PI) / 2],
+      ];
+      for (const [cx, cy, start] of corners) {
+        for (let i = 0; i <= segs; i += 1) {
+          const a = start + (i / segs) * (Math.PI / 2);
+          pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]);
+        }
+      }
+      return pts;
+    };
+
+    const t0 = performance.now();
+    const res = smartArrangeOnPlate(
+      [
+        { bodyId: 'p1', hull: roundedRectHull(240, 42, 6) },
+        { bodyId: 'p2', hull: roundedRectHull(238, 42, 6) },
+        { bodyId: 'p3', hull: roundedRectHull(225, 38, 6) },
+        { bodyId: 'p4', hull: roundedRectHull(180, 36, 5) },
+      ],
+      { width: 256, depth: 256, height: 256 },
+    );
+    const elapsed = performance.now() - t0;
+    expect(res.positions.size).toBe(4);
+    expect(elapsed).toBeLessThan(500);
+  });
 });

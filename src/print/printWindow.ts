@@ -13,17 +13,21 @@ export interface PrintWindowBox {
 
 export const PRINT_WINDOW_KEY = 'gcad.print.window';
 
-export type PrintDialogLayoutMode = 'phone' | 'tablet' | 'desktop';
+export type PrintDialogLayoutMode = 'phone' | 'tablet-portrait' | 'tablet-landscape' | 'desktop';
 
 /**
- * Picks the 3D Print dialog layout based on available width:
+ * Picks the 3D Print dialog layout based on available width and aspect ratio:
  * - `phone` (< 700px): viewport-first vertical layout with collapsible bottom tabbed sheet
- * - `tablet` (700..1079px): large 3D viewport + single collapsible right tabbed sidebar
+ * - `tablet-portrait` (700..1079px & height > width): full-width 3D viewport over a static
+ *   two-column bottom dock showing Bodies and Tools/Plate simultaneously
+ * - `tablet-landscape` (700..1079px & height <= width): large 3D viewport + collapsible right drawer
  * - `desktop` (>= 1080px): full 3-column layout (Bodies | 3D Preview | Controls)
  */
-export function printDialogLayoutMode(width: number): PrintDialogLayoutMode {
+export function printDialogLayoutMode(width: number, height?: number): PrintDialogLayoutMode {
   if (width < 700) return 'phone';
-  if (width < 1080) return 'tablet';
+  if (width < 1080) {
+    return height !== undefined && height > width ? 'tablet-portrait' : 'tablet-landscape';
+  }
   return 'desktop';
 }
 

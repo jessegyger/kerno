@@ -360,6 +360,17 @@ export class CadCameraController {
     return [...this.pointers.values()].filter((p) => p.type === 'touch');
   }
 
+  /** True when the camera controller currently owns an active pointer/touch navigation gesture. */
+  public isPointerNavigating(): boolean {
+    return (
+      this.orbiting ||
+      this.panning ||
+      this.dragZooming ||
+      this.pinching ||
+      this.touchPointers().length >= 2
+    );
+  }
+
   /** A pen is down, so a palm (touch) must not orbit, pan, or pinch. */
   private penIsDown() {
     for (const pointer of this.pointers.values()) {
