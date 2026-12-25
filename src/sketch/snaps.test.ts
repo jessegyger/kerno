@@ -887,4 +887,85 @@ describe('live parallel & armed perpendicular angle inference', () => {
   });
 });
 
+describe('armed tracking guide intersections with edges and arcs', () => {
+  const wpp = 0.2;
+
+  it('snaps to the exact crossing when following an armed corner guide horizontally to a vertical solid edge before the first click', () => {
+    const innerEdge = { a: [30, 35] as [number, number], b: [80, 35] as [number, number], host: true };
+    const outerWall = { a: [10, 0] as [number, number], b: [10, 100] as [number, number], host: true };
+    const tracked = [{ at: [30, 35] as [number, number], line: innerEdge }];
+
+    // Cursor slides left from (30, 35) along the horizontal guide and reaches the vertical edge slightly off Y
+    const snap = snapSketchUv([10.3, 36.1], [], wpp, null, [], [innerEdge, outerWall], tracked);
+    expect(snap.kind).toBe('infer');
+    expect(snap.uv[0]).toBeCloseTo(10, 5);
+    expect(snap.uv[1]).toBeCloseTo(35, 5);
+    expect(snap.targets?.some((t) => t.kind === 'line' && t.a[0] === 10 && t.b[0] === 10)).toBe(true);
+
+    // Dashed guide stays visible all the way to the snapped intersection
+    const guides = buildInferenceGuides(tracked, null, snap.uv, wpp);
+    expect(guides).toHaveLength(1);
+    expect(guides[0][0]).toEqual([30, 35]);
+    expect(guides[0][1][0]).toBeCloseTo(10, 5);
+    expect(guides[0][1][1]).toBeCloseTo(35, 5);
+
+    // Moving vertically away along the edge cleanly releases back to normal onCurve sliding
+    const away = snapSketchUv([10.3, 62], [], wpp, null, [], [innerEdge, outerWall], tracked);
+    expect(away.kind).toBe('onCurve');
+    expect(away.uv[0]).toBeCloseTo(10, 5);
+    expect(away.uv[1]).toBeCloseTo(62, 5);
+  });
+
+  it('snaps an armed guide crossing an angled edge or circle/arc, and while drawing a line', () => {
+    const angled = { a: [0, 0] as [number, number], b: [40, 40] as [number, number], host: true };
+    const tracked = [{ at: [50, 14] as [number, number] }];
+    const onAngled = snapSketchUv([14.4, 14.6], [], wpp, null, [], [angled], tracked);
+    expect(onAngled.kind).toBe('infer');
+    expect(onAngled.uv[0]).toBeCloseTo(14, 5);
+    expect(onAngled.uv[1]).toBeCloseTo(14, 5);
+
+    const circle = {
+      center: [0, 20] as [number, number],
+      radius: 10,
+      a: [10, 20] as [number, number],
+      b: [10, 20] as [number, number],
+      mid: [-10, 20] as [number, number],
+      closed: true,
+      host: true,
+    };
+    // y = 14 intersects circle (0, 20) r=10 at x = +8 (since 8^2 + 6^2 = 100)
+    const onCircle = snapSketchUv([8.3, 14.4], [], wpp, null, [], [], tracked, [circle]);
+    expect(onCircle.kind).toBe('infer');
+    expect(onCircle.uv[0]).toBeCloseTo(8, 5);
+    expect(onCircle.uv[1]).toBeCloseTo(14, 5);
+
+    // Also snaps while a stroke is already in progress (`from !== null`)
+    const wall = { a: [10, 0] as [number, number], b: [10, 100] as [number, number], host: true };
+    const duringStroke = snapSketchUv([10.2, 14.4], [], wpp, [30, 60], [], [wall], tracked);
+    expect(duringStroke.kind).toBe('infer');
+    expect(duringStroke.uv[0]).toBeCloseTo(10, 5);
+    expect(duringStroke.uv[1]).toBeCloseTo(14, 5);
+  });
+
+  it('locks onto the implied corner of two armed guides even before the first click', () => {
+    const tracked = [
+      { at: [0, 20] as [number, number] },
+      { at: [40, 60] as [number, number] },
+    ];
+    const snap = snapSketchUv([40.6, 19.5], [], wpp, null, [], [], tracked);
+    expect(snap.kind).toBe('infer');
+    expect(snap.uv[0]).toBeCloseTo(40, 5);
+    expect(snap.uv[1]).toBeCloseTo(20, 5);
+  });
+
+  it('still lets a real endpoint win over a nearby guide-edge crossing', () => {
+    const wall = { a: [10, 0] as [number, number], b: [10, 50] as [number, number], host: true };
+    const tracked = [{ at: [40, 49.5] as [number, number] }];
+    const snap = snapSketchUv([10.1, 49.8], [[10, 50]], wpp, null, [], [wall], tracked);
+    expect(snap.kind).toBe('endpoint');
+    expect(snap.uv).toEqual([10, 50]);
+  });
+});
+
+
 

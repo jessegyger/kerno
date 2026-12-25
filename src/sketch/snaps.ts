@@ -200,6 +200,37 @@ function raySegmentIntersect(origin: Uv, dir: Uv, a: Uv, b: Uv): Uv | null {
   return [a[0] + s0 * clamped, a[1] + s1 * clamped];
 }
 
+function lineSegmentIntersect(origin: Uv, dir: Uv, a: Uv, b: Uv): Uv | null {
+  const s0 = b[0] - a[0];
+  const s1 = b[1] - a[1];
+  const denom = dir[0] * s1 - dir[1] * s0;
+  if (Math.abs(denom) < 1e-9) return null;
+  const qp0 = a[0] - origin[0];
+  const qp1 = a[1] - origin[1];
+  const tSeg = (qp0 * dir[1] - qp1 * dir[0]) / denom;
+  if (tSeg < -1e-4 || tSeg > 1 + 1e-4) return null;
+  const clamped = Math.max(0, Math.min(1, tSeg));
+  return [a[0] + s0 * clamped, a[1] + s1 * clamped];
+}
+
+function lineArcIntersections(origin: Uv, dir: Uv, arc: ArcSeg): Uv[] {
+  if (arc.radius < 1e-6) return [];
+  const dx = arc.center[0] - origin[0];
+  const dy = arc.center[1] - origin[1];
+  const proj = dx * dir[0] + dy * dir[1];
+  const perpSq = dx * dx + dy * dy - proj * proj;
+  const rSq = arc.radius * arc.radius;
+  if (perpSq > rSq + 1e-6) return [];
+  const half = Math.sqrt(Math.max(0, rSq - perpSq));
+  const ts = half > 1e-5 ? [proj - half, proj + half] : [proj];
+  const out: Uv[] = [];
+  for (const t of ts) {
+    const pt: Uv = [origin[0] + dir[0] * t, origin[1] + dir[1] * t];
+    if (arc.closed || onArc(arc, pt)) out.push(pt);
+  }
+  return out;
+}
+
 type Cand = {
   uv: Uv;
   score: number;
@@ -872,6 +903,13 @@ export function snapSketchUv(
         candidates.push({ uv, score: 94, d: dist(raw, uv), kind: 'infer', target: refTarget });
       }
     }
+  }
+
+  // Armed tracking guides work both before and after the first click:
+  // 1. Two armed guides crossing lock onto their implied corner (`cross`).
+  // 2. Following an armed guide across to another segment or arc locks onto the
+  //    exact crossing (`corner`) instead of dropping the tracked alignment onto `onCurve`.
+  if (tracked.length) {
     const cornerTol = px(worldPerPixel, CORNER_PX);
     for (let i = 0; i < tracked.length; i++) {
       for (let j = i + 1; j < tracked.length; j++) {
@@ -883,7 +921,7 @@ export function snapSketchUv(
         for (const a of guideLines(tracked[i])) {
           for (const b of guideLines(tracked[j])) {
             const hit = lineIntersect(a.origin, a.dir, b.origin, b.dir);
-            if (!hit || dist(hit, from) < 1e-3) continue;
+            if (!hit || (from && dist(hit, from) < 1e-3)) continue;
             const d = dist(raw, hit);
             if (d <= cornerTol) {
               candidates.push({
@@ -893,6 +931,56 @@ export function snapSketchUv(
                 kind: 'infer',
                 magnet: 'cross',
                 ...(cornerTargets.length ? { targets: cornerTargets } : {}),
+              });
+            }
+          }
+        }
+      }
+    }
+
+    const minGuideSpan = pointTol * 0.5;
+    for (const ref of tracked) {
+      if (ref.circleRadius != null) continue;
+      if (from && dist(ref.at, from) < 1e-5) continue;
+      const refTarget = ref.line ? targetOfSeg(ref.line) : undefined;
+      for (const line of guideLines(ref)) {
+        for (const seg of segments) {
+          if (seg.collinearOnly) continue;
+          const hit = lineSegmentIntersect(line.origin, line.dir, seg.a, seg.b);
+          if (!hit) continue;
+          if (dist(hit, ref.at) <= minGuideSpan) continue;
+          if (from && dist(hit, from) < 1e-3) continue;
+          const d = dist(raw, hit);
+          if (d <= perpTol) {
+            const targets: SnapTargetUv[] = [targetOfSeg(seg)];
+            if (refTarget) targets.push(refTarget);
+            candidates.push({
+              uv: hit,
+              score: seg.host ? 96 : 98,
+              d,
+              kind: 'infer',
+              magnet: 'cross',
+              host: seg.host === true,
+              targets,
+            });
+          }
+        }
+        for (const arc of arcs) {
+          for (const hit of lineArcIntersections(line.origin, line.dir, arc)) {
+            if (dist(hit, ref.at) <= minGuideSpan) continue;
+            if (from && dist(hit, from) < 1e-3) continue;
+            const d = dist(raw, hit);
+            if (d <= perpTol) {
+              const targets: SnapTargetUv[] = [targetOfArc(arc)];
+              if (refTarget) targets.push(refTarget);
+              candidates.push({
+                uv: hit,
+                score: arc.host ? 96 : 98,
+                d,
+                kind: 'infer',
+                magnet: 'cross',
+                host: arc.host === true,
+                targets,
               });
             }
           }
