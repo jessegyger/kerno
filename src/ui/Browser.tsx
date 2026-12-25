@@ -3,7 +3,7 @@
  * Each row is only as wide as its name. A long list scrolls inside the panel, above the timeline.
  * One click highlights. A double click opens the sketch.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import '../core/commands/coreCommands';
 import { useDocumentStore } from '../core/commands/store';
 import { kernelAcceptsModelEdits, useKernelStore } from '../kernel/client';
@@ -18,7 +18,7 @@ import { resetSvgGroupFromAsset, useAssetPlaceStore } from '../sketch/assetPlace
 import { duplicateSketchText, duplicateSolidText, stepTextUndo, useTextSession } from '../sketch/textSession';
 import { sketchesAtPlayhead } from '../sketch/visibility';
 import { sketchIsFullyConstrained } from '../sketch/dragLock';
-import { ArrowDownToLine, Box, Check, ChevronDown, ChevronRight, Copy, Download, Eye, EyeOff, FileCode2, FilePlus2, Focus, Image as ImageIcon, Lock, Orbit, Palette, Pencil, Plus, Printer, Redo2, SlidersHorizontal, Star, Type, Undo2 } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpDown, Box, Check, ChevronDown, ChevronRight, Copy, Download, Eye, EyeOff, FileCode2, FilePlus2, Focus, Image as ImageIcon, Lock, Orbit, Palette, Pencil, Plus, Printer, Redo2, SlidersHorizontal, Star, Type, Undo2 } from 'lucide-react';
 import { newDesignFromBody } from '../core/io/fileActions';
 import { useSettingsStore } from './settingsStore';
 import { toggleFeatureRepresentation } from './featureMenu';
@@ -279,6 +279,35 @@ function saveBrowserOpenState(docId: string | undefined, state: BrowserOpenState
   }
 }
 
+const BROWSER_BODIES_FIRST_STORAGE_KEY = 'kerno:browser-bodies-first';
+
+export function loadBrowserBodiesFirst(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(BROWSER_BODIES_FIRST_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveBrowserBodiesFirst(bodiesFirst: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(BROWSER_BODIES_FIRST_STORAGE_KEY, bodiesFirst ? '1' : '0');
+  } catch {
+    // Ignore storage quota / privacy mode errors.
+  }
+}
+
+export function shouldSwapBrowserSections(opts: {
+  draggingFirst: boolean;
+  pointerY: number;
+  otherRect: { top: number; bottom: number };
+}): boolean {
+  const { draggingFirst, pointerY, otherRect } = opts;
+  return draggingFirst ? pointerY > otherRect.top + 4 : pointerY < otherRect.bottom - 4;
+}
+
 export function Browser() {
   const surfaceId = 'chrome:browser';
   const surfaceZ = useSurfaceZIndex(surfaceId);
@@ -411,6 +440,19 @@ export function Browser() {
     }
     saveBrowserOpenState(docId, open);
   }, [docId, open]);
+  const [bodiesFirst, setBodiesFirst] = useState<boolean>(() => loadBrowserBodiesFirst());
+  useEffect(() => {
+    saveBrowserBodiesFirst(bodiesFirst);
+  }, [bodiesFirst]);
+  const [sectionDrag, setSectionDrag] = useState<{
+    section: 'sketches' | 'bodies';
+    swapReady: boolean;
+    x: number;
+    y: number;
+  } | null>(null);
+  const sketchesSectionRef = useRef<HTMLElement>(null);
+  const bodiesSectionRef = useRef<HTMLElement>(null);
+  const suppressSectionClickRef = useRef(false);
   const [expandedPrintProfiles, setExpandedPrintProfiles] = useState<Record<string, boolean>>({});
   const [expandedPrinterBodyGroups, setExpandedPrinterBodyGroups] = useState<Record<string, boolean>>({});
   const [expandedSketches, setExpandedSketches] = useState<Record<string, boolean>>({});
@@ -784,6 +826,105 @@ export function Browser() {
       params: { length },
       meta: { source: 'ui', label: `Units: ${length}` },
     });
+  };
+
+  const canSwapSections = sketches.length > 0 && bodyList.length > 0;
+
+  const beginSectionDrag = (
+    section: 'sketches' | 'bodies',
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ) => {
+    if (!canSwapSections) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const captureEl = event.currentTarget;
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const draggingFirst = (section === 'bodies') === bodiesFirst;
+    let started = false;
+    let latestSwapReady = false;
+
+    const cleanup = () => {
+      try {
+        if (captureEl.hasPointerCapture(pointerId)) captureEl.releasePointerCapture(pointerId);
+      } catch {
+        // ignore
+      }
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!started) {
+        if (Math.hypot(dx, dy) < 6) return;
+        started = true;
+        suppressSectionClickRef.current = true;
+        try {
+          captureEl.setPointerCapture(pointerId);
+        } catch {
+          // ignore
+        }
+      }
+      const otherEl =
+        section === 'bodies' ? sketchesSectionRef.current : bodiesSectionRef.current;
+      const otherRect = otherEl?.getBoundingClientRect();
+      latestSwapReady = otherRect
+        ? shouldSwapBrowserSections({
+            draggingFirst,
+            pointerY: ev.clientY,
+            otherRect,
+          })
+        : false;
+      setSectionDrag({
+        section,
+        swapReady: latestSwapReady,
+        x: ev.clientX,
+        y: ev.clientY,
+      });
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      cleanup();
+      setSectionDrag(null);
+      if (started) {
+        if (latestSwapReady) {
+          setBodiesFirst((prev) => !prev);
+        }
+        window.setTimeout(() => {
+          suppressSectionClickRef.current = false;
+        }, 0);
+      }
+    };
+
+    const onCancel = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      cleanup();
+      setSectionDrag(null);
+      if (started) {
+        window.setTimeout(() => {
+          suppressSectionClickRef.current = false;
+        }, 0);
+      }
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        cleanup();
+        setSectionDrag(null);
+        suppressSectionClickRef.current = false;
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKeyDown);
   };
 
   return (
@@ -1300,8 +1441,27 @@ export function Browser() {
           </>
         )}
       </section>
+      {(sketches.length > 0 || bodyList.length > 0) && (
+        <div
+          data-browser-swappable-sections="true"
+          data-bodies-first={bodiesFirst ? 'true' : 'false'}
+          style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 8, width: '100%' }}
+        >
+          {sectionDrag?.swapReady && ((sectionDrag.section === 'bodies') !== bodiesFirst) && (
+            <div style={{ width: '100%', order: 0 }}>
+              <DropInsertionLine />
+            </div>
+          )}
       {sketches.length > 0 && (
-        <section style={group}>
+        <section
+          ref={sketchesSectionRef}
+          data-browser-section="sketches"
+          style={{
+            ...group,
+            order: bodiesFirst ? 2 : 1,
+            opacity: sectionDrag?.section === 'sketches' ? 0.55 : 1,
+          }}
+        >
           <div
             style={headerRow}
             onContextMenu={(e) => {
@@ -1310,7 +1470,31 @@ export function Browser() {
               setMenu({ kind: 'section', section: 'sketches', x: e.clientX, y: e.clientY });
             }}
           >
-            <button type="button" style={header} aria-expanded={open.sketches} onClick={() => setOpen((s) => ({ ...s, sketches: !s.sketches }))}>
+            <button
+              type="button"
+              style={{
+                ...header,
+                touchAction: canSwapSections ? 'none' : undefined,
+                cursor: canSwapSections
+                  ? sectionDrag?.section === 'sketches'
+                    ? 'grabbing'
+                    : 'grab'
+                  : 'pointer',
+              }}
+              title={
+                canSwapSections
+                  ? bodiesFirst
+                    ? 'Click to toggle · Drag above Bodies to reorder'
+                    : 'Click to toggle · Drag below Bodies to reorder'
+                  : undefined
+              }
+              aria-expanded={open.sketches}
+              onPointerDown={(e) => beginSectionDrag('sketches', e)}
+              onClick={() => {
+                if (suppressSectionClickRef.current) return;
+                setOpen((s) => ({ ...s, sketches: !s.sketches }));
+              }}
+            >
               {open.sketches ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
               Sketches
             </button>
@@ -1850,7 +2034,15 @@ export function Browser() {
         </section>
       )}
       {bodyList.length > 0 && (
-        <section style={group}>
+        <section
+          ref={bodiesSectionRef}
+          data-browser-section="bodies"
+          style={{
+            ...group,
+            order: bodiesFirst ? 1 : 2,
+            opacity: sectionDrag?.section === 'bodies' ? 0.55 : 1,
+          }}
+        >
           <div
             style={headerRow}
             onDragOver={(e) => {
@@ -1888,6 +2080,12 @@ export function Browser() {
               type="button"
               style={{
                 ...header,
+                touchAction: canSwapSections ? 'none' : undefined,
+                cursor: canSwapSections
+                  ? sectionDrag?.section === 'bodies'
+                    ? 'grabbing'
+                    : 'grab'
+                  : 'pointer',
                 ...(dragBodyId && dropPrinterGroupId === NO_PRINT_PROFILE_ID
                   ? {
                       color: cssVar('accent'),
@@ -1895,8 +2093,19 @@ export function Browser() {
                     }
                   : {}),
               }}
+              title={
+                canSwapSections
+                  ? bodiesFirst
+                    ? 'Click to toggle · Drag below Sketches to reorder'
+                    : 'Click to toggle · Drag above Sketches to reorder'
+                  : undefined
+              }
               aria-expanded={open.bodies}
-              onClick={() => setOpen((s) => ({ ...s, bodies: !s.bodies }))}
+              onPointerDown={(e) => beginSectionDrag('bodies', e)}
+              onClick={() => {
+                if (suppressSectionClickRef.current) return;
+                setOpen((s) => ({ ...s, bodies: !s.bodies }));
+              }}
             >
               {open.bodies ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
               Bodies
@@ -2612,6 +2821,13 @@ export function Browser() {
             })()}
         </section>
       )}
+          {sectionDrag?.swapReady && ((sectionDrag.section === 'bodies') === bodiesFirst) && (
+            <div style={{ width: '100%', order: 3 }}>
+              <DropInsertionLine />
+            </div>
+          )}
+        </div>
+      )}
       {constructionPlanes.length > 0 && (
         <section style={group}>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
@@ -2985,6 +3201,22 @@ export function Browser() {
               >
                 Collapse All
               </MenuItem>
+              {canSwapSections && (menu.section === 'sketches' || menu.section === 'bodies') && (
+                <>
+                  <div style={menuDividerStyle} />
+                  <MenuItem
+                    onClick={() => {
+                      setBodiesFirst((prev) => !prev);
+                      setMenu(null);
+                    }}
+                  >
+                    <ArrowUpDown size={13} style={{ flex: 'none', opacity: 0.85 }} />
+                    <span>
+                      {bodiesFirst ? 'Move Sketches Above Bodies' : 'Move Bodies Above Sketches'}
+                    </span>
+                  </MenuItem>
+                </>
+              )}
             </>
           ) : menu.kind === 'solidText' ? (
             <>
@@ -3851,6 +4083,45 @@ export function Browser() {
           editProfile={printProfileQuickAdd.editProfile}
           onClose={() => setPrintProfileQuickAdd(null)}
         />
+      )}
+      {sectionDrag && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            left: Math.max(8, sectionDrag.x + 12),
+            top: Math.max(8, sectionDrag.y - 14),
+            zIndex: surfaceZ + 50,
+            pointerEvents: 'none',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            padding: '4px 9px',
+            borderRadius: 7,
+            background: cssVar('surface-solid'),
+            border: `1px solid ${sectionDrag.swapReady ? cssVar('accent') : cssVar('border-strong')}`,
+            boxShadow: '0 6px 18px rgba(0,0,0,0.32)',
+            color: sectionDrag.swapReady ? cssVar('accent') : cssVar('text'),
+            fontSize: 11.5,
+            fontWeight: 600,
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <ArrowUpDown size={12} />
+          <span>
+            {sectionDrag.swapReady
+              ? sectionDrag.section === 'bodies'
+                ? bodiesFirst
+                  ? 'Place Bodies below Sketches'
+                  : 'Place Bodies above Sketches'
+                : bodiesFirst
+                  ? 'Place Sketches above Bodies'
+                  : 'Place Sketches below Bodies'
+              : sectionDrag.section === 'bodies'
+                ? 'Bodies'
+                : 'Sketches'}
+          </span>
+        </div>
       )}
     </aside>
   );
