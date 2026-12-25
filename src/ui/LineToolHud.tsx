@@ -51,6 +51,7 @@ import {
   adaptiveInputStyle,
   adaptiveModeBtnStyle,
   useHudLayout,
+  useIsPhoneHorizontal,
 } from './ToolHudShell';
 import { cssVar } from './theme';
 import { LengthUnitLabel } from './UnitLabel';
@@ -1793,6 +1794,8 @@ export function LineToolHud() {
       ? circleMode === 'twoTangent' && circleTangentPicks.length >= 2
       : hasFirstPoint;
 
+  const showQuickDrawSwitcher = tool === 'line' || rectangle || circle || arc;
+
   return (
     <ToolHudShell
       category="sketch"
@@ -1801,10 +1804,9 @@ export function LineToolHud() {
       onSubmit={commit}
       onClose={() => useSketchStore.getState().cancel()}
       closeLabel="Cancel sketch drawing tool"
+      phoneHeaderSlot={showQuickDrawSwitcher ? <DrawToolSwitcher activeTool={tool} compactHeader /> : undefined}
     >
-      {tool === 'line' || rectangle || circle || arc ? (
-        <DrawToolSwitcher activeTool={tool} />
-      ) : null}
+      {showQuickDrawSwitcher ? <DrawToolSwitcher activeTool={tool} /> : null}
       {tool === 'line' ? (
         <LabeledGroup label="Mode">
           <div role="group" aria-label="Line mode" style={{ display: 'inline-flex', gap: 4 }}>
@@ -2336,8 +2338,17 @@ const QUICK_DRAW_TOOLS = [
   { id: 'arc', label: 'Arc (A)' },
 ] as const;
 
-export function DrawToolSwitcher({ activeTool }: { activeTool: string }) {
+export function DrawToolSwitcher({
+  activeTool,
+  compactHeader = false,
+}: {
+  activeTool: string;
+  compactHeader?: boolean;
+}) {
   const isVertical = useHudLayout() === 'vertical';
+  const isPhoneHorizontal = useIsPhoneHorizontal();
+  if (!compactHeader && isPhoneHorizontal) return null;
+
   const byId = new Map(sketchTools().map((t) => [t.id, t]));
   const accent = hudAccent('sketch');
 
@@ -2354,28 +2365,36 @@ export function DrawToolSwitcher({ activeTool }: { activeTool: string }) {
     <div
       role="group"
       aria-label="Sketch draw tools"
-      data-testid="draw-tool-switcher"
+      data-testid={compactHeader ? 'draw-tool-switcher-header' : 'draw-tool-switcher'}
       style={
-        isVertical
+        compactHeader
           ? {
-              width: '100%',
-              display: 'grid',
-              gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
-              gap: 4,
-              paddingBottom: 8,
-              marginBottom: 2,
-              borderBottom: `1px solid ${cssVar('border')}`,
-            }
-          : {
               display: 'inline-grid',
-              gridTemplateColumns: 'repeat(4, 30px)',
+              gridTemplateColumns: 'repeat(4, 26px)',
               gap: 3,
-              paddingRight: 8,
-              marginRight: 2,
-              borderRight: `1px solid ${cssVar('border')}`,
               alignItems: 'center',
               flexShrink: 0,
             }
+          : isVertical
+            ? {
+                width: '100%',
+                display: 'grid',
+                gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+                gap: 4,
+                paddingBottom: 8,
+                marginBottom: 2,
+                borderBottom: `1px solid ${cssVar('border')}`,
+              }
+            : {
+                display: 'inline-grid',
+                gridTemplateColumns: 'repeat(4, 30px)',
+                gap: 3,
+                paddingRight: 8,
+                marginRight: 2,
+                borderRight: `1px solid ${cssVar('border')}`,
+                alignItems: 'center',
+                flexShrink: 0,
+              }
       }
     >
       {QUICK_DRAW_TOOLS.map((entry) => {
@@ -2394,7 +2413,7 @@ export function DrawToolSwitcher({ activeTool }: { activeTool: string }) {
               switchTo(entry.id);
             }}
             style={{
-              height: isVertical ? 32 : 28,
+              height: compactHeader ? 24 : isVertical ? 32 : 28,
               padding: 0,
               borderRadius: 6,
               border: `1px solid ${on ? accent : cssVar('border')}`,

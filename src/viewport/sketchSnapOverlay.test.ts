@@ -173,6 +173,7 @@ describe('placeOnPlane with a locked line angle', () => {
           plane: 'xy' as const,
           lines: [
             { id: 'l1', start: [-50, 30] as [number, number], length: '150 mm', angle: '0 deg' },
+            { id: 'l2', start: [-50, -30] as [number, number], length: '150 mm', angle: '0 deg' },
           ],
           circles: [],
         },
@@ -202,6 +203,11 @@ describe('placeOnPlane with a locked line angle', () => {
     const snapped = placeOnPlane(new THREE.Vector3(1, 31, 0), 'xy', camera, 800);
     expect(snapped.uv[0]).toBeCloseTo(0, 5);
     expect(snapped.uv[1]).toBeCloseTo(30, 5);
+
+    // Pulling opposite (toward -90° / y = -30) snaps to a crossing line in the reversed direction too
+    const revSnapped = placeOnPlane(new THREE.Vector3(1, -31, 0), 'xy', camera, 800);
+    expect(revSnapped.uv[0]).toBeCloseTo(0, 5);
+    expect(revSnapped.uv[1]).toBeCloseTo(-30, 5);
   });
 });
 

@@ -41,11 +41,13 @@ import {
 interface HudShellContextValue {
   layout: HudLayoutMode;
   category: HudCategory;
+  isPhoneHorizontal: boolean;
 }
 
 const HudShellContext = createContext<HudShellContextValue>({
   layout: 'vertical',
   category: 'solid',
+  isPhoneHorizontal: false,
 });
 
 export function useHudLayout(): HudLayoutMode {
@@ -54,6 +56,10 @@ export function useHudLayout(): HudLayoutMode {
 
 export function useHudCategory(): HudCategory {
   return useContext(HudShellContext).category;
+}
+
+export function useIsPhoneHorizontal(): boolean {
+  return useContext(HudShellContext).isPhoneHorizontal;
 }
 
 const VERTICAL_ESTIMATED_WIDTH = 200;
@@ -90,6 +96,8 @@ export interface ToolHudShellProps {
   independentPosition?: boolean;
   /** Always renders with a top header and a vertical body. Implied by `variant="panel"`. */
   forceVertical?: boolean;
+  /** Compact inline slot rendered inside the top header bar when docked full-width on portrait phones. */
+  phoneHeaderSlot?: React.ReactNode;
   /** One-line status shown on this panel's pill while it is minimized. */
   minimizedSummary?: React.ReactNode;
   /** Optional override for the minimized pill's title text (pass "" to omit). */
@@ -198,6 +206,7 @@ export function ToolHudShell({
   zIndex = Z_SURFACE_BASE,
   independentPosition = false,
   forceVertical = false,
+  phoneHeaderSlot,
   minimizedSummary,
   minimizedTitle,
   minimizedIcon,
@@ -748,7 +757,7 @@ export function ToolHudShell({
   ) : null;
 
   const content = (
-    <HudShellContext.Provider value={{ layout: effectiveLayout, category }}>
+    <HudShellContext.Provider value={{ layout: effectiveLayout, category, isPhoneHorizontal }}>
       <style>{HUD_SCROLL_CSS}</style>
       <div
         onPointerDown={handleDragStart}
@@ -850,6 +859,15 @@ export function ToolHudShell({
             </span>
           ) : null}
         </span>
+        {isPhoneHorizontal && phoneHeaderSlot ? (
+          <span
+            onPointerDown={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}
+          >
+            {phoneHeaderSlot}
+          </span>
+        ) : null}
         {hasTopHeaderBar ? (
           <span
             onDoubleClick={(e) => e.stopPropagation()}

@@ -74,5 +74,8 @@ describe('ToolHudShell window chrome', () => {
       expect(html).toContain('aria-label="Arc (A)"');
       expect(html).toContain(`aria-label="${label}" aria-pressed="true"`);
     }
+    const headerHtml = renderToStaticMarkup(<DrawToolSwitcher activeTool="circle" compactHeader />);
+    expect(headerHtml).toContain('data-testid="draw-tool-switcher-header"');
+    expect(headerHtml).toContain('aria-label="Circle (C)" aria-pressed="true"');
   });
 });

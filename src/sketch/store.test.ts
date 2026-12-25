@@ -29,10 +29,26 @@ describe('line locks', () => {
     expect(uv[0] / uv[1]).toBeCloseTo(3 / 4);
   });
 
-  it('holds a typed angle and lets the mouse set the length', () => {
+  it('holds a typed angle using signed orthogonal projection and reverses smoothly in the opposite direction', () => {
+    // Orthogonal projection onto 0° line: [3, 4] projects to [3, 0]
     const uv = applyLineLock([0, 0], [3, 4], null, 0);
     expect(uv[1]).toBeCloseTo(0);
-    expect(uv[0]).toBeCloseTo(5);
+    expect(uv[0]).toBeCloseTo(3);
+
+    // 45° forward stays at +45°
+    const fwd = applyLineLock([0, 0], [10, 10], null, 45);
+    expect(fwd[0]).toBeCloseTo(10);
+    expect(fwd[1]).toBeCloseTo(10);
+
+    // Pulling opposite along 45° (toward 225°) follows the cursor in the opposite direction
+    const rev = applyLineLock([0, 0], [-10, -10], null, 45);
+    expect(rev[0]).toBeCloseTo(-10);
+    expect(rev[1]).toBeCloseTo(-10);
+
+    // Explicit length + angle keeps deterministic polar coordinates
+    const polar = applyLineLock([0, 0], [-10, -10], 20, 45);
+    expect(polar[0]).toBeCloseTo(20 * Math.SQRT1_2);
+    expect(polar[1]).toBeCloseTo(20 * Math.SQRT1_2);
   });
 });
 

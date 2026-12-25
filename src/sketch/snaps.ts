@@ -94,11 +94,25 @@ export function applyLineLock(
   if (lockLength == null && lockAngle == null) return toward;
   const dx = toward[0] - from[0];
   const dy = toward[1] - from[1];
+  if (lockAngle != null) {
+    const rad = (lockAngle * Math.PI) / 180;
+    const ux = Math.cos(rad);
+    const uy = Math.sin(rad);
+    if (lockLength != null) {
+      if (!(lockLength > 1e-6)) return toward;
+      return [from[0] + ux * lockLength, from[1] + uy * lockLength];
+    }
+    // Signed orthogonal projection onto the infinite line at `lockAngle`:
+    // dragging past the start point reverses smoothly along `lockAngle + 180°`
+    // following the cursor instead of shooting forward in the opposite direction.
+    const proj = dx * ux + dy * uy;
+    if (!(Math.abs(proj) > 1e-6)) return from;
+    return [from[0] + ux * proj, from[1] + uy * proj];
+  }
   const reach = Math.hypot(dx, dy);
-  const angle = lockAngle != null ? (lockAngle * Math.PI) / 180 : Math.atan2(dy, dx);
-  const length = lockLength != null ? lockLength : reach;
-  if (!(length > 1e-6)) return toward;
-  return [from[0] + Math.cos(angle) * length, from[1] + Math.sin(angle) * length];
+  const length = lockLength!;
+  if (!(length > 1e-6) || !(reach > 1e-6)) return toward;
+  return [from[0] + (dx / reach) * length, from[1] + (dy / reach) * length];
 }
 
 /** 0.01 mm, trailing zeros dropped. */
@@ -665,12 +679,16 @@ export function snapSketchUv(
   for (const seg of guidedSegments) addGuideCandidates(seg, seg.host === true);
 
   // A locked direction (typed angle), an ortho rubber-band, or an inferred parallel/perp
-  // ray cannot leave its ray, so a crossing is reachable by its distance along that ray.
-  // The × marks the exact intersection — including when an angled perpendicular/parallel
-  // stroke runs into a wall or another sketch line.
-  const guideDir = lockedDir ?? orthoDir ?? inferredDir;
-  if (from && guideDir) {
-    const reach = dist(from, raw);
+  // ray cannot leave its line, so a crossing is reachable by its distance along that line.
+  // For a typed angle (`lockedDir`), flip the ray when the pointer pulls to the opposite
+  // side of `from` so crossings snap smoothly in both forward and reversed directions.
+  const rawGuideDir = lockedDir ?? orthoDir ?? inferredDir;
+  if (from && rawGuideDir) {
+    const signedProj =
+      (raw[0] - from[0]) * rawGuideDir[0] + (raw[1] - from[1]) * rawGuideDir[1];
+    const reversed = Boolean(lockedDir && signedProj < -1e-6);
+    const guideDir: Uv = reversed ? [-rawGuideDir[0], -rawGuideDir[1]] : rawGuideDir;
+    const reach = lockedDir ? Math.abs(signedProj) : dist(from, raw);
     const lockedTol = px(worldPerPixel, CORNER_PX);
     const addCrossing = (uv: Uv, target: SnapTargetUv) => {
       const t = (uv[0] - from[0]) * guideDir[0] + (uv[1] - from[1]) * guideDir[1];
