@@ -25,6 +25,7 @@ import { useToolbarStore } from '../ui/toolbarStore';
 import { getCustomNavBindings } from '../ui/keybindings';
 import { drawnModelEdge, type RefinedRegionPatch } from '../kernel/adapter';
 import { syncCurveOutlines } from './curveOutline';
+import { RightClickDragGuard } from './rightClickGuard';
 import {
   evictRefinedLru,
   MAX_REFINED_EDGE_POINTS,
@@ -653,7 +654,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const pendingStackMenuRef = useRef<{ x: number; y: number } | null>(null);
   const suppressSolidMenuClickUntilRef = useRef<number>(0);
   const openContextAtRef = useRef<((pos: { clientX: number; clientY: number }) => void) | null>(null);
-  const rightPress = useRef<{ x: number; y: number; moved: boolean; releasedAt?: number } | null>(null);
+  const rightDragGuard = useRef(new RightClickDragGuard());
   const selectionItems = useSelectionStore((s) => s.items);
   const pickedFace = useMemo(() => pickedFaceOf(selectionItems), [selectionItems]);
   const pickedFaces = useMemo(() => pickedFacesOf(selectionItems), [selectionItems]);
@@ -5895,19 +5896,38 @@ function disposeThreeObject(obj: THREE.Object3D): void {
 
   // Right-click, including a Mac two-finger click, ends an open line chain before the
   // menu handler runs. preventDefault here is what keeps that gesture's menu closed.
+  // Also mirror right-button drag moves/releases at window level so drags captured by
+  // CadCameraController or ending outside the viewport still suppress the context menu.
   useEffect(() => {
     const root = containerRef.current;
     if (!root) return;
-    const onContext = (event: MouseEvent) => {
-      if ((event.target as Element | null)?.closest?.('[role="menu"]')) return;
-      const drag = rightPress.current;
-      const dragDist = drag ? Math.hypot(event.clientX - drag.x, event.clientY - drag.y) : 0;
-      if (handleLineContextMenu(event, Boolean(drag?.moved || dragDist > 5))) {
-        rightPress.current = null;
+    const onWinMove = (event: PointerEvent) => {
+      if (rightDragGuard.current.onMove(event.clientX, event.clientY, event.buttons)) {
+        setSolidMenu((prev) => (prev ? null : prev));
       }
     };
+    const onWinUp = (event: PointerEvent) => {
+      if (event.button === 2 || (rightDragGuard.current.hasActivePress() && (event.buttons & 2) === 0)) {
+        rightDragGuard.current.onUp(event.clientX, event.clientY);
+      }
+    };
+    const onContext = (event: MouseEvent) => {
+      if ((event.target as Element | null)?.closest?.('[role="menu"]')) return;
+      const dragged = rightDragGuard.current.isDragContextMenu(event.clientX, event.clientY);
+      if (handleLineContextMenu(event, dragged)) {
+        rightDragGuard.current.consumeContextMenu(event.clientX, event.clientY, event.buttons);
+      }
+    };
+    window.addEventListener('pointermove', onWinMove, true);
+    window.addEventListener('pointerup', onWinUp, true);
+    window.addEventListener('pointercancel', onWinUp, true);
     root.addEventListener('contextmenu', onContext, true);
-    return () => root.removeEventListener('contextmenu', onContext, true);
+    return () => {
+      window.removeEventListener('pointermove', onWinMove, true);
+      window.removeEventListener('pointerup', onWinUp, true);
+      window.removeEventListener('pointercancel', onWinUp, true);
+      root.removeEventListener('contextmenu', onContext, true);
+    };
   }, []);
 
   // Double-click the middle mouse button to fit everything and recenter the orbit.
@@ -16581,11 +16601,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       closeFaceStack(false);
       return;
     }
-    if (cameraController?.isNavigating()) {
+    // Record right-button presses BEFORE checking isNavigating(): CadCameraController's native
+    // pointerdown runs first and already sets isNavigating()=true when Right-drag orbits.
+    if (e.button === 2) {
+      rightDragGuard.current.onDown(e.clientX, e.clientY);
       return;
     }
-    if (e.button === 2) {
-      rightPress.current = { x: e.clientX, y: e.clientY, moved: false };
+    if (cameraController?.isNavigating()) {
       return;
     }
     if (e.button !== 0) return;
@@ -17853,17 +17875,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     if (e.type === 'pointercancel') {
       cancelTouchDrawDrag();
     }
-    if (e.button === 2 && rightPress.current) {
-      const moved = Math.hypot(e.clientX - rightPress.current.x, e.clientY - rightPress.current.y) > 5;
-      if (moved) {
-        rightPress.current.moved = true;
-        const staleRef = rightPress.current;
-        window.setTimeout(() => {
-          if (rightPress.current === staleRef) rightPress.current = null;
-        }, 120);
-      } else {
-        rightPress.current = null;
-      }
+    if (e.button === 2) {
+      rightDragGuard.current.onUp(e.clientX, e.clientY);
     }
     if (e.pointerType === 'pen') penPointersRef.current.delete(e.pointerId);
     const el = e.target as Element | null;
@@ -18447,7 +18460,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     // Never pop up the right-click menu from a touch/pen long-press while a tool is active
     // or while Select Faces is open / upgrading from a touch hold (the 1s timer handles that cleanly).
     const isTouchOrPenContext =
-      !rightPress.current &&
+      !rightDragGuard.current.hasActivePress() &&
       (activeTouchesRef.current.size > 0 ||
         penPointersRef.current.size > 0 ||
         e.button === 0);
@@ -18462,21 +18475,16 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       setSolidMenu(null);
       return;
     }
-    const drag = rightPress.current;
-    const dragDist = drag ? Math.hypot(e.clientX - drag.x, e.clientY - drag.y) : 0;
-    if (drag?.moved || dragDist > 5) {
-      rightPress.current = null;
+    if (rightDragGuard.current.consumeContextMenu(e.clientX, e.clientY, e.buttons)) {
       setSolidMenu(null);
       return;
     }
     // The chain was still open, or the capture listener just ended it. Either way
     // this click does not open the menu. A Mac two-finger click arrives here too.
     if (handleLineContextMenu(e, false)) {
-      rightPress.current = null;
       setSolidMenu(null);
       return;
     }
-    if ((e.buttons & 2) === 0) rightPress.current = null;
     openViewportContextAt({ clientX: e.clientX, clientY: e.clientY });
   };
 
@@ -18491,14 +18499,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const right = rightPress.current;
-    if (right) {
-      if ((e.buttons & 2) === 0) {
-        rightPress.current = null;
-      } else if (Math.hypot(e.clientX - right.x, e.clientY - right.y) > 5) {
-        right.moved = true;
-        setSolidMenu((prev) => (prev ? null : prev));
-      }
+    if (rightDragGuard.current.onMove(e.clientX, e.clientY, e.buttons)) {
+      setSolidMenu((prev) => (prev ? null : prev));
     }
     if (e.pointerType === 'touch' && penPointersRef.current.size > 0) return;
     if (e.pointerType === 'touch' && (activeTouchesRef.current.size >= 2 || multiTouchRef.current)) {
