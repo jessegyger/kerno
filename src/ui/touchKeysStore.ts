@@ -174,9 +174,18 @@ function saveTouchKeysLayout(layout: TouchKeysLayout): void {
   }
 }
 
+export interface NumpadAnchorRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 export interface TouchKeysStoreState {
   layout: TouchKeysLayout;
   numpadOpen: boolean;
+  /** Optional anchor rect (e.g. an active ToolHudShell) so the numpad opens right beside the tool. */
+  numpadAnchorRect: NumpadAnchorRect | null;
   /** Live drop-slot index inside TouchKeysBar while another toolbar drags an item over it. */
   externalDropIndex: number | null;
   /** Live drop target inside a SketchToolbar bar while TouchKeysBar drags an item over it. */
@@ -190,6 +199,7 @@ export interface TouchKeysStoreState {
   togglePinTool: (toolId: string) => void;
   resetLayout: () => void;
   setNumpadOpen: (open: boolean) => void;
+  setNumpadAnchorRect: (rect: NumpadAnchorRect | null) => void;
   toggleNumpad: () => void;
   setExternalDropIndex: (idx: number | null) => void;
   setExternalToolbarDrop: (target: { toolbarId: string; index: number } | null) => void;
@@ -198,6 +208,7 @@ export interface TouchKeysStoreState {
 export const useTouchKeysStore = create<TouchKeysStoreState>((set, get) => ({
   layout: loadTouchKeysLayout(),
   numpadOpen: false,
+  numpadAnchorRect: null,
   externalDropIndex: null,
   externalToolbarDrop: null,
 
@@ -275,6 +286,7 @@ export const useTouchKeysStore = create<TouchKeysStoreState>((set, get) => ({
   },
 
   setNumpadOpen: (numpadOpen) => set({ numpadOpen }),
+  setNumpadAnchorRect: (numpadAnchorRect) => set({ numpadAnchorRect }),
   toggleNumpad: () => set((s) => ({ numpadOpen: !s.numpadOpen })),
   setExternalDropIndex: (externalDropIndex) => set({ externalDropIndex }),
   setExternalToolbarDrop: (externalToolbarDrop) => set({ externalToolbarDrop }),

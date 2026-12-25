@@ -7,6 +7,7 @@ import { isParametricExpr, sketchById } from '../sketch/model';
 import { computePatternCircAngles } from '../sketch/patternCirc';
 import { activePatternDistanceDirs, computePatternAxisOffsets } from '../sketch/patternRect';
 import { sketchTangentCurve, useSketchStore } from '../sketch/store';
+import { sketchTools } from '../sketch/registry';
 import {
   armTouchInput,
   autoFocusSelect,
@@ -1801,6 +1802,9 @@ export function LineToolHud() {
       onClose={() => useSketchStore.getState().cancel()}
       closeLabel="Cancel sketch drawing tool"
     >
+      {tool === 'line' || rectangle || circle || arc ? (
+        <DrawToolSwitcher activeTool={tool} />
+      ) : null}
       {tool === 'line' ? (
         <LabeledGroup label="Mode">
           <div role="group" aria-label="Line mode" style={{ display: 'inline-flex', gap: 4 }}>
@@ -2322,6 +2326,95 @@ function CenterGlyph() {
       <circle cx="8" cy="8" r="1.45" fill="currentColor" />
       <circle cx="13.4" cy="2.6" r="1.2" fill="currentColor" />
     </svg>
+  );
+}
+
+const QUICK_DRAW_TOOLS = [
+  { id: 'line', label: 'Line (L)' },
+  { id: 'rectangle', label: 'Rectangle (R)' },
+  { id: 'circle', label: 'Circle (C)' },
+  { id: 'arc', label: 'Arc (A)' },
+] as const;
+
+export function DrawToolSwitcher({ activeTool }: { activeTool: string }) {
+  const isVertical = useHudLayout() === 'vertical';
+  const byId = new Map(sketchTools().map((t) => [t.id, t]));
+  const accent = hudAccent('sketch');
+
+  const switchTo = (id: (typeof QUICK_DRAW_TOOLS)[number]['id']) => {
+    if (id === activeTool) return;
+    const st = useSketchStore.getState();
+    if (id === 'line') st.startLine();
+    else if (id === 'rectangle') st.startRectangle();
+    else if (id === 'circle') st.startCircle();
+    else st.startArc();
+  };
+
+  return (
+    <div
+      role="group"
+      aria-label="Sketch draw tools"
+      data-testid="draw-tool-switcher"
+      style={
+        isVertical
+          ? {
+              width: '100%',
+              display: 'grid',
+              gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+              gap: 4,
+              paddingBottom: 8,
+              marginBottom: 2,
+              borderBottom: `1px solid ${cssVar('border')}`,
+            }
+          : {
+              display: 'inline-grid',
+              gridTemplateColumns: 'repeat(4, 30px)',
+              gap: 3,
+              paddingRight: 8,
+              marginRight: 2,
+              borderRight: `1px solid ${cssVar('border')}`,
+              alignItems: 'center',
+              flexShrink: 0,
+            }
+      }
+    >
+      {QUICK_DRAW_TOOLS.map((entry) => {
+        const def = byId.get(entry.id);
+        const on = activeTool === entry.id;
+        return (
+          <button
+            key={entry.id}
+            type="button"
+            aria-label={entry.label}
+            aria-pressed={on}
+            title={entry.label}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={(event) => {
+              event.preventDefault();
+              switchTo(entry.id);
+            }}
+            style={{
+              height: isVertical ? 32 : 28,
+              padding: 0,
+              borderRadius: 6,
+              border: `1px solid ${on ? accent : cssVar('border')}`,
+              background: on
+                ? `color-mix(in srgb, ${accent} 24%, transparent)`
+                : cssVar('section-bg'),
+              color: on ? accent : cssVar('text-muted'),
+              boxShadow: on ? `inset 0 0 0 1px color-mix(in srgb, ${accent} 40%, transparent)` : 'none',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              transition: 'background 120ms ease, border-color 120ms ease, color 120ms ease',
+            }}
+          >
+            {def?.icon ?? entry.label[0]}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 

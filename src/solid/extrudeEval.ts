@@ -423,13 +423,17 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx, _
     };
   };
 
-  const buildTool = (depth: number, nameFaces: boolean): ShapeHandle => {
+  const buildTool = (
+    depth: number,
+    nameFaces: boolean,
+    polygonOverride?: boolean | ReadonlyMap<string, ReadonlySet<number>>,
+  ): ShapeHandle => {
     let prism: ShapeHandle | null = null;
     const alignHost =
       !hasTaper && operation === 'join' && hostIndex >= 0 && Math.abs(startOffset) <= 1e-4
         ? next[hostIndex].shape
         : null;
-    for (const group of byPlane.values()) {
+    for (const [groupKey, group] of byPlane.entries()) {
       const rawFrame = shiftedFrame(group.plane, group.placement);
       const rawRange = withTaper(prismRange(span, depth, distance2));
       const prepped = alignHost
@@ -442,11 +446,19 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx, _
           pieceRange = withTaper(prismRange(span, exactToFace, distance2));
         }
       }
+      const groupPolyIndices = polygonOverride instanceof Map ? polygonOverride.get(groupKey) : undefined;
+      const extrudeOpts =
+        polygonOverride === true
+          ? { polygonOnly: true }
+          : groupPolyIndices && groupPolyIndices.size > 0
+            ? { polygonOnlyIndices: groupPolyIndices }
+            : undefined;
       const piece = adapter.extrudeProfiles(
         prepped.frame,
         prepped.profiles,
         pieceRange,
         nameFaces ? { featureId: feature.id, planeTag: group.plane, curveHints: group.curveHints } : undefined,
+        extrudeOpts,
       );
       prism = prism ? adapter.fuse(prism, piece) : piece;
     }
@@ -565,7 +577,59 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx, _
         mergedIds.add(item.bodyId);
       }
     } else {
-      fused = adapter.fuseFlush(next[hostIndex].shape, prism, true);
+      try {
+        fused = adapter.fuseFlush(next[hostIndex].shape, prism, true);
+      } catch (joinErr) {
+        const msg = joinErr instanceof Error ? joinErr.message : String(joinErr);
+        if (!/runs beside a parallel hole or boss/i.test(msg)) throw joinErr;
+        // Identify only the specific profile(s) colliding with a parallel cylinder wall, then
+        // rebuild the group in one combined 2D fuse with those indices polygonized so sibling
+        // profiles keep exact smooth cylindrical arcs and shared boundaries stay clean.
+        const alignHost =
+          !hasTaper && Math.abs(startOffset) <= 1e-4 ? next[hostIndex].shape : null;
+        const polyMap = new Map<string, Set<number>>();
+        for (const [groupKey, group] of byPlane.entries()) {
+          if (group.profiles.length <= 1) {
+            polyMap.set(groupKey, new Set([0]));
+            continue;
+          }
+          const offending = new Set<number>();
+          const rawFrame = shiftedFrame(group.plane, group.placement);
+          const rawRange = withTaper(prismRange(span, distance, distance2));
+          for (let idx = 0; idx < group.profiles.length; idx++) {
+            const prof = group.profiles[idx];
+            const prepped = alignHost
+              ? adapter.prepareJoinExtrusion(alignHost, rawFrame, [prof], rawRange)
+              : { frame: rawFrame, profiles: [prof], range: rawRange };
+            let pieceRange = prepped.range ?? rawRange;
+            if (span === 'one' && liveToFaceDistance !== null && prepped.frame !== rawFrame) {
+              const exactToFace = resolveToFaceDistance(feature, bodies, prepped.frame, distance);
+              if (exactToFace !== null) {
+                pieceRange = withTaper(prismRange(span, exactToFace, distance2));
+              }
+            }
+            const probePiece = adapter.extrudeProfiles(prepped.frame, prepped.profiles, pieceRange);
+            try {
+              adapter.fuseFlush(next[hostIndex].shape, probePiece, true);
+            } catch (profErr) {
+              const pmsg = profErr instanceof Error ? profErr.message : String(profErr);
+              if (/runs beside a parallel hole or boss/i.test(pmsg)) {
+                offending.add(idx);
+              }
+            }
+          }
+          if (offending.size > 0) polyMap.set(groupKey, offending);
+        }
+        const rebuiltPrism = buildTool(distance, true, polyMap.size > 0 ? polyMap : true);
+        try {
+          fused = adapter.fuseFlush(next[hostIndex].shape, rebuiltPrism, true);
+        } catch (combinedErr) {
+          const cmsg = combinedErr instanceof Error ? combinedErr.message : String(combinedErr);
+          if (!/runs beside a parallel hole or boss/i.test(cmsg)) throw combinedErr;
+          const allPolyPrism = buildTool(distance, true, true);
+          fused = adapter.fuseFlush(next[hostIndex].shape, allPolyPrism, true);
+        }
+      }
     }
     const hostId = next[hostIndex].bodyId;
     next[hostIndex] = { bodyId: hostId, shape: fused, nameTable: adapter.index(fused) };

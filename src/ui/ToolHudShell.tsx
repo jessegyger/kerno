@@ -1,11 +1,13 @@
 import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, GripHorizontal, Minus } from 'lucide-react';
+import { AlertTriangle, Calculator, Check, GripHorizontal, Minus } from 'lucide-react';
 import { sketchTools } from '../sketch/registry';
 import { cssVar } from './theme';
 import { TIMELINE_HEIGHT_PX } from './chromeLayout';
 import { useHudErrorStore } from './hudErrorStore';
 import { HudCloseButton } from './HudCloseButton';
 import { HudWindowButton } from './HudWindowButton';
+import { armTouchInput, getArmedTouchInput } from './dragInput';
+import { useTouchKeysStore } from './touchKeysStore';
 import { TrayPill, WindowTrayPortal } from './windowTray';
 import { MaximizeGlyph, RestoreGlyph } from './windowGlyphs';
 import { Z_SURFACE_BASE, raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
@@ -704,6 +706,47 @@ export function ToolHudShell({
         flex: '1 1 auto',
       };
 
+  const numpadOpen = useTouchKeysStore((s) => s.numpadOpen);
+  const showToolNumpadBtn = !isPanel && deviceKind !== 'desktop';
+  const handleToggleToolNumpad = () => {
+    const store = useTouchKeysStore.getState();
+    const opening = !store.numpadOpen;
+    const panel = panelRef.current;
+    if (opening && panel) {
+      const r = panel.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        store.setNumpadAnchorRect({ left: r.left, top: r.top, width: r.width, height: r.height });
+      }
+      const armed = getArmedTouchInput();
+      const targetInPanel = armed && panel.contains(armed) ? armed : null;
+      const firstInput =
+        targetInPanel ??
+        Array.from(panel.querySelectorAll<HTMLInputElement>('input')).find((inp) => {
+          if (inp.disabled || inp.readOnly) return false;
+          const t = (inp.type || 'text').toLowerCase();
+          if (t !== 'text' && t !== 'number' && t !== 'search') return false;
+          const box = inp.getBoundingClientRect();
+          return box.width > 0 && box.height > 0;
+        }) ??
+        null;
+      if (firstInput) {
+        armTouchInput(firstInput, 'select');
+      }
+    }
+    store.setNumpadOpen(opening);
+  };
+
+  const numpadToggleButton = showToolNumpadBtn ? (
+    <HudWindowButton
+      ariaLabel={numpadOpen ? 'Hide number keypad' : 'Show number keypad'}
+      title={numpadOpen ? 'Hide number keypad' : 'Open number keypad'}
+      pressed={numpadOpen}
+      onClick={handleToggleToolNumpad}
+    >
+      <Calculator size={13} />
+    </HudWindowButton>
+  ) : null;
+
   const content = (
     <HudShellContext.Provider value={{ layout: effectiveLayout, category }}>
       <style>{HUD_SCROLL_CSS}</style>
@@ -812,6 +855,7 @@ export function ToolHudShell({
             onDoubleClick={(e) => e.stopPropagation()}
             style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}
           >
+            {numpadToggleButton}
             {isPanel ? (
               <>
                 <HudWindowButton
@@ -869,6 +913,8 @@ export function ToolHudShell({
           {errorActions}
         </span>
       ) : null}
+
+      {!hasTopHeaderBar && numpadToggleButton}
 
       {!hasTopHeaderBar && onClose ? (
         <HudCloseButton onClick={onClose} title={closeTitle} ariaLabel={closeLabel} />

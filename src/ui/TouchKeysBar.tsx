@@ -276,6 +276,8 @@ export function TouchKeysBar({
   const togglePinTool = useTouchKeysStore((s) => s.togglePinTool);
   const numpadOpen = useTouchKeysStore((s) => s.numpadOpen);
   const setNumpadOpen = useTouchKeysStore((s) => s.setNumpadOpen);
+  const numpadAnchorRect = useTouchKeysStore((s) => s.numpadAnchorRect);
+  const setNumpadAnchorRect = useTouchKeysStore((s) => s.setNumpadAnchorRect);
   const touchShiftHeld = useTouchShiftStore((s) => s.held);
   const touchShiftLocked = useTouchShiftStore((s) => s.locked);
   const externalDropIndex = useTouchKeysStore((s) => s.externalDropIndex);
@@ -844,6 +846,7 @@ export function TouchKeysBar({
             armTouchInput(target, 'select');
           }
         }
+        if (opening) setNumpadAnchorRect(null);
         setNumpadOpen(opening);
       },
     });
@@ -927,7 +930,42 @@ export function TouchKeysBar({
     };
   };
 
-  const defaultNumpadPos = numpadOpen ? computePopoverPos(196, 224) : null;
+  const computeAnchorNumpadPos = (
+    rect: { left: number; top: number; width: number; height: number },
+    popW: number,
+    popH: number,
+  ): { left: number; top: number } => {
+    const gap = 8;
+    let px: number;
+    let py: number;
+    if (rect.left - popW - gap >= 8) {
+      // Place cleanly to the left of a right-docked tool HUD
+      px = rect.left - popW - gap;
+      py = rect.top;
+    } else if (rect.left + rect.width + popW + gap <= viewport.vw - 8) {
+      // Place cleanly to the right of a left-docked tool HUD
+      px = rect.left + rect.width + gap;
+      py = rect.top;
+    } else if (rect.top - popH - gap >= 48) {
+      // Narrow phone bottom-docked tool: place directly above the tool HUD
+      px = rect.left + Math.round((rect.width - popW) / 2);
+      py = rect.top - popH - gap;
+    } else {
+      // Place directly below the tool HUD
+      px = rect.left + Math.round((rect.width - popW) / 2);
+      py = rect.top + rect.height + gap;
+    }
+    return {
+      left: Math.round(Math.max(8, Math.min(viewport.vw - popW - 8, px))),
+      top: Math.round(Math.max(8, Math.min(viewport.vh - popH - 42, py))),
+    };
+  };
+
+  const defaultNumpadPos = numpadOpen
+    ? numpadAnchorRect
+      ? computeAnchorNumpadPos(numpadAnchorRect, 196, 224)
+      : computePopoverPos(196, 224)
+    : null;
   const numpadPos = numpadOpen
     ? numpadCustomPos
       ? {

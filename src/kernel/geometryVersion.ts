@@ -17,7 +17,7 @@ import type { DocumentModel } from '../core/document/types';
  * `src/kernel/`) changes the geometry an existing design rebuilds to, without a Kernos
  * version bump, and add a `GEOMETRY_CHANGES` entry with the new epoch.
  */
-export const GEOMETRY_EPOCH = 7;
+export const GEOMETRY_EPOCH = 8;
 
 /** One release that changes the geometry some designs rebuild to. */
 export interface GeometryChange {
@@ -52,6 +52,7 @@ export const GEOMETRY_CHANGES: readonly GeometryChange[] = [
   { epoch: 7, features: ['solid.extrude', 'solid.removeFaces', 'solid.mirror', 'solid.fillet', 'solid.chamfer'], note: 'Feature mirror, concave-filleted shelf pulls, curved-lip removal, coaxial merging, and analytic cylinder-plane fillets/chamfers' },
   { kernos: '0.6.81', features: ['solid.fillet', 'solid.chamfer'], note: 'Concave fillets and chamfers continue smoothly across cutout walls and ceilings' },
   { kernos: '0.6.95', features: ['solid.fillet'], note: 'Two-distance asymmetric fillets across all profile modes, smooth unimodal Custom Weight & Skew curves, and overhang-safe convex circular fillets' },
+  { epoch: 8, features: ['solid.extrude'], note: 'Keep unselected interior voids hollow on point-touching profiles and preserve smooth arcs where circles intersect' },
 ];
 
 /** Installed Kernos (`@classcad/smlibwasm`) version, e.g. `0.6.79`. */

@@ -237,6 +237,7 @@ export function QuickActionsPopup() {
             primaryEntries = [editEntry];
             moreEntries = [
               ...groups.primary
+                .filter((id) => faceIsPlanar || id !== 'createSketch')
                 .map((id) => buildEntry(id, byId))
                 .filter((e): e is QuickActionEntry => Boolean(e)),
               ...moreEntries,

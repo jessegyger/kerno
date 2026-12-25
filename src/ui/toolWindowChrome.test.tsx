@@ -50,4 +50,29 @@ describe('ToolHudShell window chrome', () => {
     expect(html).toContain('overflow:hidden');
     expect(html).toContain('aria-label="Close window"');
   });
+
+  it('keeps the touch number keypad button hidden on desktop tool bars', () => {
+    const html = shell({ variant: 'tool' });
+    expect(html).not.toContain('Show number keypad');
+  });
+
+  it('renders an evenly spaced 4-tool quick switcher on Line, Rectangle, Circle, and Arc HUDs', async () => {
+    await import('../sketch/lineTool');
+    const { DrawToolSwitcher } = await import('./LineToolHud');
+
+    for (const [tool, label] of [
+      ['line', 'Line (L)'],
+      ['rectangle', 'Rectangle (R)'],
+      ['circle', 'Circle (C)'],
+      ['arc', 'Arc (A)'],
+    ] as const) {
+      const html = renderToStaticMarkup(<DrawToolSwitcher activeTool={tool} />);
+      expect(html).toContain('data-testid="draw-tool-switcher"');
+      expect(html).toContain('aria-label="Line (L)"');
+      expect(html).toContain('aria-label="Rectangle (R)"');
+      expect(html).toContain('aria-label="Circle (C)"');
+      expect(html).toContain('aria-label="Arc (A)"');
+      expect(html).toContain(`aria-label="${label}" aria-pressed="true"`);
+    }
+  });
 });

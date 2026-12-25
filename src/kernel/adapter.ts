@@ -1962,16 +1962,19 @@ export class SMLibKernelAdapter {
       return exact();
     } catch (error) {
       if (!isFlushRefusal(error)) throw error;
-      // If a multi-profile cut tool is a multi-solid compound (e.g. adjacent sketch regions
-      // sharing a boundary edge), cutting one lump at a time avoids compound self-touch
-      // failures and prevents falling back to rounded tool-offset micro-fillets.
-      if (operation === 'cut') {
+      // If a multi-profile tool is a multi-solid compound (for cuts, or for a non-manifold
+      // point-touching fuse tool whose individual lumps are valid), applying one lump at a time
+      // avoids compound self-touch refusals and prevents rounded tool-offset fallbacks.
+      if (operation === 'cut' || !asPart(tool).isValid()) {
         const toolLumps = [...asPart(tool).solids()];
         if (toolLumps.length > 1) {
           try {
             let acc = shape;
             for (const lump of toolLumps) {
-              acc = this.cutFlush(acc, asShape(lump));
+              acc =
+                operation === 'cut'
+                  ? this.cutFlush(acc, asShape(lump))
+                  : this.fuseFlush(acc, asShape(lump), smooth);
             }
             if (asPart(acc).isValid()) return acc;
           } catch {
@@ -7172,16 +7175,31 @@ export class SMLibKernelAdapter {
     }[],
     range: ExtrudeRange,
     naming?: { featureId: string; planeTag: string; curveHints?: { id: string; point: [number, number, number] }[] },
+    options?: { polygonOnly?: boolean; polygonOnlyIndices?: ReadonlySet<number> },
   ): ShapeHandle {
     if (!this.smlib) throw new Error('Kernel not initialized');
     if (loops.length === 0) throw new Error('Extrude needs a closed profile.');
     const host = hostPlane(this.smlib, frame);
-    const sketchOf = (loop: {
-      uv: [number, number][];
-      holes?: [number, number][][];
-      edgeIds?: string[];
-      splineIds?: ReadonlySet<string>;
-    }) => buildRegionWithHoles(this.smlib!, host, loop.uv, loop.holes, loop.edgeIds, loop.splineIds);
+    const polygonOnly = options?.polygonOnly === true;
+    const polygonOnlyIndices = options?.polygonOnlyIndices;
+    const sketchOf = (
+      loop: {
+        uv: [number, number][];
+        holes?: [number, number][][];
+        edgeIds?: string[];
+        splineIds?: ReadonlySet<string>;
+      },
+      idx: number,
+    ) =>
+      buildRegionWithHoles(
+        this.smlib!,
+        host,
+        loop.uv,
+        loop.holes,
+        loop.edgeIds,
+        loop.splineIds,
+        polygonOnly || Boolean(polygonOnlyIndices?.has(idx)),
+      );
 
     const depth = range.end - range.start;
     if (depth < 1e-9) throw new Error('Extrude distance must not be zero.');
@@ -7209,21 +7227,45 @@ export class SMLibKernelAdapter {
     };
 
     let part: SmlibPart;
+    let failedPrimaryPart: SmlibPart | null = null;
     try {
-      let region = sketchOf(loops[0]);
-      for (let i = 1; i < loops.length; i++) region = region.fuse(sketchOf(loops[i]));
+      let region = sketchOf(loops[0], 0);
+      for (let i = 1; i < loops.length; i++) region = region.fuse(sketchOf(loops[i], i));
       part = extrudeSketchRegion(region);
       if (loops.length > 1 && !part.isValid()) {
+        failedPrimaryPart = part;
         throw new Error('extrude: multi-profile 2D fuse produced an invalid solid');
       }
     } catch (extrudeErr) {
       let recovered: SmlibPart | null = null;
       const hasSmoothSplines = loops.some((l) => l.splineIds && l.splineIds.size > 0);
+      const unionVolumeConsistent = (merged: SmlibPart, pieces: SmlibPart[]): boolean => {
+        if (!merged.isValid()) return false;
+        if (pieces.length <= 1) return true;
+        // Measure discarded pieces ONLY AFTER fuse() has completed (measuring refits trim curves
+        // in SMLib, so operands must never be measured before being passed to fuse()).
+        let sumVol = 0;
+        let maxVol = 0;
+        for (const p of pieces) {
+          const pv = p.volume;
+          if (!Number.isFinite(pv) || pv <= 0) return true;
+          sumVol += pv;
+          if (pv > maxVol) maxVol = pv;
+        }
+        const v = merged.volume;
+        if (!Number.isFinite(v) || v <= 0) return false;
+        // Set-theoretic union bound: vol(A ∪ B) must stay within [max(vol), sum(vol)].
+        // Rejects degenerate 3D booleans where SMLib swallows an unselected interior void
+        // (e.g. filling the hollow lens between two point-touching circular crescents).
+        return v >= maxVol * (1 - 1e-3) - 1e-3 && v <= sumVol * (1 + 1e-3) + 1e-3;
+      };
       const try3DMultiPrism = (): SmlibPart | null => {
         try {
           let builtMulti: SmlibPart | null = null;
-          for (const loop of loops) {
-            const piece = extrudeSketchRegion(sketchOf(loop));
+          const pieces: SmlibPart[] = [];
+          for (let li = 0; li < loops.length; li++) {
+            const piece = extrudeSketchRegion(sketchOf(loops[li], li));
+            pieces.push(piece);
             if (!builtMulti) {
               builtMulti = piece;
             } else {
@@ -7234,7 +7276,7 @@ export class SMLibKernelAdapter {
               }
             }
           }
-          return builtMulti && builtMulti.isValid() ? builtMulti : null;
+          return builtMulti && unionVolumeConsistent(builtMulti, pieces) ? builtMulti : null;
         } catch {
           return null;
         }
@@ -7253,11 +7295,15 @@ export class SMLibKernelAdapter {
           const unioned = unionProfiles2D(loops);
           if (unioned && unioned.length > 0) {
             let builtUnion: SmlibPart | null = null;
+            const pieces: SmlibPart[] = [];
             for (const uLoop of unioned) {
-              const piece = extrudeSketchRegion(buildRegionWithHoles(this.smlib, host, uLoop.uv, uLoop.holes));
+              const piece = extrudeSketchRegion(
+                buildRegionWithHoles(this.smlib, host, uLoop.uv, uLoop.holes, undefined, undefined, polygonOnly),
+              );
+              pieces.push(piece);
               builtUnion = builtUnion ? builtUnion.fuse(piece) : piece;
             }
-            if (builtUnion && builtUnion.isValid()) {
+            if (builtUnion && unionVolumeConsistent(builtUnion, pieces)) {
               recovered = builtUnion;
             }
           }
@@ -7268,6 +7314,24 @@ export class SMLibKernelAdapter {
       // Fallback 1b: extrude each profile individually and union the resulting 3D prisms.
       if (!recovered && loops.length > 1 && !hasSmoothSplines) {
         recovered = try3DMultiPrism();
+      }
+      // Fallback 1c: if the regions could not be merged into a single manifold solid (e.g.
+      // point-touching profiles enclosing an unselected interior hole), return the exact
+      // multi-lump extrusion when every individual lump is a valid closed manifold solid
+      // (`regen.ts` splits the lumps into separate bodies).
+      if (!recovered && failedPrimaryPart) {
+        try {
+          const lumps = [...failedPrimaryPart.solids()];
+          if (
+            lumps.length > 1 &&
+            failedPrimaryPart.check().length === 0 &&
+            lumps.every((s) => s.isValid())
+          ) {
+            recovered = failedPrimaryPart;
+          }
+        } catch {
+          // Not a clean multi-lump solid.
+        }
       }
       if (recovered) {
         part = recovered;
@@ -13638,6 +13702,7 @@ export function loopToEdges(
   }
 
   const edges: Edge[] = [];
+  const edgeSingleChordStart: number[] = [];
   let i = 0;
   let hasArcs = false;
   let firstArcInfo: { endIndex: number; circle: { center: [number, number]; r: number }; chordLen: number } | null = null;
@@ -13704,7 +13769,17 @@ export function loopToEdges(
           const clipTol = Math.min(0.05, 0.02 * circle.r);
           const maxOutwardRadErr = Math.min(0.005, 0.002 * circle.r);
           // Absorb up to 2 leading clipped chords (e.g. arc split mid-chord by a crossing line).
-          for (let step = 0; step < 2 && startIdx > 0 && edges.length > 0; step += 1) {
+          // Only pop the exact preceding single-chord Line `ordered[startIdx - 1] -> ordered[startIdx]`
+          // — never pop a preceding multi-chord ThreePointArc (e.g. at the cusp where two circles
+          // intersect), which would leave the wire open and force a faceted polygon fallback.
+          for (
+            let step = 0;
+            step < 2 &&
+            startIdx > 0 &&
+            edges.length > 0 &&
+            edgeSingleChordStart[edges.length - 1] === startIdx - 1;
+            step += 1
+          ) {
             const prevPt = ordered[startIdx - 1];
             const firstPt = ordered[startIdx];
             const leadSeg = Math.hypot(firstPt[0] - prevPt[0], firstPt[1] - prevPt[1]);
@@ -13719,6 +13794,7 @@ export function loopToEdges(
               followsCircleTangent(prevPt, firstPt, leadSeg)
             ) {
               edges.pop();
+              edgeSingleChordStart.pop();
               startIdx -= 1;
             } else {
               break;
@@ -13778,6 +13854,7 @@ export function loopToEdges(
               arcEdges.push(ThreePointArc(pStart, pMid, pEnd));
             }
             edges.push(...arcEdges);
+            for (let c = 0; c < arcEdges.length; c += 1) edgeSingleChordStart.push(-1);
             if (chunks === 1 && edges.length === 1 && startIdx === 0) {
               firstArcInfo = { endIndex, circle, chordLen: seg2 };
             }
@@ -13794,6 +13871,7 @@ export function loopToEdges(
       const pB: [number, number, number] = [ordered[next][0], ordered[next][1], 0];
       if (Math.hypot(pB[0] - pA[0], pB[1] - pA[1]) > 1e-4) {
         edges.push(Line(pA, pB));
+        edgeSingleChordStart.push(i);
       }
       i++;
     }
@@ -14601,11 +14679,19 @@ function buildRegionWithHoles(
   holes?: [number, number][][],
   edgeIds?: string[],
   splineIds?: ReadonlySet<string>,
+  polygonOnly = false,
 ) {
   const { outers, innerHoles } = decomposePinchedPolygon(uv);
   const allHoles = [...(holes ?? []), ...innerHoles];
   if (outers.length === 1 && allHoles.length === 0) {
-    return buildRegion(smlib, host, outers[0]!, outers[0]!.length === uv.length ? edgeIds : undefined, splineIds);
+    return buildRegion(
+      smlib,
+      host,
+      outers[0]!,
+      outers[0]!.length === uv.length ? edgeIds : undefined,
+      splineIds,
+      polygonOnly,
+    );
   }
   const SketchCtor = smlib.Sketch as unknown as {
     _fromWires?: (wires: unknown[], plane?: unknown) => import('@classcad/smlibwasm').Sketch;
@@ -14615,7 +14701,7 @@ function buildRegionWithHoles(
 
   // Fast path: pass outer + all disjoint (or analytically unioned circle-cluster) hole wires
   // to SMLib's create_planar_faces in ONE call — zero 2D/3D boolean cuts!
-  if (outers.length === 1 && innerHoles.length === 0 && !anyTouchesOuter && typeof SketchCtor._fromWires === 'function') {
+  if (!polygonOnly && outers.length === 1 && innerHoles.length === 0 && !anyTouchesOuter && typeof SketchCtor._fromWires === 'function') {
     try {
       const outerWire = buildRegionWire(smlib, outers[0]!);
       if (outerWire) {
@@ -14925,7 +15011,11 @@ function buildRegion(
   uv: [number, number][],
   edgeIds?: string[],
   splineIds?: ReadonlySet<string>,
+  polygonOnly = false,
 ) {
+  if (polygonOnly) {
+    return polygonOn(smlib.Polygon, host, simplifyCollinearLoop(uv));
+  }
   const circle = detectCircle(uv);
   if (circle) {
     return smlib.Circle(circle.radius).moved(smlib.Pos(circle.center[0], circle.center[1])).on(host);

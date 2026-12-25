@@ -7,7 +7,7 @@ import '../solid/extrudeTool';
 import { runToolPointer, type ToolGestureHost, type ToolPointer } from './gesture';
 import './commands';
 import './lineTool';
-import { handleLineContextMenu, sketchPointerDown, sketchPointerMove, sketchPointerUp } from './drawGesture';
+import { cancelTouchDrawDrag, handleLineContextMenu, sketchPointerDown, sketchPointerMove, sketchPointerUp } from './drawGesture';
 import { sketchById } from './model';
 import { clearSketchInference } from './snaps';
 import { useSketchStore } from './store';
@@ -597,16 +597,17 @@ describe('line tool right-click breaks the chain', () => {
       }),
     });
 
-    // 1. Touch & drag: press at (0, 0), drag >= 14px to (100, 0), lift -> circle commits immediately
+    // 1. Touch & drag: press at (0, 0) defers start until drag >= 14px, then commits circle on lift
     sketchPointerDown(
       { clientX: 100, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 1 },
       makeHostAt(0, 0),
     );
-    expect(useSketchStore.getState().draft).toHaveLength(1);
+    expect(useSketchStore.getState().draft).toHaveLength(0);
     sketchPointerMove(
       { clientX: 180, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 1 },
       makeHostAt(10, 0),
     );
+    expect(useSketchStore.getState().draft).toHaveLength(1);
     sketchPointerUp(
       { clientX: 180, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 1 },
       makeHostAt(10, 0),
@@ -614,7 +615,7 @@ describe('line tool right-click breaks the chain', () => {
     expect(useSketchStore.getState().draft).toHaveLength(0);
     expect(sketchById(useDocumentStore.getState().document, sketchId)?.circles).toHaveLength(1);
 
-    // 2. Tap -> Tap: quick tap at (30, 0) stays open on lift, then second tap at (45, 0) commits circle #2
+    // 2. Tap -> Tap: quick tap at (30, 0) places start on lift, then second tap at (45, 0) commits circle #2
     sketchPointerDown(
       { clientX: 200, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 2 },
       makeHostAt(30, 0),
@@ -636,6 +637,59 @@ describe('line tool right-click breaks the chain', () => {
     );
     expect(useSketchStore.getState().draft).toHaveLength(0);
     expect(sketchById(useDocumentStore.getState().document, sketchId)?.circles).toHaveLength(2);
+  });
+
+  it('does not start or leave a stray circle when a 2nd finger lands for pan/zoom', () => {
+    useDocumentStore.getState().reset();
+    useSketchStore.getState().startCircle();
+    useSketchStore.getState().pickPlane('xy');
+    const sketchId = useSketchStore.getState().sketchId!;
+
+    const makeHostAt = (x: number, y: number): ToolGestureHost => ({
+      ...host(),
+      raycaster: new THREE.Raycaster(new THREE.Vector3(x, y, 20), new THREE.Vector3(0, 0, -1)),
+      snapOnPlane: () => ({
+        point: new THREE.Vector3(x, y, 0),
+        kind: 'free',
+        uv: [x, y],
+        wpp: 1,
+        raw: [x, y],
+        showCenter: null,
+      }),
+    });
+
+    // Case A: finger 1 lands, then finger 2 lands 20ms later (before moving 14px) -> cancelTouchDrawDrag()
+    sketchPointerDown(
+      { clientX: 100, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 10 },
+      makeHostAt(0, 0),
+    );
+    expect(useSketchStore.getState().draft).toHaveLength(0);
+    cancelTouchDrawDrag();
+    sketchPointerUp(
+      { clientX: 100, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 10 },
+      makeHostAt(0, 0),
+    );
+    expect(useSketchStore.getState().draft).toHaveLength(0);
+    expect(sketchById(useDocumentStore.getState().document, sketchId)?.circles).toHaveLength(0);
+
+    // Case B: finger 1 slides past 14px right before finger 2 lands -> cancelTouchDrawDrag() rolls back the draft
+    sketchPointerDown(
+      { clientX: 100, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 11 },
+      makeHostAt(0, 0),
+    );
+    sketchPointerMove(
+      { clientX: 130, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 11 },
+      makeHostAt(5, 0),
+    );
+    expect(useSketchStore.getState().draft).toHaveLength(1);
+    cancelTouchDrawDrag();
+    expect(useSketchStore.getState().draft).toHaveLength(0);
+    sketchPointerUp(
+      { clientX: 130, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'touch', pointerId: 11 },
+      makeHostAt(5, 0),
+    );
+    expect(useSketchStore.getState().draft).toHaveLength(0);
+    expect(sketchById(useDocumentStore.getState().document, sketchId)?.circles).toHaveLength(0);
   });
 
   it('lets finger touch drag a 3-point arc bulge live before committing on lift', () => {

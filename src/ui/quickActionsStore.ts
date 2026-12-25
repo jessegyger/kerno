@@ -33,7 +33,7 @@ export const useQuickActionsStore = create<QuickActionsState>((set) => ({
 export function quickActionGroupsFor(kind: QuickActionKind): QuickActionGroups {
   switch (kind) {
     case 'face':
-      return { primary: ['pushPull'], more: ['extrude', 'move', 'createSketch'] };
+      return { primary: ['pushPull', 'createSketch'], more: ['extrude', 'move'] };
     case 'edge':
       return { primary: ['fillet', 'chamfer3d'], more: [] };
     case 'region':
