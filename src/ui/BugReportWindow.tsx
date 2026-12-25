@@ -1182,17 +1182,18 @@ export const BugReportWindow: React.FC = () => {
               if (e.key !== 'Escape') e.stopPropagation();
             }}
             style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 10,
               flex: 1,
               minHeight: 0,
               overflowY: 'auto',
+              overflowX: 'hidden',
               paddingRight: 2,
+              paddingBottom: 12,
+              WebkitOverflowScrolling: 'touch',
               scrollbarWidth: 'thin',
               scrollbarColor: `${cssVar('border-strong')} transparent`,
             }}
           >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {/* Anti-bot honeypot (invisible to real users) */}
             <div
               aria-hidden="true"
@@ -1876,6 +1877,7 @@ export const BugReportWindow: React.FC = () => {
                           maxHeight: 150,
                           borderRadius: 5,
                           background: '#000',
+                          objectFit: 'contain',
                           display: 'block',
                         }}
                       />
@@ -2208,6 +2210,7 @@ export const BugReportWindow: React.FC = () => {
                 ) : null}
               </>
             )}
+            </div>
           </div>
         </ToolHudShell>
       </div>
