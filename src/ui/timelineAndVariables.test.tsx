@@ -217,4 +217,70 @@ describe('Timeline feature glow & VariablesWindow Apply button', () => {
     expect(html).toContain('gcad-timeline-thumb');
     expect(html).not.toMatch(/gcad-timeline-thumb\s*\{[^}]*timeline-playhead/);
   });
+
+  it('attributes fillet faces and tangent edges to their owning fillet even after a downstream Combine', async () => {
+    const { featureForFace } = await import('./featureMenu');
+    const { findOwningFilletForEdge } = await import('../solid/filletSession');
+    const features: FeatureNode[] = [
+      {
+        id: 'feat_ext1',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'Extrude 1',
+        suppressed: false,
+        params: { distance: '10 mm' },
+        refs: {},
+        status: 'ok',
+      },
+      {
+        id: 'feat_fil1',
+        type: 'solid.fillet',
+        typeVersion: 1,
+        name: 'Fillet 1',
+        suppressed: false,
+        params: { radius: '3 mm' },
+        refs: { edges: [{ body: 'body_1', kind: 'topo', name: 'e1', policy: 'best', signature: blankSig('edge') }] },
+        status: 'ok',
+      },
+      {
+        id: 'feat_comb1',
+        type: 'solid.combine',
+        typeVersion: 1,
+        name: 'Combine 1',
+        suppressed: false,
+        params: { targetBodies: ['body_1'], toolBodies: ['body_2'], operation: 'join' },
+        refs: {},
+        status: 'ok',
+      },
+    ];
+    const solids: OwnedSolid[] = [
+      {
+        bodyId: 'body_1',
+        faces: [
+          { faceName: 'feat_ext1/xy.cap.end', geomType: 'plane' },
+          { faceName: 'feat_fil1/blend(a+b)', geomType: 'cylinder' },
+          { faceName: 'feat_fil1/blend.planar(a+b)', geomType: 'plane' },
+        ],
+        edges: [
+          { edgeName: 'E{feat_fil1/blend(a+b) | feat_ext1/xy.cap.end}', isSmooth: true, isFilletTangent: true },
+          { edgeName: 'E{feat_fil1/blend(a+b) | feat_ext1/xy.side.posX}', isSmooth: false, isFilletTangent: false },
+        ],
+      },
+    ];
+
+    // Curved fillet face resolves to Fillet 1 (not downstream Combine 1).
+    expect(featureForFace('feat_fil1/blend(a+b)', features, solids)?.id).toBe('feat_fil1');
+    // Planar artifact carrying a fillet prefix does NOT hijack into Fillet 1.
+    expect(featureForFace('feat_fil1/blend.planar(a+b)', features, solids)?.id).not.toBe('feat_fil1');
+
+    const doc = { ...useDocumentStore.getState().document, features };
+    // Smooth/tangent boundary edge of Fillet 1 resolves to Fillet 1 for Edit Fillet.
+    expect(
+      findOwningFilletForEdge('E{feat_fil1/blend(a+b) | feat_ext1/xy.cap.end}', doc, solids, 'body_1')?.id,
+    ).toBe('feat_fil1');
+    // Sharp end-cap edge stays null so users can still fillet/chamfer the sharp corner.
+    expect(
+      findOwningFilletForEdge('E{feat_fil1/blend(a+b) | feat_ext1/xy.side.posX}', doc, solids, 'body_1'),
+    ).toBeNull();
+  });
 });

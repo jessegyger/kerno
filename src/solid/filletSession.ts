@@ -470,6 +470,39 @@ export function findOwningFilletFeature(
   return feat;
 }
 
+/**
+ * Find the non-suppressed `solid.fillet` feature that owns a smooth/tangent boundary edge
+ * of an existing fillet. Sharp cross-section end edges (where a fillet meets a flat end wall)
+ * are intentionally excluded so users can still fillet/chamfer those sharp corners.
+ */
+export function findOwningFilletForEdge(
+  edgeName: string | undefined,
+  doc: DocumentModel,
+  solids?: readonly { bodyId?: string; edges: readonly { edgeName: string; isSmooth?: boolean; isFilletTangent?: boolean }[] }[],
+  bodyId?: string,
+): FeatureNode | null {
+  if (!edgeName) return null;
+  const list = solids ?? useKernelStore.getState().solids;
+  let wire: { edgeName: string; isSmooth?: boolean; isFilletTangent?: boolean } | undefined;
+  for (const solid of list) {
+    if (bodyId && solid.bodyId && solid.bodyId !== bodyId) continue;
+    const hit = solid.edges.find((e) => e.edgeName === edgeName);
+    if (hit) {
+      wire = hit;
+      break;
+    }
+  }
+  if (!wire || (!wire.isFilletTangent && !wire.isSmooth)) return null;
+  for (let i = doc.features.length - 1; i >= 0; i -= 1) {
+    const feat = doc.features[i];
+    if (!feat || feat.type !== 'solid.fillet' || feat.suppressed) continue;
+    if (!edgeName.includes(`${feat.id}/`)) continue;
+    if (bodyId && !filletTargetsBody(feat, bodyId)) continue;
+    return feat;
+  }
+  return null;
+}
+
 interface FilletSession {
   active: boolean;
   /** Set while Edit Feature has rolled the playhead back to this fillet. */
@@ -611,6 +644,25 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     if (get().editingId) {
       get().close();
     } else if (get().active) return;
+
+    {
+      const selItems = useSelectionStore.getState().items;
+      const selEdges = curvesOf(selItems).filter((c) => c.kind === 'edge');
+      if (selEdges.length > 0) {
+        const doc = useDocumentStore.getState().document;
+        const solids = useKernelStore.getState().solids;
+        const firstOwner = findOwningFilletForEdge(selEdges[0].edgeName, doc, solids, selEdges[0].bodyId);
+        if (
+          firstOwner &&
+          selEdges.every(
+            (e) => findOwningFilletForEdge(e.edgeName, doc, solids, e.bodyId)?.id === firstOwner.id,
+          )
+        ) {
+          get().edit(firstOwner);
+          return;
+        }
+      }
+    }
 
     let initial = refsFromSelection();
     let pickedFacesConverted = false;

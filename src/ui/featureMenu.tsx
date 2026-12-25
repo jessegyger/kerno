@@ -166,8 +166,35 @@ export function featureActions(feature: FeatureNode): { id: FeatureActionId; lab
 
 /** The feature whose registered highlight owns this face. Timeline hover is a different path. */
 export function featureForFace(faceName: string, features: FeatureNode[], solids: OwnedSolid[]): FeatureNode | undefined {
+  let faceGeomType: string | undefined;
+  for (const solid of solids) {
+    const match = solid.faces.find((f) => f.faceName === faceName);
+    if (match) {
+      faceGeomType = match.geomType;
+      break;
+    }
+  }
+  const isPlanarFilletArtifact = (feature: FeatureNode) =>
+    feature.type === 'solid.fillet' && faceGeomType === 'plane';
+
+  // Prefer the direct topological owner encoded in the face name prefix (`<featureId>/...`)
+  // over downstream body-wide modifiers (e.g. Combine, Move, Scale) whose timeline highlight
+  // covers every face of the body.
+  const slash = faceName.indexOf('/');
+  if (slash > 0) {
+    const ownerId = faceName.slice(0, slash);
+    const direct = features.find((f) => f.id === ownerId && !f.suppressed);
+    if (direct && !isPlanarFilletArtifact(direct)) {
+      const tool = toolForFeature(direct.type);
+      if (tool?.highlight?.(direct, solids).faces.includes(faceName)) {
+        return direct;
+      }
+    }
+  }
+
   for (let i = features.length - 1; i >= 0; i -= 1) {
     const feature = features[i];
+    if (feature.suppressed || isPlanarFilletArtifact(feature)) continue;
     const tool = toolForFeature(feature.type);
     if (!tool?.highlight) continue;
     if (tool.highlight(feature, solids).faces.includes(faceName)) return feature;

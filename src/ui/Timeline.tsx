@@ -107,6 +107,15 @@ export function featureIdForSelection(
     } else {
       for (let i = features.length - 1; i >= 0; i -= 1) {
         const feature = features[i];
+        if (!feature.suppressed && curve.edgeName.includes(`${feature.id}/`)) {
+          const tool = toolForFeature(feature.type);
+          if (tool?.highlight?.(feature, solids).edges.includes(curve.edgeName)) {
+            return feature.id;
+          }
+        }
+      }
+      for (let i = features.length - 1; i >= 0; i -= 1) {
+        const feature = features[i];
         const tool = toolForFeature(feature.type);
         if (tool?.highlight?.(feature, solids).edges.includes(curve.edgeName)) {
           return feature.id;

@@ -6,8 +6,8 @@ import type { ToolGesture } from './gesture';
 /** Faces and edges a highlight can name. The viewport and tests both pass this shape. */
 export interface OwnedSolid {
   bodyId?: string;
-  faces: { faceName: string }[];
-  edges: { edgeName: string }[];
+  faces: { faceName: string; geomType?: string }[];
+  edges: { edgeName: string; isSmooth?: boolean; isFilletTangent?: boolean }[];
 }
 
 export interface FeatureHighlight {

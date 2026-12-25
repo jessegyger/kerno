@@ -5,10 +5,11 @@ import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
 import { useKernelStore } from '../kernel/client';
 import { usePrintStore } from '../print/printStore';
 import { useAssetStore } from '../session/assetStore';
-import { pickedFacesOf, useSelectionStore } from '../session/selection';
+import { curvesOf, pickedFacesOf, useSelectionStore } from '../session/selection';
 import { toolSessionActive, useToolCoordinator } from '../session/toolCoordinator';
 import { sketchTools, startRegisteredTool, toolForFeature, type SketchToolDef } from '../sketch/registry';
 import { useSketchStore } from '../sketch/store';
+import { findOwningFilletForEdge } from '../solid/filletSession';
 import { isPlanarFace } from '../viewport/facePullMesh';
 import { useChromeInsets } from './chromeLayout';
 import { useDeviceKind } from './deviceLayout';
@@ -235,16 +236,44 @@ export function QuickActionsPopup() {
           };
           if (owned.type === 'solid.fillet' || owned.type === 'solid.chamfer') {
             primaryEntries = [editEntry];
+            const skipIds = new Set<string>();
+            if (!faceIsPlanar) skipIds.add('createSketch');
+            if (owned.type === 'solid.fillet' && !faceIsPlanar) {
+              skipIds.add('pushPull');
+              skipIds.add('extrude');
+            }
             moreEntries = [
               ...groups.primary
-                .filter((id) => faceIsPlanar || id !== 'createSketch')
+                .filter((id) => !skipIds.has(id))
                 .map((id) => buildEntry(id, byId))
                 .filter((e): e is QuickActionEntry => Boolean(e)),
-              ...moreEntries,
+              ...moreEntries.filter((e) => !skipIds.has(e.id)),
             ];
           } else {
             moreEntries = [...moreEntries, editEntry];
           }
+        }
+      }
+    } else if (anchor.kind === 'edge') {
+      const edges = curvesOf(selectionItems).filter((c) => c.kind === 'edge');
+      if (edges.length > 0) {
+        const doc = useDocumentStore.getState().document;
+        const firstOwner = findOwningFilletForEdge(edges[0].edgeName, doc, solids, edges[0].bodyId);
+        if (
+          firstOwner &&
+          edges.every(
+            (e) => findOwningFilletForEdge(e.edgeName, doc, solids, e.bodyId)?.id === firstOwner.id,
+          )
+        ) {
+          const editEntry: QuickActionEntry = {
+            id: 'editFeature',
+            label: firstOwner.name ? `Edit ${firstOwner.name}` : 'Edit Fillet',
+            icon: <Pencil size={15} />,
+            color: cssVar('accent'),
+            run: () => runFeatureAction(firstOwner, 'edit'),
+          };
+          primaryEntries = [editEntry];
+          moreEntries = [...groups.primary.map((id) => buildEntry(id, byId)).filter((e): e is QuickActionEntry => Boolean(e)), ...moreEntries];
         }
       }
     }
