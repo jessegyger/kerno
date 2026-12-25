@@ -6,10 +6,14 @@ import { describe, expect, it } from 'vitest';
 import { useSplitBodyStore } from '../solid/splitBodySession';
 import { useMirrorStore } from '../solid/mirrorSession';
 import { useRevolveStore } from '../solid/revolveSession';
+import { useMoveStore } from '../solid/moveSession';
+import { useCombineStore } from '../solid/combineSession';
 import { useConstructionPlaneStore } from '../construction/constructionPlaneSession';
 import { SplitBodyHud } from './SplitBodyHud';
 import { MirrorHud } from './MirrorHud';
 import { RevolveHud } from './RevolveHud';
+import { MoveHud } from './MoveHud';
+import { CombineHud } from './CombineHud';
 import { ConstructionPlaneHud } from './ConstructionPlaneHud';
 
 const HOOK_NAME_RE = /^use[A-Z]/;
@@ -138,7 +142,7 @@ describe('HUD React rules-of-hooks guard', () => {
 });
 
 describe('HUD smoke renders', () => {
-  it('renders SplitBodyHud cleanly when active and exposes QuickPlaneButton', () => {
+  it('renders SplitBodyHud cleanly when active with numbered steps, hideNumpad, and QuickPlaneButton', () => {
     const html = renderWithStoreState(
       useSplitBodyStore,
       { active: true, editingId: null, pick: 'tool', targetBodies: ['body_1'], tool: null, error: null },
@@ -147,6 +151,74 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('Split Body');
     expect(html).toContain('aria-label="New construction plane"');
     expect(html).toContain('aria-label="Split Body selection step"');
+    expect(html).toContain('Bodies (1)');
+    expect(html).toContain('Pick plane');
+    expect(html).toContain('data-step-state="done"');
+    expect(html).toContain('data-step-state="active"');
+    expect(html).toContain('aria-required="true"');
+    expect(html).not.toContain('Show numpad');
+  });
+
+  it('renders MoveHud with folder tabs, selection step badge, and connected Mode toggle', () => {
+    const html = renderWithStoreState(
+      useMoveStore,
+      {
+        active: true,
+        target: 'body',
+        moveType: 'free',
+        bodyIds: [],
+        faces: [],
+        p2pOrigin: null,
+        p2pTargetLocked: false,
+        copy: false,
+        activeEdit: null,
+        error: null,
+      },
+      () => renderToStaticMarkup(<MoveHud />),
+    );
+    expect(html).toContain('Move');
+    expect(html).toContain('role="tablist"');
+    expect(html).toContain('Bodies');
+    expect(html).toContain('Faces');
+    expect(html).toContain('Select bodies');
+    expect(html).toContain('data-step-state="active"');
+    expect(html).toContain('aria-required="true"');
+    expect(html).toContain('Mode');
+    expect(html).toContain('Free Move');
+    expect(html).toContain('Point to Point');
+    expect(html).toContain('gcad-hud-segmented-connected');
+  });
+
+  it('renders CombineHud with numbered steps, missing-step state, and connected Operation toggle', () => {
+    const html = renderWithStoreState(
+      useCombineStore,
+      {
+        active: true,
+        committing: false,
+        pick: 'tool',
+        operation: 'cut',
+        targetBodies: ['body_1'],
+        toolBodies: [],
+        keepTools: false,
+        clearanceEnabled: true,
+        clearance: '0.2',
+        clearanceScope: 'all',
+        clearanceFaces: [],
+        error: null,
+      },
+      () => renderToStaticMarkup(<CombineHud />),
+    );
+    expect(html).toContain('Combine');
+    expect(html).toContain('aria-label="Combine selection step"');
+    expect(html).toContain('Select tools');
+    expect(html).toContain('data-step-state="done"');
+    expect(html).toContain('data-step-state="active"');
+    expect(html).toContain('aria-required="true"');
+    expect(html).toContain('Operation');
+    expect(html).toContain('gcad-hud-segmented-connected');
+    expect(html).toContain('Clearance');
+    expect(html).toContain('All Faces');
+    expect(html).toContain('Pick Faces');
   });
 
   it('renders MirrorHud pilot layout with folder tabs, labeled sections, icon-only quick plane, and connected operation toggle', () => {

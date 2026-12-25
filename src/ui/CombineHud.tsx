@@ -14,15 +14,20 @@ import {
   HudPair,
   HudSection,
   HudSegmented,
+  HudStepBadge,
   HudSteps,
   ToolHudShell,
   adaptiveFieldBoxStyle,
   adaptiveInputStyle,
   adaptiveModeBtnStyle,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
   useHudLayout,
+  useIsPhoneHorizontal,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
-import { hudCommitBtnStyle, hudStepHitBtnStyle, hudStepSegmentStyle, hudUnitStyle } from './hudStyles';
+import { hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
 import { LengthUnitLabel } from './UnitLabel';
 
@@ -74,7 +79,7 @@ export function CombineHud() {
   const targetName = targetId
     ? browserBodyRows(bodies, solids, generation).find((b) => b.id === targetId)?.name
     : undefined;
-  const targetLabel = combineTargetChipLabel(targetId, targetName);
+  const targetLabel = targetId ? combineTargetChipLabel(targetId, targetName) : 'Select target';
   const canCommit = targetBodies.length > 0 && toolBodies.length > 0;
   const displayError = error ?? previewError;
 
@@ -199,20 +204,30 @@ function CombineHudBody({
 }) {
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
+  const isPhoneHorizontal = useIsPhoneHorizontal();
 
-  return (
-    <>
+  const stepsRow = (
+    <div style={isVertical ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
       <HudSteps ariaLabel="Combine selection step">
-        <span style={stepSegmentStyle(pick === 'target', false, isVertical)}>
+        <span
+          data-step-state={targetCount > 0 ? 'done' : pick === 'target' ? 'active' : 'missing'}
+          style={hudStepSegmentStateStyle('solid', pick === 'target', targetCount > 0, false, isVertical)}
+        >
           <button
             type="button"
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => setPick('target')}
             aria-pressed={pick === 'target'}
-            style={stepHitBtnStyle(pick === 'target')}
-            title="Step 1: Select target body (Tab to switch)"
+            aria-required={targetCount === 0 ? true : undefined}
+            style={hudStepHitStateBtnStyle('solid', pick === 'target', targetCount > 0)}
+            title={
+              targetCount > 0
+                ? 'Step 1 complete — click to change target body'
+                : 'Required — Step 1: Select target body (Tab to switch)'
+            }
           >
-            {targetLabel}
+            <HudStepBadge step={1} active={pick === 'target'} done={targetCount > 0} />
+            <span style={hudStepTextStyle}>{targetLabel}</span>
           </button>
           {targetCount > 0 && (
             <button
@@ -232,16 +247,27 @@ function CombineHudBody({
           )}
         </span>
 
-        <span style={stepSegmentStyle(pick === 'tool', true, isVertical)}>
+        <span
+          data-step-state={toolCount > 0 ? 'done' : pick === 'tool' ? 'active' : 'missing'}
+          style={hudStepSegmentStateStyle('solid', pick === 'tool', toolCount > 0, true, isVertical)}
+        >
           <button
             type="button"
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => setPick('tool')}
             aria-pressed={pick === 'tool'}
-            style={stepHitBtnStyle(pick === 'tool')}
-            title="Step 2: Select tool bodies (Tab to switch)"
+            aria-required={toolCount === 0 ? true : undefined}
+            style={hudStepHitStateBtnStyle('solid', pick === 'tool', toolCount > 0)}
+            title={
+              toolCount > 0
+                ? `Step 2 complete (${toolCount} selected) — click to add/change tool bodies`
+                : 'Required — Step 2: Select tool bodies (Tab to switch)'
+            }
           >
-            {toolCount > 0 ? `Tools (${toolCount})` : 'Tools'}
+            <HudStepBadge step={2} active={pick === 'tool'} done={toolCount > 0} />
+            <span style={hudStepTextStyle}>
+              {toolCount > 0 ? `Tools (${toolCount})` : 'Select tools'}
+            </span>
           </button>
           {toolCount > 0 && (
             <button
@@ -261,9 +287,31 @@ function CombineHudBody({
           )}
         </span>
       </HudSteps>
+    </div>
+  );
 
-      <HudSection title="Operation" divided={false}>
-        <HudSegmented ariaLabel="Combine operation">
+  const commitTitle = committing
+    ? 'Applying combine…'
+    : canCommit
+      ? 'Apply combine (Enter)'
+      : targetCount === 0 && toolCount === 0
+        ? 'Select a target body and tool bodies first'
+        : targetCount === 0
+          ? 'Select a target body first'
+          : 'Select tool bodies first';
+
+  return (
+    <>
+      {isPhoneHorizontal ? (
+        <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
+          {stepsRow}
+        </div>
+      ) : (
+        stepsRow
+      )}
+
+      <HudSection title="Operation" divided={isVertical}>
+        <HudSegmented connected ariaLabel="Combine operation">
           {(
             [
               ['join', 'Join'],
@@ -369,7 +417,7 @@ function CombineHudBody({
                       ['Loose', 0.35, 'Loose 3D-print clearance (0.35 mm)'],
                     ] as const);
                 return (
-                  <HudSegmented ariaLabel="Cut clearance presets">
+                  <HudSegmented connected ariaLabel="Cut clearance presets">
                     {presets.map(([label, mm, tip]) => {
                       const num = Number.parseFloat(clearance);
                       const isActive = Number.isFinite(num) && Math.abs(num - mm) < 1e-4;
@@ -395,7 +443,7 @@ function CombineHudBody({
                 );
               })()}
 
-              <HudSegmented ariaLabel="Clearance scope">
+              <HudSegmented connected ariaLabel="Clearance scope">
                 <button
                   type="button"
                   aria-pressed={clearanceScope === 'all'}
@@ -419,35 +467,68 @@ function CombineHudBody({
               </HudSegmented>
 
               {clearanceScope === 'faces' && (
-                <HudPair>
-                  <span style={stepSegmentStyle(pick === 'clearanceFaces', false, isVertical)}>
-                    <button
-                      type="button"
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => setPick('clearanceFaces')}
-                      aria-pressed={pick === 'clearanceFaces'}
-                      style={stepHitBtnStyle(pick === 'clearanceFaces')}
-                      title="Click faces on tool bodies in the viewport"
-                    >
-                      {clearanceFacesCount > 0 ? `Faces (${clearanceFacesCount})` : 'Select Faces'}
-                    </button>
-                    {clearanceFacesCount > 0 && (
-                      <button
-                        type="button"
-                        aria-label="Clear picked clearance faces"
-                        title="Clear picked clearance faces"
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={(event) => {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          clearClearanceFaces();
-                        }}
-                        style={clearBtnStyle}
+                <HudPair fullWidthInVertical>
+                  <div style={isVertical ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
+                    <HudSteps ariaLabel="Clearance face selection">
+                      <span
+                        data-step-state={
+                          clearanceFacesCount > 0
+                            ? 'done'
+                            : pick === 'clearanceFaces'
+                              ? 'active'
+                              : 'missing'
+                        }
+                        style={hudStepSegmentStateStyle(
+                          'solid',
+                          pick === 'clearanceFaces',
+                          clearanceFacesCount > 0,
+                          false,
+                          isVertical,
+                        )}
                       >
-                        ×
-                      </button>
-                    )}
-                  </span>
+                        <button
+                          type="button"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => setPick('clearanceFaces')}
+                          aria-pressed={pick === 'clearanceFaces'}
+                          aria-required={clearanceFacesCount === 0 ? true : undefined}
+                          style={hudStepHitStateBtnStyle(
+                            'solid',
+                            pick === 'clearanceFaces',
+                            clearanceFacesCount > 0,
+                          )}
+                          title="Click faces on tool bodies in the viewport"
+                        >
+                          <HudStepBadge
+                            step={1}
+                            active={pick === 'clearanceFaces'}
+                            done={clearanceFacesCount > 0}
+                          />
+                          <span style={hudStepTextStyle}>
+                            {clearanceFacesCount > 0
+                              ? `Faces (${clearanceFacesCount})`
+                              : 'Select Faces'}
+                          </span>
+                        </button>
+                        {clearanceFacesCount > 0 && (
+                          <button
+                            type="button"
+                            aria-label="Clear picked clearance faces"
+                            title="Clear picked clearance faces"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={(event) => {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              clearClearanceFaces();
+                            }}
+                            style={clearBtnStyle}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </span>
+                    </HudSteps>
+                  </div>
                 </HudPair>
               )}
             </>
@@ -473,7 +554,7 @@ function CombineHudBody({
           type="submit"
           disabled={!canCommit || committing}
           style={commitBtnStyle(!canCommit || committing)}
-          title="Apply combine (Enter)"
+          title={commitTitle}
         >
           {committing ? 'Applying…' : 'OK'}
         </button>
@@ -482,20 +563,12 @@ function CombineHudBody({
   );
 }
 
-function stepSegmentStyle(on: boolean, borderLeft: boolean, isVertical: boolean): React.CSSProperties {
-  const base = hudStepSegmentStyle('solid', on, borderLeft);
-  return isVertical ? { ...base, flex: '1 0 auto', justifyContent: 'space-between' } : base;
-}
-
-function stepHitBtnStyle(on: boolean): React.CSSProperties {
-  return { ...hudStepHitBtnStyle('solid', on), whiteSpace: 'nowrap' };
-}
-
 const clearBtnStyle: React.CSSProperties = {
   marginLeft: 6,
   border: 'none',
   background: 'transparent',
   color: 'inherit',
+  opacity: 0.7,
   font: 'inherit',
   fontSize: 14,
   lineHeight: 1,

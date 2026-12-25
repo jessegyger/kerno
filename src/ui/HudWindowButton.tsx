@@ -10,6 +10,7 @@ export function HudWindowButton({
   title,
   ariaLabel,
   pressed,
+  keepInputFocus,
   children,
   style,
 }: {
@@ -17,6 +18,7 @@ export function HudWindowButton({
   title: string;
   ariaLabel: string;
   pressed?: boolean;
+  keepInputFocus?: boolean;
   children: React.ReactNode;
   style?: React.CSSProperties;
 }) {
@@ -26,6 +28,7 @@ export function HudWindowButton({
       aria-label={ariaLabel}
       aria-pressed={pressed}
       title={title}
+      data-keep-input-focus={keepInputFocus ? '' : undefined}
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.preventDefault()}
       onDoubleClick={(e) => e.stopPropagation()}

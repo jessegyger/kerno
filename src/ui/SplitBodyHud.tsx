@@ -4,12 +4,24 @@ import { useKernelStore } from '../kernel/client';
 import { browserBodyRows } from './browserBodies';
 import { planeForDatumId, type SplitBodyToolRef } from '../solid/splitBody';
 import { useSplitBodyStore } from '../solid/splitBodySession';
-import { HudActions, HudCheckbox, HudSteps, ToolHudShell, useHudLayout } from './ToolHudShell';
-import { hudCommitBtnStyle, hudStepHitBtnStyle, hudStepSegmentStyle } from './hudStyles';
+import {
+  HudActions,
+  HudCheckbox,
+  HudPair,
+  HudStepBadge,
+  HudSteps,
+  ToolHudShell,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
+  useHudLayout,
+  useIsPhoneHorizontal,
+} from './ToolHudShell';
+import { hudCommitBtnStyle } from './hudStyles';
 import { QuickPlaneButton, launchQuickPlane } from './QuickPlaneButton';
 
 function toolLabel(tool: SplitBodyToolRef | null): string {
-  if (!tool) return 'Splitting Plane';
+  if (!tool) return 'Pick plane';
   if (tool.kind === 'datum') {
     const plane = planeForDatumId(tool.id);
     if (plane === 'xy') return 'XY Plane';
@@ -93,6 +105,7 @@ export function SplitBodyHud() {
       category="solid"
       toolId="splitBody"
       title="Split Body"
+      hideNumpad
       onSubmit={commit}
       onClose={close}
       closeLabel="Cancel split body"
@@ -104,6 +117,7 @@ export function SplitBodyHud() {
         tool={tool}
         extendTool={extendTool}
         canCommit={canCommit}
+        hasPreviewError={!!previewError}
         canQuickPlane={canQuickPlane}
         onQuickPlane={handleQuickPlane}
         setPick={setPick}
@@ -121,6 +135,7 @@ function SplitBodyHudBody({
   tool,
   extendTool,
   canCommit,
+  hasPreviewError,
   canQuickPlane,
   onQuickPlane,
   setPick,
@@ -133,6 +148,7 @@ function SplitBodyHudBody({
   tool: SplitBodyToolRef | null;
   extendTool: boolean;
   canCommit: boolean;
+  hasPreviewError: boolean;
   canQuickPlane: boolean;
   onQuickPlane: (kind: Parameters<typeof launchQuickPlane>[0]) => void;
   setPick: (pick: 'bodies' | 'tool') => void;
@@ -142,71 +158,118 @@ function SplitBodyHudBody({
 }) {
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
+  const isPhoneHorizontal = useIsPhoneHorizontal();
 
-  return (
-    <>
-      <HudSteps ariaLabel="Split Body selection step">
-        <span style={stepSegmentStyle(pick === 'bodies', false, isVertical)}>
-          <button
-            type="button"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setPick('bodies')}
-            aria-pressed={pick === 'bodies'}
-            style={stepHitBtnStyle(pick === 'bodies')}
-            title="Step 1: Select bodies to split (Tab to switch)"
+  const stepsRow = (
+    <HudPair gap={5} fullWidthInVertical>
+      <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
+        <HudSteps ariaLabel="Split Body selection step">
+          <span
+            data-step-state={targetBodiesCount > 0 ? 'done' : pick === 'bodies' ? 'active' : 'missing'}
+            style={hudStepSegmentStateStyle('solid', pick === 'bodies', targetBodiesCount > 0, false, isVertical)}
           >
-            {targetBodiesCount > 0 ? `Bodies (${targetBodiesCount})` : 'Bodies to Split'}
-          </button>
-          {targetBodiesCount > 0 && (
             <button
               type="button"
-              aria-label="Clear bodies to split"
-              title="Clear bodies to split"
               onMouseDown={(event) => event.preventDefault()}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                clearTargets();
-              }}
-              style={clearBtnStyle}
+              onClick={() => setPick('bodies')}
+              aria-pressed={pick === 'bodies'}
+              aria-required={targetBodiesCount === 0 ? true : undefined}
+              style={hudStepHitStateBtnStyle('solid', pick === 'bodies', targetBodiesCount > 0)}
+              title={
+                targetBodiesCount > 0
+                  ? `Step 1 complete (${targetBodiesCount} selected) — click to add/change`
+                  : 'Required — Step 1: Select bodies to split (Tab to switch)'
+              }
             >
-              ×
+              <HudStepBadge step={1} active={pick === 'bodies'} done={targetBodiesCount > 0} />
+              <span style={hudStepTextStyle}>
+                {targetBodiesCount > 0 ? `Bodies (${targetBodiesCount})` : 'Select bodies'}
+              </span>
             </button>
-          )}
-        </span>
+            {targetBodiesCount > 0 && (
+              <button
+                type="button"
+                aria-label="Clear bodies to split"
+                title="Clear bodies to split"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  clearTargets();
+                }}
+                style={clearBtnStyle}
+              >
+                ×
+              </button>
+            )}
+          </span>
 
-        <span style={stepSegmentStyle(pick === 'tool', true, isVertical)}>
-          <button
-            type="button"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setPick('tool')}
-            aria-pressed={pick === 'tool'}
-            style={stepHitBtnStyle(pick === 'tool')}
-            title="Step 2: Select a planar face on a body (Tab to switch)"
+          <span
+            data-step-state={tool !== null ? 'done' : pick === 'tool' ? 'active' : 'missing'}
+            style={hudStepSegmentStateStyle('solid', pick === 'tool', tool !== null, true, isVertical)}
           >
-            {toolLabel(tool)}
-          </button>
-          {tool && (
             <button
               type="button"
-              aria-label="Clear splitting plane"
-              title="Clear splitting plane"
               onMouseDown={(event) => event.preventDefault()}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                clearTool();
-              }}
-              style={clearBtnStyle}
+              onClick={() => setPick('tool')}
+              aria-pressed={pick === 'tool'}
+              aria-required={tool === null ? true : undefined}
+              style={hudStepHitStateBtnStyle('solid', pick === 'tool', tool !== null)}
+              title={
+                tool !== null
+                  ? 'Step 2 complete — click to change splitting plane'
+                  : 'Required — Step 2: Select a planar face, plane, or sketch curve (Tab to switch)'
+              }
             >
-              ×
+              <HudStepBadge step={2} active={pick === 'tool'} done={tool !== null} />
+              <span style={hudStepTextStyle}>{toolLabel(tool)}</span>
             </button>
-          )}
-        </span>
-      </HudSteps>
+            {tool && (
+              <button
+                type="button"
+                aria-label="Clear splitting plane"
+                title="Clear splitting plane"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  clearTool();
+                }}
+                style={clearBtnStyle}
+              >
+                ×
+              </button>
+            )}
+          </span>
+        </HudSteps>
+      </div>
 
       {canQuickPlane && (
         <QuickPlaneButton toolLabel="Split Body" onLaunch={onQuickPlane} />
+      )}
+    </HudPair>
+  );
+
+  const commitTitle = canCommit
+    ? 'Split selected bodies (Enter)'
+    : targetBodiesCount === 0 && tool === null
+      ? 'Select bodies and pick a splitting plane first'
+      : targetBodiesCount === 0
+        ? 'Select bodies to split first'
+        : tool === null
+          ? 'Pick a splitting plane first'
+          : hasPreviewError
+            ? 'Fix the splitting error above first'
+            : 'Split selected bodies (Enter)';
+
+  return (
+    <>
+      {isPhoneHorizontal ? (
+        <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
+          {stepsRow}
+        </div>
+      ) : (
+        stepsRow
       )}
 
       <HudCheckbox
@@ -221,7 +284,7 @@ function SplitBodyHudBody({
           type="submit"
           disabled={!canCommit}
           style={commitBtnStyle(!canCommit)}
-          title="Split selected bodies (Enter)"
+          title={commitTitle}
         >
           Split
         </button>
@@ -230,26 +293,12 @@ function SplitBodyHudBody({
   );
 }
 
-function stepSegmentStyle(on: boolean, borderLeft: boolean, isVertical: boolean): React.CSSProperties {
-  const base = hudStepSegmentStyle('solid', on, borderLeft);
-  if (isVertical) {
-    return { ...base, flex: '1 0 auto', justifyContent: 'space-between' };
-  }
-  return base;
-}
-
-function stepHitBtnStyle(on: boolean): React.CSSProperties {
-  return {
-    ...hudStepHitBtnStyle('solid', on),
-    whiteSpace: 'nowrap',
-  };
-}
-
 const clearBtnStyle: React.CSSProperties = {
   marginLeft: 6,
   border: 'none',
   background: 'transparent',
   color: 'inherit',
+  opacity: 0.7,
   font: 'inherit',
   fontSize: 14,
   lineHeight: 1,

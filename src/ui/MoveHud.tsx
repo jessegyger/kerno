@@ -7,15 +7,22 @@ import {
   HudCheckbox,
   HudField,
   HudPair,
+  HudSection,
   HudSegmented,
   HudStatusPill,
+  HudStepBadge,
   HudSteps,
+  HudTabs,
   ToolHudShell,
   adaptiveModeBtnStyle,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
   useHudLayout,
+  useIsPhoneHorizontal,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
-import { hudAccent, hudCommitBtnStyle, hudStepHitBtnStyle, hudStepSegmentStyle } from './hudStyles';
+import { hudAccent, hudCommitBtnStyle } from './hudStyles';
 import { cssVar } from './theme';
 import { useDisplayLengthUnit } from './UnitLabel';
 
@@ -28,6 +35,11 @@ const ALL_INPUT_IDS: readonly MoveDragInputId[] = [
   'move-ry',
   'move-rz',
 ];
+
+const MOVE_MODE_TABS = [
+  { id: 'body', label: 'Bodies', title: 'Move or rotate whole bodies' },
+  { id: 'faces', label: 'Faces', title: 'Move or rotate selected faces' },
+] as const;
 
 export function MoveHud() {
   const active = useMoveStore((s) => s.active);
@@ -83,6 +95,14 @@ export function MoveHud() {
       toolId="move"
       title="Move"
       autoHeight
+      phoneHeaderSlot={
+        <HudTabs
+          ariaLabel="Move target"
+          activeId={target}
+          onChange={(id) => setTarget(id as typeof target)}
+          tabs={MOVE_MODE_TABS}
+        />
+      }
       onSubmit={commit}
       onClose={close}
       closeLabel="Cancel move"
@@ -160,24 +180,45 @@ function MoveHudBody({
   const layout = useHudLayout();
   const displayUnit = useDisplayLengthUnit();
   const isVertical = layout === 'vertical';
+  const isPhoneHorizontal = useIsPhoneHorizontal();
 
-  return (
-    <>
-      <HudSteps ariaLabel="Move target">
-        <span style={modeSegmentStyle(target === 'body', false, isVertical)}>
-          <button
-            type="button"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setTarget('body')}
-            aria-pressed={target === 'body'}
-            style={modeHitBtnStyle(target === 'body')}
+  const pickLabel =
+    target === 'faces'
+      ? faceCount > 0
+        ? `Faces (${faceCount})`
+        : 'Select faces'
+      : bodyCount > 0
+        ? `Bodies (${bodyCount})`
+        : 'Select bodies';
+
+  const selectionRow = (
+    <div style={isVertical ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
+      <HudSteps ariaLabel="Move selection step">
+        <span
+          data-step-state={hasPick ? 'done' : 'active'}
+          style={hudStepSegmentStateStyle('solid', !hasPick, hasPick, false, isVertical)}
+        >
+          <span
+            aria-required={!hasPick ? true : undefined}
+            style={{
+              ...hudStepHitStateBtnStyle('solid', !hasPick, hasPick),
+              cursor: 'default',
+            }}
+            title={
+              hasPick
+                ? `Selection complete (${target === 'faces' ? faceCount : bodyCount} selected)`
+                : target === 'faces'
+                  ? 'Required — Click faces in the viewport to move'
+                  : 'Required — Click bodies in the viewport to move'
+            }
           >
-            {bodyCount > 0 ? `Bodies (${bodyCount})` : 'Bodies'}
-          </button>
-          {bodyCount > 0 && (
+            <HudStepBadge step={1} active={!hasPick} done={hasPick} />
+            <span style={hudStepTextStyle}>{pickLabel}</span>
+          </span>
+          {hasPick && (
             <button
               type="button"
-              aria-label="Clear bodies"
+              aria-label={target === 'faces' ? 'Clear faces' : 'Clear bodies'}
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 event.preventDefault();
@@ -185,81 +226,74 @@ function MoveHudBody({
                 clearPicks();
               }}
               style={clearBtnStyle}
-              title="Clear selected bodies"
-            >
-              ×
-            </button>
-          )}
-        </span>
-
-        <span style={modeSegmentStyle(target === 'faces', true, isVertical)}>
-          <button
-            type="button"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setTarget('faces')}
-            aria-pressed={target === 'faces'}
-            style={modeHitBtnStyle(target === 'faces')}
-          >
-            {faceCount > 0 ? `Faces (${faceCount})` : 'Faces'}
-          </button>
-          {faceCount > 0 && (
-            <button
-              type="button"
-              aria-label="Clear faces"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                clearPicks();
-              }}
-              style={clearBtnStyle}
-              title="Clear selected faces"
+              title={target === 'faces' ? 'Clear selected faces' : 'Clear selected bodies'}
             >
               ×
             </button>
           )}
         </span>
       </HudSteps>
+    </div>
+  );
+
+  return (
+    <>
+      {!isPhoneHorizontal && (
+        <HudTabs
+          ariaLabel="Move target"
+          activeId={target}
+          onChange={(id) => setTarget(id as typeof target)}
+          tabs={MOVE_MODE_TABS}
+        />
+      )}
+
+      {isPhoneHorizontal ? (
+        <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
+          {selectionRow}
+        </div>
+      ) : (
+        selectionRow
+      )}
 
       {target === 'body' && (
-        <HudSegmented ariaLabel="Move type">
-          <button
-            type="button"
-            aria-pressed={moveType === 'free'}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setMoveType('free')}
-            style={adaptiveModeBtnStyle('solid', moveType === 'free', layout)}
-          >
-            Free Move
-          </button>
-          <button
-            type="button"
-            aria-pressed={moveType === 'pointToPoint'}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setMoveType('pointToPoint')}
-            style={adaptiveModeBtnStyle('solid', moveType === 'pointToPoint', layout)}
-          >
-            Point to Point
-          </button>
-        </HudSegmented>
+        <HudSection title="Mode" divided={isVertical}>
+          <HudSegmented connected ariaLabel="Move type">
+            <button
+              type="button"
+              aria-pressed={moveType === 'free'}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setMoveType('free')}
+              style={adaptiveModeBtnStyle('solid', moveType === 'free', layout, { height: 26 })}
+            >
+              Free Move
+            </button>
+            <button
+              type="button"
+              aria-pressed={moveType === 'pointToPoint'}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setMoveType('pointToPoint')}
+              style={adaptiveModeBtnStyle('solid', moveType === 'pointToPoint', layout, { height: 26 })}
+            >
+              Point to Point
+            </button>
+          </HudSegmented>
+        </HudSection>
       )}
 
       {target === 'body' && moveType === 'pointToPoint' ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4, width: '100%', minWidth: 0 }}>
           <HudStatusPill filled={!!p2pOrigin} active={hasPick && !p2pOrigin}>
-            <span
-              style={{
-                flex: 1,
-                minWidth: 0,
-                padding: '0 8px',
-                fontSize: 11.5,
-                color: p2pOrigin ? cssVar('text') : cssVar('text-muted'),
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {p2pOrigin ? 'Start point set' : '1. Click start point'}
+            <span style={p2pPillLabelStyle}>
+              <HudStepBadge step={2} active={hasPick && !p2pOrigin} done={!!p2pOrigin} />
+              <span
+                style={{
+                  ...hudStepTextStyle,
+                  fontSize: 11.5,
+                  color: p2pOrigin ? cssVar('text') : hasPick ? hudAccent('solid') : cssVar('text-muted'),
+                }}
+              >
+                {p2pOrigin ? 'Start point set' : 'Click start point'}
+              </span>
             </span>
             {p2pOrigin && (
               <button
@@ -275,19 +309,17 @@ function MoveHudBody({
           </HudStatusPill>
           {p2pOrigin && (
             <HudStatusPill filled={p2pTargetLocked} active={!p2pTargetLocked}>
-              <span
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  padding: '0 8px',
-                  fontSize: 11.5,
-                  color: p2pTargetLocked ? cssVar('text') : cssVar('accent'),
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {p2pTargetLocked ? 'Moved (Enter to apply)' : '2. Click target point'}
+              <span style={p2pPillLabelStyle}>
+                <HudStepBadge step={3} active={!p2pTargetLocked} done={p2pTargetLocked} />
+                <span
+                  style={{
+                    ...hudStepTextStyle,
+                    fontSize: 11.5,
+                    color: p2pTargetLocked ? cssVar('text') : hudAccent('solid'),
+                  }}
+                >
+                  {p2pTargetLocked ? 'Moved (Enter to apply)' : 'Click target point'}
+                </span>
               </span>
               {p2pTargetLocked && (
                 <button
@@ -328,7 +360,11 @@ function MoveHudBody({
           </HudField>
         ) : (
           <div style={{ fontSize: 11, color: cssVar('text-muted') }}>
-            {hasPick ? 'Drag triad arrow or ring' : 'Select bodies or faces'}
+            {hasPick
+              ? 'Drag triad arrow or ring'
+              : target === 'faces'
+                ? 'Select faces to move'
+                : 'Select bodies to move'}
           </div>
         )
       ) : (
@@ -368,7 +404,13 @@ function MoveHudBody({
           type="submit"
           disabled={!hasPick}
           style={commitBtnStyle(!hasPick)}
-          title="Apply move (Enter)"
+          title={
+            hasPick
+              ? 'Apply move (Enter)'
+              : target === 'faces'
+                ? 'Select faces to move first'
+                : 'Select bodies to move first'
+          }
         >
           OK
         </button>
@@ -377,20 +419,22 @@ function MoveHudBody({
   );
 }
 
-function modeSegmentStyle(on: boolean, borderLeft: boolean, isVertical: boolean): React.CSSProperties {
-  const base = hudStepSegmentStyle('solid', on, borderLeft);
-  return isVertical ? { ...base, flex: '1 0 auto', justifyContent: 'space-between' } : base;
-}
-
-function modeHitBtnStyle(on: boolean): React.CSSProperties {
-  return { ...hudStepHitBtnStyle('solid', on), whiteSpace: 'nowrap' };
-}
+const p2pPillLabelStyle: React.CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 6,
+  flex: 1,
+  minWidth: 0,
+  padding: '0 4px',
+  overflow: 'hidden',
+};
 
 const clearBtnStyle: React.CSSProperties = {
   marginLeft: 6,
   border: 'none',
   background: 'transparent',
   color: 'inherit',
+  opacity: 0.7,
   font: 'inherit',
   fontSize: 14,
   lineHeight: 1,

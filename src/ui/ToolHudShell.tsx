@@ -319,6 +319,25 @@ export function ToolHudShell({
   const surfaceId = `${variant}:${layoutKey}`;
   const surfaceZ = useSurfaceZIndex(surfaceId, zIndex);
   const raiseThisWindow = () => raiseSurface(surfaceId);
+  const handleRootPointerDownCapture = (e: React.PointerEvent<HTMLElement>) => {
+    raiseThisWindow();
+    if (e.pointerType !== 'touch') return;
+    const activeEl = document.activeElement;
+    if (
+      !(activeEl instanceof HTMLTextAreaElement) &&
+      !(activeEl instanceof HTMLInputElement && activeEl.type !== 'checkbox' && activeEl.type !== 'radio')
+    ) {
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (!target || target.closest('[data-keep-input-focus]')) return;
+    const btn = target.closest('button');
+    const isCheckbox =
+      (target instanceof HTMLInputElement && target.type === 'checkbox') ||
+      !!target.closest('label')?.querySelector('input[type="checkbox"]');
+    if (!btn && !isCheckbox) return;
+    activeEl.blur();
+  };
 
   // The newest window is in front; a restored window comes back to the front.
   useLayoutEffect(() => {
@@ -788,6 +807,7 @@ export function ToolHudShell({
       ariaLabel={numpadOpen ? 'Hide number keypad' : 'Show number keypad'}
       title={numpadOpen ? 'Hide number keypad' : 'Open number keypad'}
       pressed={numpadOpen}
+      keepInputFocus
       onClick={handleToggleToolNumpad}
     >
       <Calculator size={13} />
@@ -1025,7 +1045,7 @@ export function ToolHudShell({
         data-testid={dataTestId}
         data-window-variant={isPanel ? 'panel' : 'tool'}
         data-maximized={panelMaximized ? 'true' : undefined}
-        onPointerDownCapture={raiseThisWindow}
+        onPointerDownCapture={handleRootPointerDownCapture}
         onFocusCapture={raiseThisWindow}
         style={containerStyle}
       >
@@ -1041,7 +1061,7 @@ export function ToolHudShell({
       data-testid={dataTestId}
       data-window-variant={isPanel ? 'panel' : 'tool'}
       data-maximized={panelMaximized ? 'true' : undefined}
-      onPointerDownCapture={raiseThisWindow}
+      onPointerDownCapture={handleRootPointerDownCapture}
       onFocusCapture={raiseThisWindow}
       onSubmit={(e) => {
         e.preventDefault();
