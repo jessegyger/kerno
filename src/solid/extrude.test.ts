@@ -651,5 +651,40 @@ describe('extrude command', () => {
     const brokenDoc = makeRectDoc(41, 31, true);
     expect(() => loopsForProfiles(brokenDoc, selectedProfiles)).toThrow(/no longer a closed loop/);
   });
+
+  it('isolates a pure-sketch profile cleanly even when host outlineCurves cross through it', () => {
+    const sk = structuredClone(useDocumentStore.getState().document);
+    sk.features = [
+      {
+        id: 'sk_hosted',
+        type: 'sketch',
+        typeVersion: 1,
+        name: 'Sketch1',
+        suppressed: false,
+        refs: {},
+        params: {
+          plane: 'yz',
+          lines: [
+            { id: 'l1', start: [-30, 15], length: { expr: '14 mm', unit: 'length' }, angle: { expr: '0 deg', unit: 'angle' } },
+            { id: 'l2', start: [-16, 15], length: { expr: '47 mm', unit: 'length' }, angle: { expr: '90 deg', unit: 'angle' } },
+            { id: 'l3', start: [-16, 62], length: { expr: '14 mm', unit: 'length' }, angle: { expr: '180 deg', unit: 'angle' } },
+            { id: 'l4', start: [-30, 62], length: { expr: '47 mm', unit: 'length' }, angle: { expr: '-90 deg', unit: 'angle' } },
+          ],
+          outline: [[[-40, 40], [-10, 40], [-10, 50], [-40, 50]]],
+          outlineCurves: [[
+            { kind: 'line', a: [-40, 40], b: [-10, 40] },
+            { kind: 'line', a: [-10, 40], b: [-10, 50] },
+            { kind: 'line', a: [-10, 50], b: [-40, 50] },
+            { kind: 'line', a: [-40, 50], b: [-40, 40] },
+          ]],
+        },
+      },
+    ];
+    const loops = loopsForProfiles(sk, [
+      { sketch: 'sk_hosted', lines: ['l1', 'l2', 'l3', 'l4'], at: [-23, 38.5] },
+    ]);
+    expect(loops).toHaveLength(1);
+    expect(loops[0]!.lineIds.sort()).toEqual(['l1', 'l2', 'l3', 'l4']);
+  });
 });
 

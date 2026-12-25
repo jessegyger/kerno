@@ -332,6 +332,40 @@ describe('placeOnPlane perpendicular to the line a stroke starts on', () => {
     expect(Number.isFinite(rotation)).toBe(true);
     expect(rotation).not.toBe(0);
   });
+
+  it('ignores a collinear edge whose extension passes through the perpendicular foot instead of rotating 45°', () => {
+    // Mirrors drawing horizontally left from a rectangle corner (collinear with its horizontal bottom edge)
+    // onto a vertical wall on the left: the horizontal edge comes first in `lines`, so without a
+    // perpendicularity filter its infinite extension matches `foot` and collapses the mark to -45°.
+    const doc = createNewDocument('CollinearPerpMark');
+    doc.features = [
+      {
+        ...angled,
+        params: {
+          ...angled.params,
+          lines: [
+            { id: 'horiz', start: [20, 0] as [number, number], length: '30 mm', angle: '0 deg' },
+            { id: 'vert', start: [0, -20] as [number, number], length: '60 mm', angle: '90 deg' },
+          ],
+        },
+      },
+    ];
+    useDocumentStore.setState({ document: doc });
+    useSketchStore.setState({
+      mode: 'draw',
+      tool: 'line',
+      plane: 'xy',
+      sketchId: 'sk1',
+      placement: null,
+      draft: [[20, 0, 0]],
+      cursor: [0, 0, 0],
+      snapKind: 'perpendicular',
+    });
+    const rotation = perpRotationNow(useSketchStore.getState(), lookDownCamera());
+    // Must be an axis-aligned 90° multiple (0, ±pi/2, ±pi), never a 45° chevron (±pi/4).
+    const mod90 = Math.abs(rotation % (Math.PI / 2));
+    expect(Math.min(mod90, Math.PI / 2 - mod90)).toBeLessThan(1e-4);
+  });
 });
 
 describe('arcNodesOnPlane', () => {

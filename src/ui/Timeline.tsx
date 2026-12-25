@@ -163,7 +163,12 @@ export const Timeline: React.FC = () => {
     name: string;
     fromIndex: number;
     startX: number;
+    startY: number;
+    pointerType: string;
+    pointerId: number;
+    target: HTMLButtonElement;
     active: boolean;
+    longPressTimer: number | null;
   } | null>(null);
   const suppressClickRef = useRef(false);
   const [reorderDrag, setReorderDrag] = useState<{
@@ -290,26 +295,69 @@ export const Timeline: React.FC = () => {
     };
   };
 
+  const clearPendingReorder = () => {
+    const pending = reorderPending.current;
+    if (pending?.longPressTimer !== null && pending?.longPressTimer !== undefined) {
+      window.clearTimeout(pending.longPressTimer);
+    }
+    reorderPending.current = null;
+  };
+
+  useEffect(() => () => clearPendingReorder(), []);
+
   const onFeaturePointerDown = (
     event: React.PointerEvent<HTMLButtonElement>,
     feature: FeatureNode,
     index: number,
   ) => {
     if (waiting || event.button !== 0 || count < 2) return;
-    reorderPending.current = {
+    clearPendingReorder();
+    const target = event.currentTarget;
+    const isTouch = event.pointerType === 'touch';
+    const pending = {
       id: feature.id,
       name: feature.name,
       fromIndex: index,
       startX: event.clientX,
+      startY: event.clientY,
+      pointerType: event.pointerType,
+      pointerId: event.pointerId,
+      target,
       active: false,
+      longPressTimer: null as number | null,
     };
+    if (isTouch) {
+      // On touchscreens, horizontal finger swipes must scroll the timeline rather than
+      // accidentally dragging and reordering features. Require a stationary long-press first.
+      pending.longPressTimer = window.setTimeout(() => {
+        if (reorderPending.current !== pending || pending.active) return;
+        pending.longPressTimer = null;
+        pending.active = true;
+        suppressClickRef.current = true;
+        try {
+          pending.target.setPointerCapture(pending.pointerId);
+        } catch {
+          // Ignore if pointer already lifted
+        }
+        setReorderDrag(computeReorderAt(pending.id, pending.fromIndex, pending.startX));
+      }, 380);
+    }
+    reorderPending.current = pending;
   };
 
   const onFeaturePointerMove = (event: React.PointerEvent<HTMLButtonElement>) => {
     const pending = reorderPending.current;
     if (!pending) return;
     if (!pending.active) {
-      if (Math.abs(event.clientX - pending.startX) < 5) return;
+      if (pending.pointerType === 'touch') {
+        // Any finger movement before the long-press completes is a scroll gesture — cancel reorder.
+        if (Math.hypot(event.clientX - pending.startX, event.clientY - pending.startY) > 8) {
+          clearPendingReorder();
+        }
+        return;
+      }
+      const threshold = pending.pointerType === 'pen' ? 10 : 5;
+      if (Math.abs(event.clientX - pending.startX) < threshold) return;
       pending.active = true;
       suppressClickRef.current = true;
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -326,7 +374,7 @@ export const Timeline: React.FC = () => {
 
   const onFeaturePointerUp = (event: React.PointerEvent<HTMLButtonElement>) => {
     const pending = reorderPending.current;
-    reorderPending.current = null;
+    clearPendingReorder();
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
@@ -348,6 +396,17 @@ export const Timeline: React.FC = () => {
         // Dependency check already guarded this
       }
     }
+    window.setTimeout(() => {
+      suppressClickRef.current = false;
+    }, 0);
+  };
+
+  const onFeaturePointerCancel = (event: React.PointerEvent<HTMLButtonElement>) => {
+    clearPendingReorder();
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    setReorderDrag(null);
     window.setTimeout(() => {
       suppressClickRef.current = false;
     }, 0);
@@ -685,6 +744,11 @@ export const Timeline: React.FC = () => {
         ref={scrollRef}
         className="gcad-timeline-scroll"
         data-chrome-scroll="timeline"
+        onScroll={() => {
+          if (reorderPending.current && !reorderPending.current.active) {
+            clearPendingReorder();
+          }
+        }}
         style={{
           height: '100%',
           minWidth: 0,
@@ -749,7 +813,7 @@ export const Timeline: React.FC = () => {
               onPointerDown={(event) => onFeaturePointerDown(event, feature, index)}
               onPointerMove={onFeaturePointerMove}
               onPointerUp={onFeaturePointerUp}
-              onPointerCancel={onFeaturePointerUp}
+              onPointerCancel={onFeaturePointerCancel}
               onClick={() => {
                 if (suppressClickRef.current) return;
                 if (waiting) return;

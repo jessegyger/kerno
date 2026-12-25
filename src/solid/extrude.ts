@@ -380,7 +380,7 @@ export function regionsForProfile(doc: DocumentModel, profile: ExtrudeProfile): 
           circles: filterIds(params.circles),
           arcs: filterIds(params.arcs),
           splines: filterIds(params.splines),
-          ...(!usesOutline ? { outline: [], outlineState: undefined } : {}),
+          ...(!usesOutline ? { outline: [], outlineCurves: [], outlineState: undefined } : {}),
         },
       };
     }),

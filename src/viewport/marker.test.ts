@@ -127,6 +127,15 @@ describe('snapMarker', () => {
     expect(corner[1]).toBeGreaterThan(0.9);
   });
 
+  it('never degenerates to a 45° angle if given a collinear target vector', () => {
+    const right: [number, number] = [1, 0];
+    const up: [number, number] = [0, 1];
+    const corner = perpOpenCorner([1, 0], [1, 0], right, up);
+    const rot = perpMarkerRotation(corner, right, up);
+    const mod90 = Math.abs(rot % (Math.PI / 2));
+    expect(Math.min(mod90, Math.PI / 2 - mod90)).toBeLessThan(1e-5);
+  });
+
   it('draws no mark for an unlocked horizontal line', () => {
     expect(
       snapMarker({

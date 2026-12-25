@@ -74,8 +74,11 @@ function unit(v: Uv): Uv {
  * Of those two corners, the one nearer screen up-and-right.
  */
 export function perpOpenCorner(incoming: Uv, target: Uv, screenRight: Uv, screenUp: Uv): Uv {
-  const u = unit(target);
   const v = unit(incoming);
+  let u = unit(target);
+  if (Math.abs(u[0] * v[0] + u[1] * v[1]) > 0.98) {
+    u = [-v[1], v[0]];
+  }
   const want = unit([screenRight[0] + screenUp[0], screenRight[1] + screenUp[1]]);
   const right = unit(screenRight);
   const up = unit(screenUp);

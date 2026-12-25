@@ -1168,18 +1168,34 @@ export function perpRotationNow(
   if (inLen < 1e-6) return 0;
   let target: Uv | null = null;
   const segs = segmentsOnPlane(plane, camera);
+  let bestFootDist = Infinity;
+  let bestFootOnSeg = false;
   for (const seg of segs) {
     const abx = seg.b[0] - seg.a[0];
     const aby = seg.b[1] - seg.a[1];
-    const len2 = abx * abx + aby * aby;
-    if (len2 < 1e-8) continue;
-    const t = ((foot[0] - seg.a[0]) * abx + (foot[1] - seg.a[1]) * aby) / len2;
+    const len = Math.hypot(abx, aby);
+    if (len < 1e-4) continue;
+    // Only match lines that are actually perpendicular to the incoming stroke;
+    // otherwise a collinear edge whose extension passes through `foot` hijacks
+    // the corner and rotates the right-angle glyph by 45°.
+    const dot = Math.abs(incoming[0] * abx + incoming[1] * aby) / (inLen * len);
+    if (dot > 0.15) continue;
+    const t = ((foot[0] - seg.a[0]) * abx + (foot[1] - seg.a[1]) * aby) / (len * len);
     // Extensions count too: a right angle to a line's guide is still a right angle.
     const px = seg.a[0] + abx * t;
     const py = seg.a[1] + aby * t;
-    if (Math.hypot(px - foot[0], py - foot[1]) > 0.4) continue;
-    target = [abx, aby];
-    break;
+    const dist = Math.hypot(px - foot[0], py - foot[1]);
+    if (dist > 0.4) continue;
+    const onSeg = t >= -0.05 && t <= 1.05;
+    if (
+      !target ||
+      (onSeg && !bestFootOnSeg) ||
+      (onSeg === bestFootOnSeg && dist < bestFootDist)
+    ) {
+      target = [abx, aby];
+      bestFootDist = dist;
+      bestFootOnSeg = onSeg;
+    }
   }
   // Direction lock: the free end is not on a line. The corner is the line the stroke starts on.
   if (!target) {
@@ -1194,7 +1210,7 @@ export function perpRotationNow(
       const qy = seg.a[1] + aby * t;
       if (Math.hypot(qx - from[0], qy - from[1]) > 0.4) continue;
       const dot = Math.abs(incoming[0] * abx + incoming[1] * aby) / (inLen * len);
-      if (dot > 0.12) continue;
+      if (dot > 0.15) continue;
       target = [abx, aby];
       break;
     }
@@ -1203,8 +1219,12 @@ export function perpRotationNow(
     for (const arc of hostGeometry(plane, camera).arcs) {
       const center = toPlaneUv(new THREE.Vector3(...arc.center), plane, sketch.placement);
       const radial = Math.hypot(foot[0] - center[0], foot[1] - center[1]);
-      if (Math.abs(radial - arc.radius) > 0.45) continue;
-      target = [-(foot[1] - center[1]), foot[0] - center[0]];
+      if (Math.abs(radial - arc.radius) > 0.45 || radial < 1e-5) continue;
+      const tx = -(foot[1] - center[1]);
+      const ty = foot[0] - center[0];
+      const dot = Math.abs(incoming[0] * tx + incoming[1] * ty) / (inLen * radial);
+      if (dot > 0.15) continue;
+      target = [tx, ty];
       break;
     }
   }
