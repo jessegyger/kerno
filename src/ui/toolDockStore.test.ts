@@ -30,14 +30,14 @@ describe('toolDockStore layout and placement', () => {
     expect(placement.top).toBe(spec.offsetY);
   });
 
-  it('defaults portrait and phone screens to bottom-center horizontal ribbon', () => {
+  it('defaults tablet portrait to upper-right vertical and phone screens to bottom-center horizontal ribbon', () => {
     const tabletPortrait = defaultToolDockSpec(768, 1024, 'tablet');
-    expect(tabletPortrait.anchorX).toBe('center');
-    expect(tabletPortrait.anchorY).toBe('bottom');
-    const tabletPlaced = computeDockPlacement(tabletPortrait, { width: 420, height: 56 }, 768, 1024);
-    expect(tabletPlaced.layout).toBe('horizontal');
-    expect(tabletPlaced.pinX).toBe('center');
-    expect(tabletPlaced.pinY).toBe('bottom');
+    expect(tabletPortrait.anchorX).toBe('right');
+    expect(tabletPortrait.anchorY).toBe('top');
+    const tabletPlaced = computeDockPlacement(tabletPortrait, { width: 268, height: 220 }, 768, 1024);
+    expect(tabletPlaced.layout).toBe('vertical');
+    expect(tabletPlaced.pinX).toBe('right');
+    expect(tabletPlaced.pinY).toBe('top');
 
     // Expanding panel width while right-anchored keeps right offset locked so expansion goes inward.
     const narrow = computeDockPlacement(defaultToolDockSpec(1440, 900, 'desktop'), { width: 172, height: 140 }, 1440, 900);

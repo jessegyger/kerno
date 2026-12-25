@@ -1842,11 +1842,16 @@ export function adaptiveInputStyle(
       padding: '0 4px 0 6px',
     };
   }
+  const autoHorizontalWidth =
+    len > 0 ? Math.max(horizontalWidth, Math.min(132, len * 8 + 16)) : horizontalWidth;
   return {
     ...hudInputStyle,
-    width: horizontalWidth,
+    width: autoHorizontalWidth,
+    minWidth: horizontalWidth,
+    flexShrink: 0,
     fontSize: 12,
     fontFamily: 'inherit',
+    padding: '0 4px 0 6px',
   };
 }
 

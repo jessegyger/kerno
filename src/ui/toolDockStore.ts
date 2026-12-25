@@ -61,16 +61,16 @@ export function getDockBucket(vw: number, vh: number, deviceKind: DeviceKind): D
 }
 
 /**
- * Default placement per orientation:
- * - Landscape desktop/tablet (vw > 640 && vw >= vh): upper-right right below the ViewCube.
- * - Portrait or phone-width screens: bottom-center ribbon above the timeline.
+ * Default placement per screen class:
+ * - Desktop & tablet (vw > 640, landscape or portrait): upper-right right below the ViewCube.
+ * - Phone-width screens (vw <= 640): bottom-center ribbon above the timeline.
  */
 export function defaultToolDockSpec(
   vw: number,
   vh: number,
   _deviceKind?: DeviceKind,
 ): ToolDockSpec {
-  if (vw > PHONE_LAYOUT_MAX_PX && vw >= vh) {
+  if (vw > PHONE_LAYOUT_MAX_PX) {
     const chrome = chromeInsets(vw);
     const topRightClear = topRightToolbarClearance();
     const viewCubeCenterY = Math.max(
