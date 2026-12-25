@@ -1,5 +1,7 @@
 import React from 'react';
+import { ArrowLeftRight, Check } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
+import type { FeatureNode } from '../core/document/types';
 import { useKernelStore } from '../kernel/client';
 import type { MirrorOperation, MirrorType } from '../solid/mirror';
 import { useMirrorStore, type MirrorPlaneSelection } from '../solid/mirrorSession';
@@ -11,7 +13,27 @@ import {
   adaptiveModeBtnStyle,
   useHudLayout,
 } from './ToolHudShell';
+import { cssVar } from './theme';
 import { hudCommitBtnStyle, hudStepHitBtnStyle, hudStepSegmentStyle } from './hudStyles';
+import { QuickPlaneButton, launchQuickPlane } from './QuickPlaneButton';
+
+const MIRROR_FEATURE_SCROLL_CSS = `
+.gcad-mirror-feat-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--gcad-border-strong) transparent;
+}
+.gcad-mirror-feat-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.gcad-mirror-feat-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.gcad-mirror-feat-scroll::-webkit-scrollbar-thumb {
+  background: var(--gcad-border-strong);
+  border-radius: 999px;
+}
+`;
 
 function planeLabel(plane: MirrorPlaneSelection | null): string {
   if (!plane) return 'Mirror Plane';
@@ -23,20 +45,52 @@ function planeLabel(plane: MirrorPlaneSelection | null): string {
   return 'Plane: Face';
 }
 
+function shortFeatureType(type: string): string {
+  const raw = type.includes('.') ? type.split('.').pop() ?? type : type;
+  return raw
+    .replace(/([A-Z])/g, ' $1')
+    .replace(/^./, (c) => c.toUpperCase())
+    .trim();
+}
+
+function eligibleMirrorFeatures(
+  features: FeatureNode[],
+  rollbackIndex: number | null,
+  editingId: string | null,
+): FeatureNode[] {
+  const slice = rollbackIndex !== null ? features.slice(0, rollbackIndex) : features;
+  return slice.filter((f) => {
+    if (f.suppressed) return false;
+    if (editingId && f.id === editingId) return false;
+    if (f.type === 'sketch' || f.type.startsWith('sketch.')) return false;
+    if (f.type.startsWith('construction.')) return false;
+    return true;
+  });
+}
+
 export function MirrorHud() {
   const active = useMirrorStore((s) => s.active);
+  const editingId = useMirrorStore((s) => s.editingId);
   const type = useMirrorStore((s) => s.type);
   const pick = useMirrorStore((s) => s.pick);
   const operation = useMirrorStore((s) => s.operation);
+  const halfMode = useMirrorStore((s) => s.halfMode);
+  const halfSide = useMirrorStore((s) => s.halfSide);
   const bodyIds = useMirrorStore((s) => s.bodyIds);
   const faces = useMirrorStore((s) => s.faces);
+  const featureIds = useMirrorStore((s) => s.featureIds);
   const plane = useMirrorStore((s) => s.plane);
   const error = useMirrorStore((s) => s.error);
   const previewError = useKernelStore((s) => s.previewError);
+  const docFeatures = useDocumentStore((s) => s.document.features);
+  const rollbackIndex = useDocumentStore((s) => s.document.rollbackIndex);
 
   const setType = useMirrorStore((s) => s.setType);
   const setPick = useMirrorStore((s) => s.setPick);
   const setOperation = useMirrorStore((s) => s.setOperation);
+  const setHalfMode = useMirrorStore((s) => s.setHalfMode);
+  const flipHalfSide = useMirrorStore((s) => s.flipHalfSide);
+  const toggleFeaturePick = useMirrorStore((s) => s.toggleFeaturePick);
   const clearObjects = useMirrorStore((s) => s.clearObjects);
   const clearPlane = useMirrorStore((s) => s.clearPlane);
   const commit = useMirrorStore((s) => s.commit);
@@ -44,18 +98,62 @@ export function MirrorHud() {
 
   if (!active) return null;
 
-  const objectCount = type === 'bodies' ? bodyIds.length : faces.length;
+  const objectCount =
+    type === 'bodies' ? bodyIds.length : type === 'features' ? featureIds.length : faces.length;
   const objectLabel =
     type === 'bodies'
       ? objectCount > 0
         ? `Bodies (${objectCount})`
         : 'Bodies'
-      : objectCount > 0
-        ? `Faces (${objectCount})`
-        : 'Faces';
+      : type === 'features'
+        ? objectCount > 0
+          ? `Features (${objectCount})`
+          : 'Features'
+        : objectCount > 0
+          ? `Faces (${objectCount})`
+          : 'Faces';
 
   const canCommit = objectCount > 0 && plane !== null;
   const displayError = error ?? previewError;
+  const featureList =
+    type === 'features' ? eligibleMirrorFeatures(docFeatures, rollbackIndex, editingId) : [];
+
+  const canQuickPlane = !editingId;
+  const handleQuickPlane = (kind: Parameters<typeof launchQuickPlane>[0]) => {
+    const cur = useMirrorStore.getState();
+    const snapshot = {
+      type: cur.type,
+      operation: cur.operation,
+      halfMode: cur.halfMode,
+      halfSide: cur.halfSide,
+      bodyIds: [...cur.bodyIds],
+      faces: [...cur.faces],
+      featureIds: [...cur.featureIds],
+      plane: cur.plane,
+      pick: cur.pick,
+    };
+    launchQuickPlane(kind, 'Mirror', (planeId) => {
+      const store = useMirrorStore.getState();
+      store.open();
+      const nextPlane = planeId
+        ? ({ kind: 'construction', planeId } as const)
+        : snapshot.plane;
+      useMirrorStore.setState({
+        active: true,
+        type: snapshot.type,
+        operation: snapshot.operation,
+        halfMode: snapshot.halfMode,
+        halfSide: snapshot.halfSide,
+        bodyIds: snapshot.bodyIds,
+        faces: snapshot.faces,
+        featureIds: snapshot.featureIds,
+        plane: nextPlane,
+        pick: planeId ? 'plane' : snapshot.pick,
+        error: null,
+      });
+      useMirrorStore.getState().syncPreview();
+    });
+  };
 
   return (
     <ToolHudShell
@@ -67,17 +165,27 @@ export function MirrorHud() {
       closeLabel="Cancel mirror"
       error={displayError}
     >
+      <style>{MIRROR_FEATURE_SCROLL_CSS}</style>
       <MirrorHudBody
         type={type}
         pick={pick}
         operation={operation}
+        halfMode={halfMode}
+        halfSide={halfSide}
         objectCount={objectCount}
         objectLabel={objectLabel}
+        featureList={featureList}
+        featureIds={featureIds}
         plane={plane}
         canCommit={canCommit}
+        canQuickPlane={canQuickPlane}
+        onQuickPlane={handleQuickPlane}
         setType={setType}
         setPick={setPick}
         setOperation={setOperation}
+        setHalfMode={setHalfMode}
+        flipHalfSide={flipHalfSide}
+        toggleFeaturePick={toggleFeaturePick}
         clearObjects={clearObjects}
         clearPlane={clearPlane}
       />
@@ -89,26 +197,44 @@ function MirrorHudBody({
   type,
   pick,
   operation,
+  halfMode,
+  halfSide,
   objectCount,
   objectLabel,
+  featureList,
+  featureIds,
   plane,
   canCommit,
+  canQuickPlane,
+  onQuickPlane,
   setType,
   setPick,
   setOperation,
+  setHalfMode,
+  flipHalfSide,
+  toggleFeaturePick,
   clearObjects,
   clearPlane,
 }: {
   type: MirrorType;
   pick: 'objects' | 'plane';
   operation: MirrorOperation;
+  halfMode: boolean;
+  halfSide: 1 | -1;
   objectCount: number;
   objectLabel: string;
+  featureList: FeatureNode[];
+  featureIds: string[];
   plane: MirrorPlaneSelection | null;
   canCommit: boolean;
+  canQuickPlane: boolean;
+  onQuickPlane: (kind: Parameters<typeof launchQuickPlane>[0]) => void;
   setType: (type: MirrorType) => void;
   setPick: (pick: 'objects' | 'plane') => void;
   setOperation: (op: MirrorOperation) => void;
+  setHalfMode: (halfMode: boolean) => void;
+  flipHalfSide: () => void;
+  toggleFeaturePick: (featureId: string) => void;
   clearObjects: () => void;
   clearPlane: () => void;
 }) {
@@ -122,6 +248,7 @@ function MirrorHudBody({
           [
             ['bodies', 'Bodies'],
             ['faces', 'Faces'],
+            ['features', 'Features'],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -145,7 +272,7 @@ function MirrorHudBody({
             onClick={() => setPick('objects')}
             aria-pressed={pick === 'objects'}
             style={stepHitBtnStyle(pick === 'objects')}
-            title={`Step 1: Select ${type === 'bodies' ? 'bodies' : 'faces'} to mirror (Tab to switch)`}
+            title={`Step 1: Select ${type === 'bodies' ? 'bodies' : type === 'features' ? 'features' : 'faces'} to mirror (Tab to switch)`}
           >
             {objectLabel}
           </button>
@@ -174,7 +301,7 @@ function MirrorHudBody({
             onClick={() => setPick('plane')}
             aria-pressed={pick === 'plane'}
             style={stepHitBtnStyle(pick === 'plane')}
-            title="Step 2: Select a planar face as the mirror plane (Tab to switch)"
+            title="Step 2: Select a planar face or plane as the mirror plane (Tab to switch)"
           >
             {planeLabel(plane)}
           </button>
@@ -196,6 +323,152 @@ function MirrorHudBody({
           )}
         </span>
       </HudSteps>
+
+      {canQuickPlane && (
+        <QuickPlaneButton toolLabel="Mirror" onLaunch={onQuickPlane} />
+      )}
+
+      {type === 'features' && pick === 'objects' && (
+        <div
+          className="gcad-mirror-feat-scroll"
+          role="listbox"
+          aria-label="Features to mirror"
+          aria-multiselectable="true"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 3,
+            maxHeight: 156,
+            minWidth: 200,
+            overflowY: 'auto',
+            padding: 4,
+            borderRadius: 7,
+            border: `1px solid ${cssVar('border')}`,
+            background: cssVar('chrome-inset'),
+          }}
+        >
+          {featureList.length === 0 ? (
+            <div style={{ fontSize: 11, color: cssVar('text-muted'), padding: '6px 8px' }}>
+              No solid features available yet.
+            </div>
+          ) : (
+            featureList.map((feat) => {
+              const selected = featureIds.includes(feat.id);
+              return (
+                <button
+                  key={feat.id}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => toggleFeaturePick(feat.id)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    width: '100%',
+                    padding: '4px 7px',
+                    borderRadius: 5,
+                    border: `1px solid ${selected ? cssVar('accent-border-strong') : 'transparent'}`,
+                    background: selected ? cssVar('accent-soft') : 'transparent',
+                    color: selected ? cssVar('accent') : cssVar('text'),
+                    fontSize: 11.5,
+                    fontWeight: selected ? 600 : 500,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 14,
+                      height: 14,
+                      flex: 'none',
+                      borderRadius: 3,
+                      border: `1px solid ${selected ? cssVar('accent') : cssVar('border')}`,
+                      background: selected ? cssVar('accent') : 'transparent',
+                      color: cssVar('accent-contrast'),
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    {selected ? <Check size={10} strokeWidth={3} /> : null}
+                  </span>
+                  <span
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {feat.name}
+                  </span>
+                  <span
+                    style={{
+                      flex: 'none',
+                      fontSize: 9.5,
+                      color: cssVar('text-faint'),
+                      fontWeight: 500,
+                    }}
+                  >
+                    {shortFeatureType(feat.type)}
+                  </span>
+                </button>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {type === 'bodies' && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 4,
+          }}
+        >
+          <button
+            type="button"
+            aria-pressed={halfMode}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => setHalfMode(!halfMode)}
+            title="Split body at the mirror plane, keep one half, and mirror its features (holes, pockets, fillets) to the other side"
+            style={adaptiveModeBtnStyle('solid', halfMode, layout, { height: 26 })}
+          >
+            Mirror Half
+          </button>
+          {halfMode && (
+            <button
+              type="button"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={flipHalfSide}
+              aria-label="Flip kept side"
+              title="Swap which side of the mirror plane is copied to the other side"
+              style={{
+                height: 26,
+                padding: '0 8px',
+                borderRadius: 6,
+                border: `1px solid ${cssVar('border')}`,
+                background: cssVar('section-bg'),
+                color: cssVar('text'),
+                fontSize: 11,
+                fontWeight: 600,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <ArrowLeftRight size={12} />
+              <span>{halfSide === 1 ? 'Side A' : 'Side B'}</span>
+            </button>
+          )}
+        </div>
+      )}
 
       <HudSegmented ariaLabel="Mirror operation">
         {(

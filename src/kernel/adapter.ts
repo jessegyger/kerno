@@ -2387,6 +2387,8 @@ export class SMLibKernelAdapter {
     allBodies: { id: string; shape: ShapeHandle }[];
     plane: MirrorPlaneSpec;
     outputIds?: string[];
+    halfMode?: boolean;
+    halfSide?: 1 | -1;
   }): { bodies: { id: string; shape: ShapeHandle; nameTable: NameTable }[]; touched: string[] } {
     if (!this.smlib) throw new Error('Kernel is not initialized');
     const result = mirrorBodiesParts(this.smlib, {
@@ -2396,6 +2398,8 @@ export class SMLibKernelAdapter {
       allBodies: options.allBodies.map((b) => ({ id: b.id, part: asPart(b.shape) })),
       plane: options.plane,
       outputIds: options.outputIds,
+      halfMode: options.halfMode,
+      halfSide: options.halfSide,
     });
     return {
       bodies: result.bodies.map((b) => ({

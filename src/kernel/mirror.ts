@@ -218,6 +218,161 @@ function removeFeatureFaces(part: Part, selected: Face[]): Part {
   }
 }
 
+function splitPartByMirrorPlane(
+  smlib: typeof import('@classcad/smlibwasm'),
+  part: Part,
+  mirrorPlane: Plane,
+  keepSide: 1 | -1,
+): Part | null {
+  const wholeVol = part.volume;
+  if (wholeVol <= MIN_DELTA_VOL) return null;
+
+  const pn = mirrorPlane.normal;
+  const nLen = Math.hypot(pn.x, pn.y, pn.z) || 1;
+  const nx = pn.x / nLen;
+  const ny = pn.y / nLen;
+  const nz = pn.z / nLen;
+  const po = mirrorPlane.origin;
+  const ox = po.x;
+  const oy = po.y;
+  const oz = po.z;
+
+  const bb = part.bbox();
+  const corners: [number, number, number][] = [
+    [bb.min.x, bb.min.y, bb.min.z],
+    [bb.max.x, bb.min.y, bb.min.z],
+    [bb.min.x, bb.max.y, bb.min.z],
+    [bb.max.x, bb.max.y, bb.min.z],
+    [bb.min.x, bb.min.y, bb.max.z],
+    [bb.max.x, bb.min.y, bb.max.z],
+    [bb.min.x, bb.max.y, bb.max.z],
+    [bb.max.x, bb.max.y, bb.max.z],
+  ];
+  let minProj = Infinity;
+  let maxProj = -Infinity;
+  for (const [cx, cy, cz] of corners) {
+    const d = (cx - ox) * nx + (cy - oy) * ny + (cz - oz) * nz;
+    if (d < minProj) minProj = d;
+    if (d > maxProj) maxProj = d;
+  }
+  // Plane does not meaningfully cut through this body.
+  if (minProj >= -1e-2 || maxProj <= 1e-2) return null;
+
+  const hint: [number, number, number] = Math.abs(nx) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const xRaw: [number, number, number] = [
+    hint[1] * nz - hint[2] * ny,
+    hint[2] * nx - hint[0] * nz,
+    hint[0] * ny - hint[1] * nx,
+  ];
+  const xLen = Math.hypot(xRaw[0], xRaw[1], xRaw[2]) || 1;
+  const xDir: [number, number, number] = [xRaw[0] / xLen, xRaw[1] / xLen, xRaw[2] / xLen];
+
+  const expandValid = (raw: Part[]): Part[] => {
+    const out: Part[] = [];
+    for (const p of raw) {
+      let solids: Part[] = [];
+      try {
+        solids = [...p.solids()].map((s) => s as unknown as Part);
+      } catch {
+        solids = [];
+      }
+      const candidates = solids.length > 1 ? solids : [p];
+      for (const c of candidates) {
+        try {
+          if (c.volume > MIN_DELTA_VOL) out.push(c);
+        } catch {
+          // ignore degenerate sliver
+        }
+      }
+    }
+    return out;
+  };
+
+  const trySplit = (plane: Plane): Part[] | null => {
+    try {
+      const raw = part.split(plane, 'both');
+      const valid = expandValid(raw);
+      if (valid.length < 2) return null;
+      const total = valid.reduce((sum, p) => sum + p.volume, 0);
+      if (Math.abs(total - wholeVol) > Math.max(1e-2, wholeVol * 1e-3)) return null;
+      return valid;
+    } catch {
+      return null;
+    }
+  };
+
+  let pieces = trySplit(mirrorPlane);
+  if (!pieces) {
+    // Coplanar shoulder-face fallback when the mirror plane lands flush on an interior face.
+    for (const eps of [1e-3, -1e-3]) {
+      const nudged = new smlib.Plane(
+        [ox + nx * eps, oy + ny * eps, oz + nz * eps],
+        xDir,
+        [nx, ny, nz],
+      );
+      pieces = trySplit(nudged);
+      if (pieces) break;
+    }
+  }
+  if (!pieces) return null;
+
+  const kept: Part[] = [];
+  for (const piece of pieces) {
+    const pb = piece.bbox();
+    const mx = (pb.min.x + pb.max.x) * 0.5;
+    const my = (pb.min.y + pb.max.y) * 0.5;
+    const mz = (pb.min.z + pb.max.z) * 0.5;
+    const signedDist = (mx - ox) * nx + (my - oy) * ny + (mz - oz) * nz;
+    if (keepSide > 0 ? signedDist >= 0 : signedDist < 0) {
+      kept.push(piece);
+    }
+  }
+  if (kept.length === 0) return null;
+  if (kept.length === 1) return kept[0];
+
+  let combined = kept[0];
+  for (let i = 1; i < kept.length; i += 1) {
+    try {
+      combined = combined.fuse(kept[i]);
+    } catch {
+      // Keep largest valid piece if disjoint multi-lump union throws.
+      if (kept[i].volume > combined.volume) combined = kept[i];
+    }
+  }
+  return combined;
+}
+
+function fuseMirrorHalfWithFallback(
+  smlib: typeof import('@classcad/smlibwasm'),
+  base: Part,
+  mirrored: Part,
+  mirrorPlane: Plane,
+): Part | null {
+  try {
+    const res = fuseTouchingParts(smlib, base, mirrored);
+    if (res.connected) return res.part;
+  } catch {
+    // Fall through to mirror-plane micro-overlap fuse below.
+  }
+  const pn = mirrorPlane.normal;
+  const nLen = Math.hypot(pn.x, pn.y, pn.z) || 1;
+  const nx = pn.x / nLen;
+  const ny = pn.y / nLen;
+  const nz = pn.z / nLen;
+  for (const eps of [0.005, -0.005, 0.02, -0.02]) {
+    try {
+      const shifted = mirrored.moved(new smlib.Location([nx * eps, ny * eps, nz * eps]));
+      const fused = base.fuse(shifted);
+      if ([...fused.solids()].length === 1 && fused.isValid() && fused.volume > 1e-6) {
+        return fused;
+      }
+    } catch {
+      // Try next direction/distance.
+    }
+  }
+  return null;
+}
+
 export function mirrorBodiesParts(
   smlib: typeof import('@classcad/smlibwasm'),
   options: {
@@ -227,6 +382,8 @@ export function mirrorBodiesParts(
     allBodies: { id: string; part: Part }[];
     plane: MirrorPlaneSpec;
     outputIds?: string[];
+    halfMode?: boolean;
+    halfSide?: 1 | -1;
   },
 ): { bodies: { id: string; part: Part }[]; touched: string[] } {
   if (options.sources.length === 0) {
@@ -235,10 +392,15 @@ export function mirrorBodiesParts(
   const mirrorPlane = resolveMirrorPlane(smlib, options.plane, options.allBodies);
   const working = options.allBodies.map((b) => ({ id: b.id, part: b.part }));
   const touched: string[] = [];
+  const halfSide: 1 | -1 = options.halfSide === -1 ? -1 : 1;
 
   if (options.operation === 'newBody') {
     options.sources.forEach((src, idx) => {
-      const mirrored = nameMirroredFaces(src.part.mirror(mirrorPlane), options.featureId, String(idx));
+      const kept = options.halfMode
+        ? splitPartByMirrorPlane(smlib, src.part, mirrorPlane, halfSide)
+        : null;
+      const toMirror = kept ?? src.part;
+      const mirrored = nameMirroredFaces(toMirror.mirror(mirrorPlane), options.featureId, String(idx));
       const outId = options.outputIds?.[idx] || `body_${options.featureId}_${idx}`;
       const existingIdx = working.findIndex((b) => b.id === outId);
       if (existingIdx >= 0) working[existingIdx] = { id: outId, part: mirrored };
@@ -248,13 +410,34 @@ export function mirrorBodiesParts(
     return { bodies: working, touched };
   }
 
-  // Join mode: fuse each mirrored body into its touching/overlapping target (prioritizing source body),
-  // or keep valid as a separate body if disjoint from all existing bodies.
+  // Join mode: when halfMode is enabled and the mirror plane cuts through a source body,
+  // keep only the selected half, mirror it across the plane, and fuse it into a symmetric solid.
+  // Otherwise, mirror the full body and fuse it into its touching target (or keep valid if disjoint).
   options.sources.forEach((src, idx) => {
+    const srcIdx = working.findIndex((b) => b.id === src.id);
+    if (options.halfMode) {
+      const kept = splitPartByMirrorPlane(smlib, src.part, mirrorPlane, halfSide);
+      if (kept) {
+        const mirroredHalf = nameMirroredFaces(kept.mirror(mirrorPlane), options.featureId, String(idx));
+        const fused = fuseMirrorHalfWithFallback(smlib, kept, mirroredHalf, mirrorPlane);
+        if (fused) {
+          if (srcIdx >= 0) {
+            working[srcIdx] = { id: src.id, part: fused };
+            if (!touched.includes(src.id)) touched.push(src.id);
+          } else {
+            const outId = options.outputIds?.[idx] || `body_${options.featureId}_${idx}`;
+            working.push({ id: outId, part: fused });
+            if (!touched.includes(outId)) touched.push(outId);
+          }
+          return;
+        }
+        throw new Error('Could not symmetrize this body across the selected mirror plane.');
+      }
+    }
+
     const mirrored = nameMirroredFaces(src.part.mirror(mirrorPlane), options.featureId, String(idx));
     const mirroredBox = mirrored.bbox();
     const candidateIndices: number[] = [];
-    const srcIdx = working.findIndex((b) => b.id === src.id);
     if (srcIdx >= 0) candidateIndices.push(srcIdx);
     for (let i = 0; i < working.length; i += 1) {
       if (i !== srcIdx) candidateIndices.push(i);
@@ -264,39 +447,13 @@ export function mirrorBodiesParts(
     for (const cIdx of candidateIndices) {
       const candidate = working[cIdx];
       if (!boxesNear(candidate.part.bbox(), mirroredBox, MEET_PLANE_MM + 0.05)) continue;
-      try {
-        const res = fuseTouchingParts(smlib, candidate.part, mirrored);
-        if (res.connected) {
-          working[cIdx] = { id: candidate.id, part: res.part };
-          if (!touched.includes(candidate.id)) touched.push(candidate.id);
-          connected = true;
-          break;
-        }
-      } catch {
-        // Fall through to mirror-plane micro-overlap fuse below.
+      const fused = fuseMirrorHalfWithFallback(smlib, candidate.part, mirrored, mirrorPlane);
+      if (fused) {
+        working[cIdx] = { id: candidate.id, part: fused };
+        if (!touched.includes(candidate.id)) touched.push(candidate.id);
+        connected = true;
+        break;
       }
-      // Coplanar tangent features (e.g. fillets meeting the mirror plane) can make an exact-touch
-      // fuse fail; a 5-micron overlap normal to the mirror plane lets SMLib merge the two halves cleanly.
-      const pn = mirrorPlane.normal;
-      const nLen = Math.hypot(pn.x, pn.y, pn.z) || 1;
-      const nx = pn.x / nLen;
-      const ny = pn.y / nLen;
-      const nz = pn.z / nLen;
-      for (const eps of [0.005, -0.005, 0.02, -0.02]) {
-        try {
-          const shifted = mirrored.moved(new smlib.Location([nx * eps, ny * eps, nz * eps]));
-          const fused = candidate.part.fuse(shifted);
-          if ([...fused.solids()].length === 1 && fused.isValid() && fused.volume > 1e-6) {
-            working[cIdx] = { id: candidate.id, part: fused };
-            if (!touched.includes(candidate.id)) touched.push(candidate.id);
-            connected = true;
-            break;
-          }
-        } catch {
-          // Try next direction/distance.
-        }
-      }
-      if (connected) break;
     }
 
     if (!connected) {

@@ -86,6 +86,8 @@ const MirrorSchema = z
     body: z.string().min(1).optional(),
     plane: MirrorPlaneSchema,
     operation: z.enum(['join', 'newBody']).default('join'),
+    halfMode: z.boolean().optional(),
+    halfSide: z.union([z.literal(1), z.literal(-1)]).optional(),
     outputBodies: z.array(z.string().min(1)).optional(),
   })
   .superRefine((val, ctx) => {
@@ -274,6 +276,9 @@ globalCommandRegistry.register({
         ...(targetBody ? { body: targetBody } : {}),
         plane: storedPlane,
         operation,
+        ...(mirrorType === 'bodies' && params.halfMode
+          ? { halfMode: true, halfSide: params.halfSide === -1 ? -1 : 1 }
+          : {}),
       },
       refs: mirrorFeatureRefs(mirrorType, bodies, faces, plane, features, targetBody),
       status: 'ok',

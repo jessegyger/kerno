@@ -279,6 +279,9 @@ registerFeatureEvaluator('solid.mirror', (adapter, doc, feature, bodies, _ctx, f
     return { id: found.bodyId, shape: found.shape };
   });
 
+  const halfMode = feature.params.halfMode === true;
+  const halfSide: 1 | -1 = feature.params.halfSide === -1 ? -1 : 1;
+
   const result = adapter.mirrorBodies({
     featureId: feature.id,
     operation,
@@ -286,6 +289,8 @@ registerFeatureEvaluator('solid.mirror', (adapter, doc, feature, bodies, _ctx, f
     allBodies: bodies.map((b) => ({ id: b.bodyId, shape: b.shape })),
     plane: resolvedPlane.plane,
     outputIds,
+    halfMode,
+    halfSide,
   });
 
   const next: BuiltBody[] = result.bodies.map((b) => ({

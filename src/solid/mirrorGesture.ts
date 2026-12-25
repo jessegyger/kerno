@@ -70,6 +70,9 @@ function claimPointerDown(_event: ToolPointer, host: ToolGestureHost): boolean {
   if (!state.active) return false;
 
   if (state.pick === 'objects') {
+    if (state.type === 'features') {
+      return false;
+    }
     if (state.type === 'bodies') {
       const bodyId = hitBodyId(host);
       if (!bodyId) return false;
@@ -117,6 +120,12 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
 
   if (state.pick === 'objects') {
     state.setHoveredConstructionId(null);
+    if (state.type === 'features') {
+      state.setHoveredBody(null);
+      state.setHoveredFace(null);
+      host.setCursor('');
+      return false;
+    }
     if (state.type === 'bodies') {
       const bodyId = hitBodyId(host);
       state.setHoveredFace(null);

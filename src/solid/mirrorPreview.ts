@@ -23,12 +23,16 @@ export function mirrorPreviewDocument(
     type: MirrorType;
     bodies: string[];
     faces: MirrorFaceTarget[];
+    features?: string[];
     plane: MirrorPlaneRef;
     operation: MirrorOperation;
+    halfMode?: boolean;
+    halfSide?: 1 | -1;
   },
 ): DocumentModel {
   const baseFeatures =
     doc.rollbackIndex !== null ? doc.features.slice(0, doc.rollbackIndex) : doc.features;
+  const featureIds = params.type === 'features' ? params.features ?? [] : [];
   const previewFeature: FeatureNode = {
     id: MIRROR_PREVIEW_ID,
     type: 'solid.mirror',
@@ -39,10 +43,14 @@ export function mirrorPreviewDocument(
       type: params.type,
       bodies: params.bodies,
       faces: params.faces.map((f) => ({ body: f.body, faceName: f.faceName, at: f.at })),
+      ...(featureIds.length > 0 ? { features: featureIds } : {}),
       plane: params.plane,
       operation: params.operation,
+      ...(params.type === 'bodies' && params.halfMode
+        ? { halfMode: true, halfSide: params.halfSide === -1 ? -1 : 1 }
+        : {}),
     },
-    refs: mirrorFeatureRefs(params.type, params.bodies, params.faces, params.plane),
+    refs: mirrorFeatureRefs(params.type, params.bodies, params.faces, params.plane, featureIds),
   };
 
   return {

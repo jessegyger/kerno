@@ -88,6 +88,7 @@ export function ConstructionPlaneHud() {
   const active = useConstructionPlaneStore((s) => s.active);
   const tool = useConstructionPlaneStore((s) => s.tool);
   const editingId = useConstructionPlaneStore((s) => s.editingId);
+  const returnTo = useConstructionPlaneStore((s) => s.returnTo);
 
   const offsetBase = useConstructionPlaneStore((s) => s.offsetBase);
   const offsetDistance = useConstructionPlaneStore((s) => s.offsetDistance);
@@ -252,11 +253,13 @@ export function ConstructionPlaneHud() {
                 ? 'planeTangent'
                 : 'planeAtAngle';
 
+  const displayTitle = returnTo ? `${title} → ${returnTo.label}` : title;
+
   return (
     <ToolHudShell
       category="construction"
       toolId={toolId}
-      title={title}
+      title={displayTitle}
       onSubmit={commit}
       onClose={close}
       closeLabel="Cancel construction plane"

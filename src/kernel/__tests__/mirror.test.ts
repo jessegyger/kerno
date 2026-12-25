@@ -70,6 +70,8 @@ function mirrorFeature(
     faces?: { body: string; faceName: string; at: [number, number, number] }[];
     plane: MirrorPlaneRef;
     operation: 'join' | 'newBody';
+    halfMode?: boolean;
+    halfSide?: 1 | -1;
     outputBodies?: string[];
   },
 ): FeatureNode {
@@ -85,6 +87,7 @@ function mirrorFeature(
       faces: options.faces ?? [],
       plane: options.plane,
       operation: options.operation,
+      ...(options.halfMode ? { halfMode: true, halfSide: options.halfSide ?? 1 } : {}),
     },
     refs: {},
     ...(options.outputBodies ? { outputs: { bodies: options.outputBodies } } : {}),
@@ -508,5 +511,84 @@ describe('SMLib solid.mirror kernel evaluation', () => {
     expect(bounds(newShown[0])).toEqual({ min: [0, 0, 0], max: [10, 10, 10] });
     expect(bounds(newShown[1])).toEqual({ min: [10, 0, 0], max: [20, 10, 10] });
     expect(newShown[1].faces.every((f) => f.positions.length > 0 && f.indices.length > 0)).toBe(true);
+  });
+
+  it('symmetrizes a body across its midplane with halfMode and flips kept side with halfSide', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    // 40 x 20 x 10 box centered on YZ plane (x = -20..20) with a 4 x 4 x 10 slot cut ONLY on +X side (x = 8..12)
+    const cutUv: [number, number][] = [
+      [8, -2],
+      [12, -2],
+      [12, 2],
+      [8, 2],
+    ];
+    const baseFeatures: FeatureNode[] = [
+      ...boxFeatures('sk_box', 'ex_box', 'body_a', -20, -10, 40, 20, 10),
+      outlineSketchFeature('sk_cut', [cutUv], 'xy'),
+      {
+        id: 'ex_cut',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'ex_cut',
+        suppressed: false,
+        params: {
+          profiles: [outlineProfileRef('sk_cut', 0, cutUv.length, 'xy')],
+          distance: '10',
+          distance2: '0',
+          span: 'one',
+          operation: 'cut',
+          body: 'body_a',
+        },
+        refs: {},
+      },
+    ];
+    const boxVol = 40 * 20 * 10; // 8000
+    const cutVol = 4 * 4 * 10; // 160
+
+    // Keep +X side (halfSide: 1, the side WITH the slot) -> mirrors slot onto BOTH sides
+    const resKeepHole = regenerateDocument(
+      {
+        ...createNewDocument('MirrorHalfHole'),
+        features: [
+          ...baseFeatures,
+          mirrorFeature('mir_half_pos', {
+            type: 'bodies',
+            bodies: ['body_a'],
+            plane: { kind: 'datum', datum: 'yz' },
+            operation: 'join',
+            halfMode: true,
+            halfSide: 1,
+          }),
+        ],
+      },
+      adapter,
+    );
+    expect(resKeepHole.features.at(-1)?.status).toBe('ok');
+    expect(resKeepHole.solids).toHaveLength(1);
+    expect(resKeepHole.solids[0].volume).toBeCloseTo(boxVol - 2 * cutVol, 2);
+
+    // Keep -X side (halfSide: -1, the SOLID side without the slot) -> solid block on BOTH sides
+    const resKeepSolid = regenerateDocument(
+      {
+        ...createNewDocument('MirrorHalfSolid'),
+        features: [
+          ...baseFeatures,
+          mirrorFeature('mir_half_neg', {
+            type: 'bodies',
+            bodies: ['body_a'],
+            plane: { kind: 'datum', datum: 'yz' },
+            operation: 'join',
+            halfMode: true,
+            halfSide: -1,
+          }),
+        ],
+      },
+      adapter,
+    );
+    expect(resKeepSolid.features.at(-1)?.status).toBe('ok');
+    expect(resKeepSolid.solids).toHaveLength(1);
+    expect(resKeepSolid.solids[0].volume).toBeCloseTo(boxVol, 2);
   });
 });

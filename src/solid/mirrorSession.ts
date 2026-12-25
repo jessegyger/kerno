@@ -119,8 +119,11 @@ interface MirrorSession {
   type: MirrorType;
   pick: MirrorPickStep;
   operation: MirrorOperation;
+  halfMode: boolean;
+  halfSide: 1 | -1;
   bodyIds: string[];
   faces: MirrorFaceSelection[];
+  featureIds: string[];
   plane: MirrorPlaneSelection | null;
   hoveredBodyId: string | null;
   hoveredFace: MirrorHoveredFace | null;
@@ -133,12 +136,15 @@ interface MirrorSession {
   setType: (type: MirrorType) => void;
   setPick: (pick: MirrorPickStep) => void;
   setOperation: (operation: MirrorOperation) => void;
+  setHalfMode: (halfMode: boolean) => void;
+  flipHalfSide: () => void;
   setHoveredBody: (bodyId: string | null) => void;
   setHoveredFace: (face: MirrorHoveredFace | null) => void;
   setHoveredConstructionId: (id: string | null) => void;
   setError: (error: string | null) => void;
   toggleBodyPick: (bodyId: string) => void;
   toggleFacePick: (face: MirrorFaceSelection) => void;
+  toggleFeaturePick: (featureId: string) => void;
   setPlane: (plane: MirrorPlaneSelection | null) => void;
   clearObjects: () => void;
   clearPlane: () => void;
@@ -153,8 +159,11 @@ function defaultState() {
     type: 'bodies' as MirrorType,
     pick: 'objects' as MirrorPickStep,
     operation: 'join' as MirrorOperation,
+    halfMode: false,
+    halfSide: 1 as 1 | -1,
     bodyIds: [] as string[],
     faces: [] as MirrorFaceSelection[],
+    featureIds: [] as string[],
     plane: null as MirrorPlaneSelection | null,
     hoveredBodyId: null as string | null,
     hoveredFace: null as MirrorHoveredFace | null,
@@ -193,12 +202,15 @@ export const useMirrorStore = create<MirrorSession>((set, get) => ({
     activateTool('mirror3d', 'Solid');
     const mirrorType: MirrorType =
       feature.params.type === 'features'
-        ? 'bodies'
+        ? 'features'
         : feature.params.type === 'faces'
           ? 'faces'
           : 'bodies';
     const operation: MirrorOperation = feature.params.operation === 'newBody' ? 'newBody' : 'join';
+    const halfMode = mirrorType === 'bodies' && feature.params.halfMode === true;
+    const halfSide: 1 | -1 = feature.params.halfSide === -1 ? -1 : 1;
     const bodyIds = mirrorType === 'bodies' ? stringIds(feature.params.bodies) : [];
+    const featureIds = mirrorType === 'features' ? stringIds(feature.params.features) : [];
 
     set({ active: false, editingId: feature.id });
     const { atTip, held } = beginFeatureEditHold(feature.id);
@@ -255,15 +267,23 @@ export const useMirrorStore = create<MirrorSession>((set, get) => ({
       }
     }
 
-    const hasObjects = mirrorType === 'bodies' ? bodyIds.length > 0 : faces.length > 0;
+    const hasObjects =
+      mirrorType === 'bodies'
+        ? bodyIds.length > 0
+        : mirrorType === 'features'
+          ? featureIds.length > 0
+          : faces.length > 0;
     set({
       active: true,
       editingId: feature.id,
       type: mirrorType,
       pick: hasObjects && !plane ? 'plane' : 'objects',
       operation,
+      halfMode,
+      halfSide,
       bodyIds,
       faces,
+      featureIds,
       plane,
       hoveredBodyId: null,
       hoveredFace: null,
@@ -287,6 +307,7 @@ export const useMirrorStore = create<MirrorSession>((set, get) => ({
       pick: 'objects',
       bodyIds: [],
       faces: [],
+      featureIds: [],
       hoveredBodyId: null,
       hoveredFace: null,
       hoveredConstructionId: null,
@@ -301,6 +322,17 @@ export const useMirrorStore = create<MirrorSession>((set, get) => ({
   setOperation: (operation) => {
     if (get().operation === operation) return;
     set({ operation, error: null });
+    get().syncPreview();
+  },
+
+  setHalfMode: (halfMode) => {
+    if (get().halfMode === halfMode) return;
+    set({ halfMode, error: null });
+    get().syncPreview();
+  },
+
+  flipHalfSide: () => {
+    set((state) => ({ halfSide: state.halfSide === 1 ? -1 : 1, error: null }));
     get().syncPreview();
   },
 
@@ -340,13 +372,23 @@ export const useMirrorStore = create<MirrorSession>((set, get) => ({
     get().syncPreview();
   },
 
+  toggleFeaturePick: (featureId) => {
+    const { type, featureIds } = get();
+    if (type !== 'features') return;
+    const next = featureIds.includes(featureId)
+      ? featureIds.filter((id) => id !== featureId)
+      : [...featureIds, featureId];
+    set({ featureIds: next, error: null });
+    get().syncPreview();
+  },
+
   setPlane: (plane) => {
     set({ plane, error: null });
     get().syncPreview();
   },
 
   clearObjects: () => {
-    set({ bodyIds: [], faces: [], error: null });
+    set({ bodyIds: [], faces: [], featureIds: [], error: null });
     get().syncPreview();
   },
 
@@ -356,8 +398,13 @@ export const useMirrorStore = create<MirrorSession>((set, get) => ({
   },
 
   syncPreview: () => {
-    const { active, type, bodyIds, faces, plane, operation } = get();
-    const hasObjects = type === 'bodies' ? bodyIds.length > 0 : faces.length > 0;
+    const { active, type, bodyIds, faces, featureIds, plane, operation, halfMode, halfSide } = get();
+    const hasObjects =
+      type === 'bodies'
+        ? bodyIds.length > 0
+        : type === 'features'
+          ? featureIds.length > 0
+          : faces.length > 0;
     if (!active || !hasObjects || !plane) {
       if (!useKernelStore.getState().previewCommitHeld) {
         useKernelStore.getState().clearPreview();
@@ -370,21 +417,31 @@ export const useMirrorStore = create<MirrorSession>((set, get) => ({
         type,
         bodies: type === 'bodies' ? bodyIds : [],
         faces: type === 'faces' ? toFaceTargets(faces) : [],
+        features: type === 'features' ? featureIds : [],
         plane: toPlaneRef(plane),
         operation,
+        halfMode: type === 'bodies' && halfMode,
+        halfSide,
       }),
     );
   },
 
   commit: () => {
     const state = get();
-    const hasObjects = state.type === 'bodies' ? state.bodyIds.length > 0 : state.faces.length > 0;
+    const hasObjects =
+      state.type === 'bodies'
+        ? state.bodyIds.length > 0
+        : state.type === 'features'
+          ? state.featureIds.length > 0
+          : state.faces.length > 0;
     if (!hasObjects) {
       set({
         error:
           state.type === 'bodies'
             ? 'Select at least one body to mirror.'
-            : 'Select at least one face to mirror.',
+            : state.type === 'features'
+              ? 'Select at least one feature to mirror.'
+              : 'Select at least one face to mirror.',
       });
       return;
     }
@@ -393,7 +450,7 @@ export const useMirrorStore = create<MirrorSession>((set, get) => ({
       return;
     }
 
-    const { type, bodyIds, faces, plane, operation, editingId } = state;
+    const { type, bodyIds, faces, featureIds, plane, operation, halfMode, halfSide, editingId } = state;
 
     const faceTargets = type === 'faces' ? toFaceTargets(faces) : [];
     const planeRef = toPlaneRef(plane);
@@ -412,14 +469,17 @@ export const useMirrorStore = create<MirrorSession>((set, get) => ({
       type,
       bodies: type === 'bodies' ? bodyIds : [],
       faces: faceTargets.map((f) => ({ body: f.body, faceName: f.faceName, at: f.at })),
+      ...(type === 'features' ? { features: featureIds } : {}),
       plane: storedPlane,
       operation,
+      ...(type === 'bodies' && halfMode ? { halfMode: true, halfSide } : {}),
     };
     const refs = mirrorFeatureRefs(
       type,
       type === 'bodies' ? bodyIds : [],
       faceTargets,
       planeRef,
+      type === 'features' ? featureIds : [],
     );
 
     const existingOutputs = editingId
@@ -429,7 +489,9 @@ export const useMirrorStore = create<MirrorSession>((set, get) => ({
       operation === 'newBody'
         ? type === 'bodies'
           ? bodyIds.length
-          : new Set(faceTargets.map((f) => f.body)).size
+          : type === 'features'
+            ? Math.max(1, featureIds.length)
+            : new Set(faceTargets.map((f) => f.body)).size
         : 0;
     const outputBodies =
       outputCount > 0
@@ -478,8 +540,11 @@ export const useMirrorStore = create<MirrorSession>((set, get) => ({
           type,
           pick: state.pick,
           operation,
+          halfMode,
+          halfSide,
           bodyIds,
           faces,
+          featureIds,
           plane,
           hoveredBodyId: null,
           hoveredFace: null,

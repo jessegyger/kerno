@@ -6,6 +6,7 @@ import { planeForDatumId, type SplitBodyToolRef } from '../solid/splitBody';
 import { useSplitBodyStore } from '../solid/splitBodySession';
 import { HudActions, HudCheckbox, HudSteps, ToolHudShell, useHudLayout } from './ToolHudShell';
 import { hudCommitBtnStyle, hudStepHitBtnStyle, hudStepSegmentStyle } from './hudStyles';
+import { QuickPlaneButton, launchQuickPlane } from './QuickPlaneButton';
 
 function toolLabel(tool: SplitBodyToolRef | null): string {
   if (!tool) return 'Splitting Plane';
@@ -59,6 +60,34 @@ export function SplitBodyHud() {
   const displayError = error ?? previewError;
   const canCommit = targetBodies.length > 0 && tool !== null && !previewError;
 
+  const editingId = useSplitBodyStore((s) => s.editingId);
+  const canQuickPlane = !editingId;
+  const handleQuickPlane = (kind: Parameters<typeof launchQuickPlane>[0]) => {
+    const cur = useSplitBodyStore.getState();
+    const snapshot = {
+      targetBodies: [...cur.targetBodies],
+      tool: cur.tool,
+      extendTool: cur.extendTool,
+      pick: cur.pick,
+    };
+    launchQuickPlane(kind, 'Split Body', (planeId) => {
+      const store = useSplitBodyStore.getState();
+      store.open();
+      const nextTool: SplitBodyToolRef | null = planeId
+        ? { kind: 'constructionPlane', id: planeId }
+        : snapshot.tool;
+      useSplitBodyStore.setState({
+        active: true,
+        targetBodies: snapshot.targetBodies,
+        tool: nextTool,
+        extendTool: snapshot.extendTool,
+        pick: planeId ? 'tool' : snapshot.pick,
+        error: null,
+      });
+      useSplitBodyStore.getState().syncPreview();
+    });
+  };
+
   return (
     <ToolHudShell
       category="solid"
@@ -75,6 +104,8 @@ export function SplitBodyHud() {
         tool={tool}
         extendTool={extendTool}
         canCommit={canCommit}
+        canQuickPlane={canQuickPlane}
+        onQuickPlane={handleQuickPlane}
         setPick={setPick}
         setExtendTool={setExtendTool}
         clearTargets={clearTargets}
@@ -90,6 +121,8 @@ function SplitBodyHudBody({
   tool,
   extendTool,
   canCommit,
+  canQuickPlane,
+  onQuickPlane,
   setPick,
   setExtendTool,
   clearTargets,
@@ -100,6 +133,8 @@ function SplitBodyHudBody({
   tool: SplitBodyToolRef | null;
   extendTool: boolean;
   canCommit: boolean;
+  canQuickPlane: boolean;
+  onQuickPlane: (kind: Parameters<typeof launchQuickPlane>[0]) => void;
   setPick: (pick: 'bodies' | 'tool') => void;
   setExtendTool: (extend: boolean) => void;
   clearTargets: () => void;
@@ -169,6 +204,10 @@ function SplitBodyHudBody({
           )}
         </span>
       </HudSteps>
+
+      {canQuickPlane && (
+        <QuickPlaneButton toolLabel="Split Body" onLaunch={onQuickPlane} />
+      )}
 
       <HudCheckbox
         checked={extendTool}

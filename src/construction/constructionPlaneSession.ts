@@ -94,10 +94,27 @@ export function parseConstructionPathRatio(raw: string): number {
   return Math.max(0, Math.min(1, num));
 }
 
+export type QuickPlaneKind =
+  | 'offset'
+  | 'midplane'
+  | 'angle'
+  | 'alongPath'
+  | 'twoEdges'
+  | 'threePoints'
+  | 'tangent';
+
+export interface QuickPlaneReturn {
+  /** Human label shown in the plane HUD title while creating a nested plane, e.g. "Mirror". */
+  label: string;
+  /** Called with the new datum plane ID on OK, or null if the user cancelled with × / Esc. */
+  onComplete: (planeId: string | null) => void;
+}
+
 interface ConstructionPlaneSession {
   active: boolean;
-  tool: 'offset' | 'angle' | 'midplane' | 'alongPath' | 'twoEdges' | 'threePoints' | 'tangent';
+  tool: QuickPlaneKind;
   editingId: string | null;
+  returnTo: QuickPlaneReturn | null;
 
   offsetBase: OffsetPlaneBaseRef | null;
   offsetDistance: string;
@@ -151,8 +168,9 @@ interface ConstructionPlaneSession {
   openTwoEdges: () => void;
   openThreePoints: () => void;
   openTangent: () => void;
+  openQuickPlane: (kind: QuickPlaneKind, returnTo: QuickPlaneReturn) => void;
   edit: (feature: FeatureNode) => void;
-  close: () => void;
+  close: (options?: { external?: boolean }) => void;
 
   toggleOriginPicker: () => void;
   setShowOriginPicker: (show: boolean) => void;
@@ -209,11 +227,36 @@ interface ConstructionPlaneSession {
   commit: () => void;
 }
 
+function toolIdForPlaneKind(tool: QuickPlaneKind): string {
+  return tool === 'angle'
+    ? 'planeAtAngle'
+    : tool === 'midplane'
+      ? 'midplane'
+      : tool === 'alongPath'
+        ? 'planeAlongPath'
+        : tool === 'twoEdges'
+          ? 'planeTwoEdges'
+          : tool === 'threePoints'
+            ? 'planeThreePoints'
+            : tool === 'tangent'
+              ? 'planeTangent'
+              : 'offsetPlane';
+}
+
+function findCreatedPlaneId(beforeIds: ReadonlySet<string>): string | null {
+  const datums = useDocumentStore.getState().document.datums;
+  for (const [id, datum] of Object.entries(datums)) {
+    if (!beforeIds.has(id) && datum?.kind === 'plane') return id;
+  }
+  return null;
+}
+
 function resetState() {
   return {
     active: false,
-    tool: 'offset' as const,
+    tool: 'offset' as QuickPlaneKind,
     editingId: null as string | null,
+    returnTo: null as QuickPlaneReturn | null,
     offsetBase: null as OffsetPlaneBaseRef | null,
     offsetDistance: '0',
     offsetDistanceTyped: false,
@@ -399,6 +442,17 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
     });
   },
 
+  openQuickPlane: (kind, returnTo) => {
+    const toolId = toolIdForPlaneKind(kind);
+    activateTool(toolId, 'Construction');
+    set({
+      ...resetState(),
+      active: true,
+      tool: kind,
+      returnTo,
+    });
+  },
+
   edit: (feature) => {
     const isAngle = feature.type === 'construction.anglePlane';
     const isOffset = feature.type === 'construction.offsetPlane';
@@ -523,26 +577,16 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
     }
   },
 
-  close: () => {
+  close: (options) => {
     const wasEditing = get().editingId !== null;
-    const t = get().tool;
-    const toolId =
-      t === 'angle'
-        ? 'planeAtAngle'
-        : t === 'midplane'
-          ? 'midplane'
-          : t === 'alongPath'
-            ? 'planeAlongPath'
-            : t === 'twoEdges'
-              ? 'planeTwoEdges'
-              : t === 'threePoints'
-                ? 'planeThreePoints'
-                : t === 'tangent'
-                  ? 'planeTangent'
-                  : 'offsetPlane';
+    const returnTo = get().returnTo;
+    const toolId = toolIdForPlaneKind(get().tool);
     deactivateTool(toolId);
     set(resetState());
     if (wasEditing) resumeFeatureTip();
+    if (returnTo && !options?.external) {
+      returnTo.onComplete(null);
+    }
   },
 
   toggleOriginPicker: () => set((s) => ({ showOriginPicker: !s.showOriginPicker })),
@@ -895,12 +939,17 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
             meta: { source: 'ui' as const, label: 'Offset Plane' },
           };
       runAcceptedCommand(cmd, () => {
+        const returnTo = state.returnTo;
+        const beforeDatums = returnTo
+          ? new Set(Object.keys(useDocumentStore.getState().document.datums))
+          : null;
         deactivateTool('offsetPlane');
         set(resetState());
         useSelectionStore.getState().clear();
         try {
           useDocumentStore.getState().dispatch(cmd);
           if (editingId) resumeFeatureTip();
+          if (returnTo && beforeDatums) returnTo.onComplete(findCreatedPlaneId(beforeDatums));
         } catch (err) {
           activateTool('offsetPlane', 'Construction');
           set({
@@ -908,6 +957,7 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
             active: true,
             tool: 'offset',
             editingId,
+            returnTo,
             offsetBase,
             offsetDistance: state.offsetDistance,
             offsetFlipped,
@@ -950,12 +1000,17 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
             meta: { source: 'ui' as const, label: 'Midplane' },
           };
       runAcceptedCommand(cmd, () => {
+        const returnTo = state.returnTo;
+        const beforeDatums = returnTo
+          ? new Set(Object.keys(useDocumentStore.getState().document.datums))
+          : null;
         deactivateTool('midplane');
         set(resetState());
         useSelectionStore.getState().clear();
         try {
           useDocumentStore.getState().dispatch(cmd);
           if (editingId) resumeFeatureTip();
+          if (returnTo && beforeDatums) returnTo.onComplete(findCreatedPlaneId(beforeDatums));
         } catch (err) {
           activateTool('midplane', 'Construction');
           set({
@@ -963,6 +1018,7 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
             active: true,
             tool: 'midplane',
             editingId,
+            returnTo,
             midplane1,
             midplane2,
             midplanePick: 2,
@@ -1019,12 +1075,17 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
       runAcceptedCommand(
         cmd,
         () => {
+          const returnTo = state.returnTo;
+          const beforeDatums = returnTo
+            ? new Set(Object.keys(useDocumentStore.getState().document.datums))
+            : null;
           deactivateTool('planeTwoEdges');
           set(resetState());
           useSelectionStore.getState().clear();
           try {
             useDocumentStore.getState().dispatch(cmd);
             if (editingId) resumeFeatureTip();
+            if (returnTo && beforeDatums) returnTo.onComplete(findCreatedPlaneId(beforeDatums));
           } catch (err) {
             activateTool('planeTwoEdges', 'Construction');
             set({
@@ -1032,6 +1093,7 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
               active: true,
               tool: 'twoEdges',
               editingId,
+              returnTo,
               twoEdge1,
               twoEdge2,
               error: err instanceof Error ? err.message : String(err),
@@ -1085,12 +1147,17 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
       runAcceptedCommand(
         cmd,
         () => {
+          const returnTo = state.returnTo;
+          const beforeDatums = returnTo
+            ? new Set(Object.keys(useDocumentStore.getState().document.datums))
+            : null;
           deactivateTool('planeThreePoints');
           set(resetState());
           useSelectionStore.getState().clear();
           try {
             useDocumentStore.getState().dispatch(cmd);
             if (editingId) resumeFeatureTip();
+            if (returnTo && beforeDatums) returnTo.onComplete(findCreatedPlaneId(beforeDatums));
           } catch (err) {
             activateTool('planeThreePoints', 'Construction');
             set({
@@ -1098,6 +1165,7 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
               active: true,
               tool: 'threePoints',
               editingId,
+              returnTo,
               point1,
               point2,
               point3,
@@ -1158,12 +1226,17 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
       runAcceptedCommand(
         cmd,
         () => {
+          const returnTo = state.returnTo;
+          const beforeDatums = returnTo
+            ? new Set(Object.keys(useDocumentStore.getState().document.datums))
+            : null;
           deactivateTool('planeTangent');
           set(resetState());
           useSelectionStore.getState().clear();
           try {
             useDocumentStore.getState().dispatch(cmd);
             if (editingId) resumeFeatureTip();
+            if (returnTo && beforeDatums) returnTo.onComplete(findCreatedPlaneId(beforeDatums));
           } catch (err) {
             activateTool('planeTangent', 'Construction');
             set({
@@ -1171,6 +1244,7 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
               active: true,
               tool: 'tangent',
               editingId,
+              returnTo,
               tangentFace,
               tangentAngle: state.tangentAngle,
               error: err instanceof Error ? err.message : String(err),
@@ -1218,12 +1292,17 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
       runAcceptedCommand(
         cmd,
         () => {
+          const returnTo = state.returnTo;
+          const beforeDatums = returnTo
+            ? new Set(Object.keys(useDocumentStore.getState().document.datums))
+            : null;
           deactivateTool('planeAlongPath');
           set(resetState());
           useSelectionStore.getState().clear();
           try {
             useDocumentStore.getState().dispatch(cmd);
             if (editingId) resumeFeatureTip();
+            if (returnTo && beforeDatums) returnTo.onComplete(findCreatedPlaneId(beforeDatums));
           } catch (err) {
             activateTool('planeAlongPath', 'Construction');
             set({
@@ -1231,6 +1310,7 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
               active: true,
               tool: 'alongPath',
               editingId,
+              returnTo,
               pathRef,
               pathDistance: String(ratio),
               error: err instanceof Error ? err.message : String(err),
@@ -1289,12 +1369,17 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
           meta: { source: 'ui' as const, label: 'Plane at Angle' },
         };
     runAcceptedCommand(cmd, () => {
+      const returnTo = state.returnTo;
+      const beforeDatums = returnTo
+        ? new Set(Object.keys(useDocumentStore.getState().document.datums))
+        : null;
       deactivateTool('planeAtAngle');
       set(resetState());
       useSelectionStore.getState().clear();
       try {
         useDocumentStore.getState().dispatch(cmd);
         if (editingId) resumeFeatureTip();
+        if (returnTo && beforeDatums) returnTo.onComplete(findCreatedPlaneId(beforeDatums));
       } catch (err) {
         activateTool('planeAtAngle', 'Construction');
         set({
@@ -1302,6 +1387,7 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
           active: true,
           tool: 'angle',
           editingId,
+          returnTo,
           angleAxis,
           angleRefPlane,
           angleValue: state.angleValue,
@@ -1321,7 +1407,7 @@ registerToolSession({
   },
   close: () => {
     const s = useConstructionPlaneStore.getState();
-    if (s.active && s.tool === 'offset') s.close();
+    if (s.active && s.tool === 'offset') s.close({ external: true });
   },
 });
 
@@ -1334,7 +1420,7 @@ registerToolSession({
   },
   close: () => {
     const s = useConstructionPlaneStore.getState();
-    if (s.active && s.tool === 'angle') s.close();
+    if (s.active && s.tool === 'angle') s.close({ external: true });
   },
 });
 
@@ -1347,7 +1433,7 @@ registerToolSession({
   },
   close: () => {
     const s = useConstructionPlaneStore.getState();
-    if (s.active && s.tool === 'midplane') s.close();
+    if (s.active && s.tool === 'midplane') s.close({ external: true });
   },
 });
 
@@ -1360,7 +1446,7 @@ registerToolSession({
   },
   close: () => {
     const s = useConstructionPlaneStore.getState();
-    if (s.active && s.tool === 'alongPath') s.close();
+    if (s.active && s.tool === 'alongPath') s.close({ external: true });
   },
 });
 
@@ -1373,7 +1459,7 @@ registerToolSession({
   },
   close: () => {
     const s = useConstructionPlaneStore.getState();
-    if (s.active && s.tool === 'twoEdges') s.close();
+    if (s.active && s.tool === 'twoEdges') s.close({ external: true });
   },
 });
 
@@ -1386,7 +1472,7 @@ registerToolSession({
   },
   close: () => {
     const s = useConstructionPlaneStore.getState();
-    if (s.active && s.tool === 'threePoints') s.close();
+    if (s.active && s.tool === 'threePoints') s.close({ external: true });
   },
 });
 
@@ -1399,6 +1485,6 @@ registerToolSession({
   },
   close: () => {
     const s = useConstructionPlaneStore.getState();
-    if (s.active && s.tool === 'tangent') s.close();
+    if (s.active && s.tool === 'tangent') s.close({ external: true });
   },
 });
