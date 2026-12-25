@@ -1094,7 +1094,8 @@ export function FusionRibbon() {
       minWidth: menuW,
       maxHeight: '65vh',
       overflowY: 'auto',
-      scrollbarWidth: 'none',
+      scrollbarWidth: 'thin',
+      scrollbarColor: 'var(--gcad-border-strong) transparent',
       zIndex: surfaceZ,
     };
   };
@@ -1110,7 +1111,17 @@ export function FusionRibbon() {
 
   return (
     <>
-      <style>{`.gcad-fusion-menu::-webkit-scrollbar { display: none; }`}</style>
+      <style>{`
+        .gcad-fusion-menu::-webkit-scrollbar { width: 5px; height: 5px; }
+        .gcad-fusion-menu::-webkit-scrollbar-track { background: transparent; }
+        .gcad-fusion-menu::-webkit-scrollbar-thumb {
+          background: var(--gcad-border-strong);
+          border-radius: 999px;
+        }
+        .gcad-fusion-menu::-webkit-scrollbar-thumb:hover {
+          background: var(--gcad-text-muted);
+        }
+      `}</style>
       <div
         ref={wrapRef}
         data-ribbon-preset="fusion"

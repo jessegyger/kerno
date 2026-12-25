@@ -963,7 +963,8 @@ export function SketchToolbar() {
       minWidth: menuWidth,
       maxHeight: '72vh',
       overflowY: 'auto',
-      scrollbarWidth: 'none',
+      scrollbarWidth: 'thin',
+      scrollbarColor: 'var(--gcad-border-strong) transparent',
       touchAction: draggingFromMenu || customizing || !menuOverflows ? 'none' : 'pan-y',
       zIndex: surfaceZ,
       ...(draggingFromMenu ? { opacity: 0, pointerEvents: 'none' } : null),
@@ -982,7 +983,17 @@ export function SketchToolbar() {
 
   return (
     <>
-      <style>{`.gcad-toolbar-menu::-webkit-scrollbar { display: none; }`}</style>
+      <style>{`
+        .gcad-toolbar-menu::-webkit-scrollbar { width: 5px; height: 5px; }
+        .gcad-toolbar-menu::-webkit-scrollbar-track { background: transparent; }
+        .gcad-toolbar-menu::-webkit-scrollbar-thumb {
+          background: var(--gcad-border-strong);
+          border-radius: 999px;
+        }
+        .gcad-toolbar-menu::-webkit-scrollbar-thumb:hover {
+          background: var(--gcad-text-muted);
+        }
+      `}</style>
 
       {toolbars.map((bar) => {
         const barButtonSize = bar.buttonSize ?? buttonSize;
@@ -1881,6 +1892,7 @@ export function SketchToolbar() {
           ref={menuPanelRef}
           role="menu"
           aria-label="File and export"
+          className="gcad-toolbar-menu"
           style={computeMenuStyle(openMenu)}
           onPointerDownCapture={raiseToolbar}
         >

@@ -171,6 +171,9 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('Faces');
     expect(html).toContain('Features');
     expect(html).toContain('Pick plane');
+    expect(html).toContain('data-step-state="done"');
+    expect(html).toContain('data-step-state="missing"');
+    expect(html).toContain('aria-required="true"');
     expect(html).toContain('References');
     expect(html).toContain('Symmetry');
     expect(html).toContain('Mirror Half');

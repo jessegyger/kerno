@@ -65,6 +65,7 @@ function StepBadge({
   done: boolean;
 }) {
   const accent = hudAccent('solid');
+  const needsPick = !done && !active;
   return (
     <span
       aria-hidden="true"
@@ -79,13 +80,24 @@ function StepBadge({
         fontSize: 9.5,
         fontWeight: 700,
         lineHeight: 1,
-        border: `1px solid ${active || done ? accent : cssVar('border-strong')}`,
+        boxSizing: 'border-box',
+        border: done
+          ? `1px solid ${accent}`
+          : active
+            ? `1px solid ${accent}`
+            : `1.5px dashed color-mix(in srgb, ${accent} 80%, ${cssVar('text-muted')})`,
         background: active
           ? accent
           : done
             ? `color-mix(in srgb, ${accent} 18%, transparent)`
             : 'transparent',
-        color: active ? cssVar('accent-text') : done ? accent : cssVar('text-muted'),
+        color: active
+          ? cssVar('accent-text')
+          : done
+            ? accent
+            : needsPick
+              ? `color-mix(in srgb, ${accent} 85%, ${cssVar('text')})`
+              : cssVar('text-muted'),
       }}
     >
       {done ? <Check size={9} strokeWidth={3} /> : step}
@@ -303,14 +315,22 @@ function MirrorHudBody({
     <HudPair gap={5} fullWidthInVertical>
       <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
         <HudSteps ariaLabel="Mirror selection step">
-          <span style={stepSegmentStyle(pick === 'objects', false, isVertical)}>
+          <span
+            data-step-state={objectCount > 0 ? 'done' : pick === 'objects' ? 'active' : 'missing'}
+            style={stepSegmentStyle(pick === 'objects', objectCount > 0, false, isVertical)}
+          >
             <button
               type="button"
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => setPick('objects')}
               aria-pressed={pick === 'objects'}
-              style={stepHitBtnStyle(pick === 'objects')}
-              title={`Step 1: Select ${type === 'bodies' ? 'bodies' : type === 'features' ? 'features' : 'faces'} to mirror (Tab to switch)`}
+              aria-required={objectCount === 0 ? true : undefined}
+              style={stepHitBtnStyle(pick === 'objects', objectCount > 0)}
+              title={
+                objectCount > 0
+                  ? `Step 1 complete (${objectCount} selected) — click to add/change`
+                  : `Required — Step 1: Select ${type === 'bodies' ? 'bodies' : type === 'features' ? 'features' : 'faces'} to mirror (Tab to switch)`
+              }
             >
               <StepBadge step={1} active={pick === 'objects'} done={objectCount > 0} />
               <span style={stepTextStyle}>{objectLabel}</span>
@@ -333,14 +353,22 @@ function MirrorHudBody({
             )}
           </span>
 
-          <span style={stepSegmentStyle(pick === 'plane', true, isVertical)}>
+          <span
+            data-step-state={plane !== null ? 'done' : pick === 'plane' ? 'active' : 'missing'}
+            style={stepSegmentStyle(pick === 'plane', plane !== null, true, isVertical)}
+          >
             <button
               type="button"
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => setPick('plane')}
               aria-pressed={pick === 'plane'}
-              style={stepHitBtnStyle(pick === 'plane')}
-              title="Step 2: Select a planar face or plane as the mirror plane (Tab to switch)"
+              aria-required={plane === null ? true : undefined}
+              style={stepHitBtnStyle(pick === 'plane', plane !== null)}
+              title={
+                plane !== null
+                  ? 'Step 2 complete — click to change mirror plane'
+                  : 'Required — Step 2: Select a planar face or plane as the mirror plane (Tab to switch)'
+              }
             >
               <StepBadge step={2} active={pick === 'plane'} done={plane !== null} />
               <span style={stepTextStyle}>{planeLabel(plane)}</span>
@@ -577,7 +605,15 @@ function MirrorHudBody({
           type="submit"
           disabled={!canCommit}
           style={commitBtnStyle(!canCommit)}
-          title="Apply mirror (Enter)"
+          title={
+            canCommit
+              ? 'Apply mirror (Enter)'
+              : objectCount === 0 && plane === null
+                ? `Select ${type} and pick a mirror plane first`
+                : objectCount === 0
+                  ? `Select ${type} to mirror first`
+                  : 'Pick a mirror plane first'
+          }
         >
           OK
         </button>
@@ -586,20 +622,46 @@ function MirrorHudBody({
   );
 }
 
-function stepSegmentStyle(on: boolean, borderLeft: boolean, isVertical: boolean): React.CSSProperties {
+function stepSegmentStyle(
+  on: boolean,
+  done: boolean,
+  borderLeft: boolean,
+  isVertical: boolean,
+): React.CSSProperties {
+  const accent = hudAccent('solid');
+  const needsPick = !done && !on;
   const base = hudStepSegmentStyle('solid', on, borderLeft);
-  if (isVertical) {
-    return { ...base, flex: '1 1 0%', minWidth: 0, justifyContent: 'space-between', overflow: 'hidden' };
-  }
-  return base;
+  return {
+    ...base,
+    height: '100%',
+    padding: '0 8px',
+    boxSizing: 'border-box',
+    boxShadow: on ? `inset 0 -2px 0 ${accent}` : undefined,
+    borderBottom: needsPick
+      ? `1.5px dashed color-mix(in srgb, ${accent} 65%, transparent)`
+      : undefined,
+    ...(isVertical
+      ? { flex: '1 1 0%', minWidth: 0, justifyContent: 'space-between', overflow: 'hidden' }
+      : null),
+  };
 }
 
-function stepHitBtnStyle(on: boolean): React.CSSProperties {
+function stepHitBtnStyle(on: boolean, done: boolean): React.CSSProperties {
+  const accent = hudAccent('solid');
+  const needsPick = !done && !on;
   return {
     ...hudStepHitBtnStyle('solid', on),
+    height: '100%',
     display: 'inline-flex',
     alignItems: 'center',
     gap: 5,
+    color: on
+      ? accent
+      : done
+        ? cssVar('text')
+        : needsPick
+          ? `color-mix(in srgb, ${accent} 58%, ${cssVar('text')})`
+          : cssVar('text-faint'),
     whiteSpace: 'nowrap',
     minWidth: 0,
     overflow: 'hidden',

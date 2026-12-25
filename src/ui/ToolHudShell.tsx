@@ -1545,9 +1545,14 @@ export function HudSteps({
               ...hudStepsGroupStyle,
               display: 'flex',
               width: '100%',
-              minHeight: 30,
+              height: 30,
+              boxSizing: 'border-box',
             }
-          : hudStepsGroupStyle
+          : {
+              ...hudStepsGroupStyle,
+              height: 26,
+              boxSizing: 'border-box',
+            }
       }
     >
       {children}

@@ -163,6 +163,7 @@ export function QuickPlaneButton({
         style={{
           width: size,
           height: size,
+          boxSizing: 'border-box',
           padding: 0,
           borderRadius: 6,
           border: `1px solid ${open ? cssVar('palette-construction') : cssVar('border')}`,
