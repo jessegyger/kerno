@@ -1451,6 +1451,7 @@ export function HudSection({
   children: React.ReactNode;
 }) {
   const layout = useHudLayout();
+  const isPhoneHorizontal = useIsPhoneHorizontal();
   if (layout === 'vertical') {
     return (
       <div
@@ -1493,9 +1494,9 @@ export function HudSection({
         display: 'flex',
         alignItems: 'center',
         flexWrap: 'wrap',
-        justifyContent: 'center',
+        justifyContent: isPhoneHorizontal ? 'flex-start' : 'center',
         gap: 7,
-        width: horizontalFullRow ? '100%' : 'auto',
+        width: horizontalFullRow || isPhoneHorizontal ? '100%' : 'auto',
         paddingTop: horizontalFullRow && divided ? 5 : 0,
         borderTop: horizontalFullRow && divided ? `1px solid ${cssVar('border')}` : 'none',
       }}

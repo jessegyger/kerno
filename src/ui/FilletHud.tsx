@@ -20,14 +20,22 @@ import { VertexSetbacksHud } from './VertexSetbacksHud';
 import { autoFocusSelect, bindDraggedInput } from './dragInput';
 import {
   HudActions,
+  HudCheckbox,
   HudField,
+  HudSection,
   HudSegmented,
-  HudStatusPill,
+  HudStepBadge,
+  HudSteps,
+  HudTabs,
   ToolHudShell,
   adaptiveFieldBoxStyle,
   adaptiveInputStyle,
   adaptiveModeBtnStyle,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
   useHudLayout,
+  useIsPhoneHorizontal,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
@@ -35,6 +43,11 @@ import { cssVar } from './theme';
 import { formatLength } from '../core/expressions/units';
 import { useDisplayLengthUnit } from './UnitLabel';
 import { useToolDockStore } from './toolDockStore';
+
+const FILLET_OP_TABS = [
+  { id: 'fillet', label: 'Fillet', title: 'Round edges or corners' },
+  { id: 'chamfer', label: 'Chamfer', title: 'Switch to chamfer bevel mode' },
+] as const;
 
 export function FilletHud() {
   const active = useFilletStore((s) => s.active);
@@ -127,6 +140,16 @@ function FilletHudInner() {
       title={isVertexMode ? 'Fillet Vertex' : 'Fillet'}
       verticalWidth={268}
       autoHeight
+      phoneHeaderSlot={
+        <HudTabs
+          ariaLabel="Edge operation"
+          activeId="fillet"
+          onChange={(id) => {
+            if (id === 'chamfer') switchFilletToChamfer();
+          }}
+          tabs={FILLET_OP_TABS}
+        />
+      }
       onSubmit={commit}
       onClose={close}
       closeLabel="Cancel fillet"
@@ -232,6 +255,8 @@ function FilletHudBody({
   toggleVertexSnap: () => void;
 }) {
   const layout = useHudLayout();
+  const isVertical = layout === 'vertical';
+  const isPhoneHorizontal = useIsPhoneHorizontal();
   const tangentChain = useFilletStore((s) => s.tangentChain);
   const setTangentChain = useFilletStore((s) => s.setTangentChain);
   const fullness = useFilletStore((s) => s.fullness);
@@ -274,100 +299,83 @@ function FilletHudBody({
   const totalSelected = edgesCount + verticesCount;
   const selectionLabel =
     totalSelected === 0
-      ? 'Click edges or corners to select'
+      ? 'Select edges or corners'
       : atMaxLimit && maxRadiusMm && maxRadiusMm > 0
         ? `Max ${formatLength(maxRadiusMm, displayUnit)}`
         : edgesCount > 0 && verticesCount > 0
           ? `${edgesCount} edge${edgesCount === 1 ? '' : 's'}, ${verticesCount} corner${verticesCount === 1 ? '' : 's'}`
           : verticesCount > 0
-            ? `${verticesCount} corner${verticesCount === 1 ? '' : 's'} selected`
-            : `${edgesCount} edge${edgesCount === 1 ? '' : 's'} selected`;
+            ? `${verticesCount} corner${verticesCount === 1 ? '' : 's'}`
+            : `${edgesCount} edge${edgesCount === 1 ? '' : 's'}`;
+
+  const selectionRow = (
+    <div style={isVertical ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
+      <HudSteps ariaLabel="Fillet selection step">
+        <span
+          data-step-state={totalSelected > 0 ? 'done' : 'active'}
+          style={hudStepSegmentStateStyle('solid', totalSelected === 0, totalSelected > 0, false, isVertical)}
+        >
+          <span
+            aria-required={totalSelected === 0 ? true : undefined}
+            style={{
+              ...hudStepHitStateBtnStyle('solid', totalSelected === 0, totalSelected > 0),
+              cursor: 'default',
+            }}
+            title={
+              totalSelected > 0
+                ? 'Click more edges or corners to add, or press × to clear'
+                : 'Required — Click edges or corners to fillet'
+            }
+          >
+            <HudStepBadge step={1} active={totalSelected === 0} done={totalSelected > 0} />
+            <span style={hudStepTextStyle}>{selectionLabel}</span>
+          </span>
+          {totalSelected > 0 ? (
+            <button
+              type="button"
+              aria-label="Clear selected edges"
+              title="Clear selection"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                clearEdges();
+                clearVertices();
+              }}
+              style={clearBtnStyle}
+            >
+              ×
+            </button>
+          ) : null}
+        </span>
+      </HudSteps>
+    </div>
+  );
+
   return (
     <>
-      <HudSegmented ariaLabel="Edge operation">
-        <button
-          type="button"
-          aria-pressed={true}
-          onMouseDown={(event) => event.preventDefault()}
-          style={adaptiveModeBtnStyle('solid', true, layout)}
-        >
-          Fillet
-        </button>
-        <button
-          type="button"
-          aria-pressed={false}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => switchFilletToChamfer()}
-          style={adaptiveModeBtnStyle('solid', false, layout)}
-        >
-          Chamfer
-        </button>
-      </HudSegmented>
-
-      <HudStatusPill filled={totalSelected > 0} active={totalSelected === 0}>
-        <span
-          style={{
-            fontSize: 12,
-            color: totalSelected > 0 ? cssVar('text') : cssVar('text-muted'),
-            padding: layout === 'vertical' ? 0 : '0 6px',
+      {!isPhoneHorizontal && (
+        <HudTabs
+          ariaLabel="Edge operation"
+          activeId="fillet"
+          onChange={(id) => {
+            if (id === 'chamfer') switchFilletToChamfer();
           }}
-        >
-          {selectionLabel}
-        </span>
-        {totalSelected > 0 ? (
-          <button
-            type="button"
-            aria-label="Clear selected edges"
-            title="Clear selection"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => {
-              clearEdges();
-              clearVertices();
-            }}
-            style={{
-              width: 20,
-              height: 20,
-              padding: 0,
-              marginRight: 3,
-              border: 'none',
-              borderRadius: 4,
-              background: 'transparent',
-              color: cssVar('text-muted'),
-              fontSize: 14,
-              lineHeight: 1,
-              cursor: 'pointer',
-            }}
-          >
-            ×
-          </button>
-        ) : null}
-      </HudStatusPill>
+          tabs={FILLET_OP_TABS}
+        />
+      )}
+
+      {isPhoneHorizontal ? (
+        <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
+          {selectionRow}
+        </div>
+      ) : (
+        selectionRow
+      )}
 
       {!isVertexMode && (
-        <div
-          style={{
-            display: 'flex',
-            flexDirection: layout === 'vertical' ? 'column' : 'row',
-            alignItems: layout === 'vertical' ? 'stretch' : 'center',
-            gap: layout === 'vertical' ? 4 : 6,
-            width: layout === 'vertical' ? '100%' : 'auto',
-          }}
-        >
-          {layout === 'vertical' && (
-            <span
-              style={{
-                fontSize: 10.5,
-                fontWeight: 600,
-                letterSpacing: '0.04em',
-                textTransform: 'uppercase',
-                color: cssVar('text-muted'),
-                paddingLeft: 1,
-              }}
-            >
-              Type
-            </span>
-          )}
-          <HudSegmented ariaLabel="Fillet radius type">
+        <HudSection title="Type" divided={isVertical}>
+          <HudSegmented connected ariaLabel="Fillet radius type">
             {(
               [
                 ['constant', 'Constant', 'Constant radius along the entire edge'],
@@ -384,10 +392,11 @@ function FilletHudBody({
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => setFilletType(id)}
                 style={{
-                  ...adaptiveModeBtnStyle('solid', filletType === id, layout),
-                  padding: layout === 'vertical' ? '0 5px' : undefined,
-                  fontSize: layout === 'vertical' ? 11 : undefined,
-                  flex: layout === 'vertical' ? (id === 'twoDistances' ? '1.55 1 auto' : '1 1 auto') : '0 0 auto',
+                  ...adaptiveModeBtnStyle('solid', filletType === id, layout, {
+                    height: 26,
+                    padding: isPhoneHorizontal ? '0 6px' : '0 7px',
+                    fontSize: isPhoneHorizontal ? 11 : 11.5,
+                  }),
                   whiteSpace: 'nowrap',
                 }}
               >
@@ -395,7 +404,7 @@ function FilletHudBody({
               </button>
             ))}
           </HudSegmented>
-        </div>
+        </HudSection>
       )}
 
       <HudField
@@ -618,30 +627,8 @@ function FilletHudBody({
 
       {!isVertexMode && (
         <>
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: layout === 'vertical' ? 'column' : 'row',
-              alignItems: layout === 'vertical' ? 'stretch' : 'center',
-              gap: layout === 'vertical' ? 4 : 6,
-              width: layout === 'vertical' ? '100%' : 'auto',
-            }}
-          >
-            {layout === 'vertical' && (
-              <span
-                style={{
-                  fontSize: 10.5,
-                  fontWeight: 600,
-                  letterSpacing: '0.04em',
-                  textTransform: 'uppercase',
-                  color: cssVar('text-muted'),
-                  paddingLeft: 1,
-                }}
-              >
-                Profile
-              </span>
-            )}
-            <HudSegmented ariaLabel="Fillet profile flavor">
+          <HudSection title="Profile" divided={isVertical}>
+            <HudSegmented connected ariaLabel="Fillet profile flavor">
               {(
                 [
                   ['circular', 'Circ'],
@@ -674,10 +661,11 @@ function FilletHudBody({
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => setContinuity(id)}
                     style={{
-                      ...adaptiveModeBtnStyle('solid', continuity === id, layout),
-                      padding: layout === 'vertical' ? '0 7px' : undefined,
-                      fontSize: layout === 'vertical' ? 11.5 : undefined,
-                      flex: layout === 'vertical' ? (id === 'print' ? '1.35 1 auto' : '1 1 auto') : '0 0 auto',
+                      ...adaptiveModeBtnStyle('solid', continuity === id, layout, {
+                        height: 26,
+                        padding: isPhoneHorizontal ? '0 6px' : '0 7px',
+                        fontSize: isPhoneHorizontal ? 11 : 11.5,
+                      }),
                       whiteSpace: 'nowrap',
                       opacity: disabled ? 0.4 : 1,
                       cursor: disabled ? 'default' : 'pointer',
@@ -688,7 +676,7 @@ function FilletHudBody({
                 );
               })}
             </HudSegmented>
-          </div>
+          </HudSection>
 
           {continuity === 'print' && filletType !== 'variable' && (
             <div
@@ -920,8 +908,8 @@ function FilletHudBody({
             </>
           )}
 
-          <HudField label="Corner" hideLabelInHorizontal>
-            <HudSegmented ariaLabel="Fillet corner flavor">
+          <HudSection title="Corner" divided={isVertical}>
+            <HudSegmented connected ariaLabel="Fillet corner flavor">
               {(
                 [
                   ['patch', 'Patch'],
@@ -954,7 +942,7 @@ function FilletHudBody({
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => setCornerFlavor(id)}
                     style={{
-                      ...adaptiveModeBtnStyle('solid', cornerFlavor === id, layout),
+                      ...adaptiveModeBtnStyle('solid', cornerFlavor === id, layout, { height: 26 }),
                       opacity: disabled ? 0.38 : 1,
                       cursor: disabled ? 'not-allowed' : 'pointer',
                     }}
@@ -964,45 +952,43 @@ function FilletHudBody({
                 );
               })}
             </HudSegmented>
-          </HudField>
+          </HudSection>
 
           {filletType === 'constant' && wallInfo.pairCount > 0 && (
-            <>
-              <HudField label="Wall" hideLabelInHorizontal>
-                <HudSegmented ariaLabel="Uniform wall thickness fillet">
-                  {concentricWall && (
-                    <button
-                      type="button"
-                      title={
-                        concentricWallRef === 'outer'
-                          ? 'Radius controls Outer corner — click to swap so Radius controls Inner corner'
-                          : 'Radius controls Inner corner — click to swap so Radius controls Outer corner'
-                      }
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => swapConcentricWallRef()}
-                      style={adaptiveModeBtnStyle('solid', false, layout)}
-                    >
-                      {concentricWallRef === 'outer' ? 'Outer ⇄' : 'Inner ⇄'}
-                    </button>
-                  )}
+            <HudSection title="Wall" divided={isVertical}>
+              <HudSegmented connected ariaLabel="Uniform wall thickness fillet">
+                {concentricWall && (
                   <button
                     type="button"
-                    aria-pressed={concentricWall}
-                    title="Keep uniform wall thickness (R_out − R_in = wall thickness) across paired outer/inner corners for clean 3D printing"
+                    title={
+                      concentricWallRef === 'outer'
+                        ? 'Radius controls Outer corner — click to swap so Radius controls Inner corner'
+                        : 'Radius controls Inner corner — click to swap so Radius controls Outer corner'
+                    }
                     onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => setConcentricWall(!concentricWall)}
-                    style={adaptiveModeBtnStyle('solid', concentricWall, layout)}
+                    onClick={() => swapConcentricWallRef()}
+                    style={adaptiveModeBtnStyle('solid', false, layout, { height: 26 })}
                   >
-                    Uniform
+                    {concentricWallRef === 'outer' ? 'Outer ⇄' : 'Inner ⇄'}
                   </button>
-                </HudSegmented>
-              </HudField>
+                )}
+                <button
+                  type="button"
+                  aria-pressed={concentricWall}
+                  title="Keep uniform wall thickness (R_out − R_in = wall thickness) across paired outer/inner corners for clean 3D printing"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => setConcentricWall(!concentricWall)}
+                  style={adaptiveModeBtnStyle('solid', concentricWall, layout, { height: 26 })}
+                >
+                  Uniform
+                </button>
+              </HudSegmented>
               {concentricWall && layout === 'vertical' && (
                 <div
                   style={{
                     fontSize: 10.5,
                     color: cssVar('text-muted'),
-                    marginTop: -4,
+                    marginTop: -2,
                     textAlign: 'right',
                     lineHeight: 1.35,
                   }}
@@ -1030,35 +1016,15 @@ function FilletHudBody({
                   )}
                 </div>
               )}
-            </>
+            </HudSection>
           )}
 
-          <HudField label="Chain" hideLabelInHorizontal>
-            <label
-              title="Automatically follow smooth tangent-connected edges when clicking an edge"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                height: 24,
-                padding: '0 6px',
-                borderRadius: 5,
-                cursor: 'pointer',
-                fontSize: 11.5,
-                color: cssVar('text'),
-                userSelect: 'none',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={tangentChain}
-                onChange={(e) => setTangentChain(e.target.checked)}
-                style={{ margin: 0, cursor: 'pointer', accentColor: cssVar('accent') }}
-              />
-              <span>Tangent Chain</span>
-            </label>
-          </HudField>
+          <HudCheckbox
+            checked={tangentChain}
+            onChange={setTangentChain}
+            label="Tangent Chain"
+            title="Automatically follow smooth tangent-connected edges when clicking an edge"
+          />
         </>
       )}
 
@@ -1073,13 +1039,32 @@ function FilletHudBody({
       )}
 
       <HudActions>
-        <button type="submit" style={commitBtn} title="Apply fillet (Enter)">
-          Apply
+        <button
+          type="submit"
+          disabled={totalSelected === 0}
+          style={{ ...hudCommitBtnStyle('solid', totalSelected === 0), height: 26, padding: '0 11px' }}
+          title={totalSelected === 0 ? 'Select edges or corners first' : 'Apply fillet (Enter)'}
+        >
+          OK
         </button>
       </HudActions>
     </>
   );
 }
+
+const clearBtnStyle: React.CSSProperties = {
+  marginLeft: 6,
+  border: 'none',
+  background: 'transparent',
+  color: 'inherit',
+  opacity: 0.7,
+  font: 'inherit',
+  fontSize: 14,
+  lineHeight: 1,
+  padding: 0,
+  cursor: 'pointer',
+  flexShrink: 0,
+};
 
 const unitStyle: React.CSSProperties = hudUnitStyle;
 
@@ -1099,5 +1084,3 @@ const angleStepperBtnStyle: React.CSSProperties = {
   padding: '1px 3px',
   cursor: 'pointer',
 };
-
-const commitBtn: React.CSSProperties = hudCommitBtnStyle('solid');

@@ -423,39 +423,6 @@ function DraftHudBody(props: {
         stepsContent
       )}
 
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 8,
-          width: isVertical ? '100%' : 'auto',
-        }}
-      >
-        <HudCheckbox
-          checked={tangentChain}
-          onChange={props.setTangentChain}
-          label="Tangent Chain"
-          title="Automatically select tangent-connected faces"
-        />
-        <button
-          type="button"
-          aria-pressed={flipPullDirection}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={props.toggleFlipPullDirection}
-          style={{
-            ...hudModeBtnStyle('solid', flipPullDirection),
-            height: isVertical ? 30 : 26,
-            padding: '0 8px',
-            flexShrink: 0,
-            whiteSpace: 'nowrap',
-          }}
-          title="Flip Pull Direction"
-        >
-          ⇅ Flip
-        </button>
-      </div>
-
       <HudSection title={draftType === 'fixedPlane' ? 'Angle' : 'Parting'} divided={isVertical}>
         {draftType === 'fixedPlane' ? (
           <HudSegmented connected ariaLabel="Angle mode">
@@ -531,24 +498,59 @@ function DraftHudBody(props: {
           </button>
         </HudSegmented>
 
-        <HudField label={direction === 'twoSides' ? 'Angle 1' : 'Angle'}>
-          <label style={adaptiveFieldBoxStyle('solid', hot1, layout)}>
-            <VariableOfferInput
-              ref={angleRef}
-              value={angle.replace(/\s*deg$/i, '')}
-              placeholder="5"
-              aria-label="Draft angle in degrees"
-              inputMode="decimal"
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(event) => props.setAngle(event.target.value, 'type')}
-              onFocus={() => props.setHot1(true)}
-              onBlur={() => props.setHot1(false)}
-              style={adaptiveInputStyle(layout)}
-            />
-            <span style={hudUnitStyle}>°</span>
-          </label>
-        </HudField>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: isPhoneHorizontal ? 'flex-start' : 'space-between',
+            flexWrap: 'wrap',
+            gap: isVertical ? 6 : 7,
+            width: isVertical || isPhoneHorizontal ? '100%' : 'auto',
+          }}
+        >
+          <HudField label={direction === 'twoSides' ? 'Angle 1' : 'Angle'}>
+            <label style={adaptiveFieldBoxStyle('solid', hot1, layout)}>
+              <VariableOfferInput
+                ref={angleRef}
+                value={angle.replace(/\s*deg$/i, '')}
+                placeholder="5"
+                aria-label="Draft angle in degrees"
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => props.setAngle(event.target.value, 'type')}
+                onFocus={() => props.setHot1(true)}
+                onBlur={() => props.setHot1(false)}
+                style={adaptiveInputStyle(layout)}
+              />
+              <span style={hudUnitStyle}>°</span>
+            </label>
+          </HudField>
+
+          <button
+            type="button"
+            aria-pressed={flipPullDirection}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={props.toggleFlipPullDirection}
+            style={{
+              ...hudModeBtnStyle('solid', flipPullDirection),
+              height: isVertical ? 30 : 26,
+              padding: '0 8px',
+              flexShrink: 0,
+              whiteSpace: 'nowrap',
+            }}
+            title="Flip Pull Direction"
+          >
+            ⇅ Flip
+          </button>
+
+          <HudCheckbox
+            checked={tangentChain}
+            onChange={props.setTangentChain}
+            label="Tangent Chain"
+            title="Automatically select tangent-connected faces"
+          />
+        </div>
 
         {direction === 'twoSides' ? (
           <HudField label="Angle 2">

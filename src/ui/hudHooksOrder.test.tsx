@@ -14,6 +14,8 @@ import { usePatternPathStore } from '../solid/patternPathSession';
 import { useShellStore } from '../solid/shellSession';
 import { useDraftStore } from '../solid/draftSession';
 import { useScaleStore } from '../solid/scaleSession';
+import { useFilletStore } from '../solid/filletSession';
+import { useChamferStore } from '../solid/chamferSession';
 import { useConstructionPlaneStore } from '../construction/constructionPlaneSession';
 import { SplitBodyHud } from './SplitBodyHud';
 import { MirrorHud } from './MirrorHud';
@@ -26,6 +28,8 @@ import { PatternPathHud } from './PatternPathHud';
 import { ShellHud } from './ShellHud';
 import { DraftHud } from './DraftHud';
 import { ScaleHud } from './ScaleHud';
+import { FilletHud } from './FilletHud';
+import { ChamferHud } from './ChamferHud';
 import { ConstructionPlaneHud } from './ConstructionPlaneHud';
 
 const HOOK_NAME_RE = /^use[A-Z]/;
@@ -387,6 +391,68 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('Parting Line');
     expect(html).toContain('Pull plane');
     expect(html).toContain('Select faces');
+    expect(html).toContain('Tangent Chain');
+    expect(html).toContain('gcad-hud-segmented-connected');
+    expect(html.indexOf('Relative')).toBeLessThan(html.indexOf('Tangent Chain'));
+    expect(html.indexOf('aria-label="Draft angle in degrees"')).toBeLessThan(html.indexOf('⇅ Flip'));
+    expect(html.indexOf('⇅ Flip')).toBeLessThan(html.indexOf('Tangent Chain'));
+  });
+
+  it('renders FilletHud with Fillet/Chamfer tabs, selection step badge, and connected Type/Profile/Corner toggles', () => {
+    const html = renderWithStoreState(
+      useFilletStore,
+      {
+        active: true,
+        edges: [],
+        vertices: [],
+        radius: '2',
+        filletType: 'constant',
+        continuity: 'circular',
+        cornerFlavor: 'patch',
+        concentricWall: false,
+        tangentChain: true,
+        error: null,
+      },
+      () => renderToStaticMarkup(<FilletHud />),
+    );
+    expect(html).toContain('Fillet');
+    expect(html).toContain('Chamfer');
+    expect(html).toContain('role="tablist"');
+    expect(html).toContain('Select edges or corners');
+    expect(html).toContain('data-step-state="active"');
+    expect(html).toContain('aria-required="true"');
+    expect(html).toContain('Type');
+    expect(html).toContain('Profile');
+    expect(html).toContain('Corner');
+    expect(html).toContain('Tangent Chain');
+    expect(html).toContain('gcad-hud-segmented-connected');
+  });
+
+  it('renders ChamferHud with Fillet/Chamfer tabs, selection step badge, and connected Type/Corner toggles', () => {
+    const html = renderWithStoreState(
+      useChamferStore,
+      {
+        active: true,
+        edges: [],
+        vertices: [],
+        mode: 'equal',
+        distance1: '2',
+        distance2: '2',
+        cornerFlavor: 'patch',
+        concentricWall: false,
+        tangentChain: true,
+        error: null,
+      },
+      () => renderToStaticMarkup(<ChamferHud />),
+    );
+    expect(html).toContain('Fillet');
+    expect(html).toContain('Chamfer');
+    expect(html).toContain('role="tablist"');
+    expect(html).toContain('Select edges or corners');
+    expect(html).toContain('data-step-state="active"');
+    expect(html).toContain('aria-required="true"');
+    expect(html).toContain('Type');
+    expect(html).toContain('Corner');
     expect(html).toContain('Tangent Chain');
     expect(html).toContain('gcad-hud-segmented-connected');
   });

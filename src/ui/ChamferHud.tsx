@@ -19,21 +19,34 @@ import { VertexSetbacksHud } from './VertexSetbacksHud';
 import { autoFocusSelect, bindDraggedInput } from './dragInput';
 import {
   HudActions,
+  HudCheckbox,
   HudField,
   HudPair,
+  HudSection,
   HudSegmented,
-  HudStatusPill,
+  HudStepBadge,
+  HudSteps,
+  HudTabs,
   ToolHudShell,
   adaptiveFieldBoxStyle,
   adaptiveInputStyle,
   adaptiveModeBtnStyle,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
   useHudLayout,
+  useIsPhoneHorizontal,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
 import { LengthUnitLabel, useDisplayLengthUnit } from './UnitLabel';
 import { useToolDockStore } from './toolDockStore';
+
+const CHAMFER_OP_TABS = [
+  { id: 'fillet', label: 'Fillet', title: 'Switch to fillet round mode' },
+  { id: 'chamfer', label: 'Chamfer', title: 'Bevel edges or corners' },
+] as const;
 
 export function ChamferHud() {
   const active = useChamferStore((s) => s.active);
@@ -136,6 +149,16 @@ export function ChamferHud() {
       toolId="chamfer3d"
       title={isVertexMode ? 'Chamfer Vertex' : 'Chamfer'}
       verticalWidth={isVertexMode ? 248 : undefined}
+      phoneHeaderSlot={
+        <HudTabs
+          ariaLabel="Edge operation"
+          activeId="chamfer"
+          onChange={(id) => {
+            if (id === 'fillet') switchChamferToFillet();
+          }}
+          tabs={CHAMFER_OP_TABS}
+        />
+      }
       onSubmit={commit}
       onClose={close}
       closeLabel="Cancel chamfer"
@@ -241,6 +264,8 @@ function ChamferHudBody({
   clearSelection: () => void;
 }) {
   const layout = useHudLayout();
+  const isVertical = layout === 'vertical';
+  const isPhoneHorizontal = useIsPhoneHorizontal();
   const displayUnit = useDisplayLengthUnit();
   const tangentChain = useChamferStore((s) => s.tangentChain);
   const setTangentChain = useChamferStore((s) => s.setTangentChain);
@@ -255,12 +280,12 @@ function ChamferHudBody({
   const baseD2Mm = effectiveMode === 'twoDistance' ? (Number.isFinite(parsedD2) && parsedD2 > 0 ? parsedD2 : 0) : baseD1Mm;
   const selectionLabel =
     totalSelected === 0
-      ? 'Click edges or corners to select'
+      ? 'Select edges or corners'
       : edgesCount > 0 && verticesCount > 0
         ? `${edgesCount} edge${edgesCount === 1 ? '' : 's'}, ${verticesCount} corner${verticesCount === 1 ? '' : 's'}`
         : verticesCount > 0
-          ? `${verticesCount} corner${verticesCount === 1 ? '' : 's'} selected`
-          : `${edgesCount} edge${edgesCount === 1 ? '' : 's'} selected`;
+          ? `${verticesCount} corner${verticesCount === 1 ? '' : 's'}`
+          : `${edgesCount} edge${edgesCount === 1 ? '' : 's'}`;
 
   const swapButton = (
     <button
@@ -288,76 +313,93 @@ function ChamferHudBody({
     </button>
   );
 
+  const selectionRow = (
+    <div style={isVertical ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
+      <HudSteps ariaLabel="Chamfer selection step">
+        <span
+          data-step-state={totalSelected > 0 ? 'done' : 'active'}
+          style={hudStepSegmentStateStyle('solid', totalSelected === 0, totalSelected > 0, false, isVertical)}
+        >
+          <span
+            aria-required={totalSelected === 0 ? true : undefined}
+            style={{
+              ...hudStepHitStateBtnStyle('solid', totalSelected === 0, totalSelected > 0),
+              cursor: 'default',
+            }}
+            title={
+              totalSelected > 0
+                ? 'Click more edges or corners to add, or press × to clear'
+                : 'Required — Click edges or corners to chamfer'
+            }
+          >
+            <HudStepBadge step={1} active={totalSelected === 0} done={totalSelected > 0} />
+            <span style={hudStepTextStyle}>{selectionLabel}</span>
+          </span>
+          {totalSelected > 0 ? (
+            <button
+              type="button"
+              aria-label="Clear selection"
+              title="Clear selection"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                clearSelection();
+              }}
+              style={clearBtn}
+            >
+              ×
+            </button>
+          ) : null}
+        </span>
+      </HudSteps>
+    </div>
+  );
+
   return (
     <>
-      <HudSegmented ariaLabel="Edge operation">
-        <button
-          type="button"
-          aria-pressed={false}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => switchChamferToFillet()}
-          style={adaptiveModeBtnStyle('solid', false, layout)}
-        >
-          Fillet
-        </button>
-        <button
-          type="button"
-          aria-pressed={true}
-          onMouseDown={(event) => event.preventDefault()}
-          style={adaptiveModeBtnStyle('solid', true, layout)}
-        >
-          Chamfer
-        </button>
-      </HudSegmented>
-
-      <HudStatusPill filled={totalSelected > 0}>
-        <span
-          style={{
-            padding: layout === 'vertical' ? 0 : '0 6px',
-            fontSize: 12,
-            color: totalSelected > 0 ? cssVar('text') : cssVar('text-muted'),
+      {!isPhoneHorizontal && (
+        <HudTabs
+          ariaLabel="Edge operation"
+          activeId="chamfer"
+          onChange={(id) => {
+            if (id === 'fillet') switchChamferToFillet();
           }}
-        >
-          {selectionLabel}
-        </span>
-        {totalSelected > 0 ? (
-          <button
-            type="button"
-            aria-label="Clear selection"
-            title="Clear selection"
-            onClick={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              clearSelection();
-            }}
-            style={clearBtn}
-          >
-            ×
-          </button>
-        ) : null}
-      </HudStatusPill>
+          tabs={CHAMFER_OP_TABS}
+        />
+      )}
+
+      {isPhoneHorizontal ? (
+        <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
+          {selectionRow}
+        </div>
+      ) : (
+        selectionRow
+      )}
 
       {!vertexOnly && (
-        <HudSegmented ariaLabel="Chamfer mode">
-          <button
-            type="button"
-            aria-pressed={mode === 'equal'}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setMode('equal')}
-            style={adaptiveModeBtnStyle('solid', mode === 'equal', layout)}
-          >
-            Equal
-          </button>
-          <button
-            type="button"
-            aria-pressed={mode === 'twoDistance'}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setMode('twoDistance')}
-            style={adaptiveModeBtnStyle('solid', mode === 'twoDistance', layout)}
-          >
-            Two Distances
-          </button>
-        </HudSegmented>
+        <HudSection title="Type" divided={isVertical}>
+          <HudSegmented connected ariaLabel="Chamfer mode">
+            <button
+              type="button"
+              aria-pressed={mode === 'equal'}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setMode('equal')}
+              style={adaptiveModeBtnStyle('solid', mode === 'equal', layout, { height: 26 })}
+            >
+              Equal
+            </button>
+            <button
+              type="button"
+              aria-pressed={mode === 'twoDistance'}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setMode('twoDistance')}
+              style={adaptiveModeBtnStyle('solid', mode === 'twoDistance', layout, { height: 26 })}
+            >
+              Two Distances
+            </button>
+          </HudSegmented>
+        </HudSection>
       )}
 
       <HudField label={effectiveMode === 'equal' ? 'Distance' : 'Dist 1'} hideLabelInHorizontal>
@@ -446,8 +488,8 @@ function ChamferHudBody({
       ) : null}
 
       {!(edgesCount === 0 && vertices.length > 0) && (
-        <HudField label="Corner" hideLabelInHorizontal>
-          <HudSegmented ariaLabel="Chamfer corner flavor">
+        <HudSection title="Corner" divided={isVertical}>
+          <HudSegmented connected ariaLabel="Chamfer corner flavor">
             {(
               [
                 ['patch', 'Patch'],
@@ -480,7 +522,7 @@ function ChamferHudBody({
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => setCornerFlavor(id)}
                   style={{
-                    ...adaptiveModeBtnStyle('solid', cornerFlavor === id, layout),
+                    ...adaptiveModeBtnStyle('solid', cornerFlavor === id, layout, { height: 26 }),
                     opacity: disabled ? 0.38 : 1,
                     cursor: disabled ? 'not-allowed' : 'pointer',
                   }}
@@ -490,46 +532,44 @@ function ChamferHudBody({
               );
             })}
           </HudSegmented>
-        </HudField>
+        </HudSection>
       )}
 
       {!(edgesCount === 0 && vertices.length > 0) && wallInfo.pairCount > 0 && (
-        <>
-          <HudField label="Wall" hideLabelInHorizontal>
-            <HudSegmented ariaLabel="Uniform wall thickness chamfer">
-              {concentricWall && (
-                <button
-                  type="button"
-                  title={
-                    concentricWallRef === 'outer'
-                      ? 'Distance controls Outer corner — click to swap so Distance controls Inner corner'
-                      : 'Distance controls Inner corner — click to swap so Distance controls Outer corner'
-                  }
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => swapConcentricWallRef()}
-                  style={adaptiveModeBtnStyle('solid', false, layout)}
-                >
-                  {concentricWallRef === 'outer' ? 'Outer ⇄' : 'Inner ⇄'}
-                </button>
-              )}
+        <HudSection title="Wall" divided={isVertical}>
+          <HudSegmented connected ariaLabel="Uniform wall thickness chamfer">
+            {concentricWall && (
               <button
                 type="button"
-                aria-pressed={concentricWall}
-                title="Keep uniform wall thickness across paired outer/inner corners"
+                title={
+                  concentricWallRef === 'outer'
+                    ? 'Distance controls Outer corner — click to swap so Distance controls Inner corner'
+                    : 'Distance controls Inner corner — click to swap so Distance controls Outer corner'
+                }
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => setConcentricWall(!concentricWall)}
-                style={adaptiveModeBtnStyle('solid', concentricWall, layout)}
+                onClick={() => swapConcentricWallRef()}
+                style={adaptiveModeBtnStyle('solid', false, layout, { height: 26 })}
               >
-                Uniform
+                {concentricWallRef === 'outer' ? 'Outer ⇄' : 'Inner ⇄'}
               </button>
-            </HudSegmented>
-          </HudField>
+            )}
+            <button
+              type="button"
+              aria-pressed={concentricWall}
+              title="Keep uniform wall thickness across paired outer/inner corners"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setConcentricWall(!concentricWall)}
+              style={adaptiveModeBtnStyle('solid', concentricWall, layout, { height: 26 })}
+            >
+              Uniform
+            </button>
+          </HudSegmented>
           {concentricWall && layout === 'vertical' && (
             <div
               style={{
                 fontSize: 10.5,
                 color: cssVar('text-muted'),
-                marginTop: -4,
+                marginTop: -2,
                 textAlign: 'right',
                 lineHeight: 1.35,
               }}
@@ -584,36 +624,16 @@ function ChamferHudBody({
               )}
             </div>
           )}
-        </>
+        </HudSection>
       )}
 
       {!(edgesCount === 0 && vertices.length > 0) && (
-        <HudField label="Chain" hideLabelInHorizontal>
-          <label
-            title="Automatically follow smooth tangent-connected edges when clicking an edge"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              height: 24,
-              padding: '0 6px',
-              borderRadius: 5,
-              cursor: 'pointer',
-              fontSize: 11.5,
-              color: cssVar('text'),
-              userSelect: 'none',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={tangentChain}
-              onChange={(e) => setTangentChain(e.target.checked)}
-              style={{ margin: 0, cursor: 'pointer', accentColor: cssVar('accent') }}
-            />
-            <span>Tangent Chain</span>
-          </label>
-        </HudField>
+        <HudCheckbox
+          checked={tangentChain}
+          onChange={setTangentChain}
+          label="Tangent Chain"
+          title="Automatically follow smooth tangent-connected edges when clicking an edge"
+        />
       )}
 
       {edgesCount === 0 && vertices.length === 1 && (
@@ -665,8 +685,13 @@ function ChamferHudBody({
       ) : null}
 
       <HudActions>
-        <button type="submit" style={commitBtn} title="Apply chamfer (Enter)">
-          Apply
+        <button
+          type="submit"
+          disabled={totalSelected === 0}
+          style={{ ...hudCommitBtnStyle('solid', totalSelected === 0), height: 26, padding: '0 11px' }}
+          title={totalSelected === 0 ? 'Select edges or corners first' : 'Apply chamfer (Enter)'}
+        >
+          OK
         </button>
       </HudActions>
     </>
@@ -674,17 +699,17 @@ function ChamferHudBody({
 }
 
 const clearBtn: React.CSSProperties = {
-  width: 20,
-  height: 20,
-  padding: 0,
-  marginRight: 3,
+  marginLeft: 6,
   border: 'none',
-  borderRadius: 4,
   background: 'transparent',
-  color: cssVar('text-muted'),
+  color: 'inherit',
+  opacity: 0.7,
+  font: 'inherit',
   fontSize: 14,
   lineHeight: 1,
+  padding: 0,
   cursor: 'pointer',
+  flexShrink: 0,
 };
 
 const swapBtn: React.CSSProperties = {
@@ -710,5 +735,3 @@ const swapSpacer: React.CSSProperties = {
 };
 
 const unitStyle: React.CSSProperties = hudUnitStyle;
-
-const commitBtn: React.CSSProperties = hudCommitBtnStyle('solid');
