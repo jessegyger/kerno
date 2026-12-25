@@ -688,7 +688,7 @@ export function ToolHudShell({
     gap: 5,
     minWidth: 0,
     overflow: 'hidden',
-    flex: hasTopHeaderBar ? '1 1 auto' : '0 1 auto',
+    flex: hasTopHeaderBar && !(isPhoneHorizontal && phoneHeaderSlot) ? '1 1 auto' : '0 1 auto',
   };
 
   const bodyStyle: React.CSSProperties = isVertical
@@ -863,7 +863,7 @@ export function ToolHudShell({
           <span
             onPointerDown={(e) => e.stopPropagation()}
             onDoubleClick={(e) => e.stopPropagation()}
-            style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}
+            style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0, marginRight: 'auto' }}
           >
             {phoneHeaderSlot}
           </span>

@@ -11,8 +11,10 @@ import { createPortal } from 'react-dom';
 import { PrintLoadingOverlay } from './PrintLoadingOverlay';
 import * as THREE from 'three';
 import {
+  Box,
   Check,
   ChevronDown,
+  ChevronUp,
   ChevronsLeft,
   ChevronsRight,
   ClipboardPaste,
@@ -30,10 +32,13 @@ import {
   Move3d,
   Orbit,
   Palette,
+  PanelRightClose,
+  PanelRightOpen,
   Plus,
   Redo2,
   RotateCcw,
   RotateCw,
+  SlidersHorizontal,
   Trash,
   Undo2,
   X,
@@ -79,14 +84,34 @@ import {
 import {
   clampPrintWindow,
   defaultPrintWindow,
+  printDialogLayoutMode,
   readPrintWindow,
   writePrintWindow,
+  type PrintDialogLayoutMode,
   type PrintWindowBox,
 } from '../print/printWindow';
 import { MenuItem, menuDividerStyle, menuPanelStyle } from './Menu';
 import { renderPrintMeshThumbDataUrl } from './PartPreviewCanvas';
 import { useToastStore } from './Toast';
 import { cssVar, themeColor } from './theme';
+
+const PRINT_SCROLL_CSS = `
+.gcad-print-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--gcad-border-strong) transparent;
+}
+.gcad-print-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.gcad-print-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.gcad-print-scroll::-webkit-scrollbar-thumb {
+  background: var(--gcad-border-strong);
+  border-radius: 999px;
+}
+`;
 
 function disposeObject(object: THREE.Object3D): void {
   object.traverse((child) => {
@@ -273,9 +298,15 @@ interface PrintPreviewActions {
 function PrintPreview({
   onOpenMenu,
   onRegisterActions,
+  compact = false,
+  bottomOverlay,
+  sideOverlay,
 }: {
   onOpenMenu: (target: PrintMenuTarget | null) => void;
   onRegisterActions: (actions: PrintPreviewActions | null) => void;
+  compact?: boolean;
+  bottomOverlay?: React.ReactNode;
+  sideOverlay?: React.ReactNode;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<PrintWorld | null>(null);
@@ -2133,11 +2164,11 @@ function PrintPreview({
       style={{
         position: 'relative',
         flex: 1,
-        minHeight: 0,
+        minHeight: compact ? 180 : 0,
         minWidth: 0,
         background: cssVar('viewport-bg'),
-        borderLeft: `1px solid ${cssVar('border-muted')}`,
-        borderRight: `1px solid ${cssVar('border-muted')}`,
+        borderLeft: compact ? 'none' : `1px solid ${cssVar('border-muted')}`,
+        borderRight: compact ? 'none' : `1px solid ${cssVar('border-muted')}`,
         overflow: 'hidden',
       }}
     >
@@ -2147,19 +2178,19 @@ function PrintPreview({
       <div
         style={{
           position: 'absolute',
-          top: 12,
-          left: 12,
-          right: 14,
+          top: compact ? 8 : 12,
+          left: compact ? 8 : 12,
+          right: compact ? 8 : 14,
           zIndex: 4,
           display: 'flex',
           alignItems: 'flex-start',
           justifyContent: 'space-between',
           flexWrap: 'wrap',
-          gap: 10,
+          gap: compact ? 6 : 10,
           pointerEvents: 'none',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: '1 1 auto' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: compact ? 6 : 8, minWidth: 0, flex: '1 1 auto' }}>
           {readout ? (
             <div
               style={{
@@ -2181,13 +2212,14 @@ function PrintPreview({
 
           {/* Plate selector & inline double-click rename */}
           <div
+            className="gcad-print-scroll"
             style={{
               pointerEvents: 'auto',
               display: 'flex',
               alignItems: 'center',
-              gap: 6,
-              padding: 4,
-              borderRadius: 10,
+              gap: 4,
+              padding: compact ? 3 : 4,
+              borderRadius: compact ? 8 : 10,
               background: cssVar('chrome-inset'),
               border: `1px solid ${cssVar('border')}`,
               boxShadow: cssVar('shadow'),
@@ -2214,8 +2246,8 @@ function PrintPreview({
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 4,
-                  height: 26,
-                  padding: '0 8px',
+                  height: compact ? 24 : 26,
+                  padding: compact ? '0 7px' : '0 8px',
                   borderRadius: 7,
                   background: isActive ? cssVar('accent-soft') : 'transparent',
                   border: `1px solid ${isActive ? cssVar('accent-border-strong') : 'transparent'}`,
@@ -2312,7 +2344,7 @@ function PrintPreview({
             display: 'flex',
             flexDirection: 'row',
             alignItems: 'center',
-            gap: 6,
+            gap: compact ? 5 : 6,
             maxWidth: '100%',
           }}
         >
@@ -2323,23 +2355,23 @@ function PrintPreview({
             onClick={() => worldRef.current?.frame()}
             style={{
               pointerEvents: 'auto',
-              height: 36,
-              padding: '0 11px',
-              borderRadius: 10,
+              height: compact ? 30 : 36,
+              padding: compact ? '0 8px' : '0 11px',
+              borderRadius: compact ? 8 : 10,
               border: `1px solid ${cssVar('border')}`,
               background: cssVar('chrome-inset'),
               color: cssVar('text'),
               boxShadow: cssVar('shadow'),
-              fontSize: 12,
+              fontSize: compact ? 11 : 12,
               fontWeight: 600,
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 6,
+              gap: 5,
               cursor: 'pointer',
               whiteSpace: 'nowrap',
             }}
           >
-            <Focus size={14} />
+            <Focus size={compact ? 13 : 14} />
             <span>Fit</span>
           </button>
           <button
@@ -2351,26 +2383,44 @@ function PrintPreview({
             }}
             style={{
               pointerEvents: 'auto',
-              height: 36,
-              padding: '0 12px',
-              borderRadius: 10,
+              height: compact ? 30 : 36,
+              padding: compact ? '0 9px' : '0 12px',
+              borderRadius: compact ? 8 : 10,
               border: `1px solid ${cssVar('border')}`,
               background: cssVar('chrome-inset'),
               color: cssVar('text'),
               boxShadow: cssVar('shadow'),
-              fontSize: 12,
+              fontSize: compact ? 11 : 12,
               fontWeight: 600,
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 7,
+              gap: compact ? 5 : 7,
               cursor: 'pointer',
+              whiteSpace: 'nowrap',
             }}
           >
-            <Palette size={15} style={{ color: cssVar('accent') }} />
-            <span>Color in Appearance</span>
+            <Palette size={compact ? 14 : 15} style={{ color: cssVar('accent') }} />
+            <span>{compact ? 'Color' : 'Color in Appearance'}</span>
           </button>
+          {sideOverlay}
         </div>
       </div>
+      {bottomOverlay ? (
+        <div
+          style={{
+            position: 'absolute',
+            left: 10,
+            right: 10,
+            bottom: 10,
+            zIndex: 5,
+            display: 'flex',
+            justifyContent: 'center',
+            pointerEvents: 'none',
+          }}
+        >
+          {bottomOverlay}
+        </div>
+      ) : null}
       {/* Inline rename popup directly over the 3D plate badge when double-clicked on the bed */}
       {plateEdit?.source === 'badge' ? (
         <input
@@ -3240,7 +3290,23 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
     active: boolean;
   } | null>(null);
   const suppressRowClickRef = useRef(false);
-  const [narrow, setNarrow] = useState(false);
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280,
+  );
+  const [dialogWidth, setDialogWidth] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280,
+  );
+  const layoutMode: PrintDialogLayoutMode = printDialogLayoutMode(dialogWidth);
+  const isPhone = layoutMode === 'phone';
+  const isTablet = layoutMode === 'tablet';
+  const isCompact = layoutMode !== 'desktop';
+  const fillViewport = viewportWidth < 1080;
+
+  type CompactPrintTab = 'bodies' | 'tools' | 'plate';
+  // On phone, start with the bottom sheet collapsed so the 3D build plate fills ~80% of the screen.
+  const [phoneTab, setPhoneTab] = useState<CompactPrintTab | null>(null);
+  const [tabletTab, setTabletTab] = useState<CompactPrintTab>('tools');
+  const [tabletDrawerOpen, setTabletDrawerOpen] = useState(true);
   const [bodyViewMode, setBodyViewMode] = useState<'list' | 'grid'>('list');
   const [sidebarWidth, setSidebarWidth] = useState(264);
   const sidebarResizeRef = useRef<{
@@ -3297,7 +3363,9 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     const el = dialogRef.current;
     if (!el) return;
-    const update = () => setNarrow(el.clientWidth > 0 && el.clientWidth < 980);
+    const update = () => {
+      if (el.clientWidth > 0) setDialogWidth(el.clientWidth);
+    };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(el);
@@ -3338,6 +3406,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     const onViewportResize = () => {
+      setViewportWidth(window.innerWidth);
       setWindowBox((prev) => clampPrintWindow(prev, window.innerWidth, window.innerHeight));
     };
     window.addEventListener('resize', onViewportResize);
@@ -3585,6 +3654,769 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
         ? `preset:${matchedBuiltinPreset.presetId}`
         : 'custom';
 
+  const activeToolPrompt = mirrorFace
+    ? 'Tap a face to mirror by it'
+    : layOnFace
+      ? 'Tap a face to lay flat'
+      : moveMode
+        ? 'Drag part or gizmo to move / rotate'
+        : null;
+
+  const dismissActiveTool = () => {
+    if (mirrorFace) {
+      cancelMirrorFace();
+      setMirrorMode(false);
+    }
+    if (layOnFace) cancelLayOnFace();
+    if (moveMode) setMoveMode(false);
+  };
+
+  const bodiesPanelContent = (
+    <>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 4,
+          padding: isCompact ? '8px 10px 6px' : '10px 10px 6px',
+          flex: 'none',
+        }}
+      >
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+          <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.08em', color: cssVar('text-faint') }}>
+            BODIES ({onActivePlate.length}/{bodies.length})
+          </span>
+          <button
+            type="button"
+            title="List view"
+            aria-label="List view"
+            aria-pressed={bodyViewMode === 'list'}
+            onClick={() => setBodyViewMode('list')}
+            style={{
+              ...tinyBtn,
+              width: 24,
+              height: 22,
+              padding: 0,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              borderColor: bodyViewMode === 'list' ? cssVar('accent') : cssVar('border'),
+              color: bodyViewMode === 'list' ? cssVar('accent') : cssVar('text-muted'),
+              background: bodyViewMode === 'list' ? cssVar('accent-soft') : 'transparent',
+            }}
+          >
+            <List size={12} />
+          </button>
+          <button
+            type="button"
+            title="Thumbnail grid view"
+            aria-label="Thumbnail grid view"
+            aria-pressed={bodyViewMode === 'grid'}
+            onClick={() => setBodyViewMode('grid')}
+            style={{
+              ...tinyBtn,
+              width: 24,
+              height: 22,
+              padding: 0,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              borderColor: bodyViewMode === 'grid' ? cssVar('accent') : cssVar('border'),
+              color: bodyViewMode === 'grid' ? cssVar('accent') : cssVar('text-muted'),
+              background: bodyViewMode === 'grid' ? cssVar('accent-soft') : 'transparent',
+            }}
+          >
+            <LayoutGrid size={12} />
+          </button>
+          {!isCompact ? (
+            <button
+              type="button"
+              title={sidebarWidth > 320 ? 'Collapse bodies pane' : 'Expand bodies pane'}
+              aria-label={sidebarWidth > 320 ? 'Collapse bodies pane' : 'Expand bodies pane'}
+              onClick={() => setSidebarWidth((w) => (w > 320 ? 264 : 440))}
+              style={{
+                ...tinyBtn,
+                width: 22,
+                padding: 0,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              {sidebarWidth > 320 ? <ChevronsLeft size={12} /> : <ChevronsRight size={12} />}
+            </button>
+          ) : null}
+        </div>
+        <span style={{ display: 'inline-flex', gap: 4 }}>
+          <button type="button" onClick={placeAll} style={tinyBtn}>
+            Place all
+          </button>
+          <button type="button" onClick={() => clearPlate()} style={tinyBtn}>
+            Clear
+          </button>
+        </span>
+      </div>
+      <div className="gcad-print-scroll" style={{ overflowY: 'auto', padding: '0 8px 10px', flex: 1, minHeight: 0 }}>
+        {!isCompact ? (
+          <div style={{ fontSize: 10, color: cssVar('text-faint'), padding: '0 4px 6px', lineHeight: 1.35 }}>
+            Drag a part onto any build plate, or check it to place on {activePlate?.name ?? 'the plate'}.
+          </div>
+        ) : null}
+        <div
+          style={
+            bodyViewMode === 'grid'
+              ? {
+                  display: 'grid',
+                  gridTemplateColumns: isPhone
+                    ? 'repeat(auto-fill, minmax(96px, 1fr))'
+                    : 'repeat(auto-fill, minmax(104px, 1fr))',
+                  gap: 6,
+                }
+              : {
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                }
+          }
+        >
+          {bodies.map((body) => {
+            const active = selectedIds.includes(body.bodyId);
+            const thumbMesh =
+              meshes[body.bodyId] ?? baseMeshes[body.sourceBodyId ?? body.bodyId];
+            const bodyPlate = body.selected
+              ? plates.find((p) => p.id === bodyPlateId(body, plates, activePlateId))
+              : null;
+            const onStartDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+              // On touch screens, keep vertical finger scrolling smooth instead of hijacking into drag-to-plate.
+              if (event.pointerType === 'touch') return;
+              if (event.button !== 0) return;
+              if ((event.target as HTMLElement).closest('input')) return;
+              pendingDragRef.current = {
+                pointerId: event.pointerId,
+                bodyId: body.bodyId,
+                name: body.name,
+                color: body.color,
+                mesh: thumbMesh,
+                startX: event.clientX,
+                startY: event.clientY,
+                active: false,
+              };
+            };
+            const onRowClick = (event: React.MouseEvent<HTMLDivElement>) => {
+              if (suppressRowClickRef.current) return;
+              selectBody(
+                body.bodyId,
+                event.shiftKey || event.ctrlKey || event.metaKey,
+              );
+            };
+            const onRowContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
+              event.preventDefault();
+              event.stopPropagation();
+              if (!selectedIds.includes(body.bodyId)) {
+                selectBody(body.bodyId, false);
+              }
+              setContextMenu({
+                kind: 'part',
+                bodyId: body.bodyId,
+                faceNormal: null,
+                point: null,
+                x: event.clientX,
+                y: event.clientY,
+              });
+            };
+
+            if (bodyViewMode === 'grid') {
+              return (
+                <div
+                  key={body.bodyId}
+                  onPointerDown={onStartDrag}
+                  onClick={onRowClick}
+                  onContextMenu={onRowContextMenu}
+                  style={{
+                    position: 'relative',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 5,
+                    padding: 6,
+                    borderRadius: 8,
+                    cursor: isCompact ? 'pointer' : 'grab',
+                    userSelect: 'none',
+                    touchAction: isCompact ? 'pan-y' : 'none',
+                    background: active ? cssVar('accent-soft') : cssVar('section-bg'),
+                    border: `1px solid ${active ? cssVar('accent-border-strong') : cssVar('border-muted')}`,
+                  }}
+                >
+                  <div style={{ position: 'relative' }}>
+                    <BodyThumb mesh={thumbMesh} color={body.color} size="fill" />
+                    <input
+                      type="checkbox"
+                      checked={body.selected}
+                      aria-label={`Print ${body.name}`}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => event.stopPropagation()}
+                      onChange={() => toggleBody(body.bodyId)}
+                      style={{
+                        position: 'absolute',
+                        top: 5,
+                        left: 5,
+                        width: isCompact ? 18 : 14,
+                        height: isCompact ? 18 : 14,
+                        margin: 0,
+                        accentColor: cssVar('accent'),
+                        cursor: 'pointer',
+                      }}
+                    />
+                    {bodyPlate ? (
+                      <span
+                        style={{
+                          position: 'absolute',
+                          bottom: 5,
+                          right: 5,
+                          padding: '1px 5px',
+                          borderRadius: 4,
+                          fontSize: 9,
+                          fontWeight: 700,
+                          background: 'rgba(16, 18, 23, 0.84)',
+                          border: `1px solid ${bodyPlate.id === activePlateId ? cssVar('accent-border-strong') : cssVar('border')}`,
+                          color: bodyPlate.id === activePlateId ? cssVar('accent') : cssVar('text-muted'),
+                        }}
+                      >
+                        {bodyPlate.name}
+                      </span>
+                    ) : null}
+                  </div>
+                  <span
+                    title={body.name}
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 500,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {body.name}
+                  </span>
+                </div>
+              );
+            }
+
+            return (
+              <div
+                key={body.bodyId}
+                onPointerDown={onStartDrag}
+                onClick={onRowClick}
+                onContextMenu={onRowContextMenu}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: isCompact ? '6px 8px' : '5px 6px',
+                  borderRadius: 8,
+                  cursor: isCompact ? 'pointer' : 'grab',
+                  userSelect: 'none',
+                  touchAction: isCompact ? 'pan-y' : 'none',
+                  background: active ? cssVar('accent-soft') : cssVar('section-bg'),
+                  border: `1px solid ${active ? cssVar('accent-border-strong') : cssVar('border-muted')}`,
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={body.selected}
+                  aria-label={`Print ${body.name}`}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={(event) => event.stopPropagation()}
+                  onChange={() => toggleBody(body.bodyId)}
+                  style={{
+                    margin: 0,
+                    width: isCompact ? 18 : 14,
+                    height: isCompact ? 18 : 14,
+                    accentColor: cssVar('accent'),
+                    cursor: 'pointer',
+                  }}
+                />
+                <BodyThumb mesh={thumbMesh} color={body.color} size={isPhone ? 34 : 40} />
+                <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <span
+                    style={{
+                      fontSize: 12,
+                      fontWeight: 500,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {body.name}
+                  </span>
+                  <span style={{ fontSize: 10, color: cssVar('text-faint'), display: 'flex', gap: 6 }}>
+                    {bodyPlate ? (
+                      <span style={{ color: bodyPlate.id === activePlateId ? cssVar('accent') : cssVar('text-muted') }}>
+                        {bodyPlate.name}
+                      </span>
+                    ) : (
+                      <span>Off plate</span>
+                    )}
+                    {body.visible === false ? <span>· hidden</span> : null}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        {bodies.length === 0 ? (
+          <div style={{ fontSize: 11, color: cssVar('text-muted'), padding: 8 }}>No solids in this design.</div>
+        ) : null}
+      </div>
+    </>
+  );
+
+  const toolsAndSelectedContent = (
+    <>
+      <Section title="Tools">
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+            gap: 6,
+          }}
+        >
+          <ToolButton
+            icon={<Move3d size={20} />}
+            label="Move"
+            active={moveMode}
+            disabled={onAnyPlate.length === 0}
+            title="Move and rotate the selected parts"
+            onClick={() => {
+              const turningOn = !moveMode;
+              setMirrorMode(false);
+              setMoveMode(turningOn);
+              if (isPhone && turningOn) setPhoneTab(null);
+            }}
+          />
+          <ToolButton
+            icon={<MirrorRectangular size={20} />}
+            label="Mirror"
+            active={mirrorFace}
+            disabled={onAnyPlate.length === 0}
+            title="Hover a face and click to mirror by it"
+            onClick={() => {
+              setMoveMode(false);
+              if (mirrorFace) {
+                cancelMirrorFace();
+                setMirrorMode(false);
+              } else {
+                startMirrorFace();
+                if (isPhone) setPhoneTab(null);
+              }
+            }}
+          />
+          <ToolButton
+            icon={<Layers size={20} />}
+            label="Lay"
+            active={layOnFace}
+            disabled={onAnyPlate.length === 0}
+            title="Lay a part flat on a face"
+            onClick={() => {
+              setMoveMode(false);
+              setMirrorMode(false);
+              if (layOnFace) {
+                cancelLayOnFace();
+              } else {
+                startLayOnFace();
+                if (isPhone) setPhoneTab(null);
+              }
+            }}
+          />
+          <ToolButton
+            icon={<RotateCcw size={20} />}
+            label="Reset"
+            disabled={!canTransform}
+            title="Upright, back in the middle of the plate"
+            onClick={() => resetBodies(placedSelected.map((body) => body.bodyId))}
+          />
+          <ToolButton
+            icon={<Trash size={20} />}
+            label="Remove"
+            disabled={selectedIds.length === 0}
+            title="Take the selected parts off the plate"
+            onClick={() => removeFromPlate(selectedIds)}
+          />
+          <ToolButton
+            icon={<LayoutGrid size={20} />}
+            label="Arrange"
+            disabled={onActivePlate.length === 0}
+            title="Auto-orient for minimal overhangs and pack parts onto this plate (0°, 90°, 45°)"
+            onClick={() => arrange(undefined, { autoOrient: true })}
+          />
+        </div>
+        <div style={{ fontSize: 10, color: cssVar('text-muted') }}>
+          {mirrorFace
+            ? 'Tap or click a face to mirror by it.'
+            : layOnFace
+              ? 'Tap or click a face on any part to lay it flat.'
+              : moveMode
+                ? 'Tap a part to grab the move/rotate gizmo.'
+                : 'Pick a part, then a tool.'}
+        </div>
+      </Section>
+
+      <Section title="Selected parts">
+        {selectedBodies.length > 0 ? (
+          <>
+            <div style={{ fontSize: 12, fontWeight: 600 }}>
+              {selected ? selected.name : `${selectedBodies.length} parts selected`}
+            </div>
+            {selected ? (
+              <>
+                <div
+                  style={{
+                    fontSize: 11,
+                    color: cssVar('text-muted'),
+                    fontFamily: 'ui-monospace, monospace',
+                  }}
+                >
+                  {selected.width.toFixed(1)} × {selected.depth.toFixed(1)} mm
+                  {selected.triangles
+                    ? ` · ${selected.triangles.toLocaleString()} tris`
+                    : ''}
+                </div>
+                {!selected.selected ? (
+                  <div style={{ fontSize: 10, color: cssVar('text-faint') }}>
+                    Not on the plate. Check it in Bodies to place it.
+                  </div>
+                ) : null}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  <ValueField
+                    label="X"
+                    value={selected.position[0]}
+                    suffix="mm"
+                    disabled={!selected.selected}
+                    onChange={(x) => moveBody(selected.bodyId, x, selected.position[1])}
+                  />
+                  <ValueField
+                    label="Y"
+                    value={selected.position[1]}
+                    suffix="mm"
+                    disabled={!selected.selected}
+                    onChange={(y) => moveBody(selected.bodyId, selected.position[0], y)}
+                  />
+                </div>
+                {rotation ? (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                    <ValueField
+                      label="X"
+                      value={rotation[0]}
+                      suffix="°"
+                      disabled={!selected.selected}
+                      onChange={(rx) =>
+                        setBodyEuler(selected.bodyId, rx, rotation[1], rotation[2])
+                      }
+                    />
+                    <ValueField
+                      label="Y"
+                      value={rotation[1]}
+                      suffix="°"
+                      disabled={!selected.selected}
+                      onChange={(ry) =>
+                        setBodyEuler(selected.bodyId, rotation[0], ry, rotation[2])
+                      }
+                    />
+                    <ValueField
+                      label="Z"
+                      value={rotation[2]}
+                      suffix="°"
+                      disabled={!selected.selected}
+                      onChange={(rz) =>
+                        setBodyEuler(selected.bodyId, rotation[0], rotation[1], rz)
+                      }
+                    />
+                  </div>
+                ) : null}
+              </>
+            ) : (
+              <div style={{ fontSize: 10, color: cssVar('text-muted') }}>
+                Shift/Ctrl-click rows or parts to select several.
+              </div>
+            )}
+          </>
+        ) : (
+          <div style={{ fontSize: 11, color: cssVar('text-muted') }}>
+            Tap a part on the plate or pick one in Bodies.
+          </div>
+        )}
+      </Section>
+    </>
+  );
+
+  const plateAndFileContent = (
+    <>
+      <Section title={plates.length > 1 ? `Build plate · ${activePlate?.name ?? ''}` : 'Build plate'}>
+        <select
+          aria-label="Plate preset"
+          value={plateSelectValue}
+          onChange={(event) => {
+            const val = event.target.value;
+            if (val.startsWith('profile:')) {
+              const id = val.slice('profile:'.length);
+              const dp = docProfiles.find((item) => item.id === id);
+              if (dp) {
+                setPlate({ width: dp.printer.bedX, depth: dp.printer.bedY, height: dp.printer.bedZ });
+                if (activePlate) renamePlate(activePlate.id, dp.printer.name);
+              }
+            } else if (val.startsWith('saved:')) {
+              const id = val.slice('saved:'.length);
+              const sp = extraSavedPrinters.find((item) => item.id === id);
+              if (sp) {
+                setPlate({ width: sp.bedX, depth: sp.bedY, height: sp.bedZ });
+                if (activePlate) renamePlate(activePlate.id, sp.name);
+              }
+            } else if (val.startsWith('preset:')) {
+              const id = val.slice('preset:'.length);
+              const preset = PRINTER_PRESETS.find((item) => item.presetId === id);
+              if (preset) {
+                setPlate({ width: preset.bedX, depth: preset.bedY, height: preset.bedZ });
+                if (activePlate) renamePlate(activePlate.id, preset.name);
+              }
+            }
+          }}
+          style={{
+            height: 30,
+            borderRadius: 6,
+            border: `1px solid ${cssVar('border')}`,
+            background: cssVar('input-bg'),
+            color: cssVar('text'),
+            fontSize: 12,
+            padding: '0 6px',
+          }}
+        >
+          {docProfiles.length > 0 ? (
+            <optgroup label="Design Print Profiles" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
+              {docProfiles.map((dp) => (
+                <option
+                  key={dp.id}
+                  value={`profile:${dp.id}`}
+                  style={{ background: cssVar('surface-solid'), color: cssVar('text') }}
+                >
+                  {dp.printer.name} ({dp.printer.bedX} × {dp.printer.bedY})
+                </option>
+              ))}
+            </optgroup>
+          ) : null}
+          {extraSavedPrinters.length > 0 ? (
+            <optgroup label="My Printers" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
+              {extraSavedPrinters.map((sp) => (
+                <option
+                  key={sp.id}
+                  value={`saved:${sp.id}`}
+                  style={{ background: cssVar('surface-solid'), color: cssVar('text') }}
+                >
+                  {sp.name} ({sp.bedX} × {sp.bedY})
+                </option>
+              ))}
+            </optgroup>
+          ) : null}
+          <optgroup label="Printer Presets" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
+            {PRINTER_PRESETS.map((preset) => (
+              <option
+                key={preset.presetId}
+                value={`preset:${preset.presetId}`}
+                style={{ background: cssVar('surface-solid'), color: cssVar('text') }}
+              >
+                {preset.name} ({preset.bedX} × {preset.bedY})
+              </option>
+            ))}
+          </optgroup>
+          <option value="custom" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
+            Custom
+          </option>
+        </select>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          <PlateNumber label="W" value={plate.width} onChange={(width) => setPlate({ width })} />
+          <PlateNumber label="D" value={plate.depth} onChange={(depth) => setPlate({ depth })} />
+          <PlateNumber label="H" value={plate.height} onChange={(height) => setPlate({ height })} />
+        </div>
+      </Section>
+
+      <Section title="Mesh quality">
+        <div style={{ display: 'flex', gap: 4 }}>
+          {(Object.keys(PRINT_QUALITIES) as PrintQuality[]).map((key) => (
+            <button
+              key={key}
+              type="button"
+              title={PRINT_QUALITIES[key].detail}
+              onClick={() => setQuality(key)}
+              style={segStyle(quality === key)}
+            >
+              {PRINT_QUALITIES[key].label}
+            </button>
+          ))}
+        </div>
+        <div style={{ fontSize: 10, color: cssVar('text-faint') }}>
+          {PRINT_QUALITIES[quality].detail}
+          {loading ? ' · building…' : ''}
+        </div>
+      </Section>
+
+      <Section title="File">
+        <div style={{ display: 'flex', gap: 4 }}>
+          <button type="button" onClick={() => setFormat('stl')} style={segStyle(format === 'stl')}>
+            STL
+          </button>
+          <button type="button" onClick={() => setFormat('3mf')} style={segStyle(format === '3mf')}>
+            3MF
+          </button>
+        </div>
+        {plates.length > 1 ? (
+          <div style={{ display: 'flex', gap: 4 }}>
+            <button
+              type="button"
+              onClick={() => setExportScope('active', null)}
+              style={segStyle(exportScope === 'active' || format === 'stl')}
+            >
+              {exportTargetPlate ? exportTargetPlate.name : 'One plate'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setExportScope('all')}
+              style={segStyle(exportScope === 'all' && format === '3mf')}
+            >
+              All plates (ZIP)
+            </button>
+          </div>
+        ) : null}
+        <div style={{ fontSize: 10, color: cssVar('text-faint') }}>
+          {format === '3mf'
+            ? plates.length > 1 && exportScope === 'all'
+              ? 'Exports a ZIP with one standard 3MF per plate (preserves colors without touching slicer profiles).'
+              : 'Every body stays a separate object in one file.'
+            : 'One merged mesh for this plate. Use 3MF for multiple plates or bodies.'}
+        </div>
+      </Section>
+    </>
+  );
+
+  const activeToolBanner =
+    isCompact && activeToolPrompt ? (
+      <div
+        style={{
+          pointerEvents: 'auto',
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 8,
+          padding: '6px 10px',
+          borderRadius: 999,
+          background: cssVar('chrome-inset'),
+          border: `1px solid ${cssVar('accent')}`,
+          boxShadow: cssVar('shadow'),
+          color: cssVar('text'),
+          fontSize: 11.5,
+          fontWeight: 600,
+          maxWidth: '100%',
+        }}
+      >
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {activeToolPrompt}
+        </span>
+        <button
+          type="button"
+          onClick={dismissActiveTool}
+          style={{
+            height: 22,
+            padding: '0 8px',
+            borderRadius: 999,
+            border: 'none',
+            background: cssVar('accent'),
+            color: cssVar('accent-contrast'),
+            fontSize: 11,
+            fontWeight: 700,
+            cursor: 'pointer',
+            flexShrink: 0,
+          }}
+        >
+          Done
+        </button>
+      </div>
+    ) : null;
+
+  const tabletReopenOverlay =
+    isTablet && !tabletDrawerOpen ? (
+      <button
+        type="button"
+        title="Show print controls panel"
+        aria-label="Show print controls panel"
+        onClick={() => setTabletDrawerOpen(true)}
+        style={{
+          pointerEvents: 'auto',
+          height: 30,
+          padding: '0 9px',
+          borderRadius: 8,
+          border: `1px solid ${cssVar('accent')}`,
+          background: cssVar('chrome-inset'),
+          color: cssVar('accent'),
+          boxShadow: cssVar('shadow'),
+          fontSize: 11,
+          fontWeight: 700,
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 5,
+          cursor: 'pointer',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        <PanelRightOpen size={14} />
+        <span>Panel</span>
+      </button>
+    ) : null;
+
+  const compactTabBtnStyle = (active: boolean): React.CSSProperties => ({
+    flex: 1,
+    minWidth: 0,
+    height: isPhone ? 36 : 32,
+    padding: '0 8px',
+    borderRadius: 7,
+    border: `1px solid ${active ? cssVar('accent') : 'transparent'}`,
+    background: active ? cssVar('accent-soft') : 'transparent',
+    color: active ? cssVar('accent') : cssVar('text-muted'),
+    fontSize: 11.5,
+    fontWeight: active ? 700 : 600,
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+  });
+
+  const dialogFrameStyle: React.CSSProperties = fillViewport
+    ? isPhone
+      ? {
+          position: 'absolute',
+          inset: 0,
+          width: '100vw',
+          height: '100dvh',
+          borderRadius: 0,
+          border: 'none',
+        }
+      : {
+          position: 'absolute',
+          left: 6,
+          top: 6,
+          width: 'calc(100vw - 12px)',
+          height: 'calc(100dvh - 12px)',
+          borderRadius: 10,
+          border: `1px solid ${cssVar('border')}`,
+        }
+    : {
+        position: 'absolute',
+        left: maximized ? 8 : windowBox.x,
+        top: maximized ? 8 : windowBox.y,
+        width: maximized ? 'calc(100vw - 16px)' : windowBox.width,
+        height: maximized ? 'calc(100vh - 16px)' : windowBox.height,
+        borderRadius: maximized ? 8 : 14,
+        border: `1px solid ${cssVar('border')}`,
+      };
+
   return (
     <div
       style={{
@@ -3595,101 +4427,101 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
         overflow: 'hidden',
       }}
     >
+      <style>{PRINT_SCROLL_CSS}</style>
       <div
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="3D Print"
+        data-layout-mode={layoutMode}
         style={{
-          position: 'absolute',
-          left: maximized ? 8 : windowBox.x,
-          top: maximized ? 8 : windowBox.y,
-          width: maximized ? 'calc(100vw - 16px)' : windowBox.width,
-          height: maximized ? 'calc(100vh - 16px)' : windowBox.height,
+          ...dialogFrameStyle,
           display: 'flex',
           flexDirection: 'column',
           background: cssVar('surface'),
-          border: `1px solid ${cssVar('border')}`,
-          borderRadius: maximized ? 8 : 14,
           boxShadow: cssVar('shadow'),
           color: cssVar('text'),
           overflow: 'hidden',
         }}
       >
         <div
-          onPointerDown={onHeaderPointerDown}
-          onPointerMove={onHeaderPointerMove}
-          onPointerUp={onHeaderPointerUp}
-          onPointerCancel={onHeaderPointerUp}
-          onDoubleClick={onHeaderDoubleClick}
+          onPointerDown={fillViewport ? undefined : onHeaderPointerDown}
+          onPointerMove={fillViewport ? undefined : onHeaderPointerMove}
+          onPointerUp={fillViewport ? undefined : onHeaderPointerUp}
+          onPointerCancel={fillViewport ? undefined : onHeaderPointerUp}
+          onDoubleClick={fillViewport ? undefined : onHeaderDoubleClick}
           style={{
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            gap: 12,
-            padding: '12px 16px',
+            gap: isPhone ? 8 : 12,
+            padding: isPhone ? '8px 10px' : isTablet ? '9px 12px' : '12px 16px',
             borderBottom: `1px solid ${cssVar('border-muted')}`,
             flex: 'none',
-            cursor: maximized ? 'default' : 'grab',
+            cursor: maximized || fillViewport ? 'default' : 'grab',
             userSelect: 'none',
             touchAction: 'none',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
-            <div>
-              <div style={{ fontSize: 15, fontWeight: 600 }}>3D Print</div>
-              <div style={{ fontSize: 11, color: cssVar('text-muted'), marginTop: 2 }}>
-                {plates.length > 1 ? `${activePlate?.name ?? 'Plate'} · ` : ''}
-                {onActivePlate.length} of {bodies.length} {bodies.length === 1 ? 'body' : 'bodies'} on{' '}
-                {plates.length > 1 ? 'this plate' : 'the plate'}
-                {triangles > 0 ? ` · ${triangles.toLocaleString()} triangles` : ''}
-              </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: isPhone ? 8 : 14, minWidth: 0 }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: isPhone ? 14 : 15, fontWeight: 600, whiteSpace: 'nowrap' }}>3D Print</div>
+              {!isPhone ? (
+                <div style={{ fontSize: 11, color: cssVar('text-muted'), marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {plates.length > 1 ? `${activePlate?.name ?? 'Plate'} · ` : ''}
+                  {onActivePlate.length} of {bodies.length} {bodies.length === 1 ? 'body' : 'bodies'} on{' '}
+                  {plates.length > 1 ? 'this plate' : 'the plate'}
+                  {triangles > 0 ? ` · ${triangles.toLocaleString()} triangles` : ''}
+                </div>
+              ) : null}
             </div>
             <button
               type="button"
               onClick={() => addPlate()}
               title="Add another build plate"
               style={{
-                height: 36,
-                padding: '0 14px',
-                borderRadius: 9,
+                height: isPhone ? 28 : 34,
+                padding: isPhone ? '0 9px' : '0 12px',
+                borderRadius: isPhone ? 7 : 9,
                 border: `1px solid ${cssVar('accent')}`,
                 background: cssVar('accent-soft'),
                 color: cssVar('accent'),
-                fontSize: 13,
+                fontSize: isPhone ? 11.5 : 12.5,
                 fontWeight: 700,
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: 7,
+                gap: isPhone ? 4 : 6,
                 cursor: 'pointer',
                 whiteSpace: 'nowrap',
               }}
             >
-              <Plus size={16} />
-              New Build Plate
+              <Plus size={isPhone ? 13 : 15} />
+              {isPhone ? 'Plate' : 'New Build Plate'}
             </button>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <button
-              type="button"
-              aria-label={maximized ? 'Restore print window' : 'Maximize print window'}
-              title={maximized ? 'Restore' : 'Maximize'}
-              onClick={() => setMaximized((value) => !value)}
-              style={{
-                width: 30,
-                height: 30,
-                borderRadius: 7,
-                border: `1px solid ${cssVar('border')}`,
-                background: 'transparent',
-                color: cssVar('text-faint'),
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-              }}
-            >
-              {maximized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-            </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: isPhone ? 4 : 6, flexShrink: 0 }}>
+            {!fillViewport ? (
+              <button
+                type="button"
+                aria-label={maximized ? 'Restore print window' : 'Maximize print window'}
+                title={maximized ? 'Restore' : 'Maximize'}
+                onClick={() => setMaximized((value) => !value)}
+                style={{
+                  width: 30,
+                  height: 30,
+                  borderRadius: 7,
+                  border: `1px solid ${cssVar('border')}`,
+                  background: 'transparent',
+                  color: cssVar('text-faint'),
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                }}
+              >
+                {maximized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+              </button>
+            ) : null}
             <button
               type="button"
               aria-label="Undo print change"
@@ -3697,8 +4529,8 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
               disabled={past.length === 0}
               onClick={undo}
               style={{
-                width: 30,
-                height: 30,
+                width: isPhone ? 28 : 30,
+                height: isPhone ? 28 : 30,
                 borderRadius: 7,
                 border: `1px solid ${cssVar('border')}`,
                 background: 'transparent',
@@ -3719,8 +4551,8 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
               disabled={future.length === 0}
               onClick={redo}
               style={{
-                width: 30,
-                height: 30,
+                width: isPhone ? 28 : 30,
+                height: isPhone ? 28 : 30,
                 borderRadius: 7,
                 border: `1px solid ${cssVar('border')}`,
                 background: 'transparent',
@@ -3739,8 +4571,8 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
               aria-label="Close 3D print"
               onClick={onClose}
               style={{
-                width: 30,
-                height: 30,
+                width: isPhone ? 28 : 30,
+                height: isPhone ? 28 : 30,
                 borderRadius: 7,
                 border: `1px solid ${cssVar('border')}`,
                 background: 'transparent',
@@ -3756,308 +4588,250 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
           </div>
         </div>
 
-        <div
-          style={{
-            flex: 1,
-            minHeight: 0,
-            display: 'flex',
-            flexDirection: narrow ? 'column' : 'row',
-          }}
-        >
-          {/* Bodies */}
-          <div
-            style={{
-              position: 'relative',
-              width: narrow ? '100%' : sidebarWidth,
-              maxHeight: narrow ? 200 : undefined,
-              flex: 'none',
-              display: 'flex',
-              flexDirection: 'column',
-              borderRight: narrow ? 'none' : `1px solid ${cssVar('border-muted')}`,
-              borderBottom: narrow ? `1px solid ${cssVar('border-muted')}` : 'none',
-              background: cssVar('nav-bg'),
-            }}
-          >
+        {/* Main workspace: Phone (viewport-first + collapsible bottom sheet), Tablet (huge viewport + collapsible right panel), or Desktop (3-column) */}
+        {isPhone ? (
+          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            <PrintPreview
+              compact
+              bottomOverlay={activeToolBanner}
+              onOpenMenu={setContextMenu}
+              onRegisterActions={(actions) => {
+                previewActionsRef.current = actions;
+              }}
+            />
+
+            {/* Phone tab bar — always reachable without crushing the 3D bed */}
             <div
+              role="tablist"
+              aria-label="3D Print panels"
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                justifyContent: 'space-between',
                 gap: 4,
-                padding: '10px 10px 6px',
+                padding: '5px 8px',
+                borderTop: `1px solid ${cssVar('border-muted')}`,
+                background: cssVar('surface-solid'),
                 flex: 'none',
               }}
             >
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.08em', color: cssVar('text-faint') }}>
-                  BODIES
-                </span>
-                <button
-                  type="button"
-                  title="List view"
-                  aria-label="List view"
-                  aria-pressed={bodyViewMode === 'list'}
-                  onClick={() => setBodyViewMode('list')}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={phoneTab === 'bodies'}
+                onClick={() => setPhoneTab((prev) => (prev === 'bodies' ? null : 'bodies'))}
+                style={compactTabBtnStyle(phoneTab === 'bodies')}
+              >
+                <Box size={13} />
+                <span>Bodies ({onActivePlate.length})</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={phoneTab === 'tools'}
+                onClick={() => setPhoneTab((prev) => (prev === 'tools' ? null : 'tools'))}
+                style={compactTabBtnStyle(phoneTab === 'tools')}
+              >
+                <Move3d size={13} />
+                <span>Tools</span>
+                {activeToolPrompt ? (
+                  <span
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: 999,
+                      background: cssVar('accent'),
+                      flexShrink: 0,
+                    }}
+                  />
+                ) : null}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={phoneTab === 'plate'}
+                onClick={() => setPhoneTab((prev) => (prev === 'plate' ? null : 'plate'))}
+                style={compactTabBtnStyle(phoneTab === 'plate')}
+              >
+                <SlidersHorizontal size={13} />
+                <span>Plate</span>
+              </button>
+              <button
+                type="button"
+                aria-label={phoneTab ? 'Collapse panel' : 'Expand tools panel'}
+                title={phoneTab ? 'Collapse panel for full-screen view' : 'Open panel'}
+                onClick={() => setPhoneTab((prev) => (prev ? null : 'tools'))}
+                style={{
+                  width: 32,
+                  height: 36,
+                  flex: 'none',
+                  borderRadius: 7,
+                  border: `1px solid ${cssVar('border')}`,
+                  background: 'transparent',
+                  color: cssVar('text-muted'),
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                }}
+              >
+                {phoneTab ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
+              </button>
+            </div>
+
+            {phoneTab !== null ? (
+              <div
+                className="gcad-print-scroll"
+                style={{
+                  height: 'min(42vh, 290px)',
+                  flex: 'none',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  overflowY: phoneTab === 'bodies' ? 'hidden' : 'auto',
+                  background: cssVar('nav-bg'),
+                  borderTop: `1px solid ${cssVar('border-muted')}`,
+                }}
+              >
+                {phoneTab === 'bodies' ? (
+                  bodiesPanelContent
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: 10 }}>
+                    {phoneTab === 'tools' ? toolsAndSelectedContent : plateAndFileContent}
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </div>
+        ) : isTablet ? (
+          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'row' }}>
+            <PrintPreview
+              compact={dialogWidth < 860}
+              bottomOverlay={activeToolBanner}
+              sideOverlay={tabletReopenOverlay}
+              onOpenMenu={setContextMenu}
+              onRegisterActions={(actions) => {
+                previewActionsRef.current = actions;
+              }}
+            />
+            {tabletDrawerOpen ? (
+              <div
+                style={{
+                  width: 286,
+                  flex: 'none',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  borderLeft: `1px solid ${cssVar('border-muted')}`,
+                  background: cssVar('nav-bg'),
+                  minHeight: 0,
+                }}
+              >
+                <div
+                  role="tablist"
+                  aria-label="3D Print panels"
                   style={{
-                    ...tinyBtn,
-                    width: 22,
-                    padding: 0,
-                    display: 'inline-flex',
+                    display: 'flex',
                     alignItems: 'center',
-                    justifyContent: 'center',
-                    borderColor: bodyViewMode === 'list' ? cssVar('accent') : cssVar('border'),
-                    color: bodyViewMode === 'list' ? cssVar('accent') : cssVar('text-muted'),
-                    background: bodyViewMode === 'list' ? cssVar('accent-soft') : 'transparent',
+                    gap: 4,
+                    padding: '6px 6px',
+                    borderBottom: `1px solid ${cssVar('border-muted')}`,
+                    background: cssVar('surface-solid'),
+                    flex: 'none',
                   }}
                 >
-                  <List size={12} />
-                </button>
-                <button
-                  type="button"
-                  title="Thumbnail grid view"
-                  aria-label="Thumbnail grid view"
-                  aria-pressed={bodyViewMode === 'grid'}
-                  onClick={() => setBodyViewMode('grid')}
-                  style={{
-                    ...tinyBtn,
-                    width: 22,
-                    padding: 0,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    borderColor: bodyViewMode === 'grid' ? cssVar('accent') : cssVar('border'),
-                    color: bodyViewMode === 'grid' ? cssVar('accent') : cssVar('text-muted'),
-                    background: bodyViewMode === 'grid' ? cssVar('accent-soft') : 'transparent',
-                  }}
-                >
-                  <LayoutGrid size={12} />
-                </button>
-                {!narrow ? (
                   <button
                     type="button"
-                    title={sidebarWidth > 320 ? 'Collapse bodies pane' : 'Expand bodies pane'}
-                    aria-label={sidebarWidth > 320 ? 'Collapse bodies pane' : 'Expand bodies pane'}
-                    onClick={() => setSidebarWidth((w) => (w > 320 ? 264 : 440))}
+                    role="tab"
+                    aria-selected={tabletTab === 'bodies'}
+                    onClick={() => setTabletTab('bodies')}
+                    style={compactTabBtnStyle(tabletTab === 'bodies')}
+                  >
+                    <Box size={12} />
+                    <span>Bodies ({onActivePlate.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tabletTab === 'tools'}
+                    onClick={() => setTabletTab('tools')}
+                    style={compactTabBtnStyle(tabletTab === 'tools')}
+                  >
+                    <Move3d size={12} />
+                    <span>Tools</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tabletTab === 'plate'}
+                    onClick={() => setTabletTab('plate')}
+                    style={compactTabBtnStyle(tabletTab === 'plate')}
+                  >
+                    <SlidersHorizontal size={12} />
+                    <span>Plate</span>
+                  </button>
+                  <button
+                    type="button"
+                    title="Hide panel for full-width 3D view"
+                    aria-label="Hide print controls panel"
+                    onClick={() => setTabletDrawerOpen(false)}
                     style={{
-                      ...tinyBtn,
-                      width: 22,
-                      padding: 0,
+                      width: 28,
+                      height: 32,
+                      flex: 'none',
+                      borderRadius: 6,
+                      border: `1px solid ${cssVar('border')}`,
+                      background: 'transparent',
+                      color: cssVar('text-muted'),
                       display: 'inline-flex',
                       alignItems: 'center',
                       justifyContent: 'center',
+                      cursor: 'pointer',
                     }}
                   >
-                    {sidebarWidth > 320 ? <ChevronsLeft size={12} /> : <ChevronsRight size={12} />}
+                    <PanelRightClose size={14} />
                   </button>
-                ) : null}
+                </div>
+                {tabletTab === 'bodies' ? (
+                  bodiesPanelContent
+                ) : (
+                  <div
+                    className="gcad-print-scroll"
+                    style={{
+                      flex: 1,
+                      minHeight: 0,
+                      overflowY: 'auto',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 14,
+                      padding: 12,
+                    }}
+                  >
+                    {tabletTab === 'tools' ? toolsAndSelectedContent : plateAndFileContent}
+                  </div>
+                )}
               </div>
-              <span style={{ display: 'inline-flex', gap: 4 }}>
-                <button type="button" onClick={placeAll} style={tinyBtn}>
-                  Place all
-                </button>
-                <button type="button" onClick={() => clearPlate()} style={tinyBtn}>
-                  Clear
-                </button>
-              </span>
-            </div>
-            <div style={{ overflowY: 'auto', padding: '0 6px 8px', flex: 1, minHeight: 0 }}>
-              <div style={{ fontSize: 10, color: cssVar('text-faint'), padding: '0 4px 6px', lineHeight: 1.35 }}>
-                Drag a part onto any build plate, or check it to place on {activePlate?.name ?? 'the plate'}.
-              </div>
-              <div
-                style={
-                  bodyViewMode === 'grid'
-                    ? {
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(auto-fill, minmax(104px, 1fr))',
-                        gap: 6,
-                      }
-                    : {
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 3,
-                      }
-                }
-              >
-                {bodies.map((body) => {
-                  const active = selectedIds.includes(body.bodyId);
-                  const thumbMesh =
-                    meshes[body.bodyId] ?? baseMeshes[body.sourceBodyId ?? body.bodyId];
-                  const bodyPlate = body.selected
-                    ? plates.find((p) => p.id === bodyPlateId(body, plates, activePlateId))
-                    : null;
-                  const onStartDrag = (event: React.PointerEvent<HTMLDivElement>) => {
-                    if (event.button !== 0) return;
-                    if ((event.target as HTMLElement).closest('input')) return;
-                    pendingDragRef.current = {
-                      pointerId: event.pointerId,
-                      bodyId: body.bodyId,
-                      name: body.name,
-                      color: body.color,
-                      mesh: thumbMesh,
-                      startX: event.clientX,
-                      startY: event.clientY,
-                      active: false,
-                    };
-                  };
-                  const onRowClick = (event: React.MouseEvent<HTMLDivElement>) => {
-                    if (suppressRowClickRef.current) return;
-                    selectBody(
-                      body.bodyId,
-                      event.shiftKey || event.ctrlKey || event.metaKey,
-                    );
-                  };
-                  const onRowContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    if (!selectedIds.includes(body.bodyId)) {
-                      selectBody(body.bodyId, false);
-                    }
-                    setContextMenu({
-                      kind: 'part',
-                      bodyId: body.bodyId,
-                      faceNormal: null,
-                      point: null,
-                      x: event.clientX,
-                      y: event.clientY,
-                    });
-                  };
-
-                  if (bodyViewMode === 'grid') {
-                    return (
-                      <div
-                        key={body.bodyId}
-                        onPointerDown={onStartDrag}
-                        onClick={onRowClick}
-                        onContextMenu={onRowContextMenu}
-                        style={{
-                          position: 'relative',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 5,
-                          padding: 6,
-                          borderRadius: 8,
-                          cursor: 'grab',
-                          userSelect: 'none',
-                          touchAction: 'none',
-                          background: active ? cssVar('accent-soft') : cssVar('section-bg'),
-                          border: `1px solid ${active ? cssVar('accent-border-strong') : cssVar('border-muted')}`,
-                        }}
-                      >
-                        <div style={{ position: 'relative' }}>
-                          <BodyThumb mesh={thumbMesh} color={body.color} size="fill" />
-                          <input
-                            type="checkbox"
-                            checked={body.selected}
-                            aria-label={`Print ${body.name}`}
-                            onPointerDown={(event) => event.stopPropagation()}
-                            onClick={(event) => event.stopPropagation()}
-                            onChange={() => toggleBody(body.bodyId)}
-                            style={{
-                              position: 'absolute',
-                              top: 5,
-                              left: 5,
-                              margin: 0,
-                              accentColor: cssVar('accent'),
-                              cursor: 'pointer',
-                            }}
-                          />
-                          {bodyPlate ? (
-                            <span
-                              style={{
-                                position: 'absolute',
-                                bottom: 5,
-                                right: 5,
-                                padding: '1px 5px',
-                                borderRadius: 4,
-                                fontSize: 9,
-                                fontWeight: 700,
-                                background: 'rgba(16, 18, 23, 0.84)',
-                                border: `1px solid ${bodyPlate.id === activePlateId ? cssVar('accent-border-strong') : cssVar('border')}`,
-                                color: bodyPlate.id === activePlateId ? cssVar('accent') : cssVar('text-muted'),
-                              }}
-                            >
-                              {bodyPlate.name}
-                            </span>
-                          ) : null}
-                        </div>
-                        <span
-                          title={body.name}
-                          style={{
-                            fontSize: 11,
-                            fontWeight: 500,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {body.name}
-                        </span>
-                      </div>
-                    );
-                  }
-
-                  return (
-                    <div
-                      key={body.bodyId}
-                      onPointerDown={onStartDrag}
-                      onClick={onRowClick}
-                      onContextMenu={onRowContextMenu}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 8,
-                        padding: '5px 6px',
-                        borderRadius: 8,
-                        cursor: 'grab',
-                        userSelect: 'none',
-                        touchAction: 'none',
-                        background: active ? cssVar('accent-soft') : cssVar('section-bg'),
-                        border: `1px solid ${active ? cssVar('accent-border-strong') : cssVar('border-muted')}`,
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={body.selected}
-                        aria-label={`Print ${body.name}`}
-                        onPointerDown={(event) => event.stopPropagation()}
-                        onClick={(event) => event.stopPropagation()}
-                        onChange={() => toggleBody(body.bodyId)}
-                        style={{ margin: 0, accentColor: cssVar('accent'), cursor: 'pointer' }}
-                      />
-                      <BodyThumb mesh={thumbMesh} color={body.color} size={40} />
-                      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
-                        <span
-                          style={{
-                            fontSize: 12,
-                            fontWeight: 500,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {body.name}
-                        </span>
-                        <span style={{ fontSize: 10, color: cssVar('text-faint'), display: 'flex', gap: 6 }}>
-                          {bodyPlate ? (
-                            <span style={{ color: bodyPlate.id === activePlateId ? cssVar('accent') : cssVar('text-muted') }}>
-                              {bodyPlate.name}
-                            </span>
-                          ) : (
-                            <span>Off plate</span>
-                          )}
-                          {body.visible === false ? <span>· hidden</span> : null}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-              {bodies.length === 0 ? (
-                <div style={{ fontSize: 11, color: cssVar('text-muted'), padding: 8 }}>No solids in this design.</div>
-              ) : null}
-            </div>
-            {!narrow ? (
+            ) : null}
+          </div>
+        ) : (
+          <div
+            style={{
+              flex: 1,
+              minHeight: 0,
+              display: 'flex',
+              flexDirection: 'row',
+            }}
+          >
+            {/* Desktop Bodies Sidebar */}
+            <div
+              style={{
+                position: 'relative',
+                width: sidebarWidth,
+                flex: 'none',
+                display: 'flex',
+                flexDirection: 'column',
+                borderRight: `1px solid ${cssVar('border-muted')}`,
+                background: cssVar('nav-bg'),
+              }}
+            >
+              {bodiesPanelContent}
               <div
                 title="Drag to resize bodies pane"
                 onPointerDown={(event) => {
@@ -4100,350 +4874,42 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                   touchAction: 'none',
                 }}
               />
-            ) : null}
+            </div>
+
+            <PrintPreview
+              onOpenMenu={setContextMenu}
+              onRegisterActions={(actions) => {
+                previewActionsRef.current = actions;
+              }}
+            />
+
+            {/* Desktop Right Controls */}
+            <div
+              className="gcad-print-scroll"
+              style={{
+                width: 330,
+                flex: 'none',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 14,
+                padding: 12,
+                overflowY: 'auto',
+                background: cssVar('nav-bg'),
+              }}
+            >
+              {plateAndFileContent}
+              {toolsAndSelectedContent}
+            </div>
           </div>
-
-          <PrintPreview
-            onOpenMenu={setContextMenu}
-            onRegisterActions={(actions) => {
-              previewActionsRef.current = actions;
-            }}
-          />
-
-          {/* Controls */}
-          <div
-            style={{
-              width: narrow ? '100%' : 330,
-              flex: narrow ? 'none' : 'none',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 14,
-              padding: 12,
-              overflowY: 'auto',
-              background: cssVar('nav-bg'),
-              borderTop: narrow ? `1px solid ${cssVar('border-muted')}` : 'none',
-              maxHeight: narrow ? '42vh' : undefined,
-            }}
-          >
-            <Section title={plates.length > 1 ? `Build plate · ${activePlate?.name ?? ''}` : 'Build plate'}>
-              <select
-                aria-label="Plate preset"
-                value={plateSelectValue}
-                onChange={(event) => {
-                  const val = event.target.value;
-                  if (val.startsWith('profile:')) {
-                    const id = val.slice('profile:'.length);
-                    const dp = docProfiles.find((item) => item.id === id);
-                    if (dp) {
-                      setPlate({ width: dp.printer.bedX, depth: dp.printer.bedY, height: dp.printer.bedZ });
-                      if (activePlate) renamePlate(activePlate.id, dp.printer.name);
-                    }
-                  } else if (val.startsWith('saved:')) {
-                    const id = val.slice('saved:'.length);
-                    const sp = extraSavedPrinters.find((item) => item.id === id);
-                    if (sp) {
-                      setPlate({ width: sp.bedX, depth: sp.bedY, height: sp.bedZ });
-                      if (activePlate) renamePlate(activePlate.id, sp.name);
-                    }
-                  } else if (val.startsWith('preset:')) {
-                    const id = val.slice('preset:'.length);
-                    const preset = PRINTER_PRESETS.find((item) => item.presetId === id);
-                    if (preset) {
-                      setPlate({ width: preset.bedX, depth: preset.bedY, height: preset.bedZ });
-                      if (activePlate) renamePlate(activePlate.id, preset.name);
-                    }
-                  }
-                }}
-                style={{
-                  height: 28,
-                  borderRadius: 6,
-                  border: `1px solid ${cssVar('border')}`,
-                  background: cssVar('input-bg'),
-                  color: cssVar('text'),
-                  fontSize: 12,
-                  padding: '0 6px',
-                }}
-              >
-                {docProfiles.length > 0 ? (
-                  <optgroup label="Design Print Profiles" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
-                    {docProfiles.map((dp) => (
-                      <option
-                        key={dp.id}
-                        value={`profile:${dp.id}`}
-                        style={{ background: cssVar('surface-solid'), color: cssVar('text') }}
-                      >
-                        {dp.printer.name} ({dp.printer.bedX} × {dp.printer.bedY})
-                      </option>
-                    ))}
-                  </optgroup>
-                ) : null}
-                {extraSavedPrinters.length > 0 ? (
-                  <optgroup label="My Printers" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
-                    {extraSavedPrinters.map((sp) => (
-                      <option
-                        key={sp.id}
-                        value={`saved:${sp.id}`}
-                        style={{ background: cssVar('surface-solid'), color: cssVar('text') }}
-                      >
-                        {sp.name} ({sp.bedX} × {sp.bedY})
-                      </option>
-                    ))}
-                  </optgroup>
-                ) : null}
-                <optgroup label="Printer Presets" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
-                  {PRINTER_PRESETS.map((preset) => (
-                    <option
-                      key={preset.presetId}
-                      value={`preset:${preset.presetId}`}
-                      style={{ background: cssVar('surface-solid'), color: cssVar('text') }}
-                    >
-                      {preset.name} ({preset.bedX} × {preset.bedY})
-                    </option>
-                  ))}
-                </optgroup>
-                <option value="custom" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
-                  Custom
-                </option>
-              </select>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                <PlateNumber label="W" value={plate.width} onChange={(width) => setPlate({ width })} />
-                <PlateNumber label="D" value={plate.depth} onChange={(depth) => setPlate({ depth })} />
-                <PlateNumber label="H" value={plate.height} onChange={(height) => setPlate({ height })} />
-              </div>
-            </Section>
-
-            <Section title="Tools">
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-                  gap: 6,
-                }}
-              >
-                <ToolButton
-                  icon={<Move3d size={22} />}
-                  label="Move"
-                  active={moveMode}
-                  disabled={onAnyPlate.length === 0}
-                  title="Move and rotate the selected parts"
-                  onClick={() => {
-                    setMirrorMode(false);
-                    setMoveMode(!moveMode);
-                  }}
-                />
-                <ToolButton
-                  icon={<MirrorRectangular size={22} />}
-                  label="Mirror"
-                  active={mirrorFace}
-                  disabled={onAnyPlate.length === 0}
-                  title="Hover a face and click to mirror by it"
-                  onClick={() => {
-                    setMoveMode(false);
-                    if (mirrorFace) {
-                      cancelMirrorFace();
-                      setMirrorMode(false);
-                    } else {
-                      startMirrorFace();
-                    }
-                  }}
-                />
-                <ToolButton
-                  icon={<Layers size={22} />}
-                  label="Lay"
-                  active={layOnFace}
-                  disabled={onAnyPlate.length === 0}
-                  title="Lay a part flat on a face"
-                  onClick={() => {
-                    setMoveMode(false);
-                    setMirrorMode(false);
-                    if (layOnFace) cancelLayOnFace();
-                    else startLayOnFace();
-                  }}
-                />
-                <ToolButton
-                  icon={<RotateCcw size={22} />}
-                  label="Reset"
-                  disabled={!canTransform}
-                  title="Upright, back in the middle of the plate"
-                  onClick={() => resetBodies(placedSelected.map((body) => body.bodyId))}
-                />
-                <ToolButton
-                  icon={<Trash size={22} />}
-                  label="Remove"
-                  disabled={selectedIds.length === 0}
-                  title="Take the selected parts off the plate"
-                  onClick={() => removeFromPlate(selectedIds)}
-                />
-                <ToolButton
-                  icon={<LayoutGrid size={22} />}
-                  label="Arrange"
-                  disabled={onActivePlate.length === 0}
-                  title="Auto-orient for minimal overhangs and pack parts onto this plate (0°, 90°, 45°)"
-                  onClick={() => arrange(undefined, { autoOrient: true })}
-                />
-              </div>
-              <div style={{ fontSize: 10, color: cssVar('text-muted') }}>
-                {mirrorFace
-                  ? 'Hover a face and click to mirror by it.'
-                  : layOnFace
-                    ? 'Click a face on any part to lay it flat.'
-                    : moveMode
-                      ? 'Click a part to grab the gizmo.'
-                      : 'Pick a part, then a tool.'}
-              </div>
-            </Section>
-
-            <Section title="Selected parts">
-              {selectedBodies.length > 0 ? (
-                <>
-                  <div style={{ fontSize: 12, fontWeight: 600 }}>
-                    {selected ? selected.name : `${selectedBodies.length} parts selected`}
-                  </div>
-                  {selected ? (
-                    <>
-                      <div
-                        style={{
-                          fontSize: 11,
-                          color: cssVar('text-muted'),
-                          fontFamily: 'ui-monospace, monospace',
-                        }}
-                      >
-                        {selected.width.toFixed(1)} × {selected.depth.toFixed(1)} mm
-                        {selected.triangles
-                          ? ` · ${selected.triangles.toLocaleString()} tris`
-                          : ''}
-                      </div>
-                      {!selected.selected ? (
-                        <div style={{ fontSize: 10, color: cssVar('text-faint') }}>
-                          Not on the plate. Check it in the list to place it.
-                        </div>
-                      ) : null}
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                        <ValueField
-                          label="X"
-                          value={selected.position[0]}
-                          suffix="mm"
-                          disabled={!selected.selected}
-                          onChange={(x) => moveBody(selected.bodyId, x, selected.position[1])}
-                        />
-                        <ValueField
-                          label="Y"
-                          value={selected.position[1]}
-                          suffix="mm"
-                          disabled={!selected.selected}
-                          onChange={(y) => moveBody(selected.bodyId, selected.position[0], y)}
-                        />
-                      </div>
-                      {rotation ? (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                          <ValueField
-                            label="X"
-                            value={rotation[0]}
-                            suffix="°"
-                            disabled={!selected.selected}
-                            onChange={(rx) =>
-                              setBodyEuler(selected.bodyId, rx, rotation[1], rotation[2])
-                            }
-                          />
-                          <ValueField
-                            label="Y"
-                            value={rotation[1]}
-                            suffix="°"
-                            disabled={!selected.selected}
-                            onChange={(ry) =>
-                              setBodyEuler(selected.bodyId, rotation[0], ry, rotation[2])
-                            }
-                          />
-                          <ValueField
-                            label="Z"
-                            value={rotation[2]}
-                            suffix="°"
-                            disabled={!selected.selected}
-                            onChange={(rz) =>
-                              setBodyEuler(selected.bodyId, rotation[0], rotation[1], rz)
-                            }
-                          />
-                        </div>
-                      ) : null}
-                    </>
-                  ) : (
-                    <div style={{ fontSize: 10, color: cssVar('text-muted') }}>
-                      Shift/Ctrl-click rows or parts to select several.
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div style={{ fontSize: 11, color: cssVar('text-muted') }}>
-                  Pick a body in the list. Shift-click adds more.
-                </div>
-              )}
-            </Section>
-
-            <Section title="Mesh quality">
-              <div style={{ display: 'flex', gap: 4 }}>
-                {(Object.keys(PRINT_QUALITIES) as PrintQuality[]).map((key) => (
-                  <button
-                    key={key}
-                    type="button"
-                    title={PRINT_QUALITIES[key].detail}
-                    onClick={() => setQuality(key)}
-                    style={segStyle(quality === key)}
-                  >
-                    {PRINT_QUALITIES[key].label}
-                  </button>
-                ))}
-              </div>
-              <div style={{ fontSize: 10, color: cssVar('text-faint') }}>
-                {PRINT_QUALITIES[quality].detail}
-                {loading ? ' · building…' : ''}
-              </div>
-            </Section>
-
-            <Section title="File">
-              <div style={{ display: 'flex', gap: 4 }}>
-                <button type="button" onClick={() => setFormat('stl')} style={segStyle(format === 'stl')}>
-                  STL
-                </button>
-                <button type="button" onClick={() => setFormat('3mf')} style={segStyle(format === '3mf')}>
-                  3MF
-                </button>
-              </div>
-              {plates.length > 1 ? (
-                <div style={{ display: 'flex', gap: 4 }}>
-                  <button
-                    type="button"
-                    onClick={() => setExportScope('active', null)}
-                    style={segStyle(exportScope === 'active' || format === 'stl')}
-                  >
-                    {exportTargetPlate ? exportTargetPlate.name : 'One plate'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setExportScope('all')}
-                    style={segStyle(exportScope === 'all' && format === '3mf')}
-                  >
-                    All plates (ZIP)
-                  </button>
-                </div>
-              ) : null}
-              <div style={{ fontSize: 10, color: cssVar('text-faint') }}>
-                {format === '3mf'
-                  ? plates.length > 1 && exportScope === 'all'
-                    ? 'Exports a ZIP with one standard 3MF per plate (preserves colors without touching slicer profiles).'
-                    : 'Every body stays a separate object in one file.'
-                  : 'One merged mesh for this plate. Use 3MF for multiple plates or bodies.'}
-              </div>
-            </Section>
-          </div>
-        </div>
+        )}
 
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            gap: 12,
-            padding: '10px 16px',
+            gap: isPhone ? 8 : 12,
+            padding: isPhone ? '8px 10px' : '10px 16px',
             borderTop: `1px solid ${cssVar('border-muted')}`,
             flex: 'none',
           }}
@@ -4455,6 +4921,11 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
               <span style={{ color: cssVar('danger') }}>{note}</span>
             ) : loading ? (
               <span style={{ color: cssVar('text-muted') }}>Building plate meshes…</span>
+            ) : isCompact ? (
+              <span style={{ color: cssVar('text-muted') }}>
+                {onActivePlate.length}/{bodies.length} on {activePlate?.name ?? 'plate'}
+                {triangles > 0 && !isPhone ? ` · ${triangles.toLocaleString()} tris` : ''}
+              </span>
             ) : (
               <span style={{ color: cssVar('text-muted') }}>
                 Left-drag empty space orbits · drag a part to move it · right-click part for options ·
@@ -4463,9 +4934,11 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             )}
           </div>
           <div style={{ display: 'flex', gap: 8, flex: 'none' }}>
-            <button type="button" onClick={onClose} style={actionStyle()}>
-              Close
-            </button>
+            {!isPhone ? (
+              <button type="button" onClick={onClose} style={actionStyle()}>
+                Close
+              </button>
+            ) : null}
             <div ref={exportMenuRef} style={{ position: 'relative', display: 'inline-flex' }}>
               <button
                 type="button"
@@ -4486,8 +4959,12 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
               >
                 <Download size={14} />
                 {isExportAll
-                  ? 'Export All Plates · ZIP'
-                  : `Export ${exportTargetPlate?.name ? `${exportTargetPlate.name} · ` : ''}${format === '3mf' ? '3MF' : 'STL'}`}
+                  ? isPhone
+                    ? 'Export All · ZIP'
+                    : 'Export All Plates · ZIP'
+                  : isPhone
+                    ? `Export ${format === '3mf' ? '3MF' : 'STL'}`
+                    : `Export ${exportTargetPlate?.name ? `${exportTargetPlate.name} · ` : ''}${format === '3mf' ? '3MF' : 'STL'}`}
               </button>
               <button
                 type="button"
@@ -4710,7 +5187,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
           </div>
         </div>
 
-        {!maximized ? (
+        {!maximized && !fillViewport ? (
           <div
             onPointerDown={onResizePointerDown}
             onPointerMove={onResizePointerMove}
