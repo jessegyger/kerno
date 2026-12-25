@@ -50,7 +50,13 @@ export interface AngleGizmoHandle {
   setHotBall: (part: AngleGizmoHitPart | null) => void;
   pose: (camera: THREE.Camera, viewHeight: number) => void;
   hitTest: (clientX: number, clientY: number, camera: THREE.Camera, dom: HTMLElement) => boolean;
-  hitTestBall: (clientX: number, clientY: number, camera: THREE.Camera, dom: HTMLElement) => AngleGizmoHitPart | null;
+  hitTestBall: (
+    clientX: number,
+    clientY: number,
+    camera: THREE.Camera,
+    dom: HTMLElement,
+    extraRadiusPx?: number,
+  ) => AngleGizmoHitPart | null;
   dispose: () => void;
 }
 
@@ -280,6 +286,7 @@ export function createAngleGizmo(): AngleGizmoHandle {
     clientY: number,
     camera: THREE.Camera,
     dom: HTMLElement,
+    extraRadiusPx = 0,
   ): AngleGizmoHitPart | null => {
     const rect = dom.getBoundingClientRect();
     if (rect.width < 1 || rect.height < 1) return null;
@@ -296,8 +303,9 @@ export function createAngleGizmo(): AngleGizmoHandle {
       dist2 = Math.hypot(clientX - bead2Px.x, clientY - bead2Px.y);
     }
 
-    if (dist1 <= 22 && dist1 <= dist2) return 'ball1';
-    if (dist2 <= 22) return 'ball2';
+    const ballRadius = 22 + extraRadiusPx;
+    if (dist1 <= ballRadius && dist1 <= dist2) return 'ball1';
+    if (dist2 <= ballRadius) return 'ball2';
 
     const showFullRing = hot || secondAngleDeg !== null;
     const restAngle = (angleDeg * Math.PI) / 180;
@@ -317,7 +325,7 @@ export function createAngleGizmo(): AngleGizmoHandle {
       }
       prevPx = px;
     }
-    return minDist <= 14 ? 'ring' : null;
+    return minDist <= 14 + extraRadiusPx ? 'ring' : null;
   };
 
   const hitTest = (clientX: number, clientY: number, camera: THREE.Camera, dom: HTMLElement): boolean =>

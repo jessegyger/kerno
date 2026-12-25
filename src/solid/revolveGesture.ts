@@ -347,15 +347,19 @@ function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
   const gizmo = host.revolveAngleGizmo;
   if (!gizmo || !host.dom) return false;
 
+  const extraPx = event.pointerType === 'touch' ? 12 : 0;
   const hitPart = gizmo.hitTestBall(
     event.clientX,
     event.clientY,
     host.camera,
     host.dom,
+    extraPx,
   );
   if (!hitPart) return false;
 
   const side: 1 | 2 = store.span === 'two' && hitPart === 'ball2' ? 2 : 1;
+  if (side === 2) store.armAngle2();
+  else store.armAngle();
   grabDragArrow(side === 2 ? 'revolve-angle-2' : 'revolve-angle-1');
   const startAngleDeg =
     side === 2

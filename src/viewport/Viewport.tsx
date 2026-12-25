@@ -16187,12 +16187,32 @@ function disposeThreeObject(obj: THREE.Object3D): void {
                 rendererRef.current.domElement,
               ),
             );
+          const gizmoExtraPx = e.pointerType === 'touch' ? 12 : 0;
           const onDraftGizmo = Boolean(
             draftAngleGizmoRef.current?.hitTestBall(
               e.clientX,
               e.clientY,
               cameraController.camera,
               rendererRef.current.domElement,
+              gizmoExtraPx,
+            ),
+          );
+          const onRevolveGizmo = Boolean(
+            revolveAngleGizmoRef.current?.hitTestBall(
+              e.clientX,
+              e.clientY,
+              cameraController.camera,
+              rendererRef.current.domElement,
+              gizmoExtraPx,
+            ),
+          );
+          const onLoftGizmo = Boolean(
+            loftAngleGizmoRef.current?.hitTestBall(
+              e.clientX,
+              e.clientY,
+              cameraController.camera,
+              rendererRef.current.domElement,
+              gizmoExtraPx,
             ),
           );
           const onHoleMoveGizmo = Boolean(
@@ -16203,7 +16223,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               rendererRef.current.domElement,
             ),
           );
-          onActiveHandle = onArrow || onMoveGizmo || onDraftGizmo || onHoleMoveGizmo;
+          onActiveHandle =
+            onArrow || onMoveGizmo || onDraftGizmo || onRevolveGizmo || onLoftGizmo || onHoleMoveGizmo;
         }
         if (!onActiveHandle) {
           if (touchShift.held) touchShift.markUsedWhileHeld();
@@ -16404,12 +16425,32 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               rendererRef.current.domElement,
             ),
           );
+        const gizmoExtraPx = e.pointerType === 'touch' ? 12 : 0;
         const onDraftGizmo = Boolean(
           draftAngleGizmoRef.current?.hitTestBall(
             e.clientX,
             e.clientY,
             cameraController.camera,
             rendererRef.current.domElement,
+            gizmoExtraPx,
+          ),
+        );
+        const onRevolveGizmo = Boolean(
+          revolveAngleGizmoRef.current?.hitTestBall(
+            e.clientX,
+            e.clientY,
+            cameraController.camera,
+            rendererRef.current.domElement,
+            gizmoExtraPx,
+          ),
+        );
+        const onLoftGizmo = Boolean(
+          loftAngleGizmoRef.current?.hitTestBall(
+            e.clientX,
+            e.clientY,
+            cameraController.camera,
+            rendererRef.current.domElement,
+            gizmoExtraPx,
           ),
         );
         const onHoleMoveGizmo = Boolean(
@@ -16420,7 +16461,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             rendererRef.current.domElement,
           ),
         );
-        const onGizmo = onMoveGizmo || onDraftGizmo || onHoleMoveGizmo;
+        const onGizmo =
+          onMoveGizmo || onDraftGizmo || onRevolveGizmo || onLoftGizmo || onHoleMoveGizmo;
         const onVertex =
           (useFilletStore.getState().active || useChamferStore.getState().active) &&
           (Boolean(
