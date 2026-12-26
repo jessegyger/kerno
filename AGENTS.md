@@ -11,6 +11,7 @@
   - Kernos tarball bump: add `{ kernos: '<ver>', features: [...], note }` (a test fails until the installed version has an entry).
   - Kerno-side evaluator change (`src/solid/`, `src/sketch/`, `src/kernel/`) that changes the geometry existing designs rebuild to: bump `GEOMETRY_EPOCH` and add `{ epoch: <n>, features: [...], note }`.
 - No attribution lines in git commits (no `Co-Authored-By` or `Generated with ...`).
+- **Bug report privacy (`allowPublicTest`):** Never commit a user's bug-report `.krno` file, screenshot, video, email, or identifying details into public `Kerno` (or any public test fixture) unless the report explicitly has `allowPublicTest: true` — and even when opted in, strip user metadata/names before adding it. When `allowPublicTest` is `false` (the default), inspect the file only in temporary/scratch space outside git repos and write minimal **synthetic** regression tests instead.
 
 ## Multi-Agent Git Hygiene (Local & Cloud)
 

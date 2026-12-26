@@ -45,6 +45,8 @@ export interface BugReportSubmission {
     filename: string;
     json: string;
   } | null;
+  /** Explicit opt-in allowing an anonymized copy of the attached .krno in public regression tests. Defaults to false (private). */
+  allowPublicTest?: boolean;
 }
 
 export interface BugReportSubmitResult {
@@ -69,6 +71,7 @@ export interface MyBugReportItem {
   hasVideo: boolean;
   hasKrno: boolean;
   krnoName: string | null;
+  allowPublicTest?: boolean;
 }
 
 export interface MyBugReportsResponse {

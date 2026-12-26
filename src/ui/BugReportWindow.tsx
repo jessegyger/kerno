@@ -13,8 +13,10 @@ import {
   ExternalLink,
   FileCode2,
   Film,
+  FlaskConical,
   Inbox,
   Loader2,
+  Lock,
   LogIn,
   MessageSquare,
   Monitor,
@@ -473,6 +475,7 @@ export const BugReportWindow: React.FC = () => {
   const [contactEmail, setContactEmail] = useState('');
   const [honeypot, setHoneypot] = useState('');
   const [attachKrno, setAttachKrno] = useState(false);
+  const [allowPublicTest, setAllowPublicTest] = useState(false);
   const [screenshots, setScreenshots] = useState<CapturedScreenshot[]>([]);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [video, setVideo] = useState<CapturedVideo | null>(null);
@@ -980,6 +983,7 @@ export const BugReportWindow: React.FC = () => {
           })),
           video: video ? { mimeType: video.mimeType, dataBase64: video.dataBase64 } : null,
           krno: includeKrno ? { filename: krnoInfo.filename, json: krnoInfo.json } : null,
+          allowPublicTest: includeKrno ? allowPublicTest : false,
         });
         if (!res.ok) {
           setSubmitError(res.error || 'Could not submit bug report. Please try again.');
@@ -995,7 +999,7 @@ export const BugReportWindow: React.FC = () => {
         setSubmitting(false);
       }
     },
-    [description, contactEmail, user, honeypot, screenshots, video, krnoInfo, showToast, loadMyReports],
+    [description, contactEmail, user, honeypot, screenshots, video, krnoInfo, allowPublicTest, showToast, loadMyReports],
   );
 
   const handleSubmitClick = () => {
@@ -1018,6 +1022,7 @@ export const BugReportWindow: React.FC = () => {
     setScreenshots([]);
     replaceVideo(null);
     setAttachKrno(false);
+    setAllowPublicTest(false);
     setConfirmNoKrno(false);
     setSubmitError(null);
     setSubmittedId(null);
@@ -1032,7 +1037,9 @@ export const BugReportWindow: React.FC = () => {
         description: description.trim(),
         contactEmail: user ? user.email : contactEmail.trim() || null,
         diagnostics: freshDiag,
-        ...(attachKrno && !krnoInfo.tooLarge ? { krnoFilename: krnoInfo.filename, krnoJson: krnoInfo.json } : {}),
+        ...(attachKrno && !krnoInfo.tooLarge
+          ? { krnoFilename: krnoInfo.filename, krnoJson: krnoInfo.json, allowPublicTest }
+          : {}),
         ...(screenshots.length > 0 ? { screenshots: screenshots.map((s) => s.dataUrl) } : {}),
       },
       `kerno-bug-report-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`,
@@ -1976,62 +1983,134 @@ export const BugReportWindow: React.FC = () => {
                   ) : null}
                 </div>
 
-                {/* Opt-in .krno attachment */}
-                <label
+                {/* Opt-in .krno attachment + optional public regression test opt-in */}
+                <div
                   style={{
                     display: 'flex',
-                    alignItems: 'flex-start',
-                    gap: 8,
-                    padding: '8px 10px',
+                    flexDirection: 'column',
                     borderRadius: 8,
                     background: cssVar('surface-raised'),
                     border: `1px solid ${attachKrno ? cssVar('accent-border') : cssVar('border')}`,
-                    cursor: krnoInfo.tooLarge ? 'not-allowed' : 'pointer',
                     opacity: krnoInfo.tooLarge ? 0.6 : 1,
+                    overflow: 'hidden',
                   }}
                 >
-                  <input
-                    type="checkbox"
-                    checked={attachKrno}
-                    disabled={krnoInfo.tooLarge}
-                    onChange={(e) => {
-                      setAttachKrno(e.target.checked);
-                      if (e.target.checked) setConfirmNoKrno(false);
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 8,
+                      padding: '8px 10px',
+                      cursor: krnoInfo.tooLarge ? 'not-allowed' : 'pointer',
                     }}
-                    style={{ marginTop: 2, accentColor: cssVar('accent') }}
-                  />
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 5,
-                        fontSize: 11.5,
-                        fontWeight: 600,
-                        color: cssVar('text'),
+                  >
+                    <input
+                      type="checkbox"
+                      checked={attachKrno}
+                      disabled={krnoInfo.tooLarge}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setAttachKrno(checked);
+                        if (checked) setConfirmNoKrno(false);
+                        else setAllowPublicTest(false);
                       }}
-                    >
-                      <Paperclip size={11.5} style={{ color: cssVar('accent'), flexShrink: 0 }} />
-                      <span
+                      style={{ marginTop: 2, accentColor: cssVar('accent') }}
+                    />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div
                         style={{
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          fontSize: 11.5,
+                          fontWeight: 600,
+                          color: cssVar('text'),
                         }}
                       >
-                        Attach {krnoInfo.filename}
-                      </span>
-                      <span style={{ fontSize: 10.5, fontWeight: 500, color: cssVar('text-muted'), flexShrink: 0 }}>
-                        ({formatBytes(krnoInfo.bytes)})
-                      </span>
+                        <Paperclip size={11.5} style={{ color: cssVar('accent'), flexShrink: 0 }} />
+                        <span
+                          style={{
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          Attach {krnoInfo.filename}
+                        </span>
+                        <span style={{ fontSize: 10.5, fontWeight: 500, color: cssVar('text-muted'), flexShrink: 0 }}>
+                          ({formatBytes(krnoInfo.bytes)})
+                        </span>
+                      </div>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          fontSize: 10.5,
+                          color: cssVar('text-muted'),
+                          marginTop: 2,
+                          lineHeight: 1.35,
+                        }}
+                      >
+                        {krnoInfo.tooLarge ? (
+                          'Exceeds the 5 MB limit — please simplify or share a smaller repro.'
+                        ) : (
+                          <>
+                            <Lock size={10} style={{ flexShrink: 0, color: cssVar('text-faint') }} />
+                            <span>Kept private — used only by the Kerno team to reproduce and fix your bug.</span>
+                          </>
+                        )}
+                      </div>
                     </div>
-                    <div style={{ fontSize: 10.5, color: cssVar('text-muted'), marginTop: 2, lineHeight: 1.35 }}>
-                      {krnoInfo.tooLarge
-                        ? 'Exceeds the 5 MB limit — please simplify or share a smaller repro.'
-                        : 'Optional. Visible only to the site admin to reproduce your issue.'}
-                    </div>
-                  </div>
-                </label>
+                  </label>
+
+                  {attachKrno && !krnoInfo.tooLarge ? (
+                    <label
+                      style={{
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: 8,
+                        padding: '7px 10px 8px 26px',
+                        borderTop: `1px solid ${cssVar('border')}`,
+                        background: allowPublicTest ? 'rgba(34, 197, 94, 0.08)' : 'rgba(255, 255, 255, 0.015)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={allowPublicTest}
+                        onChange={(e) => setAllowPublicTest(e.target.checked)}
+                        style={{ marginTop: 2, accentColor: '#22c55e' }}
+                      />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            fontSize: 11,
+                            fontWeight: 600,
+                            color: cssVar('text'),
+                          }}
+                        >
+                          <FlaskConical
+                            size={11}
+                            style={{ color: allowPublicTest ? '#4ade80' : cssVar('text-muted'), flexShrink: 0 }}
+                          />
+                          <span>Allow anonymous use in public regression tests</span>
+                          <span style={{ fontSize: 9.5, fontWeight: 500, color: cssVar('text-faint') }}>
+                            (optional)
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 10, color: cssVar('text-muted'), marginTop: 2, lineHeight: 1.38 }}>
+                          Helps Kerno&apos;s automated test suite verify this fix never breaks in future updates. We strip
+                          personal/file metadata before adding it to open-source tests. Leave unchecked to keep your
+                          design strictly private.
+                        </div>
+                      </div>
+                    </label>
+                  ) : null}
+                </div>
 
                 {/* Diagnostics & logs collapsible preview */}
                 <div
@@ -2183,9 +2262,32 @@ export const BugReportWindow: React.FC = () => {
                       <div style={{ fontSize: 11.5, color: cssVar('text'), lineHeight: 1.4 }}>
                         <strong>Attach {krnoInfo.filename}?</strong> Including your design (
                         {formatBytes(krnoInfo.bytes)}) makes bugs much faster to reproduce and fix.
-                        Only the site admin can view it.
+                        Kept private — used only to reproduce your bug.
                       </div>
                     </div>
+                    <label
+                      style={{
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: 6,
+                        paddingLeft: 21,
+                        fontSize: 10.5,
+                        color: cssVar('text-muted'),
+                        cursor: 'pointer',
+                        lineHeight: 1.35,
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={allowPublicTest}
+                        onChange={(e) => setAllowPublicTest(e.target.checked)}
+                        style={{ marginTop: 2, accentColor: '#22c55e' }}
+                      />
+                      <span>
+                        Also allow anonymous use in Kerno&apos;s public regression tests (optional — metadata stripped;
+                        leave unchecked to keep strictly private).
+                      </span>
+                    </label>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, justifyContent: 'flex-end' }}>
                       <button
                         type="button"
