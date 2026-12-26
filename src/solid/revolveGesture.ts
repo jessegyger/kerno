@@ -469,7 +469,7 @@ function fallbackPointerDown(
   const store = useRevolveStore.getState();
   if (!store.active) return false;
 
-  const modifying = event.shiftKey || event.ctrlKey || event.metaKey;
+  const modifying = event.shiftKey || event.ctrlKey || event.metaKey || Boolean(event.touchShift);
   const chosenKeys = regionKeysOf(useSelectionStore.getState().items);
   const chosenLoop = host.loops.find((l) => chosenKeys.includes(l.key));
   const hasProfile = chosenKeys.length > 0 || !!store.face;
@@ -573,7 +573,7 @@ function pointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
   }
 
   // pick === 'profiles'
-  const modifying = event.shiftKey || event.ctrlKey || event.metaKey;
+  const modifying = event.shiftKey || event.ctrlKey || event.metaKey || Boolean(event.touchShift);
   const chosenKeys = regionKeysOf(useSelectionStore.getState().items);
   const hasProfile = chosenKeys.length > 0 || !!store.face;
   const region = loopUnderPointer(host.raycaster, host.loops);

@@ -15,6 +15,8 @@ export interface ToolPointer {
   clientX: number;
   clientY: number;
   shiftKey: boolean;
+  /** True when the tablet/touch Shift key is held or locked. */
+  touchShift?: boolean;
   ctrlKey: boolean;
   metaKey: boolean;
   altKey?: boolean;

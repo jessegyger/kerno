@@ -1633,7 +1633,11 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     }
     const filletHidden = filletHiddenEdgesRef.current;
     for (const obj of edgeRef.current.children) {
-      const ud = obj.userData as { bodyId?: string; edgeName?: string; points?: Float32Array };
+      const ud = obj.userData as { bodyId?: string; edgeName?: string; points?: Float32Array; keepHoverVisible?: boolean };
+      if (ud.keepHoverVisible) {
+        obj.visible = true;
+        continue;
+      }
       let visible = true;
       if (ud.bodyId && (draftPreviewBodyIdRef.current === ud.bodyId || holeDragReplaceBodyIdRef.current === ud.bodyId)) {
         visible = false;
@@ -7832,6 +7836,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           ? solid.edges.map((_, i) => i)
           : collinearEdgeGroups(solid.edges);
       const hotGroups = new Set<number>();
+      const hoverEdgeGroups = new Set<number>();
       const measureSel1Groups = new Set<number>();
       const measureSel2Groups = new Set<number>();
       const measureHoverGroups = new Set<number>();
@@ -7932,7 +7937,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           !engaged &&
           curveHover?.kind === 'edge' &&
           sameCurve(curveHover, { kind: 'edge', bodyId: solid.bodyId, edgeName: edge.edgeName });
-        if (isHoveredEdge) hoveredEdgeDrawn = true;
+        if (isHoveredEdge) {
+          hoveredEdgeDrawn = true;
+          hoverEdgeGroups.add(edgeGroups[index]);
+        }
         const isAppearanceEdgeHover =
           appearanceActive &&
           !appearancePickingBody &&
@@ -8055,7 +8063,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         const geo = new LineGeometry();
         geo.setPositions(Array.from(edgePts));
         const isFeatureLitEdge = featureLit.edges.has(edge.edgeName);
-        const edgeStyle = modelEdgeStyle({ through: throughEdges || isFeatureLitEdge, hot: true });
+        const isExtrudeHoverEdge = extrudeActive && hoverEdgeGroups.has(gIdx);
+        const edgeStyle = modelEdgeStyle({
+          through: throughEdges || isFeatureLitEdge || isExtrudeHoverEdge,
+          hot: true,
+        });
         const mat = new LineMaterial({
           color: edgeColor,
           linewidth: SKETCH_HIGHLIGHT_WIDTH,
@@ -8077,7 +8089,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         };
         const line = new Line2(geo, mat);
         guardModelRaycast(line);
-        line.userData = { bodyId: solid.bodyId, edgeName: edge.edgeName, points: edge.points };
+        line.userData = {
+          bodyId: solid.bodyId,
+          edgeName: edge.edgeName,
+          points: edge.points,
+          ...(isExtrudeHoverEdge ? { keepHoverVisible: true } : {}),
+        };
         line.frustumCulled = false;
         line.renderOrder = edgeStyle.renderOrder;
         line.computeLineDistances();
@@ -8170,7 +8187,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     // preview solid so the hover highlight stays flush on the filleted body (never sticking out).
     if (
       !hoveredEdgeDrawn &&
-      throughEdges &&
+      (throughEdges || extrudeActive) &&
       curveHover?.kind === 'edge' &&
       !isEngagedEdge(curveHover.bodyId, curveHover.edgeName) &&
       document.bodies[curveHover.bodyId]?.visible !== false
@@ -8255,7 +8272,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             };
             const line = new Line2(geo, mat);
             guardModelRaycast(line);
-            line.userData = { bodyId: baseSolid.bodyId, edgeName: curveHover.edgeName, points: pts };
+            line.userData = {
+              bodyId: baseSolid.bodyId,
+              edgeName: curveHover.edgeName,
+              points: pts,
+              keepHoverVisible: true,
+            };
             line.frustumCulled = false;
             line.renderOrder = edgeStyle.renderOrder;
             line.computeLineDistances();
@@ -8267,7 +8289,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     applyClippingToObject(group, clipPlanesRef.current);
     applyMoveTransformRef.current();
     applyPullHideRef.current();
-  }, [displaySolids, solids, document.bodies, hoveredFace, curveHover, curveSelected, filletActive, filletEdges, filletDragging, chamferActive, chamferEdges, chamferDragging, featureLit, bodyLit, combineActive, combineTargetBodies, combineToolBodies, combineHoveredBodyId, splitBodyActive, splitBodyTargets, splitBodyHoveredBodyId, mirrorActive, mirrorType, mirrorBodyIds, mirrorHoveredBodyId, patRectActive, patRectType, patRectBodyIds, patRectHoveredBodyId, patRectHoveredEdge, patCircActive, patCircType, patCircBodyIds, patCircAxis, patCircHoveredBodyId, patCircHoveredEdge, patPathActive, patPathType, patPathBodyIds, patPathPath, patPathHoveredPath, patPathHoveredBodyId, skPatPathActive, skPatPathPath, skPatPathHoveredPath, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceSelectedBodyIds, appearanceSelectedFaces, revolveActive, revolveAxis, revolveHoveredEdge, pipeActive, pipePath, pipeHoverPath, threadActive, threadFace, threadFaces, threadMateFace, threadSide, previewSolids, previewError, themeMode, themeOverrides, measureActive, measureSelections, measureHovered]);
+  }, [displaySolids, solids, document.bodies, hoveredFace, curveHover, curveSelected, extrudeActive, filletActive, filletEdges, filletDragging, chamferActive, chamferEdges, chamferDragging, featureLit, bodyLit, combineActive, combineTargetBodies, combineToolBodies, combineHoveredBodyId, splitBodyActive, splitBodyTargets, splitBodyHoveredBodyId, mirrorActive, mirrorType, mirrorBodyIds, mirrorHoveredBodyId, patRectActive, patRectType, patRectBodyIds, patRectHoveredBodyId, patRectHoveredEdge, patCircActive, patCircType, patCircBodyIds, patCircAxis, patCircHoveredBodyId, patCircHoveredEdge, patPathActive, patPathType, patPathBodyIds, patPathPath, patPathHoveredPath, patPathHoveredBodyId, skPatPathActive, skPatPathPath, skPatPathHoveredPath, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceSelectedBodyIds, appearanceSelectedFaces, revolveActive, revolveAxis, revolveHoveredEdge, pipeActive, pipePath, pipeHoverPath, threadActive, threadFace, threadFaces, threadMateFace, threadSide, previewSolids, previewError, themeMode, themeOverrides, measureActive, measureSelections, measureHovered]);
 
   const profileFaces = solids.flatMap((solid) => solid.faces);
   const profilesCuts = (regions: SketchLoop[], reach: number) => {
@@ -15580,6 +15602,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     clientX: number;
     clientY: number;
     shiftKey: boolean;
+    touchShift?: boolean;
     ctrlKey: boolean;
     metaKey: boolean;
     altKey?: boolean;
@@ -15590,6 +15613,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     clientX: e.clientX,
     clientY: e.clientY,
     shiftKey: e.shiftKey,
+    touchShift: Boolean(e.touchShift) || isTouchShiftActive(),
     ctrlKey: e.ctrlKey,
     metaKey: e.metaKey,
     altKey: e.altKey,
@@ -15679,8 +15703,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         // pass draws them through so the choice is visible.
         const through =
           useFilletStore.getState().active || useChamferStore.getState().active;
-        const strokes = screenStrokesAt(lx, ly, STROKE_PICK_PX, undefined, undefined, through);
-        const hit = nearestStrokeHit(lx, ly, strokes, STROKE_PICK_PX);
+        const extruding = useExtrudeStore.getState().active;
+        const pickPx = extruding ? 13 : STROKE_PICK_PX;
+        const visibilitySlack = extruding ? 0.8 : 0.15;
+        const strokes = screenStrokesAt(lx, ly, pickPx, 'edge', undefined, through, visibilitySlack);
+        const hit = nearestStrokeHit(lx, ly, strokes, pickPx);
         if (!hit || hit.item.kind !== 'edge') return null;
         const bodyId = hit.item.bodyId;
         const edgeName = hit.item.edgeName;
@@ -15732,7 +15759,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           cameraController.camera,
           solidGroupRef.current,
           solids,
-          14,
+          12,
           { bodies, clipPlanes: clipPlanesRef.current },
         );
       },
@@ -16300,6 +16327,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       skNow.mode === 'pick-sketch' ||
       Boolean(skNow.constraintTool);
     const aimAdditive = kind !== 'move' && !anyToolRunning() && !sketchToolActive;
+    const toolAimShift = useExtrudeStore.getState().active || useRevolveStore.getState().active;
     return {
       type: kind === 'down' ? 'pointerdown' : kind === 'move' ? 'pointermove' : 'pointerup',
       pointerType: 'mouse',
@@ -16307,6 +16335,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       button: 0,
       buttons: kind === 'down' ? 1 : 0,
       shiftKey: aimAdditive,
+      touchShift: toolAimShift,
       ctrlKey: false,
       metaKey: false,
       altKey: false,
@@ -16841,6 +16870,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             .find((hit) => hit.object.visible && solidFaceUserData(hit.object.userData)),
         );
         if (((holdingAllowed && onFace) || touchToolDeferAllowed) && !onArrow && !onGizmo && !onVertex) {
+          if (
+            useTouchShiftStore.getState().held &&
+            (useExtrudeStore.getState().active || useRevolveStore.getState().active)
+          ) {
+            useTouchShiftStore.getState().markUsedWhileHeld();
+          }
           withheldRef.current = { pointer: toolPointer(e), el: e.currentTarget };
           pressRef.current = {
             x: e.clientX,
@@ -16856,6 +16891,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               clientX: e.clientX,
               clientY: e.clientY,
               shiftKey: e.shiftKey,
+              touchShift: Boolean((e as { touchShift?: boolean }).touchShift) || isTouchShiftActive(),
               ctrlKey: e.ctrlKey,
               metaKey: e.metaKey,
             };
@@ -17003,6 +17039,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             ? loops.find((l) => existingRegionKeys.includes(l.key))
             : undefined;
         const useFaceSwipe = loops.length === 0 || !startLoop;
+        if (useTouchShiftStore.getState().held) {
+          useTouchShiftStore.getState().markUsedWhileHeld();
+        }
         setMarquee(null);
         pressRef.current = null;
         swipeSelectRef.current = {
@@ -17036,6 +17075,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       }
     }
 
+    if (
+      useTouchShiftStore.getState().held &&
+      (useExtrudeStore.getState().active || useRevolveStore.getState().active)
+    ) {
+      useTouchShiftStore.getState().markUsedWhileHeld();
+    }
     if (runToolPointer('pointerDown', toolPointer(e), gestureHost(raycaster, e.currentTarget))) {
       // The hand closes the moment the arrow is grabbed, not once it starts moving.
       if (e.currentTarget.style.cursor === 'grab') e.currentTarget.style.cursor = 'grabbing';
@@ -17378,6 +17423,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       centerFaceNormal?: THREE.Vector3 | null;
     },
     through = false,
+    visibilitySlack = 0.15,
   ) => {
     if (!cameraController || !rendererRef.current) return [];
     const rect = rendererRef.current.domElement.getBoundingClientRect();
@@ -17431,7 +17477,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         if (
           !through &&
           !isEditingThisSketch &&
-          !pointVisible(worldPt, camera, solidGroupRef.current, clipPlanesRef.current)
+          !pointVisible(worldPt, camera, solidGroupRef.current, clipPlanesRef.current, visibilitySlack)
         ) {
           continue;
         }

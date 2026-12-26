@@ -245,4 +245,28 @@ describe('curveVisible', () => {
     expect(frontDirect).toBeGreaterThan(10);
     expect(frontPicked).toBe(frontDirect);
   });
+
+  it('ignores hidden solid face meshes and honors custom visibility slack for inner edges', () => {
+    const geom = new THREE.BoxGeometry(20, 20, 20);
+    const hiddenFront = new THREE.Mesh(geom, new THREE.MeshBasicMaterial());
+    hiddenFront.userData = { faceName: 'front', pickToken: 'p1', bodyId: 'b1' };
+    hiddenFront.visible = false;
+    const group = new THREE.Group();
+    group.add(hiddenFront);
+
+    const ortho = new THREE.OrthographicCamera(-50, 50, 50, -50, -10000, 10000);
+    ortho.position.set(0, 0, 100);
+    ortho.lookAt(0, 0, 0);
+    ortho.updateMatrixWorld();
+
+    // Point at z = -10 behind a hidden mesh must still be visible
+    expect(pointVisible(new THREE.Vector3(0, 0, -10), ortho, group)).toBe(true);
+
+    // Visible mesh at z = +10: point 0.5mm behind front face fails strict 0.15mm slack, passes 0.8mm slack,
+    // while point 5mm behind fails both
+    hiddenFront.visible = true;
+    expect(pointVisible(new THREE.Vector3(0, 0, 9.5), ortho, group, undefined, 0.15)).toBe(false);
+    expect(pointVisible(new THREE.Vector3(0, 0, 9.5), ortho, group, undefined, 0.8)).toBe(true);
+    expect(pointVisible(new THREE.Vector3(0, 0, 5), ortho, group, undefined, 0.8)).toBe(false);
+  });
 });

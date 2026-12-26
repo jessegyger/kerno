@@ -184,10 +184,11 @@ function facesCoplanarSameNormal(
 function clickExtrude(event: ToolPointer, host: ToolGestureHost) {
   const region = loopUnderPointer(host.raycaster, host.loops);
   const faceHit = faceUnderPointer(host);
-  const modifying = event.shiftKey || event.ctrlKey || event.metaKey;
+  const modifying = event.shiftKey || event.ctrlKey || event.metaKey || Boolean(event.touchShift);
   const tool = useExtrudeStore.getState();
   const chosen = host.loops.find((loop) => host.selectedLoopKeys.includes(loop.key));
-  const hasFace = Boolean(tool.face) || (tool.faces?.length ?? 0) > 0;
+  const baseFace = tool.face ?? tool.faces[0] ?? null;
+  const hasFace = Boolean(baseFace);
   const started = extrudeStarted(tool);
   const coplanar = !!region && coplanarWithChosen(chosen, region, faceHit);
   // When a profile or face is already chosen, clicking a 3D corner vertex (including inner/saddle
@@ -195,12 +196,14 @@ function clickExtrude(event: ToolPointer, host: ToolGestureHost) {
   // projection along the extrude axis.
   if (!modifying && (chosen || hasFace)) {
     const frame = chosen ? frameVectors(chosen.plane, chosen.placement) : null;
-    const origin = frame ? frame.origin : new THREE.Vector3(...tool.face!.origin);
-    const normal = frame ? frame.normal : new THREE.Vector3(...tool.face!.normal).normalize();
+    const origin = frame ? frame.origin : new THREE.Vector3(...baseFace!.origin);
+    const normal = frame ? frame.normal : new THREE.Vector3(...baseFace!.normal).normalize();
     const vertexHit = (host.snapVertexAt ?? host.vertexAt)?.(event) ?? null;
-    const edgeHit = !vertexHit ? (host.edgeAt?.(event) ?? null) : null;
-    const targetPt = vertexHit
-      ? new THREE.Vector3(...vertexHit.point)
+    const vertexPt = vertexHit ? new THREE.Vector3(...vertexHit.point) : null;
+    const vertexValid = Boolean(vertexPt && Math.abs(vertexPt.clone().sub(origin).dot(normal)) > 0.05);
+    const edgeHit = !vertexValid ? (host.edgeAt?.(event) ?? null) : null;
+    const targetPt = vertexValid
+      ? vertexPt
       : edgeHit?.point
         ? new THREE.Vector3(...edgeHit.point)
         : null;
@@ -368,8 +371,9 @@ export const extrudeGesture: ToolGesture = {
     const region = loopUnderPointer(host.raycaster, host.loops);
     const tool = useExtrudeStore.getState();
     const chosen = host.loops.find((loop) => host.selectedLoopKeys.includes(loop.key));
-    const hasProfile = Boolean(chosen || tool.face || (tool.faces?.length ?? 0) > 0);
-    const modifying = event.shiftKey || event.ctrlKey || event.metaKey;
+    const baseFace = tool.face ?? tool.faces[0] ?? null;
+    const hasProfile = Boolean(chosen || baseFace);
+    const modifying = event.shiftKey || event.ctrlKey || event.metaKey || Boolean(event.touchShift);
     // Light what the next click takes, so the snap target is known before clicking it.
     // A region wins only where a click extends the profile instead of setting the distance.
     const regionWins =
@@ -377,19 +381,18 @@ export const extrudeGesture: ToolGesture = {
     let cornerOrEdgeSnap = false;
     if (!arrow && !modifying && hasProfile) {
       const frame = chosen ? frameVectors(chosen.plane, chosen.placement) : null;
-      const origin = frame ? frame.origin : new THREE.Vector3(...tool.face!.origin);
-      const normal = frame ? frame.normal : new THREE.Vector3(...tool.face!.normal).normalize();
+      const origin = frame ? frame.origin : new THREE.Vector3(...baseFace!.origin);
+      const normal = frame ? frame.normal : new THREE.Vector3(...baseFace!.normal).normalize();
       const vertexHit = (host.snapVertexAt ?? host.vertexAt)?.(event) ?? null;
-      const edgeHit = !vertexHit ? (host.edgeAt?.(event) ?? null) : null;
-      if (vertexHit) {
-        const pt = new THREE.Vector3(...vertexHit.point);
-        if (Math.abs(pt.clone().sub(origin).dot(normal)) > 0.05) {
-          cornerOrEdgeSnap = true;
-          useSelectionStore.getState().hoverRegion(null);
-          useSelectionStore.getState().hoverCurve(null);
-          host.hoverFace?.(null);
-          host.setArcCenter?.(pt);
-        }
+      const vertexPt = vertexHit ? new THREE.Vector3(...vertexHit.point) : null;
+      const vertexValid = Boolean(vertexPt && Math.abs(vertexPt.clone().sub(origin).dot(normal)) > 0.05);
+      const edgeHit = !vertexValid ? (host.edgeAt?.(event) ?? null) : null;
+      if (vertexValid && vertexPt) {
+        cornerOrEdgeSnap = true;
+        useSelectionStore.getState().hoverRegion(null);
+        useSelectionStore.getState().hoverCurve(null);
+        host.hoverFace?.(null);
+        host.setArcCenter?.(vertexPt);
       } else if (edgeHit?.point) {
         const pt = new THREE.Vector3(...edgeHit.point);
         if (Math.abs(pt.clone().sub(origin).dot(normal)) > 0.05) {

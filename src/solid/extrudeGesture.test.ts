@@ -598,5 +598,68 @@ describe('extrude gesture on the tool', () => {
       useKernelStore.setState({ solids: prevSolids });
     }
   });
+
+  it('adds non-coplanar faces when tablet touchShift is active, without snapping distance', () => {
+    const startFace = {
+      bodyId: 'b1',
+      faceName: 'front_face',
+      pickToken: 'front_tok',
+      origin: [10, 10, 40] as [number, number, number],
+      normal: [0, 0, 1] as [number, number, number],
+    };
+    useSelectionStore.getState().setFace(startFace);
+    useExtrudeStore.getState().open();
+    expect(useExtrudeStore.getState().faces).toHaveLength(1);
+
+    const backWall = faceMesh(
+      { faceName: 'back_wall', pickToken: 'back_tok', bodyId: 'b1' },
+      [10, 10, 10],
+    );
+    const raycaster = new THREE.Raycaster();
+    raycaster.set(new THREE.Vector3(10, 10, 80), new THREE.Vector3(0, 0, -1));
+
+    // Tablet Shift held/locked sets touchShift: true (physical shiftKey remains false)
+    const hovered: (string | null)[] = [];
+    const pointer = { ...downPointer(), touchShift: true };
+    const h = host(raycaster, cameraAt(0), [], [], {
+      solidGroup: backWall,
+      hoverFace: (k) => hovered.push(k),
+    });
+    expect(extrudeGesture.pointerMove?.(pointer, h)).toBe(true);
+    expect(hovered[hovered.length - 1]).toBe('back_tok');
+    expect(extrudeGesture.pointerDown?.(pointer, h)).toBe(true);
+
+    expect(useExtrudeStore.getState().faces.map((f) => f.faceName)).toEqual(['front_face', 'back_wall']);
+    expect(useExtrudeStore.getState().distance).toBe('');
+
+    useExtrudeStore.getState().close();
+    useSelectionStore.getState().setFace(null);
+  });
+
+  it('still allows dragging the 3D extrude arrow when tablet touchShift is locked', () => {
+    const startFace = {
+      bodyId: 'b1',
+      faceName: 'front_face',
+      pickToken: 'front_tok',
+      origin: [0, 0, 0] as [number, number, number],
+      normal: [0, 0, 1] as [number, number, number],
+    };
+    useSelectionStore.getState().setFace(startFace);
+    useExtrudeStore.getState().open();
+
+    const a = arrow();
+    const cam = cameraAt(40);
+    const grabHost = host(rayThrough(40), cam, [], [a]);
+    const dragHost = host(rayThrough(65), cam, [], [a]);
+
+    const pointer = { ...downPointer(), touchShift: true };
+    expect(extrudeGesture.pointerDown?.(pointer, grabHost)).toBe(true);
+    expect(extrudeGesture.pointerMove?.(pointer, dragHost)).toBe(true);
+    expect(useExtrudeStore.getState().distance).toBe('25');
+    extrudeGesture.pointerUp?.(pointer, dragHost);
+
+    useExtrudeStore.getState().close();
+    useSelectionStore.getState().setFace(null);
+  });
 });
 

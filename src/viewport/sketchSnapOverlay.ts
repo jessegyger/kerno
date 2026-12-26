@@ -1252,6 +1252,7 @@ export function pointVisible(
   camera: THREE.Camera,
   group: THREE.Object3D,
   clipPlanes?: readonly THREE.Plane[],
+  slack = 0.15,
 ): boolean {
   if (clipPlanes && clipPlanes.length > 0 && isPointClipped(point, clipPlanes)) return false;
   const ndc = point.clone().project(camera);
@@ -1260,11 +1261,11 @@ export function pointVisible(
   setRaycasterFromCamera(raycaster, new THREE.Vector2(ndc.x, ndc.y), camera);
   const along = point.clone().sub(raycaster.ray.origin).dot(raycaster.ray.direction);
   if (along < 1e-4) return true;
-  const hit = intersectUnclipped(raycaster, group.children, clipPlanes, true).find((item) =>
-    solidFaceUserData(item.object.userData),
+  const hit = intersectUnclipped(raycaster, group.children, clipPlanes, true).find(
+    (item) => item.object.visible && solidFaceUserData(item.object.userData),
   );
   if (!hit) return true;
-  return hit.distance >= along - 0.15;
+  return hit.distance >= along - slack;
 }
 
 /**

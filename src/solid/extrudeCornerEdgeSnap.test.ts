@@ -193,4 +193,29 @@ describe('extrude corner and edge snapping', () => {
     // Must not return the occluded back-side vertex (y = 20)
     expect(hitHid === null || hitHid.point[1] !== 20).toBe(true);
   });
+
+  it('falls through to edge hover highlighting and snapping when a corner vertex is coplanar with the extrude origin', () => {
+    const host = makeHost({
+      snapVertexAt: () => ({
+        body: 'body_1',
+        // Coplanar with the XY sketch origin (z = 0): cannot snap distance to 0
+        point: [10, 0, 0],
+      }),
+      edgeAt: () => ({
+        bodyId: 'body_1',
+        edgeName: 'edge_back_wall',
+        point: [10, 0, 19.5],
+      }),
+    });
+
+    extrudeGesture.pointerMove?.(ptr, host);
+    expect(useSelectionStore.getState().hoveredCurve).toEqual({
+      kind: 'edge',
+      bodyId: 'body_1',
+      edgeName: 'edge_back_wall',
+    });
+
+    extrudeGesture.pointerDown?.(ptr, host);
+    expect(useExtrudeStore.getState().distance).toBe('19.5');
+  });
 });
