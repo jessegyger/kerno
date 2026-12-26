@@ -5,7 +5,12 @@ import {
   HudActions,
   HudSection,
   HudStatusPill,
+  HudStepBadge,
+  HudSteps,
   ToolHudShell,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
   useHudLayout,
 } from './ToolHudShell';
 import { hudCancelBtnStyle } from './hudStyles';
@@ -38,6 +43,9 @@ export function MeasureHud() {
       toolId="measure"
       title="Measure"
       dataTestId="measure-hud"
+      hideNumpad
+      verticalWidth={304}
+      onReset={selections.length > 0 ? clearSelections : undefined}
       onClose={close}
       closeLabel="Close Measure"
     >
@@ -72,105 +80,142 @@ function MeasureHudBody({
   const isVertical = layout === 'vertical';
   const sel1 = selections[0] ?? null;
   const sel2 = selections[1] ?? null;
+  const step1Active = !sel1;
+  const step2Active = Boolean(sel1) && !sel2;
 
   return (
     <>
-      <HudStatusPill active={!sel1} filled={Boolean(sel1)}>
+      <HudSteps ariaLabel="Measure selection step">
         <span
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: isVertical ? 0 : '0 7px',
-            fontSize: 12,
-            color: sel1 ? cssVar('text') : cssVar('text-muted'),
-            minWidth: 0,
-          }}
+          data-step-state={sel1 ? 'done' : 'active'}
+          style={hudStepSegmentStateStyle('analysis', step1Active, Boolean(sel1), false, isVertical)}
         >
-          {sel1 ? (
-            <>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={sel1 ? () => removeSelection(0) : undefined}
+            style={hudStepHitStateBtnStyle('analysis', step1Active, Boolean(sel1))}
+            title={sel1 ? `${sel1.label} (click to clear)` : 'Pick 1st face, edge, curve, or point'}
+          >
+            <HudStepBadge step={1} active={step1Active} done={Boolean(sel1)} category="analysis" />
+            {sel1 ? (
               <span
                 aria-hidden="true"
                 style={{
-                  width: 7,
-                  height: 7,
+                  width: 6,
+                  height: 6,
                   borderRadius: '50%',
                   background: '#38bdf8',
-                  flex: 'none',
+                  flexShrink: 0,
                 }}
               />
-              <span>{sel1.label}</span>
-              <button
-                type="button"
-                aria-label="Remove first selection"
-                onClick={() => removeSelection(0)}
-                style={slotRemoveBtn}
-              >
-                ×
-              </button>
-            </>
-          ) : (
-            'Click face, edge, line, circle, arc, or point'
-          )}
+            ) : null}
+            <span style={hudStepTextStyle}>{sel1 ? sel1.label : 'Entity 1'}</span>
+          </button>
+          {sel1 ? (
+            <button
+              type="button"
+              aria-label="Remove first selection"
+              title="Remove first selection"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => removeSelection(0)}
+              style={slotRemoveBtn}
+            >
+              ×
+            </button>
+          ) : null}
         </span>
-      </HudStatusPill>
 
-      {sel1 ? (
-        <HudStatusPill active={!sel2} filled={Boolean(sel2)}>
+        <span
+          data-step-state={sel2 ? 'done' : step2Active ? 'active' : 'missing'}
+          style={hudStepSegmentStateStyle('analysis', step2Active, Boolean(sel2), true, isVertical)}
+        >
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={sel2 ? () => removeSelection(1) : undefined}
+            style={hudStepHitStateBtnStyle('analysis', step2Active, Boolean(sel2))}
+            title={sel2 ? `${sel2.label} (click to clear)` : 'Pick 2nd entity to measure distance or angle'}
+          >
+            <HudStepBadge step={2} active={step2Active} done={Boolean(sel2)} category="analysis" />
+            {sel2 ? (
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: '50%',
+                  background: '#2dd4bf',
+                  flexShrink: 0,
+                }}
+              />
+            ) : null}
+            <span style={hudStepTextStyle}>{sel2 ? sel2.label : 'Entity 2'}</span>
+          </button>
+          {sel2 ? (
+            <button
+              type="button"
+              aria-label="Remove second selection"
+              title="Remove second selection"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => removeSelection(1)}
+              style={slotRemoveBtn}
+            >
+              ×
+            </button>
+          ) : null}
+        </span>
+      </HudSteps>
+
+      {!sel1 ? (
+        <HudStatusPill active>
           <span
             style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: isVertical ? 0 : '0 7px',
-              fontSize: 12,
-              color: sel2 ? cssVar('text') : cssVar('text-muted'),
-              minWidth: 0,
+              padding: isVertical ? 0 : '0 6px',
+              fontSize: 11.5,
+              color: cssVar('text-muted'),
             }}
           >
-            {sel2 ? (
-              <>
-                <span
-                  aria-hidden="true"
-                  style={{
-                    width: 7,
-                    height: 7,
-                    borderRadius: '50%',
-                    background: '#2dd4bf',
-                    flex: 'none',
-                  }}
-                />
-                <span>{sel2.label}</span>
-                <button
-                  type="button"
-                  aria-label="Remove second selection"
-                  onClick={() => removeSelection(1)}
-                  style={slotRemoveBtn}
-                >
-                  ×
-                </button>
-              </>
-            ) : (
-              'Click 2nd entity to compare…'
-            )}
+            Pick face, edge, curve, or point
           </span>
         </HudStatusPill>
       ) : null}
 
       {result ? (
         <HudSection divided horizontalFullRow>
-          <span
+          <div
             style={{
-              fontSize: 11,
-              fontWeight: 600,
-              color: cssVar('text-muted'),
-              textTransform: 'uppercase',
-              letterSpacing: '0.04em',
-              marginRight: 2,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+              width: isVertical ? '100%' : 'auto',
             }}
           >
-            {result.summaryTitle}
-          </span>
+            <span
+              style={{
+                fontSize: 10.5,
+                fontWeight: 700,
+                color: cssVar('text-muted'),
+                textTransform: 'uppercase',
+                letterSpacing: '0.04em',
+              }}
+            >
+              {result.summaryTitle}
+            </span>
+            {copiedHint ? (
+              <span
+                role="status"
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  color: cssVar('palette-analysis'),
+                }}
+              >
+                {copiedHint}
+              </span>
+            ) : null}
+          </div>
 
           <div
             style={{
@@ -184,13 +229,14 @@ function MeasureHudBody({
               <button
                 key={m.label}
                 type="button"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => copyValue(m.copyValue, m.label)}
-                title={`Click to copy ${m.label}`}
+                title={`Tap to copy ${m.label}`}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 5,
-                  height: 24,
+                  height: isVertical ? 28 : 24,
                   padding: '0 8px',
                   borderRadius: 6,
                   border: `1px solid ${m.accent ? cssVar('palette-analysis') : cssVar('border')}`,
@@ -207,6 +253,7 @@ function MeasureHudBody({
                 <span
                   style={{
                     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                    fontVariantNumeric: 'tabular-nums',
                     fontWeight: m.accent ? 700 : 600,
                     color: m.accent ? cssVar('palette-analysis') : cssVar('text'),
                   }}
@@ -216,20 +263,6 @@ function MeasureHudBody({
               </button>
             ))}
           </div>
-
-          {copiedHint ? (
-            <span
-              role="status"
-              style={{
-                fontSize: 11,
-                fontWeight: 600,
-                color: cssVar('palette-analysis'),
-                marginLeft: isVertical ? 0 : 4,
-              }}
-            >
-              {copiedHint}
-            </span>
-          ) : null}
         </HudSection>
       ) : null}
 
@@ -237,6 +270,7 @@ function MeasureHudBody({
         <HudActions>
           <button
             type="button"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={clearSelections}
             style={hudCancelBtnStyle}
             title="Clear selections"
@@ -253,8 +287,9 @@ const slotRemoveBtn: React.CSSProperties = {
   border: 'none',
   background: 'transparent',
   color: cssVar('text-muted'),
-  fontSize: 14,
+  fontSize: 13,
   lineHeight: 1,
-  padding: '0 2px',
+  padding: '0 6px 0 2px',
   cursor: 'pointer',
+  flexShrink: 0,
 };

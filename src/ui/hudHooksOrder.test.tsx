@@ -33,6 +33,10 @@ import '../sketch/textTool';
 import { toolColorFor } from './toolbarCatalog';
 import { cssVar } from './theme';
 import { useConstructionPlaneStore } from '../construction/constructionPlaneSession';
+import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
+import { useMeasureStore } from '../measure/measureSession';
+import { useAlignStore } from '../solid/alignSession';
+import { useOverhangStore } from '../print/overhangAnalysis';
 import { SplitBodyHud } from './SplitBodyHud';
 import { MirrorHud } from './MirrorHud';
 import { RevolveHud } from './RevolveHud';
@@ -59,6 +63,10 @@ import { TorusHud } from './TorusHud';
 import { CoilHud } from './CoilHud';
 import { TextHud } from './TextHud';
 import { ConstructionPlaneHud } from './ConstructionPlaneHud';
+import { SectionAnalysisHud } from './SectionAnalysisHud';
+import { MeasureHud } from './MeasureHud';
+import { AlignHud } from './AlignHud';
+import { OverhangHud } from './OverhangHud';
 
 const HOOK_NAME_RE = /^use[A-Z]/;
 
@@ -1149,4 +1157,95 @@ describe('HUD smoke renders', () => {
     expect(coilHtml).toContain('gcad-hud-segmented-connected');
     expect(coilHtml).not.toContain('>Placement<');
   });
+
+  it('renders SectionAnalysisHud, MeasureHud, AlignHud, and OverhangHud with unified controls', () => {
+    const sectionHtml = renderWithStoreState(
+      useSectionAnalysisStore,
+      {
+        active: true,
+        editingId: null,
+        origin: [0, 0, 0],
+        normal: [0, 0, 1],
+        offset: '10',
+        offsetTyped: true,
+        flipped: false,
+        error: null,
+      },
+      () => renderToStaticMarkup(<SectionAnalysisHud />),
+    );
+    expect(sectionHtml).toContain('Section Analysis');
+    expect(sectionHtml).toContain('aria-label="Section plane selection"');
+    expect(sectionHtml).toContain('aria-label="New construction plane"');
+    expect(sectionHtml).toContain('gcad-hud-segmented-connected');
+    expect(sectionHtml).toContain('XY Plane');
+    expect(sectionHtml).toContain('Flip');
+
+    const measureHtml = renderWithStoreState(
+      useMeasureStore,
+      {
+        active: true,
+        selections: [],
+        result: null,
+        copiedHint: null,
+      },
+      () => renderToStaticMarkup(<MeasureHud />),
+    );
+    expect(measureHtml).toContain('Measure');
+    expect(measureHtml).toContain('aria-label="Measure selection step"');
+    expect(measureHtml).toContain('Entity 1');
+    expect(measureHtml).toContain('Entity 2');
+    expect(measureHtml).toContain('data-step-state="active"');
+
+    const alignHtml = renderWithStoreState(
+      useAlignStore,
+      {
+        active: true,
+        editingId: null,
+        pickSlot: 'to',
+        from: {
+          kind: 'face',
+          bodyId: 'body_1',
+          label: 'Top Face',
+          origin: [0, 0, 10],
+          axis: [0, 0, 1],
+          refX: [1, 0, 0],
+        },
+        to: null,
+        flip: false,
+        angleDeg: 0,
+        capturePosition: true,
+        error: null,
+      },
+      () => renderToStaticMarkup(<AlignHud />),
+    );
+    expect(alignHtml).toContain('Align');
+    expect(alignHtml).toContain('aria-label="Align selection step"');
+    expect(alignHtml).toContain('Top Face');
+    expect(alignHtml).toContain('gcad-hud-segmented-connected');
+    expect(alignHtml).toContain('Capture Position');
+    expect(alignHtml).not.toContain('type="number"');
+    expect(alignHtml).not.toContain('>Cancel<');
+
+    const overhangHtml = renderWithStoreState(
+      useOverhangStore,
+      {
+        active: true,
+        thresholdOverrideDeg: 45,
+        stats: {
+          marginalAreaMm2: 12.5,
+          criticalAreaMm2: 4.2,
+          maxAngleDeg: 62,
+          effectiveThresholdDeg: 45,
+        },
+      },
+      () => renderToStaticMarkup(<OverhangHud />),
+    );
+    expect(overhangHtml).toContain('Overhang Analysis');
+    expect(overhangHtml).toContain('16.7 mm² overhangs');
+    expect(overhangHtml).toContain('gcad-hud-segmented-connected');
+    expect(overhangHtml).toContain('35°');
+    expect(overhangHtml).toContain('Auto');
+    expect(overhangHtml).not.toContain('type="number"');
+  });
 });
+
