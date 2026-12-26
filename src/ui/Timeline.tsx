@@ -7,7 +7,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useDocumentStore } from '../core/commands/store';
 import { useKernelStore } from '../kernel/client';
-import { Box, ChevronLeft, ChevronRight, Pause, Play, SkipBack, SkipForward } from 'lucide-react';
+import { Box, ChevronLeft, ChevronRight, MoreVertical, Pause, Play, SkipBack, SkipForward } from 'lucide-react';
 import { useSketchStore } from '../sketch/store';
 import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 import {
@@ -614,6 +614,27 @@ export const Timeline: React.FC = () => {
         .gcad-timeline-thumb:active { cursor: grabbing; }
       `}</style>
       <div style={{ display: 'inline-flex', alignItems: 'center', gap: 1, flex: 'none' }}>
+        <button
+          type="button"
+          aria-label={playbackOpen ? 'Hide playback controls' : 'Show playback controls'}
+          aria-expanded={playbackOpen}
+          onClick={() => setPlaybackOpen((open) => !open)}
+          title={playbackOpen ? 'Hide playback controls' : 'Show playback controls'}
+          style={{
+            ...navBtn(true),
+            width: 16,
+            ...(playbackOpen || playing
+              ? {
+                  color: cssVar('accent'),
+                  background: playbackOpen
+                    ? 'color-mix(in srgb, var(--gcad-accent) 14%, transparent)'
+                    : 'transparent',
+                }
+              : {}),
+          }}
+        >
+          <MoreVertical size={13} />
+        </button>
         {playbackOpen ? (
           <>
             <button
@@ -670,32 +691,8 @@ export const Timeline: React.FC = () => {
             >
               <SkipForward size={12} />
             </button>
-            <button
-              type="button"
-              aria-label="Hide playback controls"
-              aria-expanded={true}
-              onClick={() => setPlaybackOpen(false)}
-              title="Hide playback controls"
-              style={navBtn(true)}
-            >
-              <ChevronLeft size={12} />
-            </button>
           </>
-        ) : (
-          <button
-            type="button"
-            aria-label="Show playback controls"
-            aria-expanded={false}
-            onClick={() => setPlaybackOpen(true)}
-            title="Show playback controls"
-            style={{
-              ...navBtn(!waiting),
-              ...(playing ? { color: cssVar('accent') } : {}),
-            }}
-          >
-            {playing ? <Pause size={12} /> : <Play size={12} />}
-          </button>
-        )}
+        ) : null}
       </div>
       <div style={{ width: 1, height: 16, background: cssVar('divider'), margin: '0 2px', flex: 'none' }} />
       <RebuildButton />

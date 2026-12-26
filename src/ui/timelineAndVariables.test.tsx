@@ -283,4 +283,13 @@ describe('Timeline feature glow & VariablesWindow Apply button', () => {
       findOwningFilletForEdge('E{feat_fil1/blend(a+b) | feat_ext1/xy.side.posX}', doc, solids, 'body_1'),
     ).toBeNull();
   });
+
+  it('uses a slim vertical three-dots toggle button in the leftmost slot for timeline playback controls', () => {
+    const html = renderToStaticMarkup(<Timeline />);
+    const toggleIdx = html.indexOf('aria-label="Hide playback controls"');
+    const skipBackIdx = html.indexOf('aria-label="Move to beginning"');
+    expect(toggleIdx).toBeGreaterThan(-1);
+    expect(skipBackIdx).toBeGreaterThan(toggleIdx);
+    expect(html).toContain('lucide-ellipsis-vertical');
+  });
 });
