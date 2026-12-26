@@ -12,7 +12,7 @@ import { loopUnderPointer } from '../viewport/regionPointer';
 import { extrudeFaceSnap, faceSnapDistance } from './drag';
 import { faceSweepHitsOther, sweepHitsSolid } from './infer';
 import { landOnMeetingPlane, MEET_SNAP_MM } from './meet';
-import { effectiveFaceBinding, facesShareAxis, samePickedFace, useExtrudeStore } from './session';
+import { effectiveFaceBinding, samePickedFace, useExtrudeStore } from './session';
 import { findOwningFilletFeature, useFilletStore } from './filletSession';
 import { isAlignedWithPrintUp, resolveToolPrintContext, snapMmToLayerHeight } from '../print/printToolMath';
 
@@ -163,6 +163,24 @@ function snapExtrudeToWorldPoint(
   return true;
 }
 
+function facesCoplanarSameNormal(
+  a: { origin: [number, number, number]; normal: [number, number, number] },
+  b: { origin: [number, number, number]; normal: [number, number, number] },
+): boolean {
+  const na = new THREE.Vector3(...a.normal);
+  const nb = new THREE.Vector3(...b.normal);
+  if (na.lengthSq() < 1e-8 || nb.lengthSq() < 1e-8) return false;
+  na.normalize();
+  nb.normalize();
+  if (na.dot(nb) < 0.999) return false;
+  const delta = new THREE.Vector3(
+    b.origin[0] - a.origin[0],
+    b.origin[1] - a.origin[1],
+    b.origin[2] - a.origin[2],
+  );
+  return Math.abs(delta.dot(na)) <= 0.5;
+}
+
 function clickExtrude(event: ToolPointer, host: ToolGestureHost) {
   const region = loopUnderPointer(host.raycaster, host.loops);
   const faceHit = faceUnderPointer(host);
@@ -172,13 +190,14 @@ function clickExtrude(event: ToolPointer, host: ToolGestureHost) {
   const hasFace = Boolean(tool.face) || (tool.faces?.length ?? 0) > 0;
   const started = extrudeStarted(tool);
   const coplanar = !!region && coplanarWithChosen(chosen, region, faceHit);
-  // When a profile or face is already chosen, clicking a 3D corner vertex or edge snaps the
-  // extrude / push-pull distance straight to its projection along the extrude axis.
+  // When a profile or face is already chosen, clicking a 3D corner vertex (including inner/saddle
+  // corners on angled walls) or edge snaps the extrude / push-pull distance straight to its
+  // projection along the extrude axis.
   if (!modifying && (chosen || hasFace)) {
     const frame = chosen ? frameVectors(chosen.plane, chosen.placement) : null;
     const origin = frame ? frame.origin : new THREE.Vector3(...tool.face!.origin);
     const normal = frame ? frame.normal : new THREE.Vector3(...tool.face!.normal).normalize();
-    const vertexHit = host.vertexAt?.(event) ?? null;
+    const vertexHit = (host.snapVertexAt ?? host.vertexAt)?.(event) ?? null;
     const edgeHit = !vertexHit ? (host.edgeAt?.(event) ?? null) : null;
     const targetPt = vertexHit
       ? new THREE.Vector3(...vertexHit.point)
@@ -204,12 +223,15 @@ function clickExtrude(event: ToolPointer, host: ToolGestureHost) {
     const picked = faceFromHit(faceHit);
     if (picked) {
       picked.outline = outlineOnFace(faceHit, picked.origin, picked.normal);
+      host.rememberFace(picked);
       useExtrudeStore.getState().toggleFace(picked);
     }
     return;
   }
-  // Before extruding (distance at zero), a plain click on another face of the same axis adds/toggles it.
-  // Once dragging has started and distance is non-zero, any clicked face snaps the extrude to it.
+  // Before extruding (distance at zero), a plain click on another coplanar face on the exact
+  // same plane and normal adds/toggles it. Clicking a face on a different plane (such as a
+  // back wall for a cut distance) snaps distance immediately; hold Shift/Ctrl/Cmd+click to
+  // multi-select faces on different planes or opposite walls.
   if (!modifying && !chosen && faceHit && hasFace && !started) {
     const picked = faceFromHit(faceHit);
     const current = tool.faces.length > 0 ? tool.faces : tool.face ? [tool.face] : [];
@@ -217,7 +239,7 @@ function clickExtrude(event: ToolPointer, host: ToolGestureHost) {
     if (
       picked &&
       axis &&
-      facesShareAxis(axis.normal, picked.normal) &&
+      facesCoplanarSameNormal(axis, picked) &&
       (!current.some((item) => samePickedFace(item, picked)) || current.length > 1)
     ) {
       picked.outline = outlineOnFace(faceHit, picked.origin, picked.normal);
@@ -357,7 +379,7 @@ export const extrudeGesture: ToolGesture = {
       const frame = chosen ? frameVectors(chosen.plane, chosen.placement) : null;
       const origin = frame ? frame.origin : new THREE.Vector3(...tool.face!.origin);
       const normal = frame ? frame.normal : new THREE.Vector3(...tool.face!.normal).normalize();
-      const vertexHit = host.vertexAt?.(event) ?? null;
+      const vertexHit = (host.snapVertexAt ?? host.vertexAt)?.(event) ?? null;
       const edgeHit = !vertexHit ? (host.edgeAt?.(event) ?? null) : null;
       if (vertexHit) {
         const pt = new THREE.Vector3(...vertexHit.point);

@@ -156,7 +156,7 @@ import {
 import { ExtrudeSpan } from '../solid/span';
 import { useFilletStore } from '../solid/filletSession';
 import { useChamferStore } from '../solid/chamferSession';
-import { activeVertexEdgeDistances, filterVisibleSolids, isSolidBodyVisible, pickSelectedVertexBall, pickSelectedVertexEdgeDot, pickSolidCornerVertex, pointAlongVertexEdge, sameVertexTarget, VERTEX_BALL_STEM_PX, VERTEX_EDGE_COLORS } from '../solid/vertexPick';
+import { activeVertexEdgeDistances, filterVisibleSolids, isSolidBodyVisible, pickSelectedVertexBall, pickSelectedVertexEdgeDot, pickSolidCornerVertex, pickSolidSnapVertex, pointAlongVertexEdge, sameVertexTarget, VERTEX_BALL_STEM_PX, VERTEX_EDGE_COLORS } from '../solid/vertexPick';
 import { useShellStore } from '../solid/shellSession';
 import {
   computeScaleArrowSpecs,
@@ -15715,6 +15715,21 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           rect,
           cameraController.camera,
           raycaster,
+          solidGroupRef.current,
+          solids,
+          14,
+          { bodies, clipPlanes: clipPlanesRef.current },
+        );
+      },
+      snapVertexAt: (event) => {
+        if (!rendererRef.current || !cameraController) return null;
+        const rect = rendererRef.current.domElement.getBoundingClientRect();
+        const bodies = useDocumentStore.getState().document.bodies;
+        return pickSolidSnapVertex(
+          event.clientX,
+          event.clientY,
+          rect,
+          cameraController.camera,
           solidGroupRef.current,
           solids,
           14,

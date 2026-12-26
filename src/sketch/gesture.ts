@@ -119,6 +119,8 @@ export interface ToolGestureHost {
   ) => { bodyId: string; edgeName: string; point?: [number, number, number] } | null;
   /** A 3D solid corner vertex (3+ meeting sharp edges) under the pointer, in screen space. */
   vertexAt?: (event: ToolPointer) => VertexTargetRef | null;
+  /** Any visible 3D solid corner vertex (convex, concave, inner/saddle, or angled) for distance snapping. */
+  snapVertexAt?: (event: ToolPointer) => { body: string; point: [number, number, number] } | null;
   /** An already-selected corner vertex's steering ball under the pointer, in screen space. */
   vertexBallAt?: (event: ToolPointer) => { index: number; vertex: VertexTargetRef } | null;
   /** One of the 3 colored edge-setback dots on a selected 3-edge corner vertex under the pointer. */

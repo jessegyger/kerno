@@ -335,7 +335,7 @@ describe('extrude gesture on the tool', () => {
     extrudeGesture.pointerUp?.(down, host(rayThrough(30), cameraAt(30)));
   });
 
-  it('adds the next face on the same axis, even when that face is on another plane', () => {
+  it('snaps distance on plain click of a non-coplanar face at distance 0, and multi-selects on Shift/Ctrl+click', () => {
     useExtrudeStore.setState({ active: true, operationLocked: true });
     const group = new THREE.Group();
     group.add(faceMesh({ faceName: 'low', pickToken: 'low', bodyId: 'box' }, [0, 0, 0]));
@@ -346,10 +346,31 @@ describe('extrude gesture on the tool', () => {
     expect(extrudeGesture.pointerDown?.(down, host(rayLow, cameraAt(0), [], [], { solidGroup: group }))).toBe(true);
     expect(useExtrudeStore.getState().faces.map((item) => item.faceName)).toEqual(['low']);
 
+    // Plain left-click on a parallel face on another plane snaps distance immediately
     const rayHigh = new THREE.Raycaster();
     rayHigh.set(new THREE.Vector3(0, 0, 80), new THREE.Vector3(0, 0, -1));
     expect(extrudeGesture.pointerDown?.(down, host(rayHigh, cameraAt(0), [], [], { solidGroup: group }))).toBe(true);
+    expect(useExtrudeStore.getState().faces.map((item) => item.faceName)).toEqual(['low']);
+    expect(Number(useExtrudeStore.getState().distance)).toBeCloseTo(30, 1);
+
+    // Shift+click (or Ctrl+click) adds the face on another plane to multi-face selection
+    useExtrudeStore.getState().setDistance('0');
+    expect(
+      extrudeGesture.pointerDown?.(
+        { ...down, shiftKey: true },
+        host(rayHigh, cameraAt(0), [], [], { solidGroup: group }),
+      ),
+    ).toBe(true);
     expect(useExtrudeStore.getState().faces.map((item) => item.faceName)).toEqual(['low', 'high']);
+
+    // Ctrl+click toggles it back off
+    expect(
+      extrudeGesture.pointerDown?.(
+        { ...down, ctrlKey: true },
+        host(rayHigh, cameraAt(0), [], [], { solidGroup: group }),
+      ),
+    ).toBe(true);
+    expect(useExtrudeStore.getState().faces.map((item) => item.faceName)).toEqual(['low']);
   });
 
   it('leaves a face off that axis as a distance snap', () => {

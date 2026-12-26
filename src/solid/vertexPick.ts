@@ -345,6 +345,172 @@ export function pickSolidCornerVertex(
   return best;
 }
 
+export interface SolidSnapVertex {
+  key: string;
+  body: string;
+  point: [number, number, number];
+  edgeCount: number;
+}
+
+/**
+ * Extract all genuine 3D solid corner vertices for distance/point snapping — including
+ * convex outer corners, concave inner cavity corners, mixed/saddle L-bracket inner corners,
+ * and 2-edge angled wall corners (filtering out only collinear 180° edge splits).
+ */
+export function extractSolidSnapVertices(solids: readonly TessellatedSolid[]): SolidSnapVertex[] {
+  const out: SolidSnapVertex[] = [];
+
+  for (const solid of solids) {
+    const buckets = new Map<
+      string,
+      {
+        sumX: number;
+        sumY: number;
+        sumZ: number;
+        count: number;
+        edgeNames: Set<string>;
+        dirs: [number, number, number][];
+      }
+    >();
+
+    const addEnd = (x: number, y: number, z: number, edgeName: string, dir: [number, number, number]) => {
+      const key = quantKey(solid.bodyId, x, y, z);
+      let b = buckets.get(key);
+      if (!b) {
+        b = { sumX: 0, sumY: 0, sumZ: 0, count: 0, edgeNames: new Set(), dirs: [] };
+        buckets.set(key, b);
+      }
+      b.sumX += x;
+      b.sumY += y;
+      b.sumZ += z;
+      b.count += 1;
+      if (!b.edgeNames.has(edgeName)) {
+        b.edgeNames.add(edgeName);
+        b.dirs.push(dir);
+      }
+    };
+
+    for (const edge of solid.edges) {
+      if (edge.isSeam || edge.splitsCoplanar || edge.points.length < 6) continue;
+      const pts = edge.points;
+      const x0 = pts[0]!;
+      const y0 = pts[1]!;
+      const z0 = pts[2]!;
+      const last = pts.length - 3;
+      const x1 = pts[last]!;
+      const y1 = pts[last + 1]!;
+      const z1 = pts[last + 2]!;
+      if (Math.hypot(x1 - x0, y1 - y0, z1 - z0) < 1e-2) continue;
+
+      const d0x = pts[3]! - x0;
+      const d0y = pts[4]! - y0;
+      const d0z = pts[5]! - z0;
+      const d0Len = Math.hypot(d0x, d0y, d0z);
+      const d1x = pts[last - 3]! - x1;
+      const d1y = pts[last - 2]! - y1;
+      const d1z = pts[last - 1]! - z1;
+      const d1Len = Math.hypot(d1x, d1y, d1z);
+      if (d0Len < 1e-5 || d1Len < 1e-5) continue;
+
+      addEnd(x0, y0, z0, edge.edgeName, [d0x / d0Len, d0y / d0Len, d0z / d0Len]);
+      addEnd(x1, y1, z1, edge.edgeName, [d1x / d1Len, d1y / d1Len, d1z / d1Len]);
+    }
+
+    for (const [key, b] of buckets) {
+      if (b.edgeNames.size < 2) continue;
+      // Skip collinear 180° mid-edge splits where only 2 edges meet straight across
+      if (b.dirs.length === 2) {
+        const a = b.dirs[0]!;
+        const c = b.dirs[1]!;
+        const dot = a[0] * c[0] + a[1] * c[1] + a[2] * c[2];
+        if (dot < -0.995) continue;
+      }
+      out.push({
+        key,
+        body: solid.bodyId,
+        point: [b.sumX / b.count, b.sumY / b.count, b.sumZ / b.count],
+        edgeCount: b.edgeNames.size,
+      });
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Pick the nearest visible 3D snap vertex (convex, concave, saddle/inner L-corner, or angled corner)
+ * within `maxPx` screen pixels of the pointer, using direct camera-to-vertex line-of-sight
+ * occlusion so inner corners on angled walls remain pickable while hidden back corners stay rejected.
+ */
+export function pickSolidSnapVertex(
+  clientX: number,
+  clientY: number,
+  viewportRect: { left: number; top: number; width: number; height: number },
+  camera: THREE.Camera,
+  solidGroup: THREE.Object3D,
+  solids: readonly TessellatedSolid[],
+  maxPx = 14,
+  options?: PickSolidCornerVertexOptions,
+): SolidSnapVertex | null {
+  if (solids.length === 0 || viewportRect.width <= 0 || viewportRect.height <= 0) return null;
+  const visibleSolids = filterVisibleSolids(solids, options?.bodies);
+  if (visibleSolids.length === 0) return null;
+  const vertices = extractSolidSnapVertices(visibleSolids);
+  if (vertices.length === 0) return null;
+
+  const px = clientX - viewportRect.left;
+  const py = clientY - viewportRect.top;
+  const maxSq = maxPx * maxPx;
+  const proj = new THREE.Vector3();
+  const worldPt = new THREE.Vector3();
+  const ndc = new THREE.Vector2();
+  const clipPlanes = options?.clipPlanes;
+  const isClipped = (p: THREE.Vector3): boolean =>
+    Boolean(clipPlanes && clipPlanes.some((plane) => plane.distanceToPoint(p) < -1e-4));
+
+  const candidates: { v: SolidSnapVertex; dSq: number; ndcX: number; ndcY: number }[] = [];
+  for (const v of vertices) {
+    worldPt.set(v.point[0], v.point[1], v.point[2]);
+    if (isClipped(worldPt)) continue;
+    proj.copy(worldPt).project(camera);
+    if (proj.z < -1 || proj.z > 1) continue;
+    const sx = ((proj.x + 1) * 0.5) * viewportRect.width;
+    const sy = ((1 - proj.y) * 0.5) * viewportRect.height;
+    const dSq = (sx - px) * (sx - px) + (sy - py) * (sy - py);
+    if (dSq <= maxSq) {
+      candidates.push({ v, dSq, ndcX: proj.x, ndcY: proj.y });
+    }
+  }
+  if (candidates.length === 0) return null;
+
+  const directRay = new THREE.Raycaster();
+  let best: SolidSnapVertex | null = null;
+  let bestScore = Infinity;
+
+  for (const cand of candidates) {
+    worldPt.set(cand.v.point[0], cand.v.point[1], cand.v.point[2]);
+    ndc.set(cand.ndcX, cand.ndcY);
+    directRay.setFromCamera(ndc, camera);
+    const vertDist = worldPt.distanceTo(directRay.ray.origin);
+    const directHits = directRay.intersectObjects(solidGroup.children, true).filter((hit) => {
+      if (!hit.object.visible) return false;
+      const hitBodyId = (hit.object.userData as { bodyId?: string } | undefined)?.bodyId;
+      if (hitBodyId && !isSolidBodyVisible(hitBodyId, options?.bodies)) return false;
+      return !isClipped(hit.point);
+    });
+    // Reject only when another solid surface clearly blocks line-of-sight strictly in front of the vertex
+    if (directHits.length > 0 && directHits[0]!.distance < vertDist - 1.5) continue;
+
+    const score = cand.dSq + vertDist * 1e-4;
+    if (score < bestScore) {
+      bestScore = score;
+      best = cand.v;
+    }
+  }
+
+  return best;
+}
+
 export function sameVertexTarget(a: VertexTargetRef, b: VertexTargetRef): boolean {
   return (
     a.body === b.body &&
