@@ -265,17 +265,20 @@ function isCoplanarOverlappingPlane(reference: GeomSignature, candidate: GeomSig
       (candidate.centroid[2] - reference.centroid[2]) * nz,
   );
   if (planeDist > 0.1) return false;
-  const pad = 0.1;
+  // Require genuine 2D interior overlap in the plane (never match an adjacent face
+  // that only touches along a shared boundary edge).
   const rb = reference.bbox;
   const cb = candidate.bbox;
-  return (
-    cb[0] <= rb[3] + pad &&
-    cb[3] >= rb[0] - pad &&
-    cb[1] <= rb[4] + pad &&
-    cb[4] >= rb[1] - pad &&
-    cb[2] <= rb[5] + pad &&
-    cb[5] >= rb[2] - pad
-  );
+  const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
+  const dropAxis = ax >= ay && ax >= az ? 0 : ay >= az ? 1 : 2;
+  const axes = dropAxis === 0 ? [1, 2] : dropAxis === 1 ? [0, 2] : [0, 1];
+  const a = axes[0]!, b = axes[1]!;
+  const ovA = Math.min(rb[a + 3]!, cb[a + 3]!) - Math.max(rb[a]!, cb[a]!);
+  const ovB = Math.min(rb[b + 3]!, cb[b + 3]!) - Math.max(rb[b]!, cb[b]!);
+  if (ovA <= 0.05 || ovB <= 0.05) return false;
+  const refArea = Math.max(1e-6, (rb[a + 3]! - rb[a]!) * (rb[b + 3]! - rb[b]!));
+  const candArea = Math.max(1e-6, (cb[a + 3]! - cb[a]!) * (cb[b + 3]! - cb[b]!));
+  return ovA * ovB >= 0.25 * Math.min(refArea, candArea);
 }
 
 /**
@@ -465,11 +468,11 @@ export function resolveTopoRef(
     };
   }
 
-  // 3b. A coplanar overlapping planar face on the exact stored plane (e.g. merged
-  // with a coplanar neighbor and renamed while its centroid shifted along the plane).
-  const namedIsCoplanar =
-    named && !deferredSplitBest && isCoplanarOverlappingPlane(targetSignature, named.signature);
-  if (!namedIsCoplanar) {
+  // 3b. A coplanar overlapping planar face on the exact stored plane when the old name
+  // is gone or all of its split copies sit off-plane (e.g. a coplanar boolean merge
+  // renamed the face on this plane while another copy of the old name lives elsewhere).
+  // Never preempt a unique non-split `named` face that legitimately moved during an edit.
+  if (!named || deferredSplitBest) {
     const coplanar = coplanarFaceAtSignature(collection, targetSignature);
     if (coplanar) {
       return {
