@@ -1104,6 +1104,8 @@ function flatArrow(
     stroke,
     new THREE.MeshBasicMaterial({
       color: ARROW_STROKE,
+      transparent: true,
+      opacity: 1,
       depthTest: false,
       depthWrite: false,
       toneMapped: false,
@@ -1121,6 +1123,8 @@ function flatArrow(
     fill,
     new THREE.MeshBasicMaterial({
       color: ARROW_FILL,
+      transparent: true,
+      opacity: 1,
       depthTest: false,
       depthWrite: false,
       toneMapped: false,

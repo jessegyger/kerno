@@ -16658,10 +16658,20 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       const toolRunning = anyToolRunning();
       const textNow = useTextSession.getState();
       const assetPlaceNow = useAssetPlaceStore.getState();
-      // Once Solid Text or Asset Place has picked its face, dragging the box or handles owns the pointer immediately.
+      const boxNow = useBoxStore.getState();
+      const cylNow = useCylinderStore.getState();
+      const torusNow = useTorusStore.getState();
+      const coilNow = useCoilStore.getState();
+      const primitiveFootprintDrawing =
+        (boxNow.active && (boxNow.step === 'pick-corner1' || boxNow.step === 'pick-corner2')) ||
+        (cylNow.active && (cylNow.step === 'pick-center' || cylNow.step === 'pick-diameter')) ||
+        (torusNow.active && (torusNow.step === 'pick-center' || torusNow.step === 'pick-diameter')) ||
+        (coilNow.active && (coilNow.step === 'pick-center' || coilNow.step === 'pick-diameter'));
+      // Once Solid Text, Asset Place, or a Primitive has picked its plane, dragging the footprint or handles owns the pointer immediately.
       // Fillet and Chamfer use left-click drag for Swipe-to-Select, so they never withhold presses for face-stack/marquee.
       const holdingAllowed =
         toolRunning &&
+        !primitiveFootprintDrawing &&
         !useFilletStore.getState().active &&
         !useChamferStore.getState().active &&
         !(usePhysicsStore.getState().active && usePhysicsStore.getState().mode === 'grab') &&

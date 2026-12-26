@@ -22,6 +22,11 @@ import { useThreadStore } from '../solid/threadSession';
 import { useLoftStore } from '../solid/loftSession';
 import { useSweepStore } from '../solid/sweepSession';
 import { usePipeStore } from '../solid/pipeSession';
+import { useBoxStore } from '../solid/boxSession';
+import { useCylinderStore } from '../solid/cylinderSession';
+import { useSphereStore } from '../solid/sphereSession';
+import { useTorusStore } from '../solid/torusSession';
+import { useCoilStore } from '../solid/coilSession';
 import { useTextSession } from '../sketch/textSession';
 import { sketchTools, toolForFeature } from '../sketch/registry';
 import '../sketch/textTool';
@@ -47,6 +52,11 @@ import { ThreadHud } from './ThreadHud';
 import { LoftHud } from './LoftHud';
 import { SweepHud } from './SweepHud';
 import { PipeHud } from './PipeHud';
+import { BoxHud } from './BoxHud';
+import { CylinderHud } from './CylinderHud';
+import { SphereHud } from './SphereHud';
+import { TorusHud } from './TorusHud';
+import { CoilHud } from './CoilHud';
 import { TextHud } from './TextHud';
 import { ConstructionPlaneHud } from './ConstructionPlaneHud';
 
@@ -901,5 +911,127 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('Quick Midplane');
     expect(html).toContain('Back to Mirror');
     expect(html).toContain('Use Plane');
+  });
+
+  it('renders Box, Cylinder, Sphere, Torus, and Coil HUDs with 2-step HudSteps, QuickPlaneButton, and connected strips', () => {
+    const xyPlane = {
+      kind: 'datum' as const,
+      datum: 'xy' as const,
+      origin: [0, 0, 0] as [number, number, number],
+      x: [1, 0, 0] as [number, number, number],
+      y: [0, 1, 0] as [number, number, number],
+      normal: [0, 0, 1] as [number, number, number],
+    };
+
+    const boxHtml = renderWithStoreState(
+      useBoxStore,
+      {
+        active: true,
+        editingId: null,
+        step: 'size',
+        plane: xyPlane,
+        corner: [0, 0, 0],
+        cornerUv: [0, 0],
+        length: '40',
+        width: '30',
+        height: '20',
+        operation: 'new_body',
+        error: null,
+      },
+      () => renderToStaticMarkup(<BoxHud />),
+    );
+    expect(boxHtml).toContain('aria-label="Box placement step"');
+    expect(boxHtml).toContain('aria-label="New construction plane"');
+    expect(boxHtml).toContain('gcad-hud-segmented-connected');
+    expect(boxHtml).toContain('data-step-state="done"');
+    expect(boxHtml).not.toContain('>Placement<');
+
+    const cylHtml = renderWithStoreState(
+      useCylinderStore,
+      {
+        active: true,
+        editingId: null,
+        step: 'size',
+        plane: xyPlane,
+        center: [0, 0, 0],
+        centerUv: [0, 0],
+        diameter: '40',
+        height: '30',
+        operation: 'new_body',
+        error: null,
+      },
+      () => renderToStaticMarkup(<CylinderHud />),
+    );
+    expect(cylHtml).toContain('aria-label="Cylinder placement step"');
+    expect(cylHtml).toContain('aria-label="New construction plane"');
+    expect(cylHtml).toContain('gcad-hud-segmented-connected');
+    expect(cylHtml).not.toContain('>Placement<');
+
+    const sphereHtml = renderWithStoreState(
+      useSphereStore,
+      {
+        active: true,
+        editingId: null,
+        step: 'pick-plane',
+        plane: null,
+        center: null,
+        centerUv: null,
+        diameter: '40',
+        operation: 'new_body',
+        error: null,
+      },
+      () => renderToStaticMarkup(<SphereHud />),
+    );
+    expect(sphereHtml).toContain('aria-label="Sphere placement step"');
+    expect(sphereHtml).toContain('Pick plane');
+    expect(sphereHtml).toContain('Pick center');
+    expect(sphereHtml).toContain('data-step-state="active"');
+    expect(sphereHtml).toContain('data-step-state="missing"');
+    expect(sphereHtml).toContain('Select a plane first');
+
+    const torusHtml = renderWithStoreState(
+      useTorusStore,
+      {
+        active: true,
+        editingId: null,
+        step: 'size',
+        plane: xyPlane,
+        center: [0, 0, 0],
+        centerUv: [0, 0],
+        diameter: '40',
+        thickness: '10',
+        operation: 'new_body',
+        error: null,
+      },
+      () => renderToStaticMarkup(<TorusHud />),
+    );
+    expect(torusHtml).toContain('aria-label="Torus placement step"');
+    expect(torusHtml).toContain('aria-label="New construction plane"');
+    expect(torusHtml).toContain('gcad-hud-segmented-connected');
+
+    const coilHtml = renderWithStoreState(
+      useCoilStore,
+      {
+        active: true,
+        editingId: null,
+        step: 'size',
+        plane: xyPlane,
+        center: [0, 0, 0],
+        centerUv: [0, 0],
+        diameter: '40',
+        height: '40',
+        revolutions: '3',
+        sectionSize: '5',
+        section: 'circular',
+        angle: '0',
+        operation: 'new_body',
+        error: null,
+      },
+      () => renderToStaticMarkup(<CoilHud />),
+    );
+    expect(coilHtml).toContain('aria-label="Coil placement step"');
+    expect(coilHtml).toContain('aria-label="New construction plane"');
+    expect(coilHtml).toContain('gcad-hud-segmented-connected');
+    expect(coilHtml).not.toContain('>Placement<');
   });
 });

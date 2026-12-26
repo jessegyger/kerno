@@ -22,6 +22,7 @@ interface BoxArrowDrag {
 }
 
 let activeDrag: BoxArrowDrag | null = null;
+let footprintDrag: { startX: number; startY: number; dragged: boolean; pointerId?: number } | null = null;
 
 function snapHalfMm(v: number): number {
   return Math.round(v * 2) / 2;
@@ -172,7 +173,7 @@ export const boxGesture: ToolGesture = {
     return false;
   },
 
-  pointerDown: (_event: ToolPointer, host: ToolGestureHost) => {
+  pointerDown: (event: ToolPointer, host: ToolGestureHost) => {
     const s = useBoxStore.getState();
     if (!s.active) return false;
 
@@ -189,11 +190,21 @@ export const boxGesture: ToolGesture = {
       const pt = rayPointOnPlane(host, s.plane);
       if (pt) {
         s.pickCorner1(pt.uv, pt.point);
+        footprintDrag = {
+          startX: event.clientX,
+          startY: event.clientY,
+          dragged: false,
+          pointerId: event.pointerId,
+        };
+        if (event.pointerId !== undefined && event.pointerType !== 'touch') {
+          host.capturePointer?.(event.pointerId);
+        }
       }
       return true;
     }
 
     if (s.step === 'pick-corner2' && s.plane && s.corner) {
+      footprintDrag = null;
       const pt = rayPointOnPlane(host, s.plane);
       if (pt) {
         const dx = pt.point[0] - s.corner[0];
@@ -209,5 +220,50 @@ export const boxGesture: ToolGesture = {
     }
 
     return false;
+  },
+
+  pointerMove: (event: ToolPointer, host: ToolGestureHost) => {
+    if (!footprintDrag) return false;
+    const s = useBoxStore.getState();
+    if (!s.active || s.step !== 'pick-corner2' || !s.plane || !s.corner) {
+      footprintDrag = null;
+      return false;
+    }
+    if (!footprintDrag.dragged && Math.hypot(event.clientX - footprintDrag.startX, event.clientY - footprintDrag.startY) >= 8) {
+      footprintDrag.dragged = true;
+    }
+    const pt = rayPointOnPlane(host, s.plane);
+    if (pt) {
+      const dx = pt.point[0] - s.corner[0];
+      const dy = pt.point[1] - s.corner[1];
+      const dz = pt.point[2] - s.corner[2];
+      const len = nonZeroHalfMm(dx * s.plane.x[0] + dy * s.plane.x[1] + dz * s.plane.x[2]);
+      const wid = nonZeroHalfMm(dx * s.plane.y[0] + dy * s.plane.y[1] + dz * s.plane.y[2]);
+      s.previewFootprint(len, wid);
+    }
+    host.setCursor('crosshair');
+    return true;
+  },
+
+  pointerUp: (_event: ToolPointer, host: ToolGestureHost) => {
+    if (!footprintDrag) return;
+    const drag = footprintDrag;
+    footprintDrag = null;
+    if (drag.pointerId !== undefined) host.releasePointer?.(drag.pointerId);
+    if (!drag.dragged) return;
+    const s = useBoxStore.getState();
+    if (!s.active || s.step !== 'pick-corner2' || !s.plane || !s.corner) return;
+    const pt = rayPointOnPlane(host, s.plane);
+    if (pt) {
+      const dx = pt.point[0] - s.corner[0];
+      const dy = pt.point[1] - s.corner[1];
+      const dz = pt.point[2] - s.corner[2];
+      const len = nonZeroHalfMm(dx * s.plane.x[0] + dy * s.plane.x[1] + dz * s.plane.x[2]);
+      const wid = nonZeroHalfMm(dx * s.plane.y[0] + dy * s.plane.y[1] + dz * s.plane.y[2]);
+      s.confirmFootprint(len, wid);
+    } else {
+      s.confirmFootprint();
+    }
+    host.clearPress?.();
   },
 };

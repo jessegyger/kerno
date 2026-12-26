@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { formatSketchMm } from '../sketch/snaps';
 import type { CoilSection } from '../solid/coil';
 import type { PrimitiveOperation, PrimitivePlane } from '../solid/sphere';
@@ -15,15 +15,22 @@ import { cssVar } from './theme';
 import {
   HudActions,
   HudField,
+  HudPair,
   HudSection,
   HudSegmented,
-  HudStatusPill,
+  HudStepBadge,
+  HudSteps,
   ToolHudShell,
   adaptiveFieldBoxStyle,
   adaptiveInputStyle,
   adaptiveModeBtnStyle,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
   useHudLayout,
+  useIsPhoneHorizontal,
 } from './ToolHudShell';
+import { QuickPlaneButton, launchQuickPlane, resolveQuickPrimitivePlane } from './QuickPlaneButton';
 import { VariableOfferInput } from './VariableOfferInput';
 import { LengthUnitLabel } from './UnitLabel';
 
@@ -41,10 +48,10 @@ const SECTIONS: { value: CoilSection; label: string }[] = [
 ];
 
 function planeLabel(plane: PrimitivePlane | null): string {
-  if (!plane) return 'Select plane or face';
-  if (plane.kind === 'datum') return `${(plane.datum ?? 'xy').toUpperCase()} Plane`;
-  if (plane.kind === 'construction') return 'Construction Plane';
-  return 'Planar Face';
+  if (!plane) return 'Pick plane';
+  if (plane.kind === 'datum') return `${(plane.datum ?? 'xy').toUpperCase()}`;
+  if (plane.kind === 'construction') return 'Plane';
+  return 'Face';
 }
 
 export function CoilHud() {
@@ -107,6 +114,16 @@ export function CoilHud() {
 
   if (!active) return null;
 
+  const handleQuickPlane = (kind: Parameters<typeof launchQuickPlane>[0]) => {
+    const prevPlane = useCoilStore.getState().plane;
+    launchQuickPlane(kind, 'Coil', (planeId) => {
+      const store = useCoilStore.getState();
+      store.open();
+      const nextPlane = resolveQuickPrimitivePlane(planeId) ?? prevPlane;
+      if (nextPlane) store.pickPlane(nextPlane, null);
+    });
+  };
+
   return (
     <ToolHudShell
       category="primitives"
@@ -144,6 +161,7 @@ export function CoilHud() {
         setSection={setSection}
         setAngle={setAngle}
         setOperation={setOperation}
+        onQuickPlane={!editingId ? handleQuickPlane : null}
       />
     </ToolHudShell>
   );
@@ -176,6 +194,7 @@ interface CoilHudBodyProps {
   setSection: (section: CoilSection) => void;
   setAngle: (value: string, source?: 'type' | 'drag') => void;
   setOperation: (op: PrimitiveOperation) => void;
+  onQuickPlane: ((kind: Parameters<typeof launchQuickPlane>[0]) => void) | null;
 }
 
 function CoilHudBody({
@@ -205,8 +224,15 @@ function CoilHudBody({
   setSection,
   setAngle,
   setOperation,
+  onQuickPlane,
 }: CoilHudBodyProps) {
   const layout = useHudLayout();
+  const isVertical = layout === 'vertical';
+  const isPhoneHorizontal = useIsPhoneHorizontal();
+  const hasPlane = plane !== null;
+  const hasCenter = center !== null;
+  const planeActive = step === 'pick-plane' || !hasPlane;
+  const centerActive = hasPlane && (step === 'pick-center' || !hasCenter);
   const dVal = parseCoilPositiveMm(diameter);
   const hVal = parseCoilSignedMm(height);
   const revVal = parseCoilRevolutions(revolutions);
@@ -215,7 +241,7 @@ function CoilHudBody({
   const canCommit =
     (step === 'pick-diameter' && dVal !== null) ||
     (step === 'size' &&
-      center !== null &&
+      hasCenter &&
       dVal !== null &&
       hVal !== null &&
       revVal !== null &&
@@ -232,38 +258,99 @@ function CoilHudBody({
     ? `${formatSketchMm(centerUv[0])}, ${formatSketchMm(centerUv[1])}`
     : center
       ? `${formatSketchMm(center[0])}, ${formatSketchMm(center[1])}, ${formatSketchMm(center[2])}`
-      : 'Click center point';
+      : 'Pick center';
+
+  const stepsRow = (
+    <HudPair gap={5} fullWidthInVertical>
+      <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
+        <HudSteps ariaLabel="Coil placement step">
+          <span
+            data-step-state={hasPlane ? 'done' : 'active'}
+            style={hudStepSegmentStateStyle('primitives', planeActive, hasPlane, false, isVertical)}
+          >
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={repickPlane}
+              aria-pressed={planeActive}
+              aria-required={!hasPlane ? true : undefined}
+              title={
+                hasPlane
+                  ? 'Step 1 complete — click to choose a different plane or planar face'
+                  : 'Required — Step 1: Click a datum plane, construction plane, or flat face'
+              }
+              style={hudStepHitStateBtnStyle('primitives', planeActive, hasPlane)}
+            >
+              <HudStepBadge step={1} active={planeActive} done={hasPlane} />
+              <span style={hudStepTextStyle}>{planeLabel(plane)}</span>
+            </button>
+            {hasPlane ? (
+              <button
+                type="button"
+                aria-label="Clear plane"
+                title="Choose a different plane"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={repickPlane}
+                style={clearBtnStyle}
+              >
+                ×
+              </button>
+            ) : null}
+          </span>
+
+          <span
+            data-step-state={hasCenter ? 'done' : centerActive ? 'active' : 'missing'}
+            style={hudStepSegmentStateStyle('primitives', centerActive, hasCenter, true, isVertical)}
+          >
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={hasPlane ? repickCenter : undefined}
+              aria-pressed={centerActive}
+              aria-required={!hasCenter ? true : undefined}
+              title={
+                hasCenter
+                  ? 'Step 2 complete — click to reposition the coil center'
+                  : hasPlane
+                    ? 'Required — Step 2: Click or drag the coil base circle on the plane'
+                    : 'Pick a plane first'
+              }
+              style={{
+                ...hudStepHitStateBtnStyle('primitives', centerActive, hasCenter),
+                cursor: hasPlane ? 'pointer' : 'default',
+              }}
+            >
+              <HudStepBadge step={2} active={centerActive} done={hasCenter} />
+              <span style={hudStepTextStyle}>{centerText}</span>
+            </button>
+            {hasCenter ? (
+              <button
+                type="button"
+                aria-label="Clear center"
+                title="Reposition coil center"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={repickCenter}
+                style={clearBtnStyle}
+              >
+                ×
+              </button>
+            ) : null}
+          </span>
+        </HudSteps>
+      </div>
+      {onQuickPlane ? <QuickPlaneButton toolLabel="Coil" onLaunch={onQuickPlane} /> : null}
+    </HudPair>
+  );
 
   return (
     <>
-      <HudSection title="Placement">
-        <HudField label="Plane">
-          <HudStatusPill category="primitives" active={step === 'pick-plane'} filled={plane !== null}>
-            <button
-              type="button"
-              onClick={repickPlane}
-              title="Click to choose a different plane or planar face"
-              style={pillBtnStyle(plane !== null)}
-            >
-              {planeLabel(plane)}
-            </button>
-          </HudStatusPill>
-        </HudField>
-        {plane ? (
-          <HudField label="Center">
-            <HudStatusPill category="primitives" active={step === 'pick-center'} filled={center !== null}>
-              <button
-                type="button"
-                onClick={repickCenter}
-                title="Click to reposition the coil center on the plane"
-                style={pillBtnStyle(center !== null)}
-              >
-                {centerText}
-              </button>
-            </HudStatusPill>
-          </HudField>
-        ) : null}
-      </HudSection>
+      {isPhoneHorizontal ? (
+        <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
+          {stepsRow}
+        </div>
+      ) : (
+        stepsRow
+      )}
 
       {step === 'pick-diameter' || step === 'size' ? (
         <HudSection title="Size">
@@ -387,7 +474,7 @@ function CoilHudBody({
       {step === 'size' ? (
         <>
           <HudSection title="Section">
-            <HudSegmented ariaLabel="Coil section shape" columns={3}>
+            <HudSegmented connected ariaLabel="Coil section shape">
               {SECTIONS.map((opt) => (
                 <button
                   key={opt.value}
@@ -395,7 +482,12 @@ function CoilHudBody({
                   aria-pressed={section === opt.value}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => setSection(opt.value)}
-                  style={adaptiveModeBtnStyle('primitives', section === opt.value, layout)}
+                  style={{
+                    ...adaptiveModeBtnStyle('primitives', section === opt.value, layout),
+                    height: isVertical ? 28 : 26,
+                    padding: isVertical || isPhoneHorizontal ? '0 6px' : '0 8px',
+                    fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
+                  }}
                 >
                   {opt.label}
                 </button>
@@ -404,7 +496,7 @@ function CoilHudBody({
           </HudSection>
 
           <HudSection title="Operation">
-            <HudSegmented ariaLabel="Coil operation" columns={2}>
+            <HudSegmented connected ariaLabel="Coil operation">
               {OPERATIONS.map((opt) => (
                 <button
                   key={opt.value}
@@ -412,7 +504,12 @@ function CoilHudBody({
                   aria-pressed={operation === opt.value}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => setOperation(opt.value)}
-                  style={adaptiveModeBtnStyle('primitives', operation === opt.value, layout)}
+                  style={{
+                    ...adaptiveModeBtnStyle('primitives', operation === opt.value, layout),
+                    height: isVertical ? 28 : 26,
+                    padding: isVertical || isPhoneHorizontal ? '0 5px' : '0 8px',
+                    fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
+                  }}
                 >
                   {opt.label}
                 </button>
@@ -426,12 +523,16 @@ function CoilHudBody({
         <button
           type="submit"
           disabled={!canCommit}
-          style={{
-            ...hudCommitBtnStyle('primitives'),
-            opacity: canCommit ? 1 : 0.45,
-            cursor: canCommit ? 'pointer' : 'not-allowed',
-          }}
-          title={step === 'pick-diameter' ? 'Set diameter (Enter)' : 'Create coil (Enter)'}
+          style={hudCommitBtnStyle('primitives', !canCommit)}
+          title={
+            !hasPlane
+              ? 'Select a plane first'
+              : !hasCenter
+                ? 'Pick a center point on the plane first'
+                : step === 'pick-diameter'
+                  ? 'Set diameter (Enter)'
+                  : 'Create coil (Enter)'
+          }
         >
           {step === 'pick-diameter' ? 'Next' : 'OK'}
         </button>
@@ -440,14 +541,14 @@ function CoilHudBody({
   );
 }
 
-const turnsStepperWrapStyle: React.CSSProperties = {
+const turnsStepperWrapStyle: CSSProperties = {
   display: 'inline-flex',
   flexDirection: 'column',
   marginLeft: 2,
   lineHeight: 1,
 };
 
-const turnsStepperBtnStyle: React.CSSProperties = {
+const turnsStepperBtnStyle: CSSProperties = {
   border: 'none',
   background: 'transparent',
   color: cssVar('text-muted'),
@@ -457,14 +558,16 @@ const turnsStepperBtnStyle: React.CSSProperties = {
   cursor: 'pointer',
 };
 
-function pillBtnStyle(filled: boolean): React.CSSProperties {
-  return {
-    padding: '0 6px',
-    border: 'none',
-    background: 'transparent',
-    color: filled ? cssVar('text') : cssVar('text-muted'),
-    fontSize: 12,
-    cursor: 'pointer',
-    whiteSpace: 'nowrap',
-  };
-}
+const clearBtnStyle: CSSProperties = {
+  height: '100%',
+  padding: '0 6px 0 2px',
+  border: 'none',
+  background: 'transparent',
+  color: 'inherit',
+  opacity: 0.7,
+  font: 'inherit',
+  fontSize: 13,
+  lineHeight: 1,
+  cursor: 'pointer',
+  flexShrink: 0,
+};

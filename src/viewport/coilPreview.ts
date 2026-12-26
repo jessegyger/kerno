@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { CoilSection } from '../solid/coil';
 import type { PrimitiveOperation, PrimitivePlane, Vec3 } from '../solid/sphere';
 import { themeColor } from '../ui/theme';
+import { attachPrimitivePreviewEdges, createPrimitivePreviewMaterial } from './primitivePreviewStyle';
 
 export interface CoilPreviewSpec {
   mode: 'pick-center' | 'pick-diameter' | 'size';
@@ -383,20 +384,10 @@ export function syncCoilPreview(group: THREE.Group, spec: CoilPreviewSpec | null
     return;
   }
 
-  const faceColor = isIntersect ? '#38bdf8' : solidFaceHex;
-  const opacity = isIntersect ? 0.22 : 0.9;
-
-  const coilMat = new THREE.MeshStandardMaterial({
-    color: faceColor,
-    roughness: isIntersect ? 0.45 : 0.62,
-    metalness: 0.08,
-    transparent: true,
-    opacity,
-    depthWrite: !isIntersect,
-    side: THREE.FrontSide,
-  });
+  const { material: coilMat, renderOrder } = createPrimitivePreviewMaterial({ isIntersect });
   const mesh = new THREE.Mesh(coilGeo, coilMat);
-  mesh.renderOrder = isIntersect ? 140 : 120;
+  mesh.renderOrder = renderOrder;
   mesh.raycast = () => null;
+  if (!isIntersect) attachPrimitivePreviewEdges(mesh, coilGeo, 35);
   group.add(mesh);
 }

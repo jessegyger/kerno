@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { PrimitiveOperation, PrimitivePlane, Vec3 } from '../solid/sphere';
 import { themeColor } from '../ui/theme';
+import { createPrimitivePreviewMaterial } from './primitivePreviewStyle';
 
 export interface SpherePreviewSpec {
   mode: 'pick-center' | 'size';
@@ -217,22 +218,11 @@ export function syncSpherePreview(group: THREE.Group, spec: SpherePreviewSpec | 
     return;
   }
 
-  const faceColor = isIntersect ? '#38bdf8' : solidFaceHex;
-  const opacity = isIntersect ? 0.22 : 0.9;
-
   const sphereGeo = new THREE.SphereGeometry(radius, 48, 32);
-  const sphereMat = new THREE.MeshStandardMaterial({
-    color: faceColor,
-    roughness: isIntersect ? 0.45 : 0.62,
-    metalness: 0.08,
-    transparent: true,
-    opacity,
-    depthWrite: !isIntersect,
-    side: THREE.FrontSide,
-  });
+  const { material: sphereMat, renderOrder } = createPrimitivePreviewMaterial({ isIntersect });
   const mesh = new THREE.Mesh(sphereGeo, sphereMat);
   mesh.position.copy(origin);
-  mesh.renderOrder = isIntersect ? 140 : 120;
+  mesh.renderOrder = renderOrder;
   mesh.raycast = () => null;
   group.add(mesh);
 }

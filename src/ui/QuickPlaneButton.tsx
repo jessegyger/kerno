@@ -4,6 +4,9 @@ import {
   useConstructionPlaneStore,
   type QuickPlaneKind,
 } from '../construction/constructionPlaneSession';
+import { resolveDocumentConstructionPlanes } from '../construction/planes';
+import { useDocumentStore } from '../core/commands/store';
+import type { PrimitivePlane } from '../solid/sphere';
 import { MenuItem, menuPanelStyle } from './Menu';
 import { useHudLayout } from './ToolHudShell';
 import { cssVar } from './theme';
@@ -195,4 +198,21 @@ export function launchQuickPlane(
   onComplete: (planeId: string | null) => void,
 ): void {
   useConstructionPlaneStore.getState().openQuickPlane(kind, { label, onComplete });
+}
+
+/** Resolve a newly created construction plane ID into a PrimitivePlane frame for primitive tools. */
+export function resolveQuickPrimitivePlane(planeId: string | null): PrimitivePlane | null {
+  if (!planeId) return null;
+  const resolved = resolveDocumentConstructionPlanes(useDocumentStore.getState().document).find(
+    (p) => p.id === planeId,
+  );
+  if (!resolved) return null;
+  return {
+    kind: 'construction',
+    constructionId: resolved.id,
+    origin: resolved.origin,
+    x: resolved.x,
+    y: resolved.y,
+    normal: resolved.normal,
+  };
 }

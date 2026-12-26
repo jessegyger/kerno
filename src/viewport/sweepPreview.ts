@@ -7,7 +7,7 @@ import { totalPathLength, trimPolylineByLength } from '../solid/pipeSession';
 import type { PrimitiveOperation, Vec3 } from '../solid/sphere';
 import type { SweepProfileFrame } from '../solid/sweep';
 import { alignSweepPolylinePoints } from '../solid/sweepAlign';
-import { themeColor } from '../ui/theme';
+import { attachPrimitivePreviewEdges, createPrimitivePreviewMaterial } from './primitivePreviewStyle';
 
 export interface SweepPreviewSpec {
   mode: 'pick-path' | 'preview';
@@ -318,19 +318,14 @@ export function syncSweepPreview(group: THREE.Group, spec: SweepPreviewSpec | nu
   const op = spec.operation ?? 'new_body';
   const isCut = op === 'cut';
   const isIntersect = op === 'intersect';
-  const solidFaceHex = themeColor('solid-face') || '#968e82';
-
-  const mat = new THREE.MeshStandardMaterial({
-    color: isCut ? '#ef4444' : isIntersect ? '#38bdf8' : solidFaceHex,
-    roughness: isCut ? 0.75 : 0.58,
-    metalness: 0.08,
-    transparent: true,
-    opacity: isCut ? 0.35 : isIntersect ? 0.28 : 0.9,
-    depthWrite: !isCut && !isIntersect,
+  const { material: mat, renderOrder } = createPrimitivePreviewMaterial({
+    isCut,
+    isIntersect,
     side: THREE.DoubleSide,
   });
   const mesh = new THREE.Mesh(geo, mat);
-  mesh.renderOrder = isCut || isIntersect ? 140 : 120;
+  mesh.renderOrder = renderOrder;
   mesh.raycast = () => null;
+  if (!isCut && !isIntersect) attachPrimitivePreviewEdges(mesh, geo, 30);
   group.add(mesh);
 }

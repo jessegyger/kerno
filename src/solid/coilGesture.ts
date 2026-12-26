@@ -39,6 +39,7 @@ interface CoilAngleDrag {
 
 let activeDrag: CoilArrowDrag | null = null;
 let activeAngleDrag: CoilAngleDrag | null = null;
+let footprintDrag: { startX: number; startY: number; dragged: boolean; pointerId?: number } | null = null;
 
 function pointerAngleOnRingPlane(ray: THREE.Ray, gizmo: AngleGizmoHandle): number | null {
   const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(gizmo.normal, gizmo.origin);
@@ -268,7 +269,7 @@ export const coilGesture: ToolGesture = {
     return false;
   },
 
-  pointerDown: (_event: ToolPointer, host: ToolGestureHost) => {
+  pointerDown: (event: ToolPointer, host: ToolGestureHost) => {
     const s = useCoilStore.getState();
     if (!s.active) return false;
 
@@ -285,11 +286,21 @@ export const coilGesture: ToolGesture = {
       const pt = rayPointOnPlane(host, s.plane);
       if (pt) {
         s.pickCenter(pt.uv, pt.point);
+        footprintDrag = {
+          startX: event.clientX,
+          startY: event.clientY,
+          dragged: false,
+          pointerId: event.pointerId,
+        };
+        if (event.pointerId !== undefined && event.pointerType !== 'touch') {
+          host.capturePointer?.(event.pointerId);
+        }
       }
       return true;
     }
 
     if (s.step === 'pick-diameter' && s.plane && s.center) {
+      footprintDrag = null;
       const pt = rayPointOnPlane(host, s.plane);
       if (pt) {
         const r = Math.hypot(
@@ -306,5 +317,52 @@ export const coilGesture: ToolGesture = {
     }
 
     return false;
+  },
+
+  pointerMove: (event: ToolPointer, host: ToolGestureHost) => {
+    if (!footprintDrag) return false;
+    const s = useCoilStore.getState();
+    if (!s.active || s.step !== 'pick-diameter' || !s.plane || !s.center) {
+      footprintDrag = null;
+      return false;
+    }
+    if (!footprintDrag.dragged && Math.hypot(event.clientX - footprintDrag.startX, event.clientY - footprintDrag.startY) >= 8) {
+      footprintDrag.dragged = true;
+    }
+    const pt = rayPointOnPlane(host, s.plane);
+    if (pt) {
+      const r = Math.hypot(
+        pt.point[0] - s.center[0],
+        pt.point[1] - s.center[1],
+        pt.point[2] - s.center[2],
+      );
+      const diam = Math.max(2, snapHalfMm(r * 2));
+      s.previewDiameter(diam);
+    }
+    host.setCursor('crosshair');
+    return true;
+  },
+
+  pointerUp: (_event: ToolPointer, host: ToolGestureHost) => {
+    if (!footprintDrag) return;
+    const drag = footprintDrag;
+    footprintDrag = null;
+    if (drag.pointerId !== undefined) host.releasePointer?.(drag.pointerId);
+    if (!drag.dragged) return;
+    const s = useCoilStore.getState();
+    if (!s.active || s.step !== 'pick-diameter' || !s.plane || !s.center) return;
+    const pt = rayPointOnPlane(host, s.plane);
+    if (pt) {
+      const r = Math.hypot(
+        pt.point[0] - s.center[0],
+        pt.point[1] - s.center[1],
+        pt.point[2] - s.center[2],
+      );
+      const diam = Math.max(2, snapHalfMm(r * 2));
+      s.confirmDiameter(diam);
+    } else {
+      s.confirmDiameter();
+    }
+    host.clearPress?.();
   },
 };

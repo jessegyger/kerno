@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { PrimitiveOperation, PrimitivePlane, Vec3 } from '../solid/sphere';
 import { themeColor } from '../ui/theme';
+import { createPrimitivePreviewMaterial } from './primitivePreviewStyle';
 
 export interface TorusPreviewSpec {
   mode: 'pick-center' | 'pick-diameter' | 'size';
@@ -251,21 +252,10 @@ export function syncTorusPreview(group: THREE.Group, spec: TorusPreviewSpec | nu
     return;
   }
 
-  const faceColor = isIntersect ? '#38bdf8' : solidFaceHex;
-  const opacity = isIntersect ? 0.22 : 0.9;
-
-  const torusMat = new THREE.MeshStandardMaterial({
-    color: faceColor,
-    roughness: isIntersect ? 0.45 : 0.62,
-    metalness: 0.08,
-    transparent: true,
-    opacity,
-    depthWrite: !isIntersect,
-    side: THREE.FrontSide,
-  });
+  const { material: torusMat, renderOrder } = createPrimitivePreviewMaterial({ isIntersect });
   const mesh = new THREE.Mesh(torusGeo, torusMat);
   orientTorusMesh(mesh, origin, normal);
-  mesh.renderOrder = isIntersect ? 140 : 120;
+  mesh.renderOrder = renderOrder;
   mesh.raycast = () => null;
   group.add(mesh);
 }

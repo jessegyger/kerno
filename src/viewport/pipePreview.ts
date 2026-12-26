@@ -6,7 +6,7 @@ import { SKETCH_HIGHLIGHT_WIDTH, sketchHighlightColor } from '../sketch/style';
 import type { PipeSection } from '../solid/pipe';
 import { totalPathLength, trimPolylineByLength } from '../solid/pipeSession';
 import type { PrimitiveOperation, Vec3 } from '../solid/sphere';
-import { themeColor } from '../ui/theme';
+import { attachPrimitivePreviewEdges, createPrimitivePreviewMaterial } from './primitivePreviewStyle';
 
 export interface PipePreviewSpec {
   mode: 'pick-path' | 'size';
@@ -248,7 +248,6 @@ export function syncPipePreview(group: THREE.Group, spec: PipePreviewSpec | null
   const op = spec.operation ?? 'new_body';
   const isCut = op === 'cut';
   const isIntersect = op === 'intersect';
-  const solidFaceHex = themeColor('solid-face') || '#968e82';
 
   // Keep the selected path softly highlighted in Kerno's standard blue
   addHighlightLine(spec.points, Boolean(spec.closed), 3.0, 0.75);
@@ -271,17 +270,14 @@ export function syncPipePreview(group: THREE.Group, spec: PipePreviewSpec | null
     wall,
   );
 
-  const mat = new THREE.MeshStandardMaterial({
-    color: isCut ? '#ef4444' : isIntersect ? '#38bdf8' : solidFaceHex,
-    roughness: isCut ? 0.75 : 0.58,
-    metalness: 0.08,
-    transparent: true,
-    opacity: isCut ? 0.35 : isIntersect ? 0.28 : 0.9,
-    depthWrite: !isCut && !isIntersect,
+  const { material: mat, renderOrder } = createPrimitivePreviewMaterial({
+    isCut,
+    isIntersect,
     side: THREE.DoubleSide,
   });
   const mesh = new THREE.Mesh(geo, mat);
-  mesh.renderOrder = isCut || isIntersect ? 140 : 120;
+  mesh.renderOrder = renderOrder;
   mesh.raycast = () => null;
+  if (!isCut && !isIntersect) attachPrimitivePreviewEdges(mesh, geo, 35);
   group.add(mesh);
 }

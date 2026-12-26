@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { boxWorldCenter } from '../solid/box';
 import type { PrimitiveOperation, PrimitivePlane, Vec3 } from '../solid/sphere';
 import { themeColor } from '../ui/theme';
+import { attachPrimitivePreviewEdges, createPrimitivePreviewMaterial } from './primitivePreviewStyle';
 
 export interface BoxPreviewSpec {
   mode: 'pick-corner1' | 'pick-corner2' | 'size';
@@ -273,21 +274,11 @@ export function syncBoxPreview(group: THREE.Group, spec: BoxPreviewSpec | null):
     return;
   }
 
-  const faceColor = isIntersect ? '#38bdf8' : solidFaceHex;
-  const opacity = isIntersect ? 0.22 : 0.9;
-
-  const boxMat = new THREE.MeshStandardMaterial({
-    color: faceColor,
-    roughness: isIntersect ? 0.45 : 0.62,
-    metalness: 0.08,
-    transparent: true,
-    opacity,
-    depthWrite: !isIntersect,
-    side: THREE.FrontSide,
-  });
+  const { material: boxMat, renderOrder } = createPrimitivePreviewMaterial({ isIntersect });
   const mesh = new THREE.Mesh(boxGeo, boxMat);
   orientBoxMesh(mesh, centerVec, xAxis, yAxis, normal);
-  mesh.renderOrder = isIntersect ? 140 : 120;
+  mesh.renderOrder = renderOrder;
   mesh.raycast = () => null;
+  if (!isIntersect) attachPrimitivePreviewEdges(mesh, boxGeo, 25);
   group.add(mesh);
 }
