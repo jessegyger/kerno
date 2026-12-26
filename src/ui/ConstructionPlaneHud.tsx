@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { useDocumentStore } from '../core/commands/store';
 import { useConstructionPlaneStore } from '../construction/constructionPlaneSession';
 import type {
@@ -14,18 +14,23 @@ import {
   HudField,
   HudPair,
   HudSegmented,
-  HudStatusPill,
+  HudStepBadge,
+  HudSteps,
   ToolHudShell,
   adaptiveFieldBoxStyle,
   adaptiveInputStyle,
+  adaptiveModeBtnStyle,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
   useHudLayout,
+  useIsPhoneHorizontal,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
 import {
   hudAccent,
   hudCommitBtnStyle,
   hudModeBtnStyle,
-  hudStatusPillStyle,
   hudUnitStyle,
 } from './hudStyles';
 import { OriginPickerMark } from './marks';
@@ -33,13 +38,13 @@ import { cssVar } from './theme';
 import { LengthUnitLabel } from './UnitLabel';
 
 function describeOffsetBase(base: OffsetPlaneBaseRef | null, docDatums: Record<string, { name: string }>): string {
-  if (!base) return 'Click a planar face, closed sketch, or plane';
-  if (base.kind === 'face') return 'Face (1)';
-  if (base.kind === 'construction') return docDatums[base.planeId]?.name ?? 'Construction Plane';
+  if (!base) return 'Pick plane or face';
+  if (base.kind === 'face') return 'Face';
+  if (base.kind === 'construction') return docDatums[base.planeId]?.name ?? 'Plane';
   if (base.id === 'dat_plane_xy') return 'XY Plane';
   if (base.id === 'dat_plane_xz') return 'XZ Plane';
   if (base.id === 'dat_plane_yz') return 'YZ Plane';
-  return docDatums[base.id]?.name ?? 'Construction Plane';
+  return docDatums[base.id]?.name ?? 'Plane';
 }
 
 function describeMidplaneSide(
@@ -48,40 +53,39 @@ function describeMidplaneSide(
   docDatums: Record<string, { name: string }>,
 ): string {
   if (!side) return `Plane ${slot}`;
-  if (side.kind === 'face') return `Plane ${slot}: Face (1)`;
-  if (side.kind === 'construction') return `Plane ${slot}: ${docDatums[side.planeId]?.name ?? 'Plane'}`;
-  if (side.id === 'dat_plane_xy') return `Plane ${slot}: XY`;
-  if (side.id === 'dat_plane_xz') return `Plane ${slot}: XZ`;
-  if (side.id === 'dat_plane_yz') return `Plane ${slot}: YZ`;
-  return `Plane ${slot}: ${docDatums[side.id]?.name ?? 'Plane'}`;
+  if (side.kind === 'face') return 'Face';
+  if (side.kind === 'construction') return docDatums[side.planeId]?.name ?? 'Plane';
+  if (side.id === 'dat_plane_xy') return 'XY';
+  if (side.id === 'dat_plane_xz') return 'XZ';
+  if (side.id === 'dat_plane_yz') return 'YZ';
+  return docDatums[side.id]?.name ?? 'Plane';
 }
 
 function describeAngleAxis(axis: AnglePlaneAxisRef | null): string {
-  if (!axis) return 'Click an edge, line, or axis';
+  if (!axis) return 'Pick edge or axis';
   if (axis.kind === 'datumAxis') {
     if (axis.id === 'dat_axis_x') return 'X Axis';
     if (axis.id === 'dat_axis_y') return 'Y Axis';
     return 'Z Axis';
   }
-  if (axis.kind === 'edge') return 'Edge (1)';
-  return 'Line (1)';
+  if (axis.kind === 'edge') return 'Solid Edge';
+  return 'Sketch Line';
 }
 
 function describeTwoEdgeSlot(slot: 1 | 2, edge: AnglePlaneAxisRef | null): string {
   if (!edge) return `Edge ${slot}`;
   if (edge.kind === 'datumAxis') {
-    const label = edge.id === 'dat_axis_x' ? 'X' : edge.id === 'dat_axis_y' ? 'Y' : 'Z';
-    return `Edge ${slot}: ${label}`;
+    return edge.id === 'dat_axis_x' ? 'X Axis' : edge.id === 'dat_axis_y' ? 'Y Axis' : 'Z Axis';
   }
-  return `Edge ${slot}: ${edge.kind === 'edge' ? 'Edge' : 'Line'}`;
+  return edge.kind === 'edge' ? 'Edge' : 'Line';
 }
 
 function describePointSlot(slot: 1 | 2 | 3, pt: PlanePointRef | null): string {
   if (!pt) return `Pt ${slot}`;
-  if (pt.kind === 'origin') return `Pt ${slot}: Origin`;
-  if (pt.kind === 'vertex') return `Pt ${slot}: Vertex`;
-  if (pt.kind === 'sketchPoint') return `Pt ${slot}: Sketch`;
-  return `Pt ${slot}: Edge`;
+  if (pt.kind === 'origin') return 'Origin';
+  if (pt.kind === 'vertex') return 'Vertex';
+  if (pt.kind === 'sketchPoint') return 'Sketch';
+  return 'Edge';
 }
 
 export function ConstructionPlaneHud() {
@@ -119,8 +123,10 @@ export function ConstructionPlaneHud() {
   const error = useConstructionPlaneStore((s) => s.error);
 
   const toggleOriginPicker = useConstructionPlaneStore((s) => s.toggleOriginPicker);
+  const setOffsetBase = useConstructionPlaneStore((s) => s.setOffsetBase);
   const setOffsetDistance = useConstructionPlaneStore((s) => s.setOffsetDistance);
   const flipOffset = useConstructionPlaneStore((s) => s.flipOffset);
+  const setAngleAxis = useConstructionPlaneStore((s) => s.setAngleAxis);
   const setAngleRefPicking = useConstructionPlaneStore((s) => s.setAngleRefPicking);
   const setAngleValue = useConstructionPlaneStore((s) => s.setAngleValue);
   const setMidplaneSide = useConstructionPlaneStore((s) => s.setMidplaneSide);
@@ -264,6 +270,7 @@ export function ConstructionPlaneHud() {
       onClose={close}
       closeLabel="Cancel construction plane"
       error={error}
+      verticalWidth={292}
     >
       <ConstructionPlaneHudBody
         tool={tool}
@@ -300,8 +307,10 @@ export function ConstructionPlaneHud() {
         tangentAngleRef={tangentAngleRef}
         setHot={setHot}
         toggleOriginPicker={toggleOriginPicker}
+        setOffsetBase={setOffsetBase}
         setOffsetDistance={setOffsetDistance}
         flipOffset={flipOffset}
+        setAngleAxis={setAngleAxis}
         setAngleRefPicking={setAngleRefPicking}
         setAngleValue={setAngleValue}
         setMidplaneSide={setMidplaneSide}
@@ -356,8 +365,10 @@ function ConstructionPlaneHudBody({
   tangentAngleRef,
   setHot,
   toggleOriginPicker,
+  setOffsetBase,
   setOffsetDistance,
   flipOffset,
+  setAngleAxis,
   setAngleRefPicking,
   setAngleValue,
   setMidplaneSide,
@@ -407,8 +418,10 @@ function ConstructionPlaneHudBody({
   tangentAngleRef: React.RefObject<HTMLInputElement | null>;
   setHot: (hot: boolean) => void;
   toggleOriginPicker: () => void;
+  setOffsetBase: (base: OffsetPlaneBaseRef | null) => void;
   setOffsetDistance: (value: string, source: 'type' | 'drag') => void;
   flipOffset: () => void;
+  setAngleAxis: (axis: AnglePlaneAxisRef | null) => void;
   setAngleRefPicking: (picking: boolean) => void;
   setAngleValue: (value: string, source: 'type' | 'drag') => void;
   setMidplaneSide: (slot: 1 | 2, side: OffsetPlaneBaseRef | null) => void;
@@ -426,6 +439,8 @@ function ConstructionPlaneHudBody({
 }) {
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
+  const isPhoneHorizontal = useIsPhoneHorizontal();
+  const controlHeight = isVertical ? 30 : 26;
 
   const originBtn = (
     <button
@@ -434,7 +449,7 @@ function ConstructionPlaneHudBody({
       aria-pressed={showOriginPicker}
       onMouseDown={(event) => event.preventDefault()}
       onClick={toggleOriginPicker}
-      style={{ ...originPickerBtn(showOriginPicker), flexShrink: 0 }}
+      style={{ ...originPickerBtn(showOriginPicker, controlHeight), flexShrink: 0 }}
       title={
         showOriginPicker
           ? 'Hide origin picker in viewport'
@@ -446,6 +461,283 @@ function ConstructionPlaneHudBody({
       <OriginPickerMark size={16} />
     </button>
   );
+
+  const inlineActionStyle = (active: boolean): CSSProperties => ({
+    ...modeBtn(active),
+    height: controlHeight,
+    padding: '0 9px',
+    flex: '0 0 auto',
+    fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
+  });
+
+  const singleStepLabel =
+    tool === 'offset'
+      ? describeOffsetBase(offsetBase, datums)
+      : tool === 'alongPath'
+        ? pathRef
+          ? pathRef.kind === 'edge'
+            ? 'Solid Edge'
+            : 'Sketch Path'
+          : 'Pick curve or edge'
+        : tool === 'tangent'
+          ? tangentFace
+            ? `Cylinder (R ${tangentFace.radius.toFixed(1)} mm)`
+            : 'Pick cylinder face'
+          : describeAngleAxis(angleAxis);
+
+  const singleStepAriaLabel =
+    tool === 'offset'
+      ? 'Offset plane selection step'
+      : tool === 'alongPath'
+        ? 'Plane along path selection step'
+        : tool === 'tangent'
+          ? 'Tangent plane selection step'
+          : 'Plane at angle selection step';
+
+  const singleStepTitle =
+    tool === 'offset'
+      ? offsetBase
+        ? 'Base plane selected — click to pick a different plane or planar face'
+        : 'Required — Click a planar face, closed sketch, or datum plane'
+      : tool === 'alongPath'
+        ? pathRef
+          ? 'Path selected — click to pick a different sketch curve or solid edge'
+          : 'Required — Click a sketch curve or solid edge'
+        : tool === 'tangent'
+          ? tangentFace
+            ? 'Cylinder face selected — click to pick a different cylindrical face'
+            : 'Required — Click a cylindrical face'
+          : angleAxis
+            ? 'Axis selected — click to pick a different edge, line, or axis'
+            : 'Required — Click an edge, sketch line, or origin axis';
+
+  const clearSingleStep = () => {
+    if (tool === 'offset') setOffsetBase(null);
+    else if (tool === 'alongPath') setPathRef(null);
+    else if (tool === 'tangent') setTangentFace(null);
+    else setAngleAxis(null);
+  };
+
+  const singleStepClearLabel =
+    tool === 'offset'
+      ? 'Clear base plane'
+      : tool === 'alongPath'
+        ? 'Clear path'
+        : tool === 'tangent'
+          ? 'Clear cylinder face'
+          : 'Clear axis';
+
+  const stepsRow =
+    tool === 'midplane' ? (
+      <HudPair gap={5} fullWidthInVertical>
+        <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
+          <HudSteps ariaLabel="Midplane selection step">
+            {([1, 2] as const).map((slot) => {
+              const side = slot === 1 ? midplane1 : midplane2;
+              const isDone = Boolean(side);
+              const isActive = midplanePick === slot;
+              return (
+                <span
+                  key={slot}
+                  data-step-state={isDone ? 'done' : isActive ? 'active' : 'missing'}
+                  style={hudStepSegmentStateStyle('construction', isActive, isDone, slot > 1, isVertical)}
+                >
+                  <button
+                    type="button"
+                    aria-pressed={isActive}
+                    aria-required={!isDone ? true : undefined}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => setMidplanePick(slot)}
+                    style={hudStepHitStateBtnStyle('construction', isActive, isDone)}
+                    title={
+                      isDone
+                        ? `Plane ${slot} selected — click to change`
+                        : `Required — Step ${slot}: Pick a planar face or plane`
+                    }
+                  >
+                    <HudStepBadge step={slot} active={isActive} done={isDone} />
+                    <span style={hudStepTextStyle}>{describeMidplaneSide(slot, side, datums)}</span>
+                  </button>
+                  {isDone ? (
+                    <button
+                      type="button"
+                      aria-label={`Clear plane ${slot}`}
+                      title={`Clear plane ${slot}`}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setMidplaneSide(slot, null);
+                      }}
+                      style={clearSlotBtnStyle}
+                    >
+                      ×
+                    </button>
+                  ) : null}
+                </span>
+              );
+            })}
+          </HudSteps>
+        </div>
+        {originBtn}
+      </HudPair>
+    ) : tool === 'twoEdges' ? (
+      <HudPair gap={5} fullWidthInVertical>
+        <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
+          <HudSteps ariaLabel="Two edges selection step">
+            {([1, 2] as const).map((slot) => {
+              const edge = slot === 1 ? twoEdge1 : twoEdge2;
+              const isDone = Boolean(edge);
+              const isActive = twoEdgePick === slot;
+              return (
+                <span
+                  key={slot}
+                  data-step-state={isDone ? 'done' : isActive ? 'active' : 'missing'}
+                  style={hudStepSegmentStateStyle('construction', isActive, isDone, slot > 1, isVertical)}
+                >
+                  <button
+                    type="button"
+                    aria-pressed={isActive}
+                    aria-required={!isDone ? true : undefined}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => setTwoEdgePick(slot)}
+                    style={hudStepHitStateBtnStyle('construction', isActive, isDone)}
+                    title={
+                      isDone
+                        ? `Edge ${slot} selected — click to change`
+                        : `Required — Step ${slot}: Pick an edge, sketch line, or origin axis`
+                    }
+                  >
+                    <HudStepBadge step={slot} active={isActive} done={isDone} />
+                    <span style={hudStepTextStyle}>{describeTwoEdgeSlot(slot, edge)}</span>
+                  </button>
+                  {isDone ? (
+                    <button
+                      type="button"
+                      aria-label={`Clear edge ${slot}`}
+                      title={`Clear edge ${slot}`}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setTwoEdge(slot, null);
+                      }}
+                      style={clearSlotBtnStyle}
+                    >
+                      ×
+                    </button>
+                  ) : null}
+                </span>
+              );
+            })}
+          </HudSteps>
+        </div>
+        {originBtn}
+      </HudPair>
+    ) : tool === 'threePoints' ? (
+      <HudSteps ariaLabel="Three points selection step">
+        {([1, 2, 3] as const).map((slot) => {
+          const pt = slot === 1 ? point1 : slot === 2 ? point2 : point3;
+          const isDone = Boolean(pt);
+          const isActive = pointPick === slot;
+          return (
+            <span
+              key={slot}
+              data-step-state={isDone ? 'done' : isActive ? 'active' : 'missing'}
+              style={hudStepSegmentStateStyle('construction', isActive, isDone, slot > 1, isVertical)}
+            >
+              <button
+                type="button"
+                aria-pressed={isActive}
+                aria-required={!isDone ? true : undefined}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setPointPick(slot)}
+                style={hudStepHitStateBtnStyle('construction', isActive, isDone)}
+                title={
+                  isDone
+                    ? `Point ${slot} selected — click to change`
+                    : `Required — Step ${slot}: Pick a vertex, sketch point, or origin`
+                }
+              >
+                <HudStepBadge step={slot} active={isActive} done={isDone} />
+                <span style={hudStepTextStyle}>{describePointSlot(slot, pt)}</span>
+              </button>
+              {isDone ? (
+                <button
+                  type="button"
+                  aria-label={`Clear point ${slot}`}
+                  title={`Clear point ${slot}`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setThreePoint(slot, null);
+                  }}
+                  style={clearSlotBtnStyle}
+                >
+                  ×
+                </button>
+              ) : null}
+            </span>
+          );
+        })}
+      </HudSteps>
+    ) : (
+      <HudPair gap={5} fullWidthInVertical>
+        <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
+          <HudSteps ariaLabel={singleStepAriaLabel}>
+            <span
+              data-step-state={ready ? 'done' : 'active'}
+              style={hudStepSegmentStateStyle('construction', !ready, ready, false, isVertical)}
+            >
+              <button
+                type="button"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={ready ? clearSingleStep : undefined}
+                aria-pressed={!ready}
+                aria-required={!ready ? true : undefined}
+                title={singleStepTitle}
+                style={{
+                  ...hudStepHitStateBtnStyle('construction', !ready, ready),
+                  cursor: ready ? 'pointer' : 'default',
+                }}
+              >
+                <HudStepBadge step={1} active={!ready} done={ready} />
+                <span style={hudStepTextStyle}>{singleStepLabel}</span>
+              </button>
+              {ready ? (
+                <button
+                  type="button"
+                  aria-label={singleStepClearLabel}
+                  title={singleStepClearLabel}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={clearSingleStep}
+                  style={clearSlotBtnStyle}
+                >
+                  ×
+                </button>
+              ) : null}
+            </span>
+          </HudSteps>
+        </div>
+        {tool === 'offset' || tool === 'angle' ? originBtn : null}
+      </HudPair>
+    );
+
+  const missingTip =
+    tool === 'offset'
+      ? 'Select a planar face or plane first'
+      : tool === 'midplane'
+        ? 'Select two planar faces or planes first'
+        : tool === 'alongPath'
+          ? 'Select a sketch curve or solid edge first'
+          : tool === 'twoEdges'
+            ? 'Select two edges, lines, or axes first'
+            : tool === 'threePoints'
+              ? 'Select three non-collinear points first'
+              : tool === 'tangent'
+                ? 'Select a cylindrical face first'
+                : 'Select an edge, sketch line, or axis first';
 
   return (
     <>
@@ -478,181 +770,18 @@ function ConstructionPlaneHudBody({
           <span>Back to {returnToLabel}</span>
         </button>
       ) : null}
-      {tool === 'midplane' ? (
-        <HudPair>
-          <HudSegmented ariaLabel="Midplane faces" columns={2}>
-            {([1, 2] as const).map((slot) => {
-              const side = slot === 1 ? midplane1 : midplane2;
-              const activeSlot = midplanePick === slot;
-              return (
-                <span key={slot} style={stepSegmentStyle(activeSlot, Boolean(side), isVertical)}>
-                  <button
-                    type="button"
-                    aria-pressed={activeSlot}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => setMidplanePick(slot)}
-                    style={stepHitBtnStyle(activeSlot, Boolean(side))}
-                    title={`Click to select side ${slot}`}
-                  >
-                    {describeMidplaneSide(slot, side, datums)}
-                  </button>
-                  {side ? (
-                    <button
-                      type="button"
-                      aria-label={`Clear plane ${slot}`}
-                      title={`Clear plane ${slot}`}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        setMidplaneSide(slot, null);
-                      }}
-                      style={clearSlotBtnStyle}
-                    >
-                      ×
-                    </button>
-                  ) : null}
-                </span>
-              );
-            })}
-          </HudSegmented>
-          {originBtn}
-        </HudPair>
-      ) : tool === 'twoEdges' ? (
-        <HudPair>
-          <HudSegmented ariaLabel="Two edges" columns={2}>
-            {([1, 2] as const).map((slot) => {
-              const edge = slot === 1 ? twoEdge1 : twoEdge2;
-              const activeSlot = twoEdgePick === slot;
-              return (
-                <span key={slot} style={stepSegmentStyle(activeSlot, Boolean(edge), isVertical)}>
-                  <button
-                    type="button"
-                    aria-pressed={activeSlot}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => setTwoEdgePick(slot)}
-                    style={stepHitBtnStyle(activeSlot, Boolean(edge))}
-                    title={`Click to select edge ${slot}`}
-                  >
-                    {describeTwoEdgeSlot(slot, edge)}
-                  </button>
-                  {edge ? (
-                    <button
-                      type="button"
-                      aria-label={`Clear edge ${slot}`}
-                      title={`Clear edge ${slot}`}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        setTwoEdge(slot, null);
-                      }}
-                      style={clearSlotBtnStyle}
-                    >
-                      ×
-                    </button>
-                  ) : null}
-                </span>
-              );
-            })}
-          </HudSegmented>
-          {originBtn}
-        </HudPair>
-      ) : tool === 'threePoints' ? (
-        <HudPair>
-          <HudSegmented ariaLabel="Three points" columns={3}>
-            {([1, 2, 3] as const).map((slot) => {
-              const pt = slot === 1 ? point1 : slot === 2 ? point2 : point3;
-              const activeSlot = pointPick === slot;
-              return (
-                <span key={slot} style={stepSegmentStyle(activeSlot, Boolean(pt), isVertical)}>
-                  <button
-                    type="button"
-                    aria-pressed={activeSlot}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => setPointPick(slot)}
-                    style={stepHitBtnStyle(activeSlot, Boolean(pt))}
-                    title={`Click to select point ${slot}`}
-                  >
-                    {describePointSlot(slot, pt)}
-                  </button>
-                  {pt ? (
-                    <button
-                      type="button"
-                      aria-label={`Clear point ${slot}`}
-                      title={`Clear point ${slot}`}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        setThreePoint(slot, null);
-                      }}
-                      style={clearSlotBtnStyle}
-                    >
-                      ×
-                    </button>
-                  ) : null}
-                </span>
-              );
-            })}
-          </HudSegmented>
-        </HudPair>
+
+      {isPhoneHorizontal ? (
+        <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
+          {stepsRow}
+        </div>
       ) : (
-        <HudPair>
-          <div style={{ flex: isVertical ? 1 : undefined, minWidth: 0 }}>
-            <HudStatusPill filled={ready}>
-              <span
-                style={{
-                  padding: isVertical ? 0 : '0 6px',
-                  fontSize: 12,
-                  color: ready ? cssVar('text') : cssVar('text-muted'),
-                }}
-              >
-                {tool === 'offset'
-                  ? describeOffsetBase(offsetBase, datums)
-                  : tool === 'alongPath'
-                    ? pathRef
-                      ? pathRef.kind === 'edge'
-                        ? 'Solid Edge'
-                        : 'Sketch Path'
-                      : 'Click a sketch curve or solid edge'
-                    : tool === 'tangent'
-                      ? tangentFace
-                        ? `Cylinder (R ${tangentFace.radius.toFixed(1)} mm)`
-                        : 'Click a cylindrical face'
-                      : describeAngleAxis(angleAxis)}
-              </span>
-            </HudStatusPill>
-          </div>
-          {tool === 'alongPath' && pathRef ? (
-            <button
-              type="button"
-              onClick={() => setPathRef(null)}
-              style={modeBtn(false)}
-              title="Pick a different path"
-            >
-              Change
-            </button>
-          ) : tool === 'tangent' ? (
-            tangentFace ? (
-              <button
-                type="button"
-                onClick={() => setTangentFace(null)}
-                style={modeBtn(false)}
-                title="Pick a different cylindrical face"
-              >
-                Change
-              </button>
-            ) : null
-          ) : (
-            originBtn
-          )}
-        </HudPair>
+        stepsRow
       )}
 
       {tool === 'alongPath' && pathRef ? (
         <HudField label="Distance" hideLabelInHorizontal>
-          <HudPair>
+          <HudPair gap={5} fullWidthInVertical>
             <label style={adaptiveFieldBoxStyle('construction', hot, layout)}>
               <input
                 ref={pathDistRef}
@@ -668,40 +797,39 @@ function ConstructionPlaneHudBody({
                 style={adaptiveInputStyle(layout, 48, pathDistance)}
               />
             </label>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setPathDistance('0', 'snap')}
-              style={modeBtn(pathDistance === '0')}
-              title="Start of path (0)"
-            >
-              0
-            </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setPathDistance('0.5', 'snap')}
-              style={modeBtn(pathDistance === '0.5')}
-              title="Midpoint of path (0.5)"
-            >
-              0.5
-            </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setPathDistance('1', 'snap')}
-              style={modeBtn(pathDistance === '1')}
-              title="End of path (1)"
-            >
-              1
-            </button>
+            <HudSegmented connected ariaLabel="Path snap position">
+              {(['0', '0.5', '1'] as const).map((snap) => (
+                <button
+                  key={snap}
+                  type="button"
+                  aria-pressed={pathDistance === snap}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setPathDistance(snap, 'snap')}
+                  style={{
+                    ...adaptiveModeBtnStyle('construction', pathDistance === snap, layout),
+                    height: controlHeight,
+                    padding: '0 7px',
+                    fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
+                  }}
+                  title={
+                    snap === '0'
+                      ? 'Start of path (0)'
+                      : snap === '0.5'
+                        ? 'Midpoint of path (0.5)'
+                        : 'End of path (1)'
+                  }
+                >
+                  {snap}
+                </button>
+              ))}
+            </HudSegmented>
           </HudPair>
         </HudField>
       ) : null}
 
       {tool === 'offset' && offsetBase ? (
         <HudField label="Distance" hideLabelInHorizontal>
-          <HudPair>
+          <HudPair gap={5} fullWidthInVertical>
             <label style={adaptiveFieldBoxStyle('construction', hot, layout)}>
               <VariableOfferInput
                 ref={distRef}
@@ -724,7 +852,7 @@ function ConstructionPlaneHudBody({
               aria-pressed={offsetFlipped}
               onMouseDown={(event) => event.preventDefault()}
               onClick={flipOffset}
-              style={modeBtn(offsetFlipped)}
+              style={inlineActionStyle(offsetFlipped)}
               title="Flip offset direction"
             >
               Flip
@@ -735,7 +863,7 @@ function ConstructionPlaneHudBody({
 
       {tool === 'angle' && angleAxis ? (
         <HudField label="Angle" hideLabelInHorizontal>
-          <HudPair>
+          <HudPair gap={5} fullWidthInVertical>
             <label style={adaptiveFieldBoxStyle('construction', hot, layout)}>
               <VariableOfferInput
                 ref={angleRef}
@@ -748,16 +876,16 @@ function ConstructionPlaneHudBody({
                 onFocus={() => setHot(true)}
                 onBlur={() => setHot(false)}
                 onChange={(event) => setAngleValue(event.target.value, 'type')}
-                style={adaptiveInputStyle(layout, 58, angleValue.replace(/deg$/i, '').replace(/°$/i, ''))}
+                style={adaptiveInputStyle(layout, 54, angleValue.replace(/deg$/i, '').replace(/°$/i, ''))}
               />
-              <span style={unitStyle}>deg</span>
+              <span style={unitStyle}>°</span>
             </label>
             <button
               type="button"
               aria-pressed={angleRefPicking}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => setAngleRefPicking(!angleRefPicking)}
-              style={modeBtn(angleRefPicking)}
+              style={inlineActionStyle(angleRefPicking)}
               title="Pick a planar face or plane as the 0° reference"
             >
               {angleRefPicking ? 'Click Plane…' : 'Ref Plane'}
@@ -768,7 +896,7 @@ function ConstructionPlaneHudBody({
 
       {tool === 'tangent' && tangentFace ? (
         <HudField label="Angle" hideLabelInHorizontal>
-          <HudPair>
+          <HudPair gap={5} fullWidthInVertical>
             <label style={adaptiveFieldBoxStyle('construction', hot, layout)}>
               <VariableOfferInput
                 ref={tangentAngleRef}
@@ -781,28 +909,40 @@ function ConstructionPlaneHudBody({
                 onFocus={() => setHot(true)}
                 onBlur={() => setHot(false)}
                 onChange={(event) => setTangentAngle(event.target.value, 'type')}
-                style={adaptiveInputStyle(layout, 58, tangentAngle.replace(/deg$/i, '').replace(/°$/i, ''))}
+                style={adaptiveInputStyle(layout, 50, tangentAngle.replace(/deg$/i, '').replace(/°$/i, ''))}
               />
-              <span style={unitStyle}>deg</span>
+              <span style={unitStyle}>°</span>
             </label>
-            <button
-              type="button"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={rotateTangent90}
-              style={modeBtn(false)}
-              title="Rotate tangent plane +90° around cylinder"
-            >
-              +90°
-            </button>
-            <button
-              type="button"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={flipTangentAngle}
-              style={modeBtn(false)}
-              title="Flip tangent plane 180° to opposite side"
-            >
-              Flip
-            </button>
+            <HudSegmented connected ariaLabel="Tangent plane quick rotate">
+              <button
+                type="button"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={rotateTangent90}
+                style={{
+                  ...adaptiveModeBtnStyle('construction', false, layout),
+                  height: controlHeight,
+                  padding: '0 7px',
+                  fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
+                }}
+                title="Rotate tangent plane +90° around cylinder"
+              >
+                +90°
+              </button>
+              <button
+                type="button"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={flipTangentAngle}
+                style={{
+                  ...adaptiveModeBtnStyle('construction', false, layout),
+                  height: controlHeight,
+                  padding: '0 7px',
+                  fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
+                }}
+                title="Flip tangent plane 180° to opposite side"
+              >
+                Flip
+              </button>
+            </HudSegmented>
           </HudPair>
         </HudField>
       ) : null}
@@ -813,9 +953,11 @@ function ConstructionPlaneHudBody({
           disabled={!ready}
           style={commitBtn(!ready)}
           title={
-            returnToLabel
-              ? `Create plane and return to ${returnToLabel} (Enter)`
-              : 'Create construction plane (Enter)'
+            !ready
+              ? missingTip
+              : returnToLabel
+                ? `Create plane and return to ${returnToLabel} (Enter)`
+                : 'Create construction plane (Enter)'
           }
         >
           {returnToLabel ? 'Use Plane' : editingId ? 'Save' : 'OK'}
@@ -825,14 +967,15 @@ function ConstructionPlaneHudBody({
   );
 }
 
-function originPickerBtn(active: boolean): React.CSSProperties {
+function originPickerBtn(active: boolean, size: number): CSSProperties {
   const accent = hudAccent('construction');
   return {
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
-    width: 28,
-    height: 28,
+    width: size,
+    height: size,
+    boxSizing: 'border-box',
     padding: 0,
     borderRadius: 6,
     border: `1px solid ${active ? accent : cssVar('border')}`,
@@ -842,41 +985,24 @@ function originPickerBtn(active: boolean): React.CSSProperties {
   };
 }
 
-function modeBtn(active: boolean): React.CSSProperties {
+function modeBtn(active: boolean): CSSProperties {
   return hudModeBtnStyle('construction', active);
 }
 
-const unitStyle: React.CSSProperties = hudUnitStyle;
+const unitStyle: CSSProperties = hudUnitStyle;
 
-function commitBtn(disabled: boolean): React.CSSProperties {
+function commitBtn(disabled: boolean): CSSProperties {
   return hudCommitBtnStyle('construction', disabled);
 }
 
-function stepSegmentStyle(active: boolean, filled: boolean, isVertical: boolean): React.CSSProperties {
-  const base = hudStatusPillStyle('construction', active, filled);
-  return isVertical ? { ...base, flex: '1 0 auto', justifyContent: 'space-between' } : base;
-}
-
-function stepHitBtnStyle(active: boolean, filled: boolean): React.CSSProperties {
-  return {
-    height: '100%',
-    padding: '0 8px',
-    border: 'none',
-    background: 'transparent',
-    color: active ? hudAccent('construction') : filled ? cssVar('text') : cssVar('text-muted'),
-    fontSize: 12,
-    fontWeight: 500,
-    cursor: 'pointer',
-    whiteSpace: 'nowrap',
-  };
-}
-
-const clearSlotBtnStyle: React.CSSProperties = {
+const clearSlotBtnStyle: CSSProperties = {
   height: '100%',
   padding: '0 6px 0 2px',
   border: 'none',
   background: 'transparent',
-  color: cssVar('text-muted'),
+  color: 'inherit',
+  opacity: 0.7,
+  font: 'inherit',
   fontSize: 13,
   lineHeight: 1,
   cursor: 'pointer',

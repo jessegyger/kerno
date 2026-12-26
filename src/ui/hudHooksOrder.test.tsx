@@ -893,8 +893,8 @@ describe('HUD smoke renders', () => {
     expect(sketchHtml).not.toContain('>Cancel<');
   });
 
-  it('renders ConstructionPlaneHud Quick Plane return indicator and Use Plane button', () => {
-    const html = renderWithStoreState(
+  it('renders ConstructionPlaneHud across all 7 plane tools with HudSteps, connected presets, and Quick Plane return indicator', () => {
+    const quickMidHtml = renderWithStoreState(
       useConstructionPlaneStore,
       {
         active: true,
@@ -908,9 +908,124 @@ describe('HUD smoke renders', () => {
       },
       () => renderToStaticMarkup(<ConstructionPlaneHud />),
     );
-    expect(html).toContain('Quick Midplane');
-    expect(html).toContain('Back to Mirror');
-    expect(html).toContain('Use Plane');
+    expect(quickMidHtml).toContain('Quick Midplane');
+    expect(quickMidHtml).toContain('Back to Mirror');
+    expect(quickMidHtml).toContain('Use Plane');
+    expect(quickMidHtml).toContain('aria-label="Midplane selection step"');
+    expect(quickMidHtml).toContain('data-step-state="active"');
+    expect(quickMidHtml).toContain('data-step-state="missing"');
+
+    const offsetHtml = renderWithStoreState(
+      useConstructionPlaneStore,
+      {
+        active: true,
+        tool: 'offset',
+        editingId: null,
+        returnTo: null,
+        offsetBase: { kind: 'datum', id: 'dat_plane_xy' },
+        offsetDistance: '15 mm',
+        offsetFlipped: false,
+        error: null,
+      },
+      () => renderToStaticMarkup(<ConstructionPlaneHud />),
+    );
+    expect(offsetHtml).toContain('aria-label="Offset plane selection step"');
+    expect(offsetHtml).toContain('XY Plane');
+    expect(offsetHtml).toContain('data-step-state="done"');
+    expect(offsetHtml).toContain('aria-label="Clear base plane"');
+
+    const pathHtml = renderWithStoreState(
+      useConstructionPlaneStore,
+      {
+        active: true,
+        tool: 'alongPath',
+        editingId: null,
+        returnTo: null,
+        pathRef: { kind: 'edge', bodyId: 'b1', edgeName: 'e1' } as never,
+        pathDistance: '0.5',
+        error: null,
+      },
+      () => renderToStaticMarkup(<ConstructionPlaneHud />),
+    );
+    expect(pathHtml).toContain('aria-label="Plane along path selection step"');
+    expect(pathHtml).toContain('Solid Edge');
+    expect(pathHtml).toContain('gcad-hud-segmented-connected');
+    expect(pathHtml).toContain('aria-label="Path snap position"');
+    expect(pathHtml).toContain('aria-label="Clear path"');
+
+    const tangentHtml = renderWithStoreState(
+      useConstructionPlaneStore,
+      {
+        active: true,
+        tool: 'tangent',
+        editingId: null,
+        returnTo: null,
+        tangentFace: { bodyId: 'b1', faceName: 'f1', radius: 12 } as never,
+        tangentAngle: '0',
+        error: null,
+      },
+      () => renderToStaticMarkup(<ConstructionPlaneHud />),
+    );
+    expect(tangentHtml).toContain('aria-label="Tangent plane selection step"');
+    expect(tangentHtml).toContain('Cylinder (R 12.0 mm)');
+    expect(tangentHtml).toContain('aria-label="Tangent plane quick rotate"');
+    expect(tangentHtml).toContain('+90°');
+
+    const angleHtml = renderWithStoreState(
+      useConstructionPlaneStore,
+      {
+        active: true,
+        tool: 'angle',
+        editingId: null,
+        returnTo: null,
+        angleAxis: { kind: 'datumAxis', id: 'dat_axis_x' },
+        angleValue: '45',
+        angleRefPicking: false,
+        error: null,
+      },
+      () => renderToStaticMarkup(<ConstructionPlaneHud />),
+    );
+    expect(angleHtml).toContain('aria-label="Plane at angle selection step"');
+    expect(angleHtml).toContain('X Axis');
+    expect(angleHtml).toContain('Ref Plane');
+
+    const twoEdgesHtml = renderWithStoreState(
+      useConstructionPlaneStore,
+      {
+        active: true,
+        tool: 'twoEdges',
+        editingId: null,
+        returnTo: null,
+        twoEdge1: null,
+        twoEdge2: null,
+        twoEdgePick: 1,
+        error: null,
+      },
+      () => renderToStaticMarkup(<ConstructionPlaneHud />),
+    );
+    expect(twoEdgesHtml).toContain('aria-label="Two edges selection step"');
+    expect(twoEdgesHtml).toContain('Edge 1');
+    expect(twoEdgesHtml).toContain('Edge 2');
+
+    const threePtsHtml = renderWithStoreState(
+      useConstructionPlaneStore,
+      {
+        active: true,
+        tool: 'threePoints',
+        editingId: null,
+        returnTo: null,
+        point1: null,
+        point2: null,
+        point3: null,
+        pointPick: 1,
+        error: null,
+      },
+      () => renderToStaticMarkup(<ConstructionPlaneHud />),
+    );
+    expect(threePtsHtml).toContain('aria-label="Three points selection step"');
+    expect(threePtsHtml).toContain('Pt 1');
+    expect(threePtsHtml).toContain('Pt 2');
+    expect(threePtsHtml).toContain('Pt 3');
   });
 
   it('renders Box, Cylinder, Sphere, Torus, and Coil HUDs with 2-step HudSteps, QuickPlaneButton, and connected strips', () => {
