@@ -1,20 +1,24 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { PrimitiveOperation } from '../solid/sphere';
 import { useSweepStore } from '../solid/sweepSession';
 import { bindDraggedInput } from './dragInput';
 import { hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
-import { cssVar } from './theme';
 import {
   HudActions,
   HudField,
   HudSection,
   HudSegmented,
-  HudStatusPill,
+  HudStepBadge,
+  HudSteps,
   ToolHudShell,
   adaptiveFieldBoxStyle,
   adaptiveInputStyle,
   adaptiveModeBtnStyle,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
   useHudLayout,
+  useIsPhoneHorizontal,
 } from './ToolHudShell';
 
 const OPERATIONS: { value: PrimitiveOperation; label: string }[] = [
@@ -36,6 +40,8 @@ export function SweepHud() {
   const operation = useSweepStore((s) => s.operation);
   const error = useSweepStore((s) => s.error);
   const setPick = useSweepStore((s) => s.setPick);
+  const setProfile = useSweepStore((s) => s.setProfile);
+  const setPath = useSweepStore((s) => s.setPath);
   const setDistance = useSweepStore((s) => s.setDistance);
   const setTwist = useSweepStore((s) => s.setTwist);
   const setTaperAngle = useSweepStore((s) => s.setTaperAngle);
@@ -75,6 +81,14 @@ export function SweepHud() {
         distRef={distRef}
         setHotField={setHotField}
         setPick={setPick}
+        clearProfile={() => {
+          setProfile(null);
+          setPick('profile');
+        }}
+        clearPath={() => {
+          setPath(null);
+          setPick('path');
+        }}
         setDistance={setDistance}
         setTwist={setTwist}
         setTaperAngle={setTaperAngle}
@@ -96,6 +110,8 @@ function SweepHudBody({
   distRef,
   setHotField,
   setPick,
+  clearProfile,
+  clearPath,
   setDistance,
   setTwist,
   setTaperAngle,
@@ -112,16 +128,22 @@ function SweepHudBody({
   distRef: React.RefObject<HTMLInputElement | null>;
   setHotField: (field: 'distance' | 'twist' | 'taper' | null) => void;
   setPick: (pick: 'profile' | 'path') => void;
+  clearProfile: () => void;
+  clearPath: () => void;
   setDistance: (v: string, source?: 'type' | 'drag') => void;
   setTwist: (v: string) => void;
   setTaperAngle: (v: string) => void;
   setOperation: (op: PrimitiveOperation) => void;
 }) {
   const layout = useHudLayout();
-  const canCommit = Boolean(profile && path);
+  const isVertical = layout === 'vertical';
+  const isPhoneHorizontal = useIsPhoneHorizontal();
+  const hasProfile = Boolean(profile);
+  const hasPath = Boolean(path);
+  const canCommit = hasProfile && hasPath;
 
   const pathLabel = !path
-    ? 'Select curve or edge'
+    ? 'Select path'
     : path.kind === 'edge'
       ? (path.edgeNames?.length ?? 1) > 1
         ? `Edge Chain (${path.edgeNames!.length})`
@@ -130,34 +152,87 @@ function SweepHudBody({
         ? `Sketch Chain (${path.itemIds!.length})`
         : 'Sketch Path';
 
+  const stepsControl = (
+    <HudSteps ariaLabel="Sweep selection step">
+      <span
+        data-step-state={hasProfile ? 'done' : pick === 'profile' ? 'active' : 'missing'}
+        style={hudStepSegmentStateStyle('solid', pick === 'profile', hasProfile, false, isVertical)}
+      >
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setPick('profile')}
+          aria-pressed={pick === 'profile'}
+          aria-required={!hasProfile ? true : undefined}
+          style={hudStepHitStateBtnStyle('solid', pick === 'profile', hasProfile)}
+          title={
+            hasProfile
+              ? 'Step 1 complete — click to pick a different profile'
+              : 'Required — Step 1: Click a closed sketch region or planar face'
+          }
+        >
+          <HudStepBadge step={1} active={pick === 'profile'} done={hasProfile} />
+          <span style={hudStepTextStyle}>{profile ? (profile.label ?? 'Profile (1)') : 'Select profile'}</span>
+        </button>
+        {hasProfile ? (
+          <button
+            type="button"
+            aria-label="Clear profile"
+            title="Clear selected profile"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={clearProfile}
+            style={clearBtnStyle}
+          >
+            ×
+          </button>
+        ) : null}
+      </span>
+
+      <span
+        data-step-state={hasPath ? 'done' : pick === 'path' ? 'active' : 'missing'}
+        style={hudStepSegmentStateStyle('solid', pick === 'path', hasPath, true, isVertical)}
+      >
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setPick('path')}
+          aria-pressed={pick === 'path'}
+          aria-required={!hasPath ? true : undefined}
+          style={hudStepHitStateBtnStyle('solid', pick === 'path', hasPath)}
+          title={
+            hasPath
+              ? 'Step 2 complete — click to pick a different path'
+              : 'Required — Step 2: Click a sketch curve or solid edge'
+          }
+        >
+          <HudStepBadge step={2} active={pick === 'path'} done={hasPath} />
+          <span style={hudStepTextStyle}>{pathLabel}</span>
+        </button>
+        {hasPath ? (
+          <button
+            type="button"
+            aria-label="Clear path"
+            title="Clear selected path"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={clearPath}
+            style={clearBtnStyle}
+          >
+            ×
+          </button>
+        ) : null}
+      </span>
+    </HudSteps>
+  );
+
   return (
     <>
-      <HudSection title="Selection">
-        <HudField label="Profile">
-          <HudStatusPill category="solid" active={pick === 'profile'} filled={Boolean(profile)}>
-            <button
-              type="button"
-              onClick={() => setPick('profile')}
-              style={pillBtnStyle(Boolean(profile))}
-              title="Click a closed sketch region or planar face"
-            >
-              {profile ? (profile.label ?? 'Profile (1)') : 'Select profile'}
-            </button>
-          </HudStatusPill>
-        </HudField>
-        <HudField label="Path">
-          <HudStatusPill category="solid" active={pick === 'path'} filled={Boolean(path)}>
-            <button
-              type="button"
-              onClick={() => setPick('path')}
-              style={pillBtnStyle(Boolean(path))}
-              title="Click a sketch curve or solid edge"
-            >
-              {pathLabel}
-            </button>
-          </HudStatusPill>
-        </HudField>
-      </HudSection>
+      {isPhoneHorizontal ? (
+        <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
+          {stepsControl}
+        </div>
+      ) : (
+        stepsControl
+      )}
 
       {profile && path ? (
         <>
@@ -216,7 +291,7 @@ function SweepHudBody({
           </HudSection>
 
           <HudSection title="Operation">
-            <HudSegmented ariaLabel="Sweep operation" columns={2}>
+            <HudSegmented connected ariaLabel="Sweep operation">
               {OPERATIONS.map((opt) => (
                 <button
                   key={opt.value}
@@ -224,7 +299,12 @@ function SweepHudBody({
                   aria-pressed={operation === opt.value}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => setOperation(opt.value)}
-                  style={adaptiveModeBtnStyle('solid', operation === opt.value, layout)}
+                  style={{
+                    ...adaptiveModeBtnStyle('solid', operation === opt.value, layout),
+                    height: isVertical ? 28 : 26,
+                    padding: isVertical || isPhoneHorizontal ? '0 5px' : '0 8px',
+                    fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
+                  }}
                 >
                   {opt.label}
                 </button>
@@ -238,12 +318,14 @@ function SweepHudBody({
         <button
           type="submit"
           disabled={!canCommit}
-          style={{
-            ...hudCommitBtnStyle('solid'),
-            opacity: canCommit ? 1 : 0.45,
-            cursor: canCommit ? 'pointer' : 'not-allowed',
-          }}
-          title="Create sweep (Enter)"
+          style={hudCommitBtnStyle('solid', !canCommit)}
+          title={
+            !hasProfile
+              ? 'Select a profile first'
+              : !hasPath
+                ? 'Select a path first'
+                : 'Create sweep (Enter)'
+          }
         >
           OK
         </button>
@@ -252,14 +334,16 @@ function SweepHudBody({
   );
 }
 
-function pillBtnStyle(filled: boolean): React.CSSProperties {
-  return {
-    padding: '0 6px',
-    border: 'none',
-    background: 'transparent',
-    color: filled ? cssVar('text') : cssVar('text-muted'),
-    fontSize: 12,
-    cursor: 'pointer',
-    whiteSpace: 'nowrap',
-  };
-}
+const clearBtnStyle: CSSProperties = {
+  height: '100%',
+  padding: '0 6px 0 2px',
+  border: 'none',
+  background: 'transparent',
+  color: 'inherit',
+  opacity: 0.7,
+  font: 'inherit',
+  fontSize: 13,
+  lineHeight: 1,
+  cursor: 'pointer',
+  flexShrink: 0,
+};

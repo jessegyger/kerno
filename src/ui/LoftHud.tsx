@@ -11,10 +11,15 @@ import {
   HudPair,
   HudSection,
   HudSegmented,
-  HudStatusPill,
+  HudStepBadge,
+  HudSteps,
   ToolHudShell,
   adaptiveModeBtnStyle,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
   useHudLayout,
+  useIsPhoneHorizontal,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudAccent, hudCommitBtnStyle } from './hudStyles';
@@ -136,35 +141,75 @@ function LoftHudBody({
 }) {
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
+  const isPhoneHorizontal = useIsPhoneHorizontal();
   const accent = hudAccent('solid');
+  const stepActive = !ready;
+  const stepText =
+    sections.length === 0
+      ? 'Select 2+ profiles'
+      : sections.length === 1
+        ? '1 profile (pick 1+ more)'
+        : `Profiles (${sections.length})`;
 
-  return (
-    <>
-      <HudStatusPill active filled={sections.length > 0}>
-        <span style={{ ...pillTextStyle, padding: isVertical ? 0 : '0 7px', opacity: sections.length ? 1 : 0.75 }}>
-          {sections.length === 0
-            ? 'Profiles: click sketch regions or flat faces, in order'
-            : `Profiles (${sections.length})`}
+  const stepsControl = (
+    <HudSteps ariaLabel="Loft selection step">
+      <span
+        data-step-state={ready ? 'done' : 'active'}
+        style={hudStepSegmentStateStyle('solid', stepActive, ready, false, isVertical)}
+      >
+        <span
+          aria-required={!ready ? true : undefined}
+          title={
+            ready
+              ? 'Profiles ready — click additional sketch regions or flat faces to append'
+              : 'Required — Click at least 2 sketch regions or flat faces in order'
+          }
+          style={{
+            ...hudStepHitStateBtnStyle('solid', stepActive, ready),
+            cursor: 'default',
+          }}
+        >
+          <HudStepBadge step={1} active={stepActive} done={ready} />
+          <span style={hudStepTextStyle}>{stepText}</span>
         </span>
         {sections.length > 0 ? (
           <button
             type="button"
             aria-label="Clear profiles"
             title="Clear all profiles"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => store.clearSections()}
             style={clearBtnStyle}
           >
             ×
           </button>
         ) : null}
-      </HudStatusPill>
+      </span>
+    </HudSteps>
+  );
+
+  return (
+    <>
+      {isPhoneHorizontal ? (
+        <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
+          {stepsControl}
+        </div>
+      ) : (
+        stepsControl
+      )}
 
       {sections.length > 0 ? (
         <div
           style={
             isVertical
               ? { display: 'flex', flexDirection: 'column', gap: 5 }
-              : { display: 'flex', flexWrap: 'wrap', gap: 6, justifyContent: 'center' }
+              : {
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: 6,
+                  justifyContent: isPhoneHorizontal ? 'flex-start' : 'center',
+                  width: isPhoneHorizontal ? '100%' : undefined,
+                }
           }
         >
           {sections.map((item, index) => {
@@ -187,6 +232,7 @@ function LoftHudBody({
                     aria-label={`Move profile ${index + 1} earlier`}
                     title="Earlier in the loft"
                     disabled={index === 0}
+                    onMouseDown={(e) => e.preventDefault()}
                     onClick={() => store.moveSection(index, -1)}
                     style={{ ...chipBtnStyle, opacity: index === 0 ? 0.3 : 0.8 }}
                   >
@@ -195,6 +241,7 @@ function LoftHudBody({
                   <button
                     type="button"
                     title="Select this profile to show its 3D twist ring"
+                    onMouseDown={(e) => e.preventDefault()}
                     onClick={() => store.setActiveSection(index)}
                     style={{
                       ...chipLabelBtnStyle,
@@ -242,6 +289,7 @@ function LoftHudBody({
                     aria-label={`Move profile ${index + 1} later`}
                     title="Later in the loft"
                     disabled={index === sections.length - 1}
+                    onMouseDown={(e) => e.preventDefault()}
                     onClick={() => store.moveSection(index, 1)}
                     style={{ ...chipBtnStyle, opacity: index === sections.length - 1 ? 0.3 : 0.8 }}
                   >
@@ -251,6 +299,7 @@ function LoftHudBody({
                     type="button"
                     aria-label={`Remove profile ${index + 1}`}
                     title="Remove from the loft"
+                    onMouseDown={(e) => e.preventDefault()}
                     onClick={() => store.removeSection(index)}
                     style={chipBtnStyle}
                   >
@@ -290,12 +339,12 @@ function LoftHudBody({
       </HudPair>
 
       <HudSection title="Operation" divided={false}>
-        <HudSegmented ariaLabel="Loft operation">
+        <HudSegmented connected ariaLabel="Loft operation">
           {([
             ['join', 'Join'],
             ['cut', 'Cut'],
             ['intersect', 'Intersect'],
-            ['new', 'New body'],
+            ['new', 'New'],
           ] as const).map(([id, label]) => {
             const disabled = (id === 'cut' || id === 'intersect' || id === 'join') && !hasBody;
             return (
@@ -304,9 +353,13 @@ function LoftHudBody({
                 type="button"
                 aria-pressed={operation === id}
                 disabled={disabled}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => store.setOperation(id as LoftOperation)}
                 style={{
                   ...adaptiveModeBtnStyle('solid', operation === id, layout),
+                  height: isVertical ? 28 : 26,
+                  padding: isVertical || isPhoneHorizontal ? '0 5px' : '0 8px',
+                  fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
                   opacity: disabled ? 0.42 : 1,
                   cursor: disabled ? 'default' : 'pointer',
                 }}
@@ -319,7 +372,12 @@ function LoftHudBody({
       </HudSection>
 
       <HudActions>
-        <button type="submit" disabled={!ready} style={hudCommitBtnStyle('solid', !ready)}>
+        <button
+          type="submit"
+          disabled={!ready}
+          title={!ready ? 'Select at least 2 profiles first' : 'Create loft (Enter)'}
+          style={hudCommitBtnStyle('solid', !ready)}
+        >
           OK
         </button>
       </HudActions>
@@ -334,17 +392,25 @@ function EndChoice(props: {
   onPick: (value: LoftEndCondition) => void;
 }) {
   const layout = useHudLayout();
+  const isVertical = layout === 'vertical';
+  const isPhoneHorizontal = useIsPhoneHorizontal();
   return (
     <HudSection title={props.label} divided={false}>
-      <HudSegmented ariaLabel={`${props.label} condition`}>
+      <HudSegmented connected ariaLabel={`${props.label} condition`}>
         {props.choices.map((choice) => (
           <button
             key={choice}
             type="button"
             aria-pressed={props.value === choice}
             title={END_TITLE[choice]}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => props.onPick(choice)}
-            style={adaptiveModeBtnStyle('solid', props.value === choice, layout)}
+            style={{
+              ...adaptiveModeBtnStyle('solid', props.value === choice, layout),
+              height: isVertical ? 28 : 26,
+              padding: isVertical || isPhoneHorizontal ? '0 6px' : '0 8px',
+              fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
+            }}
           >
             {END_LABEL[choice]}
           </button>
@@ -353,11 +419,6 @@ function EndChoice(props: {
     </HudSection>
   );
 }
-
-const pillTextStyle: CSSProperties = {
-  fontSize: 12,
-  fontWeight: 500,
-};
 
 const clearBtnStyle: CSSProperties = {
   height: '100%',

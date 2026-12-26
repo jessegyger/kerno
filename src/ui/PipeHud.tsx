@@ -1,21 +1,26 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import type { PipePathSpec, PipeSection } from '../solid/pipe';
 import type { PrimitiveOperation } from '../solid/sphere';
 import { parsePipePositiveMm, usePipeStore } from '../solid/pipeSession';
 import { autoFocusSelect, bindDraggedInput } from './dragInput';
 import { hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
-import { cssVar } from './theme';
 import {
   HudActions,
+  HudCheckbox,
   HudField,
   HudSection,
   HudSegmented,
-  HudStatusPill,
+  HudStepBadge,
+  HudSteps,
   ToolHudShell,
   adaptiveFieldBoxStyle,
   adaptiveInputStyle,
   adaptiveModeBtnStyle,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
   useHudLayout,
+  useIsPhoneHorizontal,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
 import { LengthUnitLabel } from './UnitLabel';
@@ -34,7 +39,7 @@ const SECTIONS: { value: PipeSection; label: string }[] = [
 ];
 
 function pathLabel(path: PipePathSpec | null): string {
-  if (!path) return 'Select sketch or edge';
+  if (!path) return 'Select path';
   if (path.kind === 'edge') return 'Solid Edge';
   const count = path.itemIds?.length ?? path.segments.length;
   return count > 1 ? `Sketch Chain (${count})` : 'Sketch Curve';
@@ -173,30 +178,65 @@ function PipeHudBody({
   setOperation,
 }: PipeHudBodyProps) {
   const layout = useHudLayout();
+  const isVertical = layout === 'vertical';
+  const isPhoneHorizontal = useIsPhoneHorizontal();
+  const hasPath = path !== null;
+  const pathActive = step === 'pick-path' || !hasPath;
   const secVal = parsePipePositiveMm(sectionSize);
   const wallVal = parsePipePositiveMm(wallThickness);
   const canCommit =
     step === 'size' &&
-    path !== null &&
+    hasPath &&
     secVal !== null &&
     (!hollow || (wallVal !== null && wallVal * 2 < secVal * 0.96));
 
+  const stepsControl = (
+    <HudSteps ariaLabel="Pipe selection step">
+      <span
+        data-step-state={hasPath ? 'done' : 'active'}
+        style={hudStepSegmentStateStyle('primitives', pathActive, hasPath, false, isVertical)}
+      >
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={repickPath}
+          aria-pressed={pathActive}
+          aria-required={!hasPath ? true : undefined}
+          title={
+            hasPath
+              ? 'Path selected — click to pick a different sketch curve or solid edge'
+              : 'Required — Click a sketch curve or solid edge for the pipe path'
+          }
+          style={hudStepHitStateBtnStyle('primitives', pathActive, hasPath)}
+        >
+          <HudStepBadge step={1} active={pathActive} done={hasPath} />
+          <span style={hudStepTextStyle}>{pathLabel(path)}</span>
+        </button>
+        {hasPath ? (
+          <button
+            type="button"
+            aria-label="Clear path"
+            title="Clear selected path"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={repickPath}
+            style={clearBtnStyle}
+          >
+            ×
+          </button>
+        ) : null}
+      </span>
+    </HudSteps>
+  );
+
   return (
     <>
-      <HudSection title="Path">
-        <HudField label="Curve">
-          <HudStatusPill category="primitives" active={step === 'pick-path'} filled={path !== null}>
-            <button
-              type="button"
-              onClick={repickPath}
-              title="Click to select a different sketch curve or solid edge"
-              style={pillBtnStyle(path !== null)}
-            >
-              {pathLabel(path)}
-            </button>
-          </HudStatusPill>
-        </HudField>
-      </HudSection>
+      {isPhoneHorizontal ? (
+        <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
+          {stepsControl}
+        </div>
+      ) : (
+        stepsControl
+      )}
 
       {step === 'size' ? (
         <>
@@ -242,7 +282,12 @@ function PipeHudBody({
                   aria-pressed={flip}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={toggleFlip}
-                  style={adaptiveModeBtnStyle('primitives', flip, layout)}
+                  style={{
+                    ...adaptiveModeBtnStyle('primitives', flip, layout),
+                    height: isVertical ? 30 : 26,
+                    padding: '0 9px',
+                    flex: '0 0 auto',
+                  }}
                   title="Reverse start end of pipe"
                 >
                   Flip
@@ -250,7 +295,7 @@ function PipeHudBody({
               </div>
             </HudField>
 
-            <HudSegmented ariaLabel="Pipe section shape" columns={3}>
+            <HudSegmented connected ariaLabel="Pipe section shape">
               {SECTIONS.map((opt) => (
                 <button
                   key={opt.value}
@@ -258,23 +303,24 @@ function PipeHudBody({
                   aria-pressed={section === opt.value}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => setSection(opt.value)}
-                  style={adaptiveModeBtnStyle('primitives', section === opt.value, layout)}
+                  style={{
+                    ...adaptiveModeBtnStyle('primitives', section === opt.value, layout),
+                    height: isVertical ? 28 : 26,
+                    padding: isVertical || isPhoneHorizontal ? '0 6px' : '0 8px',
+                    fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
+                  }}
                 >
                   {opt.label}
                 </button>
               ))}
             </HudSegmented>
 
-            <HudField label="Hollow">
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 12, color: cssVar('text') }}>
-                <input
-                  type="checkbox"
-                  checked={hollow}
-                  onChange={(e) => setHollow(e.target.checked)}
-                />
-                <span>Tube</span>
-              </label>
-            </HudField>
+            <HudCheckbox
+              checked={hollow}
+              onChange={setHollow}
+              label="Hollow tube"
+              title="Make the pipe hollow with the specified wall thickness"
+            />
 
             {hollow ? (
               <HudField label="Wall">
@@ -298,7 +344,7 @@ function PipeHudBody({
           </HudSection>
 
           <HudSection title="Operation">
-            <HudSegmented ariaLabel="Pipe operation" columns={2}>
+            <HudSegmented connected ariaLabel="Pipe operation">
               {OPERATIONS.map((opt) => (
                 <button
                   key={opt.value}
@@ -306,7 +352,12 @@ function PipeHudBody({
                   aria-pressed={operation === opt.value}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => setOperation(opt.value)}
-                  style={adaptiveModeBtnStyle('primitives', operation === opt.value, layout)}
+                  style={{
+                    ...adaptiveModeBtnStyle('primitives', operation === opt.value, layout),
+                    height: isVertical ? 28 : 26,
+                    padding: isVertical || isPhoneHorizontal ? '0 5px' : '0 8px',
+                    fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
+                  }}
                 >
                   {opt.label}
                 </button>
@@ -320,12 +371,14 @@ function PipeHudBody({
         <button
           type="submit"
           disabled={!canCommit}
-          style={{
-            ...hudCommitBtnStyle('primitives'),
-            opacity: canCommit ? 1 : 0.45,
-            cursor: canCommit ? 'pointer' : 'not-allowed',
-          }}
-          title="Create pipe (Enter)"
+          style={hudCommitBtnStyle('primitives', !canCommit)}
+          title={
+            !hasPath
+              ? 'Select a path first'
+              : !canCommit
+                ? 'Enter a valid section size and wall thickness'
+                : 'Create pipe (Enter)'
+          }
         >
           OK
         </button>
@@ -334,14 +387,16 @@ function PipeHudBody({
   );
 }
 
-function pillBtnStyle(filled: boolean): React.CSSProperties {
-  return {
-    padding: '0 6px',
-    border: 'none',
-    background: 'transparent',
-    color: filled ? cssVar('text') : cssVar('text-muted'),
-    fontSize: 12,
-    cursor: 'pointer',
-    whiteSpace: 'nowrap',
-  };
-}
+const clearBtnStyle: CSSProperties = {
+  height: '100%',
+  padding: '0 6px 0 2px',
+  border: 'none',
+  background: 'transparent',
+  color: 'inherit',
+  opacity: 0.7,
+  font: 'inherit',
+  fontSize: 13,
+  lineHeight: 1,
+  cursor: 'pointer',
+  flexShrink: 0,
+};

@@ -8,7 +8,6 @@ import { lengthMm, parameterContext } from '../core/expressions/parameters';
 import { evaluateExpression } from '../core/expressions/evaluator';
 import {
   hudAccent,
-  hudCancelBtnStyle,
   hudCommitBtnStyle,
   hudInputStyle,
   hudModeBtnStyle,
@@ -21,12 +20,17 @@ import {
   HudPair,
   HudSection,
   HudSegmented,
-  HudStatusPill,
+  HudStepBadge,
+  HudSteps,
   ToolHudShell,
   adaptiveFieldBoxStyle,
   adaptiveInputStyle,
   adaptiveModeBtnStyle,
+  hudStepHitStateBtnStyle,
+  hudStepSegmentStateStyle,
+  hudStepTextStyle,
   useHudLayout,
+  useIsPhoneHorizontal,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
 import { cssVar } from './theme';
@@ -567,7 +571,6 @@ export function TextHud() {
         clearSolidFace={clearSolidFace}
         redrawSolidBox={redrawSolidBox}
         commitSolidText={commitSolidText}
-        cancel={cancel}
         close={close}
         nudgeHeight={nudgeHeight}
         nudgeDepth={nudgeDepth}
@@ -607,7 +610,6 @@ function TextHudBody({
   clearSolidFace,
   redrawSolidBox,
   commitSolidText,
-  cancel,
   close,
   nudgeHeight,
   nudgeDepth,
@@ -653,7 +655,6 @@ function TextHudBody({
   clearSolidFace: () => void;
   redrawSolidBox: () => void;
   commitSolidText: () => void;
-  cancel: () => void;
   close: () => void;
   nudgeHeight: (delta: number) => void;
   nudgeDepth: (delta: number) => void;
@@ -665,58 +666,211 @@ function TextHudBody({
 }) {
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
+  const isPhoneHorizontal = useIsPhoneHorizontal();
   const meshMode = useTextSession((s) => s.meshMode);
   const setMeshMode = useTextSession((s) => s.setMeshMode);
   const isWrappedMapping = wrapMode === 'flat' || wrapMode === 'curved';
 
-  const mappingGroup = (
-    <HudSection title="Mapping" divided={false}>
-      <HudSegmented ariaLabel="Text mapping mode">
+  const solidStep1Active = !solidTarget;
+  const solidStep2Active = solidTarget && !hasPlacedText;
+  const solidStep2Label = hasPlacedText
+    ? 'Redraw box'
+    : wrapMode === 'view'
+      ? 'Drag view'
+      : wrapMode === 'plane'
+        ? 'Drag plane'
+        : 'Drag box';
+
+  const stepsControl = isSolid ? (
+    <HudSteps ariaLabel="Solid text selection step">
+      <span
+        data-step-state={solidTarget ? 'done' : 'active'}
+        style={hudStepSegmentStateStyle('solid', solidStep1Active, solidTarget, false, isVertical)}
+      >
         <button
           type="button"
-          aria-pressed={isWrappedMapping}
-          onClick={() => {
-            if (!isWrappedMapping) setWrapMode('curved');
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={solidTarget ? clearSolidFace : undefined}
+          aria-pressed={solidStep1Active}
+          aria-required={!solidTarget ? true : undefined}
+          title={
+            solidTarget
+              ? 'Step 1 complete — click to pick a different solid face'
+              : 'Required — Step 1: Click a solid face to start'
+          }
+          style={{
+            ...hudStepHitStateBtnStyle('solid', solidStep1Active, solidTarget),
+            cursor: solidTarget ? 'pointer' : 'default',
           }}
-          style={adaptiveModeBtnStyle('solid', isWrappedMapping, layout)}
-          title="Wraps text around curved surfaces, box edges, angled faces, and corners"
         >
-          Wrapped
+          <HudStepBadge step={1} active={solidStep1Active} done={solidTarget} />
+          <span style={hudStepTextStyle}>{solidTarget ? 'Face' : 'Pick face'}</span>
         </button>
-        <button
-          type="button"
-          aria-pressed={wrapMode === 'plane'}
-          onClick={() => setWrapMode('plane')}
-          style={adaptiveModeBtnStyle('solid', wrapMode === 'plane', layout)}
-          title="Keeps text flat on the single picked face plane"
-        >
-          Plane
-        </button>
-        <button
-          type="button"
-          aria-pressed={wrapMode === 'view'}
-          onClick={() => setWrapMode('view')}
-          style={adaptiveModeBtnStyle('solid', wrapMode === 'view', layout)}
-          title="Projects straight from the current view angle onto visible faces"
-        >
-          Projected
-        </button>
-        {hasPlacedText && wrapMode === 'view' && (
+        {solidTarget ? (
           <button
             type="button"
+            aria-label="Clear target face"
+            title="Pick a different solid face"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={clearSolidFace}
+            style={stepClearBtnStyle}
+          >
+            ×
+          </button>
+        ) : null}
+      </span>
+
+      <span
+        data-step-state={hasPlacedText ? 'done' : solidStep2Active ? 'active' : 'missing'}
+        style={hudStepSegmentStateStyle('solid', solidStep2Active, hasPlacedText, true, isVertical)}
+      >
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={hasPlacedText ? redrawSolidBox : undefined}
+          aria-pressed={solidStep2Active}
+          aria-required={!hasPlacedText ? true : undefined}
+          title={
+            hasPlacedText
+              ? 'Step 2 complete — click to redraw the text box'
+              : wrapMode === 'view'
+                ? 'Required — Step 2: Drag a rectangle in this view to project onto the body'
+                : wrapMode === 'plane'
+                  ? 'Required — Step 2: Drag a rectangle on the plane'
+                  : 'Required — Step 2: Drag a rectangle on the body (wraps around edges & curves)'
+          }
+          style={{
+            ...hudStepHitStateBtnStyle('solid', solidStep2Active, hasPlacedText),
+            cursor: hasPlacedText ? 'pointer' : 'default',
+          }}
+        >
+          <HudStepBadge step={2} active={solidStep2Active} done={hasPlacedText} />
+          <span style={hudStepTextStyle}>{solidStep2Label}</span>
+        </button>
+        {hasPlacedText ? (
+          <button
+            type="button"
+            aria-label="Redraw text box"
+            title="Redraw the text placement box"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={redrawSolidBox}
+            style={stepClearBtnStyle}
+          >
+            ×
+          </button>
+        ) : null}
+      </span>
+    </HudSteps>
+  ) : !hasPlacedText ? (
+    <HudSteps ariaLabel="Text placement step">
+      <span
+        data-step-state="active"
+        style={hudStepSegmentStateStyle('sketch', true, false, false, isVertical)}
+      >
+        <span
+          aria-required="true"
+          title="Required — Drag a box or click two corners on the sketch"
+          style={{
+            ...hudStepHitStateBtnStyle('sketch', true, false),
+            cursor: 'default',
+          }}
+        >
+          <HudStepBadge step={1} active done={false} />
+          <span style={hudStepTextStyle}>Drag box on sketch</span>
+        </span>
+      </span>
+    </HudSteps>
+  ) : null;
+
+  const mappingGroup = (
+    <HudSection title="Mapping" divided={false}>
+      <HudPair gap={5} fullWidthInVertical>
+        <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
+          <HudSegmented connected ariaLabel="Text mapping mode">
+            <button
+              type="button"
+              aria-pressed={isWrappedMapping}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                if (!isWrappedMapping) setWrapMode('curved');
+              }}
+              style={{
+                ...adaptiveModeBtnStyle('solid', isWrappedMapping, layout),
+                height: isVertical ? 28 : 26,
+                padding: isVertical || isPhoneHorizontal ? '0 6px' : '0 8px',
+                fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
+              }}
+              title="Wraps text around curved surfaces, box edges, angled faces, and corners"
+            >
+              Wrapped
+            </button>
+            <button
+              type="button"
+              aria-pressed={wrapMode === 'plane'}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setWrapMode('plane')}
+              style={{
+                ...adaptiveModeBtnStyle('solid', wrapMode === 'plane', layout),
+                height: isVertical ? 28 : 26,
+                padding: isVertical || isPhoneHorizontal ? '0 6px' : '0 8px',
+                fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
+              }}
+              title="Keeps text flat on the single picked face plane"
+            >
+              Plane
+            </button>
+            <button
+              type="button"
+              aria-pressed={wrapMode === 'view'}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setWrapMode('view')}
+              style={{
+                ...adaptiveModeBtnStyle('solid', wrapMode === 'view', layout),
+                height: isVertical ? 28 : 26,
+                padding: isVertical || isPhoneHorizontal ? '0 6px' : '0 8px',
+                fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
+              }}
+              title="Projects straight from the current view angle onto visible faces"
+            >
+              Projected
+            </button>
+          </HudSegmented>
+        </div>
+        {hasPlacedText && wrapMode === 'view' ? (
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={aimViewFromCamera}
-            style={adaptiveModeBtnStyle('solid', false, layout)}
+            style={{
+              ...adaptiveModeBtnStyle('solid', false, layout),
+              height: isVertical ? 28 : 26,
+              padding: '0 8px',
+              fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
+              flex: '0 0 auto',
+            }}
             title="Re-aim projection to current camera angle"
           >
             Re-aim
           </button>
-        )}
-      </HudSegmented>
+        ) : null}
+      </HudPair>
     </HudSection>
   );
 
+  const canCommitSolid = solidTarget && solidOrLiveText;
+
   return (
     <>
+      {stepsControl ? (
+        isPhoneHorizontal ? (
+          <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
+            {stepsControl}
+          </div>
+        ) : (
+          stepsControl
+        )
+      ) : null}
+
       <textarea
         rows={Math.min(3, Math.max(1, content.split('\n').length))}
         value={content}
@@ -763,11 +917,18 @@ function TextHudBody({
         {hasBold && (
           <button
             type="button"
+            aria-pressed={bold}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => void applyStylePatch({ bold: !bold })}
             style={{
               ...hudModeBtnStyle(category, bold),
+              height: 28,
+              minWidth: 28,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
               fontWeight: 700,
-              padding: '4px 8px',
+              padding: '0 8px',
               flexShrink: 0,
             }}
             title="Bold"
@@ -778,11 +939,18 @@ function TextHudBody({
         {hasItalic && (
           <button
             type="button"
+            aria-pressed={italic}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => void applyStylePatch({ italic: !italic })}
             style={{
               ...hudModeBtnStyle(category, italic),
+              height: 28,
+              minWidth: 28,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
               fontStyle: 'italic',
-              padding: '4px 8px',
+              padding: '0 8px',
               flexShrink: 0,
             }}
             title="Italic"
@@ -1020,45 +1188,10 @@ function TextHudBody({
             </label>
           </HudField>
 
-          {isSolid ? (
-            <>
-              {mappingGroup}
-              <HudPair>
-                <button
-                  type="button"
-                  onClick={redrawSolidBox}
-                  style={{ ...hudCancelBtnStyle, ...(isVertical ? { flex: 1 } : null) }}
-                >
-                  Redraw
-                </button>
-                <button
-                  type="button"
-                  onClick={clearSolidFace}
-                  style={{ ...hudCancelBtnStyle, ...(isVertical ? { flex: 1 } : null) }}
-                >
-                  Face
-                </button>
-              </HudPair>
-            </>
-          ) : null}
+          {isSolid ? mappingGroup : null}
         </>
       ) : (
-        <>
-          {isSolid && solidTarget && mappingGroup}
-          <HudStatusPill category={category}>
-            <span style={{ fontSize: 12, color: cssVar('text-muted') }}>
-              {isSolid
-                ? solidTarget
-                  ? wrapMode === 'view'
-                    ? 'Drag a rectangle in this view to project onto the body'
-                    : wrapMode === 'plane'
-                      ? 'Drag a rectangle on the plane'
-                      : 'Drag a rectangle on the body (wraps around edges & curves)'
-                  : 'Click a solid face to start'
-                : 'Drag a box or click two corners on the sketch'}
-            </span>
-          </HudStatusPill>
-        </>
+        isSolid && solidTarget ? mappingGroup : null
       )}
 
       {isSolid ? (
@@ -1084,16 +1217,16 @@ function TextHudBody({
         <HudActions>
           <button
             type="button"
-            onClick={cancel}
-            style={hudCancelBtnStyle}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!solidTarget || !solidOrLiveText}
+            disabled={!canCommitSolid}
             onClick={commitSolidText}
-            style={hudCommitBtnStyle('solid', !solidTarget || !solidOrLiveText)}
+            title={
+              !solidTarget
+                ? 'Pick a solid face first'
+                : !solidOrLiveText
+                  ? 'Drag a rectangle on the body first'
+                  : 'Create solid text (Enter)'
+            }
+            style={hudCommitBtnStyle('solid', !canCommitSolid)}
           >
             OK
           </button>
@@ -1102,14 +1235,8 @@ function TextHudBody({
         <HudActions>
           <button
             type="button"
-            onClick={cancel}
-            style={hudCancelBtnStyle}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
             onClick={close}
+            title="Done editing text (Enter)"
             style={hudCommitBtnStyle('sketch', false)}
           >
             OK
@@ -1119,3 +1246,17 @@ function TextHudBody({
     </>
   );
 }
+
+const stepClearBtnStyle: CSSProperties = {
+  height: '100%',
+  padding: '0 6px 0 2px',
+  border: 'none',
+  background: 'transparent',
+  color: 'inherit',
+  opacity: 0.7,
+  font: 'inherit',
+  fontSize: 13,
+  lineHeight: 1,
+  cursor: 'pointer',
+  flexShrink: 0,
+};

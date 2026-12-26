@@ -19,6 +19,9 @@ import { useChamferStore } from '../solid/chamferSession';
 import { useExtrudeStore } from '../solid/session';
 import { useHoleStore } from '../solid/holeSession';
 import { useThreadStore } from '../solid/threadSession';
+import { useLoftStore } from '../solid/loftSession';
+import { useSweepStore } from '../solid/sweepSession';
+import { usePipeStore } from '../solid/pipeSession';
 import { useTextSession } from '../sketch/textSession';
 import { sketchTools, toolForFeature } from '../sketch/registry';
 import '../sketch/textTool';
@@ -41,6 +44,9 @@ import { ChamferHud } from './ChamferHud';
 import { ExtrudeHud } from './ExtrudeHud';
 import { HoleHud } from './HoleHud';
 import { ThreadHud } from './ThreadHud';
+import { LoftHud } from './LoftHud';
+import { SweepHud } from './SweepHud';
+import { PipeHud } from './PipeHud';
 import { TextHud } from './TextHud';
 import { ConstructionPlaneHud } from './ConstructionPlaneHud';
 
@@ -687,7 +693,132 @@ describe('HUD smoke renders', () => {
     expect(toolColorFor('solidText', 'Solid')).toBe(cssVar('palette-solid'));
   });
 
-  it('renders TextHud font combobox with Previous/Next arrows in both solid and sketch modes', () => {
+  it('renders LoftHud with unlabeled HudSteps, connected segmented strips, and missing-selection OK tooltip', () => {
+    const html = renderWithStoreState(
+      useLoftStore,
+      {
+        active: true,
+        editingId: null,
+        sections: [],
+        activeSectionIndex: null,
+        start: 'free',
+        end: 'free',
+        closed: false,
+        transition: 'smooth',
+        operation: 'new',
+        error: null,
+      },
+      () => renderToStaticMarkup(<LoftHud />),
+    );
+    expect(html).toContain('aria-label="Loft selection step"');
+    expect(html).toContain('Select 2+ profiles');
+    expect(html).toContain('data-step-state="active"');
+    expect(html).toContain('aria-required="true"');
+    expect(html).toContain('gcad-hud-segmented-connected');
+    expect(html).toContain('Select at least 2 profiles first');
+    expect(html).toContain('>OK<');
+  });
+
+  it('renders SweepHud with 2-step HudSteps, connected Operation strip, and missing-selection OK tooltip', () => {
+    const html = renderWithStoreState(
+      useSweepStore,
+      {
+        active: true,
+        editingId: null,
+        pick: 'profile',
+        profile: null,
+        path: null,
+        distance: '1',
+        twist: '0',
+        taperAngle: '0',
+        operation: 'new_body',
+        error: null,
+      },
+      () => renderToStaticMarkup(<SweepHud />),
+    );
+    expect(html).toContain('aria-label="Sweep selection step"');
+    expect(html).toContain('Select profile');
+    expect(html).toContain('Select path');
+    expect(html).toContain('data-step-state="active"');
+    expect(html).toContain('data-step-state="missing"');
+    expect(html).toContain('Select a profile first');
+    expect(html).not.toContain('>Selection<');
+
+    const readyHtml = renderWithStoreState(
+      useSweepStore,
+      {
+        active: true,
+        editingId: null,
+        pick: 'path',
+        profile: { kind: 'region', sketchId: 'sk1', regionKey: 'r1', label: 'Circle' } as never,
+        path: { kind: 'edge', bodyId: 'b1', edgeNames: ['e1'] } as never,
+        distance: '1',
+        twist: '0',
+        taperAngle: '0',
+        operation: 'new_body',
+        error: null,
+      },
+      () => renderToStaticMarkup(<SweepHud />),
+    );
+    expect(readyHtml).toContain('data-step-state="done"');
+    expect(readyHtml).toContain('gcad-hud-segmented-connected');
+    expect(readyHtml).toContain('aria-label="Clear profile"');
+    expect(readyHtml).toContain('aria-label="Clear path"');
+  });
+
+  it('renders PipeHud with HudSteps, connected shape/operation strips, and HudCheckbox for Hollow tube', () => {
+    const pickHtml = renderWithStoreState(
+      usePipeStore,
+      {
+        active: true,
+        editingId: null,
+        step: 'pick-path',
+        path: null,
+        sectionSize: '10',
+        sectionTyped: false,
+        distance: '1',
+        flip: false,
+        section: 'circular',
+        hollow: false,
+        wallThickness: '2',
+        operation: 'new_body',
+        error: null,
+      },
+      () => renderToStaticMarkup(<PipeHud />),
+    );
+    expect(pickHtml).toContain('aria-label="Pipe selection step"');
+    expect(pickHtml).toContain('Select path');
+    expect(pickHtml).toContain('data-step-state="active"');
+    expect(pickHtml).toContain('Select a path first');
+    expect(pickHtml).not.toContain('>Curve<');
+
+    const sizeHtml = renderWithStoreState(
+      usePipeStore,
+      {
+        active: true,
+        editingId: null,
+        step: 'size',
+        path: { kind: 'edge', bodyId: 'b1', edgeName: 'e1' } as never,
+        sectionSize: '10',
+        sectionTyped: true,
+        distance: '1',
+        flip: false,
+        section: 'circular',
+        hollow: false,
+        wallThickness: '2',
+        operation: 'new_body',
+        error: null,
+      },
+      () => renderToStaticMarkup(<PipeHud />),
+    );
+    expect(sizeHtml).toContain('data-step-state="done"');
+    expect(sizeHtml).toContain('Solid Edge');
+    expect(sizeHtml).toContain('gcad-hud-segmented-connected');
+    expect(sizeHtml).toContain('Hollow tube');
+    expect(sizeHtml).toContain('aria-label="Clear path"');
+  });
+
+  it('renders TextHud font combobox, HudSteps, connected Mapping, and no duplicate Cancel button in solid and sketch modes', () => {
     const solidHtml = renderWithStoreState(
       useTextSession,
       {
@@ -702,11 +833,34 @@ describe('HUD smoke renders', () => {
       () => renderToStaticMarkup(<TextHud />),
     );
     expect(solidHtml).toContain('Solid Text');
+    expect(solidHtml).toContain('aria-label="Solid text selection step"');
+    expect(solidHtml).toContain('Pick face');
+    expect(solidHtml).toContain('Drag box');
+    expect(solidHtml).toContain('data-step-state="active"');
+    expect(solidHtml).toContain('data-step-state="missing"');
     expect(solidHtml).toContain('role="combobox"');
     expect(solidHtml).toContain('aria-label="Font family"');
     expect(solidHtml).toContain('aria-label="Previous font"');
     expect(solidHtml).toContain('aria-label="Next font"');
     expect(solidHtml).toContain('Inter');
+    expect(solidHtml).not.toContain('>Cancel<');
+
+    const solidTargetHtml = renderWithStoreState(
+      useTextSession,
+      {
+        active: true,
+        mode: 'solid',
+        fontId: 'inter',
+        solidTarget: { bodyId: 'b1', faceName: 'f1' } as never,
+        solidText: null,
+        liveText: null,
+        error: null,
+      },
+      () => renderToStaticMarkup(<TextHud />),
+    );
+    expect(solidTargetHtml).toContain('data-step-state="done"');
+    expect(solidTargetHtml).toContain('gcad-hud-segmented-connected');
+    expect(solidTargetHtml).toContain('aria-label="Clear target face"');
 
     const sketchHtml = renderWithStoreState(
       useTextSession,
@@ -721,9 +875,12 @@ describe('HUD smoke renders', () => {
       () => renderToStaticMarkup(<TextHud />),
     );
     expect(sketchHtml).toContain('>Text<');
+    expect(sketchHtml).toContain('aria-label="Text placement step"');
+    expect(sketchHtml).toContain('Drag box on sketch');
     expect(sketchHtml).toContain('role="combobox"');
     expect(sketchHtml).toContain('aria-label="Previous font"');
     expect(sketchHtml).toContain('aria-label="Next font"');
+    expect(sketchHtml).not.toContain('>Cancel<');
   });
 
   it('renders ConstructionPlaneHud Quick Plane return indicator and Use Plane button', () => {
