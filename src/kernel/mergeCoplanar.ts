@@ -628,7 +628,10 @@ function mergeCoaxialCylinderGroup(part: Part, group: Face[]): Part | null {
     if (Math.abs(healed.volume - part.volume) > 1) return null;
     if (!preservesStrictValidity(part, healed)) return null;
 
-    const srcName = group.find((g) => g.name)?.name;
+    const namedGroup = group
+      .filter((g) => Boolean(g.name))
+      .sort((a, b) => b.area - a.area || (a.name as string).localeCompare(b.name as string));
+    const srcName = namedGroup[0]?.name;
     if (srcName) {
       const keep = group[0].interiorPoint();
       const target = [...healed.faces()].find((f) => {
@@ -846,19 +849,46 @@ function restoreNames(before: Part, after: Part): Part {
   const facesToName: Face[] = [];
   const namesToApply: string[] = [];
   const taken = new Set<string>();
+  const unnamedAfter: {
+    face: Face;
+    bb: BoundBox;
+    normal: { x: number; y: number; z: number };
+    area: number;
+    center: [number, number, number];
+  }[] = [];
+
+  // Pass 1: reserve names of faces that already survived with a name so raw SMLib
+  // iteration order cannot let an unnamed face claim a name before a surviving face.
   for (const face of [...after.faces()]) {
     const bb = face.bbox();
     const normal = face.normalAt();
-    const hits = named.filter((old) => !taken.has(old.name) && liesOn(face, bb, normal, old));
     if (face.name) {
       taken.add(face.name);
-      for (const old of hits) taken.add(old.name);
+      for (const old of named) {
+        if (!taken.has(old.name) && liesOn(face, bb, normal, old)) {
+          taken.add(old.name);
+        }
+      }
       continue;
     }
+    const c = face.center();
+    unnamedAfter.push({ face, bb, normal, area: face.area, center: [c.x, c.y, c.z] });
+  }
+
+  // Pass 2: assign remaining unnamed faces in deterministic geometric order.
+  unnamedAfter.sort(
+    (a, b) =>
+      b.area - a.area ||
+      a.center[0] - b.center[0] ||
+      a.center[1] - b.center[1] ||
+      a.center[2] - b.center[2],
+  );
+  for (const item of unnamedAfter) {
+    const hits = named.filter((old) => !taken.has(old.name) && liesOn(item.face, item.bb, item.normal, old));
     if (hits.length === 0) continue;
     hits.sort((a, b) => b.area - a.area || a.name.localeCompare(b.name));
     for (const old of hits) taken.add(old.name);
-    facesToName.push(face);
+    facesToName.push(item.face);
     namesToApply.push(hits[0].name);
   }
   return batchNameFacesOnPart(after, facesToName, namesToApply);

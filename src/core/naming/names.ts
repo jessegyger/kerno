@@ -203,9 +203,22 @@ function samePlace(reference: GeomSignature, candidate: GeomSignature): boolean 
   return centroidDistance(reference.centroid, candidate.centroid) <= SAME_PLACE_MM;
 }
 
+function* iterateEntityPieces(collection: Map<string, NamedEntity>): Iterable<NamedEntity> {
+  for (const entity of collection.values()) {
+    yield entity;
+    if (entity.copies && entity.copies.length > 0) {
+      for (const copySig of entity.copies) {
+        yield { name: entity.name, signature: copySig };
+      }
+    }
+  }
+}
+
 /**
- * The edge whose center is the stored center, when that is unambiguous.
+ * The entity whose center is the stored center, when that is unambiguous.
  * A name that moved onto another corner does not win this.
+ * Checks both primary entries and split-face `copies` so heap iteration order
+ * never hides a piece behind another face sharing the same kernel name.
  */
 function entityAtSignature(
   collection: Map<string, NamedEntity>,
@@ -215,7 +228,7 @@ function entityAtSignature(
   let nearest: NamedEntity | null = null;
   let nearestDistance = Infinity;
   let secondDistance = Infinity;
-  for (const entity of collection.values()) {
+  for (const entity of iterateEntityPieces(collection)) {
     if (entity.signature.entity !== targetSignature.entity) continue;
     if (!compatibleGeomType(entity.signature.geomType, targetSignature.geomType)) continue;
     const distance = centroidDistance(targetSignature.centroid, entity.signature.centroid);
@@ -230,6 +243,63 @@ function entityAtSignature(
   if (!nearest || nearestDistance > SAME_PLACE_MM) return null;
   if (secondDistance - nearestDistance < SAME_PLACE_MM) return null;
   return nearest;
+}
+
+function isCoplanarOverlappingPlane(reference: GeomSignature, candidate: GeomSignature): boolean {
+  if (reference.entity !== 'face' || candidate.entity !== 'face') return false;
+  if (reference.geomType !== 'plane' || candidate.geomType !== 'plane') return false;
+  if (!signatureIsPlaced(reference)) return false;
+  if (reference.frame.length < 6 || candidate.frame.length < 6) return false;
+  if (reference.bbox.length < 6 || candidate.bbox.length < 6) return false;
+  const rnx = reference.frame[3]!, rny = reference.frame[4]!, rnz = reference.frame[5]!;
+  const rLen = Math.hypot(rnx, rny, rnz);
+  const cnx = candidate.frame[3]!, cny = candidate.frame[4]!, cnz = candidate.frame[5]!;
+  const cLen = Math.hypot(cnx, cny, cnz);
+  if (rLen < 0.5 || cLen < 0.5) return false;
+  const nx = rnx / rLen, ny = rny / rLen, nz = rnz / rLen;
+  const dot = (nx * cnx + ny * cny + nz * cnz) / cLen;
+  if (dot < 0.999) return false;
+  const planeDist = Math.abs(
+    (candidate.centroid[0] - reference.centroid[0]) * nx +
+      (candidate.centroid[1] - reference.centroid[1]) * ny +
+      (candidate.centroid[2] - reference.centroid[2]) * nz,
+  );
+  if (planeDist > 0.1) return false;
+  const pad = 0.1;
+  const rb = reference.bbox;
+  const cb = candidate.bbox;
+  return (
+    cb[0] <= rb[3] + pad &&
+    cb[3] >= rb[0] - pad &&
+    cb[1] <= rb[4] + pad &&
+    cb[4] >= rb[1] - pad &&
+    cb[2] <= rb[5] + pad &&
+    cb[5] >= rb[2] - pad
+  );
+}
+
+/**
+ * When a planar face was merged with a coplanar neighbor during a boolean and took
+ * the neighbor's name (and grew along the same plane so its centroid shifted > 1 mm),
+ * find the surviving coplanar overlapping face on that exact plane before falling back
+ * to a distant off-plane copy of the old name.
+ */
+function coplanarFaceAtSignature(
+  collection: Map<string, NamedEntity>,
+  targetSignature: GeomSignature,
+): NamedEntity | null {
+  if (targetSignature.entity !== 'face' || targetSignature.geomType !== 'plane') return null;
+  let best: NamedEntity | null = null;
+  let bestDistance = Infinity;
+  for (const entity of iterateEntityPieces(collection)) {
+    if (!isCoplanarOverlappingPlane(targetSignature, entity.signature)) continue;
+    const dist = centroidDistance(targetSignature.centroid, entity.signature.centroid);
+    if (dist < bestDistance) {
+      bestDistance = dist;
+      best = entity;
+    }
+  }
+  return best;
 }
 
 /**
@@ -294,6 +364,7 @@ export function resolveTopoRef(
   // place is tried below, and this name is used only if that place is empty.
   // Two pieces that share the name are a split: warn and keep the closest piece.
   const named = collection.get(targetName);
+  let deferredSplitBest: NamedEntity | null = null;
   if (named?.copies && named.copies.length > 0) {
     const pieces: NamedEntity[] = [
       { name: named.name, signature: named.signature },
@@ -322,13 +393,22 @@ export function resolveTopoRef(
         best = piece;
       }
     }
-    return {
-      status: 'warning',
-      entities: [best],
-      message: 'Face was split. Best matching piece selected.',
-    };
+    if (
+      samePlace(targetSignature, best.signature) ||
+      isCoplanarOverlappingPlane(targetSignature, best.signature)
+    ) {
+      return {
+        status: 'warning',
+        entities: [best],
+        message: 'Face was split. Best matching piece selected.',
+      };
+    }
+    // None of the pieces bearing `targetName` lie on the stored face anymore (e.g. a
+    // coplanar boolean merge renamed the face at the stored plane while another copy
+    // of `targetName` sits elsewhere). Try geometric placement checks before falling back.
+    deferredSplitBest = best;
   }
-  if (named && samePlace(targetSignature, named.signature)) {
+  if (named && !deferredSplitBest && samePlace(targetSignature, named.signature)) {
     return {
       status: 'ok',
       entities: [named],
@@ -374,7 +454,7 @@ export function resolveTopoRef(
     };
   }
 
-  // 3. The stored center, when one edge is still there and the name is not.
+  // 3. The stored center, when one entity is still there and the name is not.
   const placed = entityAtSignature(collection, targetSignature);
   if (placed) {
     return {
@@ -385,8 +465,31 @@ export function resolveTopoRef(
     };
   }
 
+  // 3b. A coplanar overlapping planar face on the exact stored plane (e.g. merged
+  // with a coplanar neighbor and renamed while its centroid shifted along the plane).
+  const namedIsCoplanar =
+    named && !deferredSplitBest && isCoplanarOverlappingPlane(targetSignature, named.signature);
+  if (!namedIsCoplanar) {
+    const coplanar = coplanarFaceAtSignature(collection, targetSignature);
+    if (coplanar) {
+      return {
+        status: 'warning',
+        entities: [coplanar],
+        repairedByFallback: true,
+        message: 'Face matched on same plane after its name changed.',
+      };
+    }
+  }
+
   // 4. The same face pair, moved. Nothing is left at the old center, so the
   // name was not stolen by another corner. An extrude resize does this.
+  if (deferredSplitBest) {
+    return {
+      status: 'warning',
+      entities: [deferredSplitBest],
+      message: 'Face was split. Best matching piece selected.',
+    };
+  }
   if (named) {
     return {
       status: 'ok',
@@ -443,7 +546,7 @@ export function resolveTopoRef(
   let highestCandidate: NamedEntity | null = null;
   let runnerUpScore = 0;
 
-  for (const entity of collection.values()) {
+  for (const entity of iterateEntityPieces(collection)) {
     const sc = scoreSignatureMatch(targetSignature, entity.signature, table);
     if (sc > highestScore) {
       runnerUpScore = highestScore;

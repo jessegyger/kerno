@@ -247,4 +247,95 @@ describe('Topological Naming & Resolver', () => {
     const res = resolveTopoRef('E{feat_ext/xy.cap.end | feat_ext/xy.side.cir_deleted}', deletedHole, 'best', table);
     expect(res.status).toBe('error');
   });
+
+  it('finds a renamed face stored inside entity.copies[] via geometric placement fallback', () => {
+    const table = createEmptyNameTable();
+    const firstPiece: GeomSignature = {
+      entity: 'face',
+      geomType: 'plane',
+      frame: [-80, -40, 85, 1, 0, 0],
+      centroid: [-80, -40, 85],
+      size: 240,
+      bbox: [-80, -43, 70, -80, -37, 100],
+      neighborNames: [],
+    };
+    const secondPiece: GeomSignature = {
+      entity: 'face',
+      geomType: 'plane',
+      frame: [-12.5, -22.5, 3.5, -1, 0, 0],
+      centroid: [-12.5, -22.5, 3.5],
+      size: 45,
+      bbox: [-12.5, -30, 2, -12.5, -15, 5],
+      neighborNames: [],
+    };
+    table.faces.set('feat_new/blend.1', {
+      name: 'feat_new/blend.1',
+      signature: firstPiece,
+      copies: [secondPiece],
+    });
+    const res = resolveTopoRef('feat_old/blend.8', secondPiece, 'best', table);
+    expect(res.status).toBe('warning');
+    expect(res.entities[0].name).toBe('feat_new/blend.1');
+    expect(res.entities[0].signature.centroid).toEqual([-12.5, -22.5, 3.5]);
+  });
+
+  it('matches a coplanar overlapping renamed face instead of jumping to a distant off-plane split copy', () => {
+    const table = createEmptyNameTable();
+    const distantCopyA: GeomSignature = {
+      entity: 'face',
+      geomType: 'plane',
+      frame: [-48, -22.5, 5, 0, 0, 1],
+      centroid: [-48, -22.5, 5],
+      size: 2200,
+      bbox: [-80, -40, 5, -10, -5, 5],
+      neighborNames: [],
+    };
+    const distantCopyB: GeomSignature = {
+      entity: 'face',
+      geomType: 'plane',
+      frame: [20, 0, 5, 0, 0, 1],
+      centroid: [20, 0, 5],
+      size: 800,
+      bbox: [0, -10, 5, 40, 10, 5],
+      neighborNames: [],
+    };
+    const mergedCoplanarFace: GeomSignature = {
+      entity: 'face',
+      geomType: 'plane',
+      frame: [-45, -41.5, 75, 0, 0, 1],
+      centroid: [-45, -41.5, 75],
+      size: 210,
+      bbox: [-80, -43, 75, -10, -40, 75],
+      neighborNames: [],
+    };
+    table.faces.set('feat_base/xy.cap.end', {
+      name: 'feat_base/xy.cap.end',
+      signature: distantCopyA,
+      copies: [distantCopyB],
+    });
+    table.faces.set('feat_rib/yz.side.posZ', {
+      name: 'feat_rib/yz.side.posZ',
+      signature: mergedCoplanarFace,
+    });
+
+    const storedTop: GeomSignature = {
+      entity: 'face',
+      geomType: 'plane',
+      frame: [-50, -41.5, 75, 0, 0, 1],
+      centroid: [-50, -41.5, 75],
+      size: 180,
+      bbox: [-80, -43, 75, -20, -40, 75],
+      neighborNames: [],
+    };
+    const res = resolveTopoRef('feat_base/xy.cap.end', storedTop, 'best', table);
+    expect(res.status).toBe('warning');
+    expect(res.entities[0].name).toBe('feat_rib/yz.side.posZ');
+    expect(res.entities[0].signature.centroid).toEqual([-45, -41.5, 75]);
+
+    // When the original plane is empty (upstream height edit moved the cap), still follow the name
+    table.faces.delete('feat_rib/yz.side.posZ');
+    const movedRes = resolveTopoRef('feat_base/xy.cap.end', storedTop, 'best', table);
+    expect(movedRes.status).toBe('warning');
+    expect(movedRes.entities[0].name).toBe('feat_base/xy.cap.end');
+  });
 });

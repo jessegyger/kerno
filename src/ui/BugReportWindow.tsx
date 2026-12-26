@@ -89,7 +89,8 @@ interface CapturedVideo {
 const MAX_SCREENSHOT_DIM = 1600;
 const JPEG_QUALITY = 0.85;
 const MAX_VIDEO_SECONDS = 15;
-const VIDEO_BITRATE_BPS = 380_000;
+// ~1.8 Mbps keeps 15s clips around 2–3.4 MB (well under the 8 MB limit) while keeping UI text and 3D edges crisp
+const VIDEO_BITRATE_BPS = 1_800_000;
 
 let shotSeq = 0;
 function nextShotId(): string {
@@ -750,8 +751,9 @@ export const BugReportWindow: React.FC = () => {
         const constraints: MediaStreamConstraints & { preferCurrentTab?: boolean } = {
           video: {
             displaySurface: 'browser',
-            frameRate: { ideal: 12, max: 15 },
-            width: { ideal: 1280, max: 1280 },
+            frameRate: { ideal: 20, max: 24 },
+            width: { ideal: 1600, max: 1920 },
+            height: { ideal: 1000, max: 1200 },
           } as MediaTrackConstraints,
           audio: false,
           preferCurrentTab: true,
@@ -762,7 +764,7 @@ export const BugReportWindow: React.FC = () => {
         // iPad/iPhone Safari fallback: record the live 3D canvas
         const glCanvas = document.querySelector<HTMLCanvasElement>('[data-kerno-webgl-canvas="true"]');
         if (glCanvas && typeof glCanvas.captureStream === 'function') {
-          stream = glCanvas.captureStream(12);
+          stream = glCanvas.captureStream(20);
           source = 'canvas';
           showToast('Recording 3D viewport (or use Upload for a full iOS screen recording)', 3200);
         }
@@ -1084,7 +1086,16 @@ export const BugReportWindow: React.FC = () => {
   if (!open) return null;
 
   const diag = diagSnapshot;
-  const issueCount = diag?.cad.featureIssues.length ?? 0;
+  const errorCount = diag?.cad.featureIssues.filter((f) => f.status === 'error').length ?? 0;
+  const warningCount = diag?.cad.featureIssues.filter((f) => f.status === 'warning').length ?? 0;
+  const timelineDiagSummary =
+    errorCount > 0 && warningCount > 0
+      ? `${errorCount} err · ${warningCount} warn`
+      : errorCount > 0
+        ? `${errorCount} err`
+        : warningCount > 0
+          ? `${warningCount} warn`
+          : '0 err';
   const logCount = (diag?.recentLogs.length ?? 0) + (diag?.recentToasts.length ?? 0);
   const activeLightboxShot = lightboxIndex !== null ? screenshots[lightboxIndex] ?? null : null;
   const mediaSummary = submittedId
@@ -1819,7 +1830,7 @@ export const BugReportWindow: React.FC = () => {
                       type="button"
                       disabled={Boolean(capturing) || recording}
                       onClick={() => void handleStartRecording()}
-                      title={`Record a short low-bitrate clip (up to ${MAX_VIDEO_SECONDS}s, max 8 MB)`}
+                      title={`Record a short screen clip (up to ${MAX_VIDEO_SECONDS}s, max 8 MB)`}
                       style={secondaryBtnStyle(Boolean(capturing) || recording)}
                     >
                       <Film size={12} />
@@ -2157,7 +2168,7 @@ export const BugReportWindow: React.FC = () => {
                       }}
                     >
                       {diag
-                        ? `${diag.os} · ${diag.browser.split(' ')[0]} · ${issueCount} err · ${logCount} logs`
+                        ? `${diag.os} · ${diag.browser.split(' ')[0]} · ${timelineDiagSummary} · ${logCount} logs`
                         : 'Auto-attached'}
                     </span>
                   </button>
