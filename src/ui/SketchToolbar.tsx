@@ -141,6 +141,31 @@ interface ItemDragState {
   dropReady: boolean;
 }
 
+export type MenuDragIntent = 'pending' | 'scroll' | 'tear-off';
+
+/**
+ * Disambiguate vertical scrolling from sideways tear-off inside a toolbar dropdown menu.
+ * Vertical (or mostly-vertical) movement locks to scrolling so you never tear off while
+ * scrolling an overflowing list; sideways drags tear the tool off cleanly.
+ */
+export function classifyMenuDragIntent(
+  dx: number,
+  dy: number,
+  customizing = false,
+): MenuDragIntent {
+  const absX = Math.abs(dx);
+  const absY = Math.abs(dy);
+  const verticalThreshold = 8;
+  const horizontalThreshold = customizing ? 10 : 12;
+  if (absX < horizontalThreshold && absY < verticalThreshold) return 'pending';
+  if (absY >= verticalThreshold && absY >= absX) return 'scroll';
+  if (absX >= horizontalThreshold && absX > absY * 1.2) return 'tear-off';
+  if (Math.hypot(dx, dy) >= horizontalThreshold + 6) {
+    return absX > absY ? 'tear-off' : 'scroll';
+  }
+  return 'pending';
+}
+
 /**
  * Customizable CAD toolbar workspace.
  * Supports multiple moveable, edge-dockable, magnetically-snappable toolbars,
@@ -168,7 +193,6 @@ export function SketchToolbar() {
   const resetToolbars = useToolbarStore((s) => s.resetToolbars);
 
   const [openMenu, setOpenMenu] = useState<OpenMenuState | null>(null);
-  const [menuOverflows, setMenuOverflows] = useState(false);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [hoveredItemId, setHoveredItemId] = useState<string | null>(null);
   const [hoveredCustomizeKey, setHoveredCustomizeKey] = useState<string | null>(null);
@@ -231,15 +255,6 @@ export function SketchToolbar() {
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
-
-  useLayoutEffect(() => {
-    const el = menuPanelRef.current;
-    if (!openMenu || !el) {
-      setMenuOverflows(false);
-      return;
-    }
-    setMenuOverflows(el.scrollHeight > el.clientHeight + 2);
-  }, [openMenu, viewportSize]);
 
   // Measure toolbar dimensions so clamping, centering, and snapping use live sizes
   useEffect(() => {
@@ -665,6 +680,7 @@ export function SketchToolbar() {
     const startY = event.clientY;
     const isShiftItem =
       source.kind === 'toolbar-item' && source.item.kind === 'key' && source.item.keyId === 'shift';
+    const isMenuCatalog = source.kind === 'catalog-tool';
     const isPenPointer = event.pointerType === 'pen';
     const pressStartMs = performance.now();
     let shiftWasLocked = false;
@@ -679,6 +695,9 @@ export function SketchToolbar() {
     let lastX = startX;
     let lastY = startY;
     let started = false;
+    let scrollLocked = false;
+    let scrollPrevY = startY;
+    let lastManualScrollTop: number | null = null;
     let currentDrop: { toolbarId: string; index: number } | null = null;
     let dropReady = false;
     let lastTargetKey = '__init__';
@@ -733,9 +752,9 @@ export function SketchToolbar() {
       scheduleSettle(currentDrop, x, y);
     };
 
-    // Only use stationary hold-to-drag on mouse; on pen/touch, stationary hold opens the
-    // right-click context menu while press-and-drag immediately starts reordering / tear-off.
-    if (isMouse && !customizing && !isShiftItem) {
+    // Only use stationary hold-to-drag on mouse for pinned toolbar items;
+    // dropdown catalog items require a sideways drag so vertical scrolling never tears off.
+    if (isMouse && !customizing && !isShiftItem && !isMenuCatalog) {
       holdTimer = window.setTimeout(() => {
         holdTimer = null;
         activateDrag(lastX, lastY);
@@ -750,8 +769,38 @@ export function SketchToolbar() {
       const dy = ev.clientY - startY;
       const dist = Math.hypot(dx, dy);
       if (!started) {
-        const threshold = isShiftItem && !customizing ? 14 : customizing ? 6 : isMouse ? 10 : 8;
-        if (dist < threshold) return;
+        if (scrollLocked) {
+          suppressContextUntilRef.current = performance.now() + 800;
+          const menuEl = menuPanelRef.current;
+          if (menuEl && ev.pointerType === 'pen' && menuEl.scrollHeight > menuEl.clientHeight + 1) {
+            const nativeMoved =
+              lastManualScrollTop !== null && Math.abs(menuEl.scrollTop - lastManualScrollTop) > 0.5;
+            if (!nativeMoved) {
+              menuEl.scrollTop -= ev.clientY - scrollPrevY;
+              lastManualScrollTop = menuEl.scrollTop;
+            }
+          }
+          scrollPrevY = ev.clientY;
+          return;
+        }
+        if (isMenuCatalog) {
+          const intent = classifyMenuDragIntent(dx, dy, customizing);
+          if (intent === 'pending') return;
+          if (intent === 'scroll') {
+            scrollLocked = true;
+            scrollPrevY = ev.clientY;
+            suppressContextUntilRef.current = performance.now() + 800;
+            const menuEl = menuPanelRef.current;
+            if (menuEl && ev.pointerType === 'pen' && menuEl.scrollHeight > menuEl.clientHeight + 1) {
+              menuEl.scrollTop -= dy;
+              lastManualScrollTop = menuEl.scrollTop;
+            }
+            return;
+          }
+        } else {
+          const threshold = isShiftItem && !customizing ? 14 : customizing ? 6 : isMouse ? 10 : 8;
+          if (dist < threshold) return;
+        }
         if (isShiftItem && !customizing && useTouchShiftStore.getState().crosshair) return;
         if (holdTimer !== null) {
           window.clearTimeout(holdTimer);
@@ -792,7 +841,10 @@ export function SketchToolbar() {
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
       useTouchKeysStore.getState().setExternalDropIndex(null);
-      if (!started) return;
+      if (!started) {
+        if (scrollLocked) suppressClickUntilRef.current = performance.now() + 300;
+        return;
+      }
       isItemDraggingRef.current = false;
       suppressClickUntilRef.current = performance.now() + 300;
       suppressContextUntilRef.current = performance.now() + 500;
@@ -958,24 +1010,24 @@ export function SketchToolbar() {
     top = Math.max(8, Math.min(vh - 120, top));
 
     const draggingFromMenu = itemDrag?.source.kind === 'catalog-tool';
+    const maxAvailHeight = Math.max(140, vh - top - 12);
     return {
       ...menuPanelStyle,
       position: 'fixed',
       left,
       top,
       minWidth: menuWidth,
-      maxHeight: '72vh',
+      maxHeight: Math.min(Math.round(vh * 0.72), maxAvailHeight),
       overflowY: 'auto',
       scrollbarWidth: 'thin',
       scrollbarColor: 'var(--gcad-border-strong) transparent',
-      touchAction: draggingFromMenu || customizing || !menuOverflows ? 'none' : 'pan-y',
+      touchAction: draggingFromMenu ? 'none' : 'pan-y',
       zIndex: surfaceZ,
       ...(draggingFromMenu ? { opacity: 0, pointerEvents: 'none' } : null),
     };
   };
 
-  const menuItemTouchAction: CSSProperties['touchAction'] =
-    customizing || !menuOverflows ? 'none' : 'pan-y';
+  const menuItemTouchAction: CSSProperties['touchAction'] = 'pan-y';
 
   const activeGroup =
     openMenu && openMenu.menuId !== 'file' ? groups[openMenu.menuId] : null;
