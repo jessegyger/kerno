@@ -224,6 +224,7 @@ describe('KernelBusyIndicator', () => {
     expect(kernelBusyLabel('loading_model', true, 'Rebuilding')).toBe('Updating model…');
     expect(kernelBusyLabel('loading_worker')).toBe('Loading kernel…');
     expect(kernelBusyLabel('ready')).toBeNull();
+    expect(kernelBusyLabel('ready', false, null, true)).toBe('Updating preview…');
     expect(kernelBusyLabel('error')).toBeNull();
     expect(kernelBusyLabel('idle')).toBeNull();
     // Initial SSR snapshot is idle -> renders empty string cleanly

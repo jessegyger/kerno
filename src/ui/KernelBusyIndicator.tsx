@@ -9,6 +9,7 @@ export function kernelBusyLabel(
   status: KernelClientState['status'],
   hydratedFromCache = false,
   detail?: string | null,
+  previewBusy = false,
 ): string | null {
   if (status === 'ready' || status === 'error' || status === 'idle') {
     if (hydratedFromCache && status !== 'error') {
@@ -16,6 +17,9 @@ export function kernelBusyLabel(
       if (detail === 'Restoring') return 'Restoring…';
       if (detail === 'Rebuilding') return 'Updating model…';
       return 'Preparing kernel…';
+    }
+    if (status === 'ready' && previewBusy) {
+      return 'Updating preview…';
     }
     return null;
   }
@@ -34,15 +38,18 @@ export function kernelBusyLabel(
 export const KernelBusyIndicator: React.FC = () => {
   const status = useKernelStore((s) => s.status);
   const hydratedFromCache = useKernelStore((s) => s.hydratedFromCache);
+  const previewBusy = useKernelStore((s) => s.previewBusy);
   const progress = useKernelStore((s) => s.progress);
   const progressDetail = useKernelStore((s) => s.progressDetail);
   const cancelRegen = useKernelStore((s) => s.cancelRegen);
+  const cancelPreview = useKernelStore((s) => s.cancelPreview);
   const [showStop, setShowStop] = useState(false);
   const [visible, setVisible] = useState(false);
-  const label = kernelBusyLabel(status, hydratedFromCache, progressDetail);
+  const label = kernelBusyLabel(status, hydratedFromCache, progressDetail, previewBusy);
   const busy = label !== null;
-  const isFastRegen = status === 'regenerating' && !hydratedFromCache;
-  const stepDetail = progressDetail && !PHASE_DETAILS.has(progressDetail) ? progressDetail : null;
+  const isPreviewOnly = status === 'ready' && !hydratedFromCache && previewBusy;
+  const isFastRegen = (status === 'regenerating' && !hydratedFromCache) || isPreviewOnly;
+  const stepDetail = !isPreviewOnly && progressDetail && !PHASE_DETAILS.has(progressDetail) ? progressDetail : null;
 
   useEffect(() => {
     if (!busy) {
@@ -120,11 +127,11 @@ export const KernelBusyIndicator: React.FC = () => {
           <span>{label}</span>
         </span>
         <span style={{ fontSize: 9.5, color: cssVar('text-muted'), fontVariantNumeric: 'tabular-nums', display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
-          <span>{`${pct}%`}</span>
+          {!isPreviewOnly && <span>{`${pct}%`}</span>}
           {showStop && (
             <button
               type="button"
-              onClick={cancelRegen}
+              onClick={isPreviewOnly ? cancelPreview : cancelRegen}
               style={{
                 pointerEvents: 'auto',
                 cursor: 'pointer',
@@ -136,7 +143,7 @@ export const KernelBusyIndicator: React.FC = () => {
                 fontSize: 9.5,
                 fontWeight: 600,
               }}
-              title="Stop slow model rebuild without locking up your designs"
+              title={isPreviewOnly ? 'Stop slow preview calculation' : 'Stop slow model rebuild without locking up your designs'}
             >
               Stop
             </button>
@@ -158,26 +165,28 @@ export const KernelBusyIndicator: React.FC = () => {
           {stepDetail}
         </div>
       ) : null}
-      <div
-        aria-hidden="true"
-        style={{
-          width: '100%',
-          height: 4,
-          borderRadius: 999,
-          background: cssVar('border-strong'),
-          overflow: 'hidden',
-        }}
-      >
+      {!isPreviewOnly && (
         <div
+          aria-hidden="true"
           style={{
-            width: `${pct}%`,
-            height: '100%',
+            width: '100%',
+            height: 4,
             borderRadius: 999,
-            background: cssVar('accent'),
-            transition: 'width 120ms ease-out',
+            background: cssVar('border-strong'),
+            overflow: 'hidden',
           }}
-        />
-      </div>
+        >
+          <div
+            style={{
+              width: `${pct}%`,
+              height: '100%',
+              borderRadius: 999,
+              background: cssVar('accent'),
+              transition: 'width 120ms ease-out',
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 };

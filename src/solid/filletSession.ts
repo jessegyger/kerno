@@ -59,7 +59,7 @@ let lastGoodDragRadiusMm: number | null = null;
 let highestGoodRadiusMm: number | null = null;
 let overshotDragRadiusMm: number | null = null;
 let lastRadiusSource: 'drag' | 'type' | 'snap' = 'drag';
-let requestedPreview: { ver: number; radiusMm: number } | null = null;
+let requestedPreview: { ver: number; radiusMm: number; dispatchedAt: number } | null = null;
 /** Snapshot of the already-rendered solid held across rollback when entering Edit mode (zero flash, zero recompute). */
 let heldEditSolids: ReturnType<typeof useKernelStore.getState>['solids'] | null = null;
 
@@ -303,7 +303,7 @@ function scheduleSettlePreview(radiusMm: number, delayMs: number): void {
 
     const radiusEndMm = latest.filletType === 'variable' ? parseRadiusMm(latest.radiusEnd) : undefined;
     const distance2Mm = latest.filletType === 'twoDistances' ? parseRadiusMm(latest.distance2) : undefined;
-    requestedPreview = { ver, radiusMm: curR };
+    requestedPreview = { ver, radiusMm: curR, dispatchedAt: performance.now() };
     useKernelStore
       .getState()
       .regeneratePreview(
@@ -327,7 +327,7 @@ function scheduleSettlePreview(radiusMm: number, delayMs: number): void {
             concentricWall: latest.concentricWall,
             concentricWallRef: latest.concentricWallRef,
             tangentChain: latest.tangentChain,
-            exactPreview: !latest.dragging,
+            exactPreview: !latest.dragging && lastRadiusSource === 'snap',
           },
         ),
       );
@@ -1937,12 +1937,18 @@ useKernelStore.subscribe((state, prev) => {
       return;
     }
     if (Math.abs(curR - req.radiusMm) < 1e-4) {
+      const previewElapsedMs = performance.now() - req.dispatchedAt;
       useFilletStore.setState({
         previewSuppressed: true,
         limitWarning: state.previewError,
         settledRadiusMm: null,
       });
-      if (fillet.maxRadiusMm === null && fillet.edges.length > 0 && maxSearchTimer === null) {
+      if (
+        fillet.maxRadiusMm === null &&
+        fillet.edges.length > 0 &&
+        maxSearchTimer === null &&
+        (Boolean(maxFilletFinderOverride) || previewElapsedMs <= 350)
+      ) {
         startMaxRadiusSearch(fillet.edges, true, { loHintMm: loHint, hiHintMm: hiHint });
       }
     }

@@ -818,4 +818,50 @@ describe('Kernos Forge Tier 1 rolling-ball fillets', () => {
     const cb = cylBlend!.bbox();
     expect(cb.max.z - cb.min.z).toBeCloseTo(3, 1);
   });
+
+  it('solves 16-edge top+bottom over-center fillets and rejects colliding overlaps rapidly on rounded prisms', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const { Box } = smlib;
+
+    // 1. 100 x 90 x 116 rounded-corner prism (r_vert = 20 mm) with all 16 top + bottom rim edges
+    //    filleted at over-center r = 30 mm (both preview and full commit).
+    const tallBox = Box(100, 90, 116);
+    const tallVertEdges = [...tallBox.edges()].filter((e) => Math.abs(e.start.z - e.end.z) > 100);
+    const tallPrism = tallBox.fillet(tallVertEdges, 20);
+    const tallTbl = adapter.index(tallPrism as never);
+    const tallRimNames = [...tallTbl.edges.values()]
+      .filter((item) => Math.abs(item.signature.centroid[2]) > 55)
+      .map((item) => item.name);
+    expect(tallRimNames).toHaveLength(16);
+
+    const tCommitStart = performance.now();
+    const { part: tallFilleted } = adapter.filletNamedEdges(tallPrism as never, 30, tallRimNames, 'f_rim30');
+    const commitMs = performance.now() - tCommitStart;
+    expect(tallFilleted.isValid()).toBe(true);
+    expect(tallFilleted.volume).toBeLessThan(tallPrism.volume - 40000);
+    expect(commitMs).toBeLessThan(8000);
+
+    // 2. 35 x 35 x 25 rounded-corner prism (r_vert = 8 mm) where top + bottom r = 15 mm fillets
+    //    collide across the 25 mm height: must reject fast without cascading 5x retries into a multi-minute hang.
+    const shortBox = Box(35, 35, 25);
+    const shortVertEdges = [...shortBox.edges()].filter((e) => Math.abs(e.start.z - e.end.z) > 20);
+    const shortPrism = shortBox.fillet(shortVertEdges, 8);
+    const shortTbl = adapter.index(shortPrism as never);
+    const shortRimNames = [...shortTbl.edges.values()]
+      .filter((item) => Math.abs(item.signature.centroid[2]) > 11)
+      .map((item) => item.name);
+    expect(shortRimNames).toHaveLength(16);
+
+    const tFailStart = performance.now();
+    expect(() =>
+      adapter.withPreviewIndexMode(() =>
+        adapter.filletNamedEdges(shortPrism as never, 15, shortRimNames, 'preview_fillet', {
+          exactPreview: false,
+        }),
+      ),
+    ).toThrow();
+    const failMs = performance.now() - tFailStart;
+    expect(failMs).toBeLessThan(4000);
+  });
 });

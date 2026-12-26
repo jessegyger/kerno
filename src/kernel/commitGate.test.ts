@@ -224,3 +224,166 @@ describe('dispatch watch', () => {
     expect(watchForUndoCount(useDocumentStore.getState().undoStack.length)).toBeNull();
   });
 });
+
+describe('worker preview preemption and commit-probe cancellation', () => {
+  const origWorker = (globalThis as { Worker?: unknown }).Worker;
+
+  afterEach(() => {
+    delete (globalThis as { Worker?: unknown }).Worker;
+    useKernelStore.setState({ commitProbing: false, previewBusy: false });
+    useKernelStore.getState().cancelRegen();
+    if (origWorker !== undefined) {
+      (globalThis as { Worker?: unknown }).Worker = origWorker;
+    }
+    setCommitProbe(null);
+  });
+
+  it('cancelling during commitProbing terminates the hung probe without undoing prior features or locking up subsequent commits', async () => {
+    // Dispatch one already-committed feature so canUndo is true before probing the next edit.
+    useDocumentStore.getState().reset(createNewDocument('Part'));
+    useDocumentStore.getState().dispatch(filletCmd);
+    expect(useDocumentStore.getState().document.features).toHaveLength(1);
+    expect(useDocumentStore.getState().canUndo).toBe(true);
+
+    const instances: Array<{
+      terminated: boolean;
+      posted: unknown[];
+      onmessage: ((e: { data: unknown }) => void) | null;
+    }> = [];
+    class MockWorker {
+      terminated = false;
+      posted: unknown[] = [];
+      onmessage: ((e: { data: unknown }) => void) | null = null;
+      onerror: ((err: ErrorEvent) => void) | null = null;
+      onmessageerror: (() => void) | null = null;
+      constructor() {
+        instances.push(this);
+        queueMicrotask(() => {
+          if (!this.terminated) this.onmessage?.({ data: { type: 'WORKER_READY' } });
+        });
+      }
+      postMessage(msg: unknown) {
+        this.posted.push(msg);
+      }
+      terminate() {
+        this.terminated = true;
+      }
+    }
+    (globalThis as { Worker?: unknown }).Worker = MockWorker;
+    useKernelStore.setState({ status: 'ready', commitError: null, errorMessage: null });
+
+    const secondCmd = {
+      type: 'solid.fillet',
+      version: 1,
+      params: { radius: '20mm', edges: [topoEdgeRef('body_main', 'E{faceA | faceB}', blank)] },
+      meta: { source: 'test' as const, label: 'Fillet 2' },
+    };
+
+    let firstApplied = false;
+    let firstCancelled = false;
+    runAcceptedCommand(
+      secondCmd,
+      () => {
+        firstApplied = true;
+      },
+      () => {
+        firstCancelled = true;
+      },
+    );
+    await flush();
+    expect(useKernelStore.getState().commitProbing).toBe(true);
+    expect(instances).toHaveLength(1);
+
+    // User clicks Stop while commitProbing is stuck in the worker:
+    useKernelStore.getState().cancelRegen();
+    await flush();
+
+    // Must NOT undo the earlier committed feature, must NOT fire failCommit banner, and must unlock commitGate!
+    expect(instances[0]!.terminated).toBe(true);
+    expect(firstApplied).toBe(false);
+    expect(firstCancelled).toBe(false);
+    expect(useDocumentStore.getState().document.features).toHaveLength(1);
+    expect(useKernelStore.getState().commitProbing).toBe(false);
+    expect(useKernelStore.getState().status).toBe('ready');
+
+    // Subsequent commit must NOT be blocked by a stuck `busy = true` flag!
+    setCommitProbe(async (doc) => ({
+      features: doc.features.map((f) => ({ id: f.id, status: 'ok' })),
+    }));
+    let secondApplied = false;
+    runAcceptedCommand(
+      secondCmd,
+      () => {
+        secondApplied = true;
+        useDocumentStore.getState().dispatch(secondCmd);
+      },
+      () => {
+        throw new Error('subsequent commit should not fail');
+      },
+    );
+    await flush();
+    expect(secondApplied).toBe(true);
+    expect(useDocumentStore.getState().document.features).toHaveLength(2);
+  });
+
+  it('preempts a slow (>220ms) in-flight preview worker immediately when the user types a new preview radius or clears preview', async () => {
+    const instances: Array<{
+      terminated: boolean;
+      posted: Array<{ type?: string; generation?: number; preview?: boolean }>;
+      onmessage: ((e: { data: unknown }) => void) | null;
+    }> = [];
+    class MockWorker {
+      terminated = false;
+      posted: Array<{ type?: string; generation?: number; preview?: boolean }> = [];
+      onmessage: ((e: { data: unknown }) => void) | null = null;
+      onerror: ((err: ErrorEvent) => void) | null = null;
+      onmessageerror: (() => void) | null = null;
+      constructor() {
+        instances.push(this);
+        queueMicrotask(() => {
+          if (!this.terminated) this.onmessage?.({ data: { type: 'WORKER_READY' } });
+        });
+      }
+      postMessage(msg: { type?: string; generation?: number; preview?: boolean }) {
+        this.posted.push(msg);
+      }
+      terminate() {
+        this.terminated = true;
+      }
+    }
+    (globalThis as { Worker?: unknown }).Worker = MockWorker;
+    useKernelStore.setState({ status: 'ready', computeBackend: 'local' });
+
+    const nowSpy = { offset: 0 };
+    const origNow = performance.now.bind(performance);
+    performance.now = () => origNow() + nowSpy.offset;
+    try {
+      const doc1 = createNewDocument('Preview1');
+      const doc2 = createNewDocument('Preview2');
+
+      useKernelStore.getState().regeneratePreview(doc1);
+      await flush();
+      expect(instances).toHaveLength(1);
+      expect(instances[0]!.terminated).toBe(false);
+
+      // Advance >220ms while worker 0 is still blocked inside the heavy preview:
+      nowSpy.offset += 300;
+      useKernelStore.getState().regeneratePreview(doc2);
+      await flush();
+
+      // Worker 0 was terminated immediately and Worker 1 silently took over without flashing loading_worker:
+      expect(instances[0]!.terminated).toBe(true);
+      expect(instances).toHaveLength(2);
+      expect(useKernelStore.getState().status).toBe('ready');
+      expect(instances[1]!.posted.some((m) => m.type === 'REGEN_DOCUMENT' && m.preview === true)).toBe(true);
+
+      // Advancing >220ms again and pressing Escape / clearPreview also kills the abandoned preview worker:
+      nowSpy.offset += 300;
+      useKernelStore.getState().clearPreview();
+      expect(instances[1]!.terminated).toBe(true);
+      expect(useKernelStore.getState().previewBusy).toBe(false);
+    } finally {
+      performance.now = origNow;
+    }
+  });
+});

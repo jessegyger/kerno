@@ -53,6 +53,7 @@ export const GEOMETRY_CHANGES: readonly GeometryChange[] = [
   { kernos: '0.6.81', features: ['solid.fillet', 'solid.chamfer'], note: 'Concave fillets and chamfers continue smoothly across cutout walls and ceilings' },
   { kernos: '0.6.95', features: ['solid.fillet'], note: 'Two-distance asymmetric fillets across all profile modes, smooth unimodal Custom Weight & Skew curves, and overhang-safe convex circular fillets' },
   { epoch: 8, features: ['solid.extrude'], note: 'Keep unselected interior voids hollow on point-touching profiles and preserve smooth arcs where circles intersect' },
+  { kernos: '0.6.96', features: [], note: 'Faster Forge multi-edge fillets and chamfers' },
 ];
 
 /** Installed Kernos (`@classcad/smlibwasm`) version, e.g. `0.6.79`. */

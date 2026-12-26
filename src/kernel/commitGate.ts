@@ -8,7 +8,7 @@ import type { Command } from '../core/commands/registry';
 import { useDocumentStore } from '../core/commands/store';
 import { mintId } from '../core/document/edit';
 import { failureMessage, kernelTouchedIds } from './failedEdit';
-import { kernelCanProbe, probeFeatureReports, useKernelStore } from './client';
+import { isProbeCancelledMessage, kernelCanProbe, probeFeatureReports, useKernelStore } from './client';
 
 export type FeatureProbe = (
   doc: DocumentModel,
@@ -72,6 +72,10 @@ export function runAcceptedCommand(
     .then((message) => {
       if (message) {
         restoreIdleIfStillProbing();
+        if (isProbeCancelledMessage(message)) {
+          useKernelStore.setState({ previewCommitHeld: false, previewBusy: false });
+          return;
+        }
         useKernelStore.getState().failCommit(message);
         cancel(message);
         return;
@@ -81,6 +85,10 @@ export function runAcceptedCommand(
     .catch((err: unknown) => {
       const message = err instanceof Error ? err.message : String(err);
       restoreIdleIfStillProbing();
+      if (isProbeCancelledMessage(message)) {
+        useKernelStore.setState({ previewCommitHeld: false, previewBusy: false });
+        return;
+      }
       useKernelStore.getState().failCommit(message);
       cancel(message);
     })

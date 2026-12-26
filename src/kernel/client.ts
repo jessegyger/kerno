@@ -98,7 +98,7 @@ export interface KernelClientState {
    */
   geometryStale: CheckpointStaleInfo | null;
 
-  initWorker: (forceLocal?: boolean) => void;
+  initWorker: (forceLocal?: boolean, silentRecycle?: boolean) => void;
   setComputeMode: (mode: ComputeMode, hostName?: string | null) => void;
   setComputeHostName: (hostName: string | null) => void;
   hydrateCachedRegen: (solids: TessellatedSolid[], features: FeatureReport[]) => void;
@@ -114,6 +114,7 @@ export interface KernelClientState {
   /** Toggle fast drag tessellation while actively sliding a variable slider; releasing upgrades mesh quality from cache. */
   setVariableDragActive: (active: boolean) => void;
   cancelRegen: () => void;
+  cancelPreview: () => void;
   regeneratePreview: (doc: DocumentModel) => void;
   previewFacePull: (
     doc: DocumentModel,
@@ -132,12 +133,19 @@ export interface KernelClientState {
   failCommit: (message: string) => void;
 }
 
+export const PROBE_CANCELLED_MESSAGE = 'KERNO_PROBE_CANCELLED';
+export function isProbeCancelledMessage(msg: string | null | undefined): boolean {
+  return msg === PROBE_CANCELLED_MESSAGE;
+}
+
 let workerInstance: KernelWorkerLike | null = null;
 const workerQueue = new WorkerPostQueue();
 let currentGeneration = 0;
 let activeTessQuality: ResolvedTessQuality = DEFAULT_RESOLVED_TESS_QUALITY;
 let currentPreviewGeneration = 0;
 let previewWorkerBusy = false;
+let inFlightPreviewStartedAt = 0;
+let inFlightMaxFilletStartedAt = 0;
 let pendingPreviewDoc: DocumentModel | null = null;
 let pendingPreviewGen = 0;
 let pendingFacePullReq: Omit<WorkerPreviewFacePullRequest, 'type'> | null = null;
@@ -152,7 +160,8 @@ let inFlightRegenStartedAt = 0;
 let keepPreviewForEditRollback = false;
 /** Regen generations belonging to an edit rollback whose completion must preserve `previewSolids`. */
 const regenKeepsPreview = new Set<number>();
-let pendingRegenDoc: DocumentModel | null = null;
+let pendingRegenDoc: DocumentModel | null;
+pendingRegenDoc = null;
 let pendingRegenGen = 0;
 let pendingRegenSkipTess = false;
 let pendingRegenFastTess = false;
@@ -178,35 +187,6 @@ export function consumeResolvedSyncRecipe(recipeKey: string): boolean {
 const regenDocsByGen = new Map<number, DocumentModel>();
 const regenPreviewGenAtDispatch = new Map<number, number>();
 
-function terminateActiveWorker(): void {
-  clearDocSwitchWatchdog();
-  currentGeneration++;
-  inFlightRegenActive = false;
-  pendingRegenDoc = null;
-  pendingRegenGen = 0;
-  pendingRegenSkipTess = false;
-  pendingRegenFastTess = false;
-  regenDocsByGen.clear();
-  regenPreviewGenAtDispatch.clear();
-  previewWorkerBusy = false;
-  pendingPreviewDoc = null;
-  pendingPreviewGen = 0;
-  pendingFacePullReq = null;
-  minAcceptedFacePullGen = currentPreviewGeneration;
-  lastDisplayedFacePullGen = currentPreviewGeneration;
-  workerQueue.reset();
-  if (workerInstance) {
-    workerInstance.terminate();
-    workerInstance = null;
-  }
-}
-
-function postToWorker(message: unknown, replaceNonPreviewRegen = false): void {
-  if (!workerInstance) {
-    useKernelStore.getState().initWorker();
-  }
-  workerQueue.post(workerInstance, message, replaceNonPreviewRegen ? 'regen' : undefined);
-}
 export interface DocumentExportResult {
   data: Uint8Array | string;
   exportedBodyIds: string[];
@@ -251,6 +231,90 @@ const pendingMaxFillets = new Map<
   number,
   { resolve: (result: { maxRadiusMm: number; error?: string }) => void; reject: (err: Error) => void }
 >();
+
+function rejectAllPending(reason: string): void {
+  const err = new Error(reason);
+  for (const [, p] of pendingExports) p.reject(err);
+  pendingExports.clear();
+  for (const [, p] of pendingProbes) p.reject(err);
+  pendingProbes.clear();
+  for (const [, p] of pendingPrintMeshes) p.reject(err);
+  pendingPrintMeshes.clear();
+  for (const [, p] of pendingImportPreviews) p.reject(err);
+  pendingImportPreviews.clear();
+  for (const [, p] of pendingTessellateDocs) p.reject(err);
+  pendingTessellateDocs.clear();
+  for (const [, p] of pendingRefineRegions) p.resolve([]);
+  pendingRefineRegions.clear();
+  for (const [, p] of pendingMaxFillets) p.resolve({ maxRadiusMm: 0, error: reason });
+  pendingMaxFillets.clear();
+  inFlightMaxFilletStartedAt = 0;
+}
+
+function terminateActiveWorker(reason = 'Worker terminated'): void {
+  clearDocSwitchWatchdog();
+  currentGeneration++;
+  inFlightRegenActive = false;
+  pendingRegenDoc = null;
+  pendingRegenGen = 0;
+  pendingRegenSkipTess = false;
+  pendingRegenFastTess = false;
+  regenDocsByGen.clear();
+  regenPreviewGenAtDispatch.clear();
+  previewWorkerBusy = false;
+  inFlightPreviewStartedAt = 0;
+  pendingPreviewDoc = null;
+  pendingPreviewGen = 0;
+  pendingFacePullReq = null;
+  minAcceptedFacePullGen = currentPreviewGeneration;
+  lastDisplayedFacePullGen = currentPreviewGeneration;
+  workerQueue.reset();
+  if (workerInstance) {
+    workerInstance.terminate();
+    workerInstance = null;
+  }
+  rejectAllPending(reason);
+}
+
+/**
+ * Returns true when the local worker is blocked inside an obsolete preview or max-fillet search
+ * for at least `thresholdMs` with no committed regen, probe, or export in flight — safe to preempt
+ * immediately so a new user action never queues behind an abandoned multi-second preview.
+ */
+function canPreemptPreviewWorker(thresholdMs = 220): boolean {
+  if (!workerInstance || typeof Worker === 'undefined') return false;
+  if (useKernelStore.getState().computeBackend !== 'local') return false;
+  if (inFlightRegenActive) return false;
+  if (
+    pendingExports.size > 0 ||
+    pendingPrintMeshes.size > 0 ||
+    pendingProbes.size > 0 ||
+    pendingTessellateDocs.size > 0
+  ) {
+    return false;
+  }
+  const now = performance.now();
+  const previewStuck =
+    previewWorkerBusy && inFlightPreviewStartedAt > 0 && now - inFlightPreviewStartedAt >= thresholdMs;
+  const maxFilletStuck =
+    pendingMaxFillets.size > 0 &&
+    inFlightMaxFilletStartedAt > 0 &&
+    now - inFlightMaxFilletStartedAt >= thresholdMs;
+  return previewStuck || maxFilletStuck;
+}
+
+function preemptPreviewWorker(reason = 'Preview superseded'): void {
+  const keepReady = hasLoadedOnce || useKernelStore.getState().status === 'ready';
+  terminateActiveWorker(reason);
+  useKernelStore.getState().initWorker(false, keepReady);
+}
+
+function postToWorker(message: unknown, replaceNonPreviewRegen = false): void {
+  if (!workerInstance) {
+    useKernelStore.getState().initWorker();
+  }
+  workerQueue.post(workerInstance, message, replaceNonPreviewRegen ? 'regen' : undefined);
+}
 
 /**
  * Compile and tessellate a standalone DocumentModel in the worker without altering
@@ -486,7 +550,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     });
   },
 
-  initWorker: (forceLocal = false) => {
+  initWorker: (forceLocal = false, silentRecycle = false) => {
     if (typeof Worker === 'undefined') return;
     if (workerInstance) return;
 
@@ -496,33 +560,19 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       typeof WebSocket !== 'undefined' &&
       typeof window !== 'undefined';
 
-    set({
-      status: 'loading_worker',
-      progress: 0.05,
-      progressDetail: wantRemote ? 'Host PC' : null,
-      computeBackend: wantRemote ? 'remote' : 'local',
-      ...(wantRemote ? { computeFallbackReason: null } : {}),
-    });
+    if (silentRecycle && !wantRemote) {
+      set({ computeBackend: 'local' });
+    } else {
+      set({
+        status: 'loading_worker',
+        progress: 0.05,
+        progressDetail: wantRemote ? 'Host PC' : null,
+        computeBackend: wantRemote ? 'remote' : 'local',
+        ...(wantRemote ? { computeFallbackReason: null } : {}),
+      });
+    }
 
     workerQueue.reset();
-
-    const rejectAllPending = (reason: string) => {
-      const err = new Error(reason);
-      for (const [, p] of pendingExports) p.reject(err);
-      pendingExports.clear();
-      for (const [, p] of pendingProbes) p.reject(err);
-      pendingProbes.clear();
-      for (const [, p] of pendingPrintMeshes) p.reject(err);
-      pendingPrintMeshes.clear();
-      for (const [, p] of pendingImportPreviews) p.reject(err);
-      pendingImportPreviews.clear();
-      for (const [, p] of pendingTessellateDocs) p.reject(err);
-      pendingTessellateDocs.clear();
-      for (const [, p] of pendingRefineRegions) p.resolve([]);
-      pendingRefineRegions.clear();
-      for (const [, p] of pendingMaxFillets) p.resolve({ maxRadiusMm: 0, error: reason });
-      pendingMaxFillets.clear();
-    };
 
     let activeWorker: KernelWorkerLike;
     if (wantRemote) {
@@ -531,8 +581,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         onDisconnect: (reason: string) => {
           if (workerInstance !== createdRemote) return;
           const hadInFlight = inFlightRegenActive;
-          terminateActiveWorker();
-          rejectAllPending(reason);
+          terminateActiveWorker(reason);
           set({
             computeBackend: 'local',
             computeFallbackReason: reason,
@@ -623,6 +672,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         const pending = pendingMaxFillets.get(data.requestId);
         if (!pending) return;
         pendingMaxFillets.delete(data.requestId);
+        if (pendingMaxFillets.size === 0) inFlightMaxFilletStartedAt = 0;
         pending.resolve({ maxRadiusMm: data.maxRadiusMm, ...(data.error ? { error: data.error } : {}) });
         return;
       }
@@ -635,12 +685,14 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       }
       if (data.type === 'PREVIEW_FACE_PULL_RESULT') {
         previewWorkerBusy = false;
+        inFlightPreviewStartedAt = 0;
 
         // Dispatch the newest queued face-pull sample (latest-wins) or a queued doc preview.
         if (pendingFacePullReq && workerInstance) {
           const nextReq = pendingFacePullReq;
           pendingFacePullReq = null;
           previewWorkerBusy = true;
+          inFlightPreviewStartedAt = performance.now();
           postToWorker({
             type: 'PREVIEW_FACE_PULL',
             ...nextReq,
@@ -651,6 +703,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
           pendingPreviewDoc = null;
           pendingPreviewGen = 0;
           previewWorkerBusy = true;
+          inFlightPreviewStartedAt = performance.now();
           postToWorker({
             type: 'REGEN_DOCUMENT',
             document: nextDoc,
@@ -709,6 +762,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       if (data.type === 'REGEN_RESULT') {
         if (data.preview) {
           previewWorkerBusy = false;
+          inFlightPreviewStartedAt = 0;
 
           // Only the latest drag sample is worth computing. A stale solid is not drawn.
           if (pendingPreviewDoc && workerInstance && pendingPreviewGen === currentPreviewGeneration) {
@@ -717,6 +771,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
             pendingPreviewDoc = null;
             pendingPreviewGen = 0;
             previewWorkerBusy = true;
+            inFlightPreviewStartedAt = performance.now();
             postToWorker({
               type: 'REGEN_DOCUMENT',
               document: nextDoc,
@@ -958,6 +1013,24 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
   },
 
   cancelRegen: () => {
+    if (get().commitProbing) {
+      terminateActiveWorker(PROBE_CANCELLED_MESSAGE);
+      set({
+        status: 'ready',
+        commitProbing: false,
+        previewBusy: false,
+        previewCommitHeld: false,
+        progress: null,
+        progressDetail: null,
+        errorMessage: null,
+      });
+      get().initWorker(false, true);
+      return;
+    }
+    if (!inFlightRegenActive && (previewWorkerBusy || get().previewBusy || pendingMaxFillets.size > 0)) {
+      get().cancelPreview();
+      return;
+    }
     const docState = useDocumentStore.getState();
     const lastUndo = docState.undoStack[docState.undoStack.length - 1];
     const hasPendingImportStep = Boolean(
@@ -965,11 +1038,12 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         (lastUndo?.journalEntry?.commands?.some((c) => c.type === 'solid.import') ||
           lastUndo?.label?.startsWith('Import ')),
     );
-    terminateActiveWorker();
+    terminateActiveWorker('Rebuild stopped');
     if (docState.canUndo) {
       // Revert the command that triggered a slow/hung rebuild cleanly back to the prior document state.
       set({
         status: 'ready',
+        previewBusy: false,
         progress: null,
         progressDetail: null,
         errorMessage: hasPendingImportStep
@@ -981,9 +1055,22 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     }
     set({
       status: 'ready',
+      previewBusy: false,
       progress: null,
       progressDetail: null,
       errorMessage: 'Rebuild stopped — you can delete or suppress slow features in the timeline.',
+    });
+  },
+
+  cancelPreview: () => {
+    if (!previewWorkerBusy && pendingMaxFillets.size === 0 && !get().previewBusy) return;
+    preemptPreviewWorker('Preview stopped');
+    currentPreviewGeneration++;
+    minAcceptedFacePullGen = currentPreviewGeneration;
+    lastDisplayedFacePullGen = currentPreviewGeneration;
+    set({
+      previewBusy: false,
+      previewError: 'Preview stopped.',
     });
   },
 
@@ -1000,6 +1087,9 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     // If the single WASM worker is busy on another document OR the user just deleted/undid
     // features to rescue a slow/bricked import, terminate the wedged worker so the new rebuild runs immediately.
     clearDocSwitchWatchdog();
+    if (!inFlightRegenActive && canPreemptPreviewWorker(150)) {
+      terminateActiveWorker('Preview superseded by rebuild');
+    }
     const switchingBehindInFlight = Boolean(
       workerInstance && inFlightRegenActive && inFlightRegenDocId !== doc.id,
     );
@@ -1181,8 +1271,11 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
 
   regeneratePreview: (doc: DocumentModel) => {
     if (typeof Worker === 'undefined') return;
+    if (canPreemptPreviewWorker()) {
+      preemptPreviewWorker('Preview superseded');
+    }
     if (!workerInstance) {
-      get().initWorker();
+      get().initWorker(false, get().status === 'ready');
     }
     if (!workerInstance) return;
 
@@ -1199,6 +1292,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     }
 
     previewWorkerBusy = true;
+    inFlightPreviewStartedAt = performance.now();
     set({ previewBusy: true });
     postToWorker({
       type: 'REGEN_DOCUMENT',
@@ -1217,8 +1311,11 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     operation: 'join' | 'cut' | 'new' = 'join',
   ) => {
     if (typeof Worker === 'undefined') return;
+    if (canPreemptPreviewWorker()) {
+      preemptPreviewWorker('Preview superseded');
+    }
     if (!workerInstance) {
-      get().initWorker();
+      get().initWorker(false, get().status === 'ready');
     }
     if (!workerInstance) return;
 
@@ -1245,6 +1342,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     }
 
     previewWorkerBusy = true;
+    inFlightPreviewStartedAt = performance.now();
     set({ previewBusy: true });
     postToWorker({
       type: 'PREVIEW_FACE_PULL',
@@ -1261,6 +1359,9 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
   },
 
   clearPreview: () => {
+    if (canPreemptPreviewWorker()) {
+      preemptPreviewWorker('Preview cleared');
+    }
     keepPreviewForEditRollback = false;
     regenKeepsPreview.clear();
     currentPreviewGeneration++;
@@ -1354,7 +1455,8 @@ export function guardModelRaycast<
 
 export function kernelCanProbe(): boolean {
   if (!workerInstance && typeof Worker !== 'undefined') {
-    useKernelStore.getState().initWorker();
+    const ks = useKernelStore.getState();
+    ks.initWorker(false, ks.status === 'ready');
   }
   return workerInstance !== null;
 }
@@ -1363,6 +1465,9 @@ export function kernelCanProbe(): boolean {
 export function probeFeatureReports(
   doc: DocumentModel,
 ): Promise<{ features: FeatureReport[]; error?: string }> {
+  if (canPreemptPreviewWorker(150)) {
+    preemptPreviewWorker('Preempted for commit');
+  }
   if (!workerInstance) {
     return Promise.reject(new Error('Geometry worker is unavailable.'));
   }
@@ -1442,6 +1547,9 @@ export function findMaxFilletRadius(
   }
   const requestId = nextMaxFilletRequestId++;
   return new Promise((resolve, reject) => {
+    if (pendingMaxFillets.size === 0) {
+      inFlightMaxFilletStartedAt = performance.now();
+    }
     pendingMaxFillets.set(requestId, { resolve, reject });
     postToWorker({
       type: 'FIND_MAX_FILLET',

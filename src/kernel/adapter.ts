@@ -5470,6 +5470,7 @@ export class SMLibKernelAdapter {
       filleted = filletWithOverlapRetry(this.smlib, prepared.work, selected, radius, {
         ...options,
         previewFast: useFastForgePreview,
+        isPreview,
         cutOp: (target, tool) => asPart(this.cutFlush(asShape(target), asShape(tool))),
       });
       filleted = restoreClosedShellVoids(filleted, prepared.voids, 'Fillet');
@@ -19099,6 +19100,7 @@ function filletWithOverlapRetry(
     concentricWallRef?: 'outer' | 'inner';
     propagate?: boolean;
     previewFast?: boolean;
+    isPreview?: boolean;
     cutOp?: (target: SmlibPart, tool: SmlibPart) => SmlibPart;
   },
 ): SmlibPart {
@@ -19250,6 +19252,7 @@ function filletWithOverlapRetry(
       b1.max.z > b0.max.z + tol
     );
   };
+  let firstPassStart = performance.now();
   try {
     // Thin-wall two-pass ordering: whenever outer (convex) + inner (concave) corners of the
     // same wall are selected together and don't share vertices, fillet inner corners first so
@@ -19335,6 +19338,7 @@ function filletWithOverlapRetry(
       }
     }
 
+    firstPassStart = performance.now();
     const built = runFilletPass(work, activeSelected, radiusArg, baseFilletOpts);
     // A valid fillet (convex or concave) can never expand the solid's bounding box beyond the
     // input solid. If SMLib silently extruded a shallow pocket/step wall out into open air instead
@@ -19345,6 +19349,7 @@ function filletWithOverlapRetry(
     }
     return built;
   } catch (err) {
+    const firstPassMs = performance.now() - firstPassStart;
     const msg = err instanceof Error ? err.message : String(err);
     if (/only seam or smooth edges, nothing to fillet/i.test(msg)) return work;
     if (options?.continuity === 'G3' && /fillet failed|could not build/i.test(msg)) {
@@ -19359,9 +19364,10 @@ function filletWithOverlapRetry(
     }
     // If non-default flavor/variable mode failed, rethrow directly so user sees the exact kernel reason
     if (isVariable || hasCustomOpts) throw err;
-    // During live drag preview, skip expensive multi-pass SMLib/Forge retries (reordering,
-    // connected-component splits, etc.) that multiply a single failing frame by 4-5x into a multi-second freeze.
-    if (options?.previewFast) throw err;
+    // During live drag preview (or an interactive preview whose primary Forge pass already spent >750ms
+    // and failed), skip expensive multi-pass SMLib/Forge retries (reordering, connected-component splits,
+    // per-edge sequential fillets) that multiply a single failing frame by 4-5x into a multi-second freeze.
+    if (options?.previewFast || (options?.isPreview && firstPassMs > 750)) throw err;
     const isOverlap = OVERLAP_FILLET_ERR_RE.test(msg);
     const isCornerOrKernelFail = /fillet failed|could not build the corner|could not build the round/i.test(msg);
     if (!isOverlap && !isCornerOrKernelFail) throw err;
@@ -19373,7 +19379,18 @@ function filletWithOverlapRetry(
     // SMLib's rolling-ball corner solver is sensitive to the input edge list ordering;
     // when arbitrary click/export order fails, retrying in the solid's topological edge
     // order (and reversed) often succeeds cleanly in a single simultaneous pass.
-    if (activeSelected.length > 1) {
+    // Skip when an open convex circular arc exceeds its own radius (always bypasses native SMLib
+    // straight into order-independent Forge).
+    const skipsNativeOrder =
+      Boolean(options?.isPreview) &&
+      activeSelected.some(
+        (e) =>
+          e.geomType === 'circle' &&
+          !e.isClosed &&
+          e.convexity === 'convex' &&
+          (radiusForEdge ? radiusForEdge(e) : radius) > e.radius + 1e-3,
+      );
+    if (activeSelected.length > 1 && !skipsNativeOrder) {
       const workEdges = [...work.edges()];
       const topoOrdered = workEdges.filter((we) => activeSelected.some((se) => we.equals(se)));
       const sameOrder =
