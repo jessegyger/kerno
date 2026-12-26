@@ -264,6 +264,7 @@ function pointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
     store.setHoveredDatum(null);
     return false;
   }
+  host.hoverFace?.(null);
 
   const cp = hitConstructionPlane(host);
   if (cp) {

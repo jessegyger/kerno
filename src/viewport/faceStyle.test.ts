@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MODEL_EDGE_DEPTH_BIAS, solidFaceDepthBias } from './faceStyle';
+import { matchesFaceTarget, MODEL_EDGE_DEPTH_BIAS, solidFaceDepthBias } from './faceStyle';
 
 describe('solidFaceDepthBias', () => {
   it('places selected, hovered, and default coplanar faces in distinct depth tiers behind edges and sketches', () => {
@@ -32,3 +32,45 @@ describe('solidFaceDepthBias', () => {
     expect(MODEL_EDGE_DEPTH_BIAS.polygonOffsetUnits).toBeGreaterThanOrEqual(-4);
   });
 });
+
+describe('matchesFaceTarget', () => {
+  const outerWall = {
+    pickToken: 'session:body_1:0',
+    faceName: 'feat_shell/side',
+    signature: { centroid: [0, -20, 10] },
+  };
+  const innerWall = {
+    pickToken: 'session:body_1:7',
+    faceName: 'feat_shell/side',
+    signature: { centroid: [0, -16, 10] },
+  };
+
+  it('matches only the hovered face when two parallel faces share faceName but have distinct pickTokens', () => {
+    const target = {
+      pickToken: 'session:body_1:7',
+      faceName: 'feat_shell/side',
+      point: [0, -16, 10],
+      normal: [0, 1, 0],
+    };
+    expect(matchesFaceTarget(innerWall, target)).toBe(true);
+    expect(matchesFaceTarget(outerWall, target)).toBe(false);
+  });
+
+  it('separates parallel faces sharing faceName via plane distance when pickToken is absent', () => {
+    const savedRef = {
+      faceName: 'feat_shell/side',
+      point: [0, -16, 10],
+      normal: [0, 1, 0],
+    };
+    expect(matchesFaceTarget(innerWall, savedRef)).toBe(true);
+    expect(matchesFaceTarget(outerWall, savedRef)).toBe(false);
+  });
+
+  it('falls back to centroid proximity when faceName and pickToken are missing', () => {
+    const unnamedFace = { signature: { centroid: [5, 10, 15] } };
+    expect(matchesFaceTarget(unnamedFace, { point: [5.05, 10, 15] })).toBe(true);
+    expect(matchesFaceTarget(unnamedFace, { point: [6, 10, 15] })).toBe(false);
+    expect(matchesFaceTarget(unnamedFace, null)).toBe(false);
+  });
+});
+

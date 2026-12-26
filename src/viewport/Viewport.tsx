@@ -101,7 +101,7 @@ import { allBodiesCenter, bodyCenter, bodyOwnsSolid, highlightBody } from '../ui
 import { FeatureMenu, featureForFace } from '../ui/featureMenu';
 import { TOUCH_SHIFT_AIM_OFFSET_X, TOUCH_SHIFT_AIM_OFFSET_Y, isTouchShiftActive, useTouchShiftStore } from '../ui/touchShiftStore';
 import { raiseSurfaceAbove } from '../ui/windowFocus';
-import { injectBackfaceEdgeCull, injectEdgeDepthPull, MODEL_EDGE_DEPTH_BIAS, modelEdgeStyle, solidFaceDepthBias, solidFaceStyle } from './faceStyle';
+import { injectBackfaceEdgeCull, injectEdgeDepthPull, matchesFaceTarget, MODEL_EDGE_DEPTH_BIAS, modelEdgeStyle, solidFaceDepthBias, solidFaceStyle } from './faceStyle';
 import { buildFaceNormalLookup, type EdgePolylineEntry, packEdgePolylinesWithFaceNormals } from './edgeFaceNormals';
 import { depthRangeChanged, fitOrthoDepthRange, visibleContentBounds } from './depthFit';
 import { bindShellGhost, closedShellGhostBody, SHELL_GHOST_NEAR_OPACITY, updateShellGhostDepth } from './shellGhost';
@@ -4588,7 +4588,20 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               : useAppearanceStore.getState().currentSpec()
             : undefined;
 
-        const hasHover = hoveredFace != null;
+        const toolOwnsFaceHover =
+          (constructionActive && constructionTool !== 'tangent') ||
+          measureActive ||
+          sectionActive ||
+          printOrientActive ||
+          mirrorActive ||
+          splitBodyActive ||
+          combineActive ||
+          patRectActive ||
+          patCircActive ||
+          patPathActive;
+        const hasHover = hoveredFace != null && !toolOwnsFaceHover;
+        const batchedHoverByToken =
+          hasHover && solid.faces.some((f) => f.pickToken === hoveredFace);
         const hasSel = selectedPickTokens.size > 0 || selectedFaceNames.size > 0;
         const hasPaintedFaces =
           Boolean(resolvedBatchedFaces?.some((r) => r != null)) ||
@@ -4603,8 +4616,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               (face.faceName ? selectedFaceNames.has(face.faceName) : false);
             const isHov =
               hasHover &&
-              ((face.pickToken && face.pickToken === hoveredFace) ||
-                (face.faceName.length > 0 && face.faceName === hoveredFace));
+              (batchedHoverByToken
+                ? face.pickToken === hoveredFace
+                : face.faceName.length > 0 && face.faceName === hoveredFace);
             const isLiveFaceTarget = Boolean(liveFacePreviewSet?.has(appFaceKey));
             let faceAppSpec = resolvedBatchedFaces?.[fIdx]?.spec;
             if (faceAppSpec && hiddenGroupSet && allGroups) {
@@ -4736,16 +4750,15 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         const moveFacePicked =
           moveActive &&
           moveTarget === 'faces' &&
-          moveFaces.some((picked) => {
-            if (picked.bodyId !== solid.bodyId) return false;
-            if (picked.pickToken && face.pickToken && picked.pickToken === face.pickToken) return true;
-            if (picked.faceName && face.faceName && picked.faceName === face.faceName) return true;
-            const c = face.signature?.centroid;
-            return (
-              !!c &&
-              Math.hypot(c[0] - picked.at[0], c[1] - picked.at[1], c[2] - picked.at[2]) < 0.25
-            );
-          });
+          moveFaces.some(
+            (picked) =>
+              picked.bodyId === solid.bodyId &&
+              matchesFaceTarget(face, {
+                pickToken: picked.pickToken,
+                faceName: picked.faceName,
+                point: picked.at,
+              }),
+          );
         const shellOpening =
           shellActive &&
           (shellTarget === 'body'
@@ -4831,29 +4844,26 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           isMirrorFeatureFace ||
           (!hasMirrorPreview &&
             activePatternFaces !== null &&
-            activePatternFaces.some((picked) => {
-              if (picked.bodyId !== solid.bodyId) return false;
-              if (picked.pickToken && face.pickToken) return picked.pickToken === face.pickToken;
-              if (picked.faceName && face.faceName && picked.faceName === face.faceName) return true;
-              const c = face.signature?.centroid;
-              return (
-                !!c &&
-                Math.hypot(c[0] - picked.at[0], c[1] - picked.at[1], c[2] - picked.at[2]) < 0.25
-              );
-            }));
+            activePatternFaces.some(
+              (picked) =>
+                picked.bodyId === solid.bodyId &&
+                matchesFaceTarget(face, {
+                  pickToken: picked.pickToken,
+                  faceName: picked.faceName,
+                  point: picked.at,
+                }),
+            ));
         const isMirrorPlaneFace =
           mirrorActive &&
           !hasMirrorPreview &&
           mirrorPlane?.kind === 'face' &&
           mirrorPlane.body === solid.bodyId &&
-          ((mirrorPlane.pickToken && face.pickToken && mirrorPlane.pickToken === face.pickToken) ||
-            (mirrorPlane.faceName && face.faceName && mirrorPlane.faceName === face.faceName) ||
-            (!!face.signature?.centroid &&
-              Math.hypot(
-                face.signature.centroid[0] - mirrorPlane.at[0],
-                face.signature.centroid[1] - mirrorPlane.at[1],
-                face.signature.centroid[2] - mirrorPlane.at[2],
-              ) < 0.25));
+          matchesFaceTarget(face, {
+            pickToken: mirrorPlane.pickToken,
+            faceName: mirrorPlane.faceName,
+            point: mirrorPlane.at,
+            normal: mirrorPlane.normal,
+          });
         const activeHoveredFace = mirrorActive
           ? mirrorHoveredFace
           : patRectActive
@@ -4887,15 +4897,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             !hasMirrorPreview &&
             activeHoveredFace != null &&
             solid.bodyId === activeHoveredFace.bodyId &&
-            (activeHoveredFace.pickToken && face.pickToken
-              ? activeHoveredFace.pickToken === face.pickToken
-              : (activeHoveredFace.faceName && face.faceName && activeHoveredFace.faceName === face.faceName) ||
-                (!!face.signature?.centroid &&
-                  Math.hypot(
-                    face.signature.centroid[0] - activeHoveredFace.at[0],
-                    face.signature.centroid[1] - activeHoveredFace.at[1],
-                    face.signature.centroid[2] - activeHoveredFace.at[2],
-                  ) < 0.25)));
+            matchesFaceTarget(face, {
+              pickToken: activeHoveredFace.pickToken,
+              faceName: activeHoveredFace.faceName,
+              point: activeHoveredFace.at,
+            }));
         const isScaleHoveredFace =
           scaleActive &&
           scaleHoveredFace != null &&
@@ -4912,52 +4918,42 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           printOrientActive &&
           printOrientHoveredFace != null &&
           solid.bodyId === printOrientHoveredFace.bodyId &&
-          ((printOrientHoveredFace.pickToken && face.pickToken && printOrientHoveredFace.pickToken === face.pickToken) ||
-            (printOrientHoveredFace.faceName && face.faceName && printOrientHoveredFace.faceName === face.faceName) ||
-            (!!face.signature?.centroid &&
-              printOrientHoveredFace.origin !== null &&
-              Math.hypot(
-                face.signature.centroid[0] - printOrientHoveredFace.origin[0],
-                face.signature.centroid[1] - printOrientHoveredFace.origin[1],
-                face.signature.centroid[2] - printOrientHoveredFace.origin[2],
-              ) < 0.25));
+          matchesFaceTarget(face, {
+            pickToken: printOrientHoveredFace.pickToken,
+            faceName: printOrientHoveredFace.faceName,
+            point: printOrientHoveredFace.origin,
+            normal: printOrientHoveredFace.normal,
+          });
         const isSectionHoveredFace =
           sectionActive &&
           sectionHoveredFace != null &&
           solid.bodyId === sectionHoveredFace.bodyId &&
-          ((sectionHoveredFace.pickToken && face.pickToken && sectionHoveredFace.pickToken === face.pickToken) ||
-            (sectionHoveredFace.faceName && face.faceName && sectionHoveredFace.faceName === face.faceName) ||
-            (!!face.signature?.centroid &&
-              Math.hypot(
-                face.signature.centroid[0] - sectionHoveredFace.origin[0],
-                face.signature.centroid[1] - sectionHoveredFace.origin[1],
-                face.signature.centroid[2] - sectionHoveredFace.origin[2],
-              ) < 0.25));
+          matchesFaceTarget(face, {
+            pickToken: sectionHoveredFace.pickToken,
+            faceName: sectionHoveredFace.faceName,
+            point: sectionHoveredFace.origin,
+            normal: sectionHoveredFace.normal,
+          });
         const isConstructionHoveredFace =
           constructionActive &&
           constructionHoveredFace != null &&
           solid.bodyId === constructionHoveredFace.bodyId &&
-          ((constructionHoveredFace.pickToken && face.pickToken && constructionHoveredFace.pickToken === face.pickToken) ||
-            (constructionHoveredFace.faceName && face.faceName && constructionHoveredFace.faceName === face.faceName) ||
-            (!!face.signature?.centroid &&
-              Math.hypot(
-                face.signature.centroid[0] - constructionHoveredFace.origin[0],
-                face.signature.centroid[1] - constructionHoveredFace.origin[1],
-                face.signature.centroid[2] - constructionHoveredFace.origin[2],
-              ) < 0.25));
+          matchesFaceTarget(face, {
+            pickToken: constructionHoveredFace.pickToken,
+            faceName: constructionHoveredFace.faceName,
+            point: constructionHoveredFace.origin,
+            normal: constructionHoveredFace.normal,
+          });
         const matchesConstructionFace = (
           ref: typeof constructionMidplane1,
         ): boolean => {
           if (!ref || ref.kind !== 'face' || ref.body !== solid.bodyId) return false;
-          if (ref.faceName && face.faceName && ref.faceName === face.faceName) return true;
-          return (
-            !!face.signature?.centroid &&
-            Math.hypot(
-              face.signature.centroid[0] - ref.origin[0],
-              face.signature.centroid[1] - ref.origin[1],
-              face.signature.centroid[2] - ref.origin[2],
-            ) < 0.25
-          );
+          return matchesFaceTarget(face, {
+            pickToken: ref.pickToken,
+            faceName: ref.faceName,
+            point: ref.origin,
+            normal: ref.normal,
+          });
         };
         const isConstructionSelectedFace =
           constructionActive &&
@@ -4967,16 +4963,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             (constructionTool === 'offset' && matchesConstructionFace(constructionOffsetBase)));
         const matchesMeasureFace = (ent: typeof measureHovered): boolean => {
           if (!ent || ent.kind !== 'face' || ent.source !== 'solid' || ent.bodyId !== solid.bodyId) return false;
-          if (ent.pickToken && face.pickToken && ent.pickToken === face.pickToken) return true;
-          if (ent.faceName && face.faceName && ent.faceName === face.faceName) return true;
-          return (
-            !!face.signature?.centroid &&
-            Math.hypot(
-              face.signature.centroid[0] - ent.centroid[0],
-              face.signature.centroid[1] - ent.centroid[1],
-              face.signature.centroid[2] - ent.centroid[2],
-            ) < 0.25
-          );
+          return matchesFaceTarget(face, {
+            pickToken: ent.pickToken,
+            faceName: ent.faceName,
+            point: ent.centroid,
+            normal: ent.normal,
+          });
         };
         const isMeasureSel1Face = measureActive && matchesMeasureFace(measureSelections[0] ?? null);
         const isMeasureSel2Face = measureActive && matchesMeasureFace(measureSelections[1] ?? null);
@@ -5056,11 +5048,27 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           isAppearanceFaceMode &&
           appearanceHoverKeySet !== null &&
           appearanceHoverKeySet.has(appFaceKey);
-        const isHovered = isShellBodyHover || isAppearanceBodyMode || isAppearanceFaceMode || isAppearanceTargetSelected
-          ? false
-          : hoveredGroup !== undefined
-            ? groups[index] === hoveredGroup
-            : hoveredFace != null && face.faceName.length > 0 && face.faceName === hoveredFace;
+        const toolOwnsFaceHover =
+          (constructionActive && constructionTool !== 'tangent') ||
+          measureActive ||
+          sectionActive ||
+          printOrientActive ||
+          mirrorActive ||
+          splitBodyActive ||
+          combineActive ||
+          patRectActive ||
+          patCircActive ||
+          patPathActive;
+        const isHovered =
+          isShellBodyHover ||
+          isAppearanceBodyMode ||
+          isAppearanceFaceMode ||
+          isAppearanceTargetSelected ||
+          toolOwnsFaceHover
+            ? false
+            : hoveredGroup !== undefined
+              ? groups[index] === hoveredGroup
+              : hoveredFace != null && face.faceName.length > 0 && face.faceName === hoveredFace;
         const lit =
           featureLit.faces.has(face.faceName) ||
           ((!bodyLit.exactBodyId || solid.bodyId === bodyLit.exactBodyId) &&

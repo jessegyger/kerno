@@ -188,3 +188,64 @@ export function modelEdgeStyle(input: { through: boolean; hot: boolean }): {
     renderOrder: showThrough ? 8 : 5,
   };
 }
+
+export interface FaceMatchCandidate {
+  pickToken?: string;
+  faceName?: string;
+  signature?: { centroid?: readonly number[] };
+}
+
+export interface FaceMatchTarget {
+  pickToken?: string;
+  faceName?: string;
+  /** Optional world point on the target face (centroid or hit point). */
+  point?: readonly number[] | null;
+  /** Optional unit normal of the target face used with `point` to separate parallel faces sharing `faceName`. */
+  normal?: readonly number[] | null;
+}
+
+/**
+ * Matches a tessellated solid face against a hover or selection target.
+ *
+ * When both `target.pickToken` and `face.pickToken` are present, `pickToken` is
+ * authoritative and never falls through to `faceName` or centroid proximity:
+ * distinct faces on the same body (e.g. outer and inner parallel walls after a
+ * shell or cut) can share a kernel `faceName` while carrying unique `pickToken`s.
+ */
+export function matchesFaceTarget(
+  face: FaceMatchCandidate,
+  target: FaceMatchTarget | null | undefined,
+): boolean {
+  if (!target) return false;
+  if (target.pickToken && face.pickToken) {
+    return target.pickToken === face.pickToken;
+  }
+  const centroid = face.signature?.centroid;
+  const pt = target.point;
+  if (target.faceName && face.faceName && target.faceName === face.faceName) {
+    if (
+      centroid &&
+      centroid.length >= 3 &&
+      pt &&
+      pt.length >= 3 &&
+      target.normal &&
+      target.normal.length >= 3
+    ) {
+      const dx = centroid[0] - pt[0];
+      const dy = centroid[1] - pt[1];
+      const dz = centroid[2] - pt[2];
+      const planeDist = Math.abs(
+        dx * target.normal[0] + dy * target.normal[1] + dz * target.normal[2],
+      );
+      if (planeDist > 0.25) return false;
+    }
+    return true;
+  }
+  if (centroid && centroid.length >= 3 && pt && pt.length >= 3) {
+    return (
+      Math.hypot(centroid[0] - pt[0], centroid[1] - pt[1], centroid[2] - pt[2]) < 0.25
+    );
+  }
+  return false;
+}
+

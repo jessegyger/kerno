@@ -449,6 +449,7 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
           faceName: picked.faceName,
           origin: picked.origin,
           normal: picked.normal,
+          ...(picked.pickToken ? { pickToken: picked.pickToken } : {}),
           ...(ref ? { faceRef: ref } : {}),
         };
         if (store.tool === 'offset') store.setOffsetBase(faceRef);
@@ -572,6 +573,7 @@ function pointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
   }
 
   if (store.tool === 'offset' || store.tool === 'midplane' || store.angleRefPicking) {
+    host.hoverFace?.(null);
     const planeId = hitConstructionPlane(host, store.editingId);
     if (planeId) {
       useSelectionStore.getState().hoverRegion(null);

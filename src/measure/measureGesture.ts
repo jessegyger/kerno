@@ -381,6 +381,7 @@ function pointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
     store.setHovered(null);
     return false;
   }
+  host.hoverFace?.(null);
   const entity = entityUnderPointer(event, host);
   store.setHovered(entity);
   if (entity) {

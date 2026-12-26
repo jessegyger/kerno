@@ -60,6 +60,7 @@ export type OffsetPlaneBaseRef =
       kind: 'face';
       body: string;
       faceName: string;
+      pickToken?: string;
       origin: Vec3;
       normal: Vec3;
       faceRef?: TopoRef;
@@ -854,6 +855,7 @@ export const OffsetPlaneBaseSchema = z.discriminatedUnion('kind', [
     kind: z.literal('face'),
     body: z.string().min(1),
     faceName: z.string(),
+    pickToken: z.string().optional(),
     origin: Vec3Schema,
     normal: Vec3Schema,
     faceRef: TopoRefSchema.optional(),

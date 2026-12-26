@@ -312,6 +312,7 @@ function initialFaceFromSelection(): OffsetPlaneBaseRef | null {
     kind: 'face',
     body: picked.bodyId,
     faceName: picked.faceName,
+    ...(picked.pickToken ? { pickToken: picked.pickToken } : {}),
     origin: [...picked.origin] as Vec3,
     normal: [...picked.normal] as Vec3,
     ...(picked.ref ? { faceRef: picked.ref } : {}),

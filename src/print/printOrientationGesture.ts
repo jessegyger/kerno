@@ -88,6 +88,7 @@ function pointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
     store.setHoveredOriginPlane(null);
     return false;
   }
+  host.hoverFace?.(null);
 
   if (store.showOrigin) {
     const originPlane = originPlaneUnderPointer(host);
