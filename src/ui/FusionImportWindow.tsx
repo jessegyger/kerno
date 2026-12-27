@@ -23,6 +23,7 @@ import {
   Square,
 } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
+import { useKernelStore } from '../kernel/client';
 import { useDesignStore } from '../session/designStore';
 import { importReport, stepReport, useFusionImportStore, type ImportStep } from '../fusion/importSession';
 import { newlySupportedStepsNeedingReexport } from '../fusion/manifest';
@@ -438,6 +439,20 @@ export function FusionImportWindow() {
   }, [activeIndex, open]);
 
   const currentStep = steps[cursor];
+  const kernelProgress = useKernelStore((s) => s.progress);
+  const kernelProgressDetail = useKernelStore((s) => s.progressDetail);
+  const [busyElapsedSec, setBusyElapsedSec] = useState(0);
+  useEffect(() => {
+    if (!busy) {
+      setBusyElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setBusyElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [busy, cursor]);
   const finished = Boolean(manifest && started && steps.length > 0 && cursor >= steps.length);
   const appliedCount = steps.filter((s) => s.status === 'applied' || s.status === 'warning').length;
   const retry = currentStep?.status === 'error';
@@ -780,22 +795,30 @@ export function FusionImportWindow() {
                     }}
                   >
                     {detailsOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                    <span style={{ fontWeight: 600, flex: 'none' }}>Walk Details</span>
-                    {bodyNames.length > 0 ? (
-                      <span
-                        style={{
-                          color: cssVar('text-secondary'),
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                          flex: 1,
-                        }}
-                      >
-                        · {bodyNames.join(', ')}
-                      </span>
-                    ) : (
-                      <span style={{ flex: 1 }} />
-                    )}
+                    <span style={{ fontWeight: 600, flex: 'none' }}>
+                      {shownStep ? `Step ${shownIdx + 1}: ${shownStep.label}` : 'Walk Details'}
+                    </span>
+                    <span
+                      title={
+                        [
+                          bodyNames.length > 0 ? bodyNames.join(', ') : null,
+                          shownStep?.matchDetail ?? null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || undefined
+                      }
+                      style={{
+                        color: cssVar('text-secondary'),
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                        flex: 1,
+                        minWidth: 0,
+                      }}
+                    >
+                      {bodyNames.length > 0 ? `· ${bodyNames.join(', ')}` : ''}
+                      {shownStep?.matchDetail ? ` · ${shownStep.matchDetail}` : ''}
+                    </span>
                     {pct != null ? (
                       <span
                         style={{
@@ -1020,53 +1043,110 @@ export function FusionImportWindow() {
           </div>
         ) : null}
 
-        {finished ? (
+        {manifest ? (
           <div
             style={{
               display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: '4px 8px',
+              flexDirection: 'column',
+              gap: 4,
+              padding: '5px 8px',
               borderRadius: 6,
-              background: 'rgba(34, 197, 94, 0.12)',
-              border: '1px solid rgba(34, 197, 94, 0.45)',
-              color: '#22c55e',
-              fontSize: 11,
-              fontWeight: 600,
+              border: `1px solid ${finished ? 'rgba(34, 197, 94, 0.45)' : cssVar('border')}`,
+              background: finished ? 'rgba(34, 197, 94, 0.10)' : cssVar('section-bg'),
               flex: 'none',
             }}
           >
-            <CheckCircle2 size={13} style={{ flex: 'none' }} />
-            <span>
-              Finished · {appliedCount} / {steps.length} steps built
-              {issueSteps.length > 0 ? ` (${issueSteps.length} warning${issueSteps.length === 1 ? '' : 's'} / skipped)` : ''}
-            </span>
-          </div>
-        ) : log.length > 0 ? (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              flex: 'none',
-              fontSize: 10.5,
-              color: cssVar('text-muted'),
-              overflow: 'hidden',
-            }}
-          >
-            <span
+            <div
               style={{
-                width: 6,
-                height: 6,
-                borderRadius: 3,
-                flex: 'none',
-                background: log[0].level === 'error' ? cssVar('danger') : log[0].level === 'warn' ? cssVar('palette-construction') : cssVar('text-disabled'),
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 11,
+                color: finished ? '#22c55e' : cssVar('text-secondary'),
+                minWidth: 0,
               }}
-            />
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{log[0].title}</span>
-            {log[0].detail ? (
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>— {log[0].detail}</span>
-            ) : null}
+            >
+              {finished ? (
+                <CheckCircle2 size={13} style={{ flex: 'none', color: '#22c55e' }} />
+              ) : (
+                <span
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: '50%',
+                    flex: 'none',
+                    background: busy
+                      ? cssVar('palette-analysis')
+                      : hasError
+                        ? cssVar('danger')
+                        : issueSteps.length > 0
+                          ? cssVar('palette-construction')
+                          : '#22c55e',
+                  }}
+                />
+              )}
+              <span
+                style={{
+                  fontWeight: 700,
+                  fontVariantNumeric: 'tabular-nums',
+                  color: finished ? '#22c55e' : cssVar('text-primary'),
+                  flex: 'none',
+                }}
+              >
+                {finished
+                  ? `${appliedCount} / ${steps.length} steps`
+                  : started
+                    ? `Step ${Math.min(cursor + 1, steps.length)} / ${steps.length}`
+                    : `0 / ${steps.length} steps`}
+              </span>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0 }}>
+                {busy
+                  ? `· ${currentStep ? currentStep.label : 'Updating model…'}${kernelProgressDetail ? ` · ${kernelProgressDetail}` : ''}`
+                  : finished
+                    ? `· Finished${issueSteps.length > 0 ? ` (${issueSteps.length} warning${issueSteps.length === 1 ? '' : 's'} / skipped)` : ''}`
+                    : log.length > 0
+                      ? `· ${log[0].title}${log[0].detail ? ` — ${log[0].detail}` : ''}`
+                      : '· Ready'}
+              </span>
+              {busy ? (
+                <span
+                  style={{
+                    fontVariantNumeric: 'tabular-nums',
+                    flex: 'none',
+                    color: cssVar('palette-analysis'),
+                    fontWeight: 600,
+                    fontSize: 10.5,
+                  }}
+                >
+                  {`${Math.round(Math.max(0.05, Math.min(1, kernelProgress || 0.1)) * 100)}%`}
+                  {busyElapsedSec > 0 ? ` · ${busyElapsedSec}s` : ''}
+                </span>
+              ) : null}
+            </div>
+            <div
+              style={{
+                height: 4,
+                borderRadius: 2,
+                background: 'rgba(148, 163, 184, 0.2)',
+                overflow: 'hidden',
+              }}
+            >
+              <div
+                style={{
+                  height: '100%',
+                  width: `${
+                    busy
+                      ? Math.max(6, Math.min(100, Math.round((kernelProgress || 0.12) * 100)))
+                      : steps.length > 0
+                        ? Math.round((Math.min(cursor, steps.length) / steps.length) * 100)
+                        : 0
+                  }%`,
+                  background: finished ? '#22c55e' : cssVar('palette-analysis'),
+                  borderRadius: 2,
+                  transition: 'width 200ms ease',
+                }}
+              />
+            </div>
           </div>
         ) : null}
       </div>

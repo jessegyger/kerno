@@ -5,6 +5,7 @@
  * Commands:
  *   node tools/fusion-walk.mjs list [--json]
  *   node tools/fusion-walk.mjs walk <name|key|path> [--limit N] [--stop-on-error] [--json]
+ *   node tools/fusion-walk.mjs verify <name|key|path|--all-golden> [--min-iou 98] [--json]
  *   node tools/fusion-walk.mjs make-test <name|key|path> --name <slug> [--up-to N]
  */
 import fs from 'node:fs';
@@ -62,8 +63,10 @@ function resolveDesignSource(query, libDir) {
   const folder = path.join(libDir, 'designs', match.key);
   const dumpPath = path.join(folder, 'dump.json');
   const manifestPath = path.join(folder, 'manifest.json');
-  if (fs.existsSync(dumpPath)) return { label: match.name || match.key, key: match.key, filePath: dumpPath };
-  if (fs.existsSync(manifestPath)) return { label: match.name || match.key, key: match.key, filePath: manifestPath };
+  const stepPath = path.join(folder, 'model.step');
+  const hasStep = fs.existsSync(stepPath);
+  if (fs.existsSync(dumpPath)) return { label: match.name || match.key, key: match.key, filePath: dumpPath, stepPath: hasStep ? stepPath : null };
+  if (fs.existsSync(manifestPath)) return { label: match.name || match.key, key: match.key, filePath: manifestPath, stepPath: hasStep ? stepPath : null };
   throw new Error(`Design "${match.name || match.key}" has no dump.json or manifest.json on disk.`);
 }
 
@@ -100,7 +103,8 @@ async function withWalkerModule(fn) {
     const mod = await server.ssrLoadModule('/src/fusion/walkerEngine.ts');
     const adapterMod = await server.ssrLoadModule('/src/kernel/adapter.ts');
     const sigMod = await server.ssrLoadModule('/src/fusion/brepSignature.ts');
-    return await fn(mod, adapterMod, sigMod);
+    const verifyMod = await server.ssrLoadModule('/src/fusion/stepVerify.ts');
+    return await fn(mod, adapterMod, sigMod, verifyMod);
   } finally {
     await server.close();
   }
@@ -183,6 +187,95 @@ async function main() {
     process.exit(process.exitCode ?? 0);
   }
 
+  if (cmd === 'verify') {
+    const minIou = flags['min-iou'] !== undefined ? Number(flags['min-iou']) : 98;
+    const allGolden = Boolean(flags['all-golden']);
+    const target = positional[1];
+    if (!allGolden && !target) {
+      throw new Error('Usage: node tools/fusion-walk.mjs verify <name|key|path> [--min-iou 98] [--json]  OR  --all-golden');
+    }
+
+    await withWalkerModule(async ({ FusionWalkerSession }, { SMLibKernelAdapter }, _sigMod, { verifyWalkAgainstStep }) => {
+      const adapter = new SMLibKernelAdapter();
+      await adapter.init();
+
+      const targets = [];
+      if (allGolden) {
+        const fixDir = path.join(ROOT, 'src', 'fusion', '__fixtures__');
+        const fixtures = fs.readdirSync(fixDir).filter((f) => f.endsWith('-full.manifest.json')).sort();
+        const designsDir = path.join(libDir, 'designs');
+        const libDirs = fs.existsSync(designsDir)
+          ? fs.readdirSync(designsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)
+          : [];
+        for (const fx of fixtures) {
+          const filePath = path.join(fixDir, fx);
+          const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+          const designName = raw.source?.designName || fx.replace('-full.manifest.json', '');
+          const norm = designName.toLowerCase().replace(/[^a-z0-9]+/g, '');
+          const matchDir = libDirs.find((d) => d.replace(/\s*\[[0-9a-f]+\]$/i, '').toLowerCase().replace(/[^a-z0-9]+/g, '') === norm);
+          const stepPath = matchDir ? path.join(designsDir, matchDir, 'model.step') : null;
+          targets.push({ label: fx.replace('.manifest.json', ''), filePath, stepPath: stepPath && fs.existsSync(stepPath) ? stepPath : null });
+        }
+      } else {
+        const resolved = resolveDesignSource(target, libDir);
+        const stepPath = resolved.stepPath || path.join(path.dirname(resolved.filePath), 'model.step');
+        targets.push({ label: resolved.label, filePath: resolved.filePath, stepPath: fs.existsSync(stepPath) ? stepPath : null });
+      }
+
+      const results = [];
+      let anyFail = false;
+      if (!asJson && targets.length > 1) {
+        console.log('Design                               | 3D IoU  | Extra mm3  | Missing mm3 | Faces (W/S) | COM Δ   | BBox Δ  | Verdict');
+        console.log('-'.repeat(118));
+      }
+
+      for (const item of targets) {
+        if (!item.stepPath) {
+          if (!asJson) console.log(`${item.label.padEnd(36)} | (no model.step found)`);
+          continue;
+        }
+        const raw = JSON.parse(fs.readFileSync(item.filePath, 'utf8'));
+        const session = await FusionWalkerSession.create(raw, adapter);
+        const report = session.run({ stopOnError: true });
+        const walkSolids = session.getSolids();
+
+        const stepBytes = fs.readFileSync(item.stepPath);
+        const imported = adapter.importBodiesFromData(stepBytes, 'model.step', `verify_${item.label}`);
+        const stepSolids = imported.map((b, idx) => adapter.tessellateSolid(`step_${idx}`, b.shape, b.nameTable));
+
+        const v = verifyWalkAgainstStep(walkSolids, stepSolids);
+        const passed = report.errors === 0 && v.iouPct >= minIou;
+        if (!passed) anyFail = true;
+        results.push({ label: item.label, passed, errors: report.errors, ...v });
+
+        if (!asJson) {
+          if (targets.length === 1) {
+            console.log(`Verify: ${item.label} (${passed ? 'PASS' : 'FAIL'}, minIoU=${minIou}%)`);
+            console.log(`  ${v.summary}`);
+          } else {
+            const verdict = passed ? 'PASS' : 'FAIL';
+            console.log(
+              `${item.label.padEnd(36)} | ` +
+              `${(v.iouPct.toFixed(1) + '%').padStart(7)} | ` +
+              `${Math.round(v.walkOnlyMm3).toLocaleString('en-US').padStart(10)} | ` +
+              `${Math.round(v.stepOnlyMm3).toLocaleString('en-US').padStart(11)} | ` +
+              `${(v.walk.faceCount + '/' + v.step.faceCount).padStart(11)} | ` +
+              `${(v.comDiffMm.toFixed(2) + 'mm').padStart(7)} | ` +
+              `${(v.bboxMaxDiffMm.toFixed(2) + 'mm').padStart(7)} | ` +
+              verdict,
+            );
+          }
+        }
+      }
+
+      if (asJson) {
+        console.log(JSON.stringify(results, null, 2));
+      }
+      if (anyFail) process.exitCode = 1;
+    });
+    process.exit(process.exitCode ?? 0);
+  }
+
   if (cmd === 'make-test') {
     const target = positional[1];
     const slug = typeof flags.name === 'string' ? flags.name.trim() : '';
@@ -215,7 +308,7 @@ async function main() {
       console.log(`Created regression fixture: ${path.relative(ROOT, fixturePath)}`);
       console.log(`Created regression test:    ${path.relative(ROOT, testPath)}`);
     });
-    return;
+    process.exit(0);
   }
 
   console.log(`Kerno Fusion Sketch Walker CLI

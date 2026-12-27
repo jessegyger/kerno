@@ -173,18 +173,58 @@ export function boundaryCycle(ids: readonly string[]): string {
   return [...kept.slice(start), ...kept.slice(0, start)].join(',');
 }
 
+const textContoursCache = new WeakMap<readonly [number, number][][], ReturnType<typeof classifyTextContours>>();
+
+function cachedClassifyTextContours(contours: [number, number][][]): ReturnType<typeof classifyTextContours> {
+  let res = textContoursCache.get(contours);
+  if (!res) {
+    res = classifyTextContours(contours);
+    textContoursCache.set(contours, res);
+  }
+  return res;
+}
+
+interface CachedGroupLoops {
+  features: FeatureNode[];
+  paramsRef: unknown;
+  loops: SketchLoop[];
+}
+
+const groupLoopsCache: CachedGroupLoops[] = [];
+const MAX_GROUP_LOOPS_CACHE = 64;
+
+function lookupGroupLoops(features: FeatureNode[], paramsRef: unknown): SketchLoop[] | null {
+  for (let i = groupLoopsCache.length - 1; i >= 0; i--) {
+    const entry = groupLoopsCache[i];
+    if (entry.paramsRef !== paramsRef || entry.features.length !== features.length) continue;
+    let same = true;
+    for (let j = 0; j < features.length; j++) {
+      if (entry.features[j] !== features[j]) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return entry.loops;
+  }
+  return null;
+}
+
+function storeGroupLoops(features: FeatureNode[], paramsRef: unknown, loops: SketchLoop[]): void {
+  if (groupLoopsCache.length >= MAX_GROUP_LOOPS_CACHE) groupLoopsCache.shift();
+  groupLoopsCache.push({ features, paramsRef, loops });
+}
+
 export function documentLoops(doc: DocumentModel, includeHidden = false): SketchLoop[] {
   const limit = playheadLimit(doc);
   const ctx = parameterContext(doc);
-  const groups = new Map<
+  // First bucket active sketch features by coplanar plane key so unchanged coplanar groups
+  // hit the cache in O(1) without re-sampling splines or re-running planar face walking.
+  const featureBuckets = new Map<
     string,
     {
       plane: PlaneId;
       placement: SketchPlacement | null;
-      segs: Seg[];
-      circles: CircleCandidate[];
-      arcs: DeferredArc[];
-      endpoints: [number, number][];
+      items: { feature: FeatureNode; sketch: NonNullable<ReturnType<typeof readSketch>> }[];
     }
   >();
   for (let i = 0; i < limit; i++) {
@@ -194,14 +234,31 @@ export function documentLoops(doc: DocumentModel, includeHidden = false): Sketch
     const sketch = readSketch(feature);
     if (!sketch) continue;
     const key = coplanarKey(sketch.plane, sketch.placement);
-    const group = groups.get(key) ?? {
-      plane: sketch.plane,
-      placement: sketch.placement,
-      segs: [],
-      circles: [],
-      arcs: [],
-      endpoints: [],
+    let bucket = featureBuckets.get(key);
+    if (!bucket) {
+      bucket = { plane: sketch.plane, placement: sketch.placement, items: [] };
+      featureBuckets.set(key, bucket);
+    }
+    bucket.items.push({ feature, sketch });
+  }
+
+  const loops: SketchLoop[] = [];
+  for (const bucket of featureBuckets.values()) {
+    const bucketFeatures = bucket.items.map((it) => it.feature);
+    const cached = lookupGroupLoops(bucketFeatures, doc.parameters);
+    if (cached) {
+      loops.push(...cached);
+      continue;
+    }
+    const group = {
+      plane: bucket.plane,
+      placement: bucket.placement,
+      segs: [] as Seg[],
+      circles: [] as CircleCandidate[],
+      arcs: [] as DeferredArc[],
+      endpoints: [] as [number, number][],
     };
+    for (const { sketch } of bucket.items) {
     const sameFrame = samePlacement(sketch.placement, group.placement);
     const into = (uv: [number, number]) => rebaseUv(uv, sketch.plane, sketch.placement, group.placement);
     for (const line of sketch.lines) {
@@ -421,10 +478,7 @@ export function documentLoops(doc: DocumentModel, includeHidden = false): Sketch
         }
       } catch {}
     }
-    groups.set(key, group);
-  }
-  const loops: SketchLoop[] = [];
-  for (const group of groups.values()) {
+    }
     const straightSegs = group.segs.slice();
     let minExplicitLen = Infinity;
     for (const seg of straightSegs) {
@@ -436,18 +490,18 @@ export function documentLoops(doc: DocumentModel, includeHidden = false): Sketch
     for (const arc of group.arcs) {
       emitSplitArcSegments(arc, group.endpoints, straightSegs, group.segs, weldTol, group.circles);
     }
-    loops.push(
-      ...closedLoopsFromGroup(
-        group.plane,
-        group.segs,
-        group.circles,
-        group.placement,
-        group.endpoints,
-        straightSegs,
-        group.arcs,
-        weldTol,
-      ),
+    const groupLoops = closedLoopsFromGroup(
+      group.plane,
+      group.segs,
+      group.circles,
+      group.placement,
+      group.endpoints,
+      straightSegs,
+      group.arcs,
+      weldTol,
     );
+    storeGroupLoops(bucketFeatures, doc.parameters, groupLoops);
+    loops.push(...groupLoops);
   }
   for (let i = 0; i < limit; i++) {
     const feature = doc.features[i];
@@ -457,7 +511,7 @@ export function documentLoops(doc: DocumentModel, includeHidden = false): Sketch
     if (!sketch || !sketch.texts || sketch.texts.length === 0) continue;
     for (const text of sketch.texts) {
       if (text.construction) continue;
-      const regions = classifyTextContours(text.contours);
+      const regions = cachedClassifyTextContours(text.contours);
       regions.forEach((region, index) => {
         loops.push({
           key: `text:${sketch.id}:${text.id}:${index}`,
@@ -1180,7 +1234,8 @@ function closedLoopsRaw(
       const uv = walk.map((step) => verts[step.from]);
       const area = signedArea(uv);
       if (area <= 0.05) {
-        failed.add(startId);
+        // Every half-edge on this closed face traces the exact same cycle with the same area.
+        for (const step of walk) failed.add(halfId(step.from, step.to));
         continue;
       }
       for (const step of walk) used.add(halfId(step.from, step.to));

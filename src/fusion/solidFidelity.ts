@@ -12,6 +12,7 @@ export interface SolidMetrics {
   areaMm2: number;
   bbox: [number, number, number, number, number, number];
   centroid: [number, number, number];
+  centerOfMass: [number, number, number];
   faceCount: number;
   edgeCount: number;
 }
@@ -25,6 +26,9 @@ export interface StepFidelityResult {
 
 export function measureTessellatedSolid(solid: TessellatedSolid): SolidMetrics {
   let signedVol6 = 0;
+  let comX24 = 0;
+  let comY24 = 0;
+  let comZ24 = 0;
   let area2 = 0;
   let minX = Infinity;
   let minY = Infinity;
@@ -62,10 +66,14 @@ export function measureTessellatedSolid(solid: TessellatedSolid): SolidMetrics {
       const cz = pos[i2 + 2]!;
 
       // Signed volume contribution: a · (b × c)
-      signedVol6 +=
+      const dv6 =
         ax * (by * cz - bz * cy) +
         ay * (bz * cx - bx * cz) +
         az * (bx * cy - by * cx);
+      signedVol6 += dv6;
+      comX24 += dv6 * (ax + bx + cx);
+      comY24 += dv6 * (ay + by + cy);
+      comZ24 += dv6 * (az + bz + cz);
 
       // Triangle area * 2: |(b - a) × (c - a)|
       const abx = bx - ax;
@@ -85,12 +93,20 @@ export function measureTessellatedSolid(solid: TessellatedSolid): SolidMetrics {
     minX = minY = minZ = maxX = maxY = maxZ = 0;
   }
 
+  const volumeMm3 = Math.abs(signedVol6) / 6;
+  const centroid: [number, number, number] = [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2];
+  const centerOfMass: [number, number, number] =
+    Math.abs(signedVol6) > 1e-9
+      ? [comX24 / (4 * signedVol6), comY24 / (4 * signedVol6), comZ24 / (4 * signedVol6)]
+      : centroid;
+
   return {
     bodyId: solid.bodyId,
-    volumeMm3: Math.abs(signedVol6) / 6,
+    volumeMm3,
     areaMm2: area2 / 2,
     bbox: [minX, minY, minZ, maxX, maxY, maxZ],
-    centroid: [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2],
+    centroid,
+    centerOfMass,
     faceCount: solid.faces.length,
     edgeCount: solid.edges.length,
   };
@@ -189,8 +205,9 @@ export function computeStepFidelity(
         : volMatch;
 
     let bboxMatch = 1;
+    let diag = 1;
     if (exp.bbox) {
-      const diag = Math.hypot(
+      diag = Math.hypot(
         exp.bbox[3] - exp.bbox[0],
         exp.bbox[4] - exp.bbox[1],
         exp.bbox[5] - exp.bbox[2],
@@ -202,7 +219,20 @@ export function computeStepFidelity(
       bboxMatch = 1 - clamp(maxDiff / Math.max(diag, 1), 0, 1);
     }
 
-    const bodyScore = clamp(0.6 * volMatch + 0.25 * areaMatch + 0.15 * bboxMatch, 0, 1);
+    let comMatch = 1;
+    if (exp.centerOfMass) {
+      const comDist = Math.hypot(
+        m.centerOfMass[0] - exp.centerOfMass[0],
+        m.centerOfMass[1] - exp.centerOfMass[1],
+        m.centerOfMass[2] - exp.centerOfMass[2],
+      );
+      // Penalize shifted holes/cutouts: 10% of part diagonal COM shift => 0.0 COM score
+      comMatch = 1 - clamp(comDist / Math.max(diag * 0.1, 1), 0, 1);
+    }
+
+    const bodyScore = exp.centerOfMass
+      ? clamp(0.45 * volMatch + 0.2 * areaMatch + 0.15 * bboxMatch + 0.2 * comMatch, 0, 1)
+      : clamp(0.6 * volMatch + 0.25 * areaMatch + 0.15 * bboxMatch, 0, 1);
     weightedScore += bodyScore * expVol;
     totalWeight += expVol;
   }

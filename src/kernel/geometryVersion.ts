@@ -57,6 +57,7 @@ export const GEOMETRY_CHANGES: readonly GeometryChange[] = [
   { epoch: 9, features: ['solid.revolve', 'solid.loft'], note: 'Join touching bodies cleanly in Revolve and Loft' },
   { epoch: 10, features: ['solid.extrude', 'solid.combine'], note: 'Avoid 1 µm phantom skins when shifting flush cut tools' },
   { kernos: '0.6.97', features: [], note: 'Faster live-drag Forge preview volume checks' },
+  { kernos: '0.6.98', features: ['solid.fillet'], note: 'Stop convex circular hole fillets clear of perpendicular concave walls' },
 ];
 
 /** Installed Kernos (`@classcad/smlibwasm`) version, e.g. `0.6.79`. */

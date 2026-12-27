@@ -9,6 +9,7 @@
 import type { FusionManifest } from './manifest';
 
 const PREFIX = 'gcad.fusion.import.';
+const NOTES_PREFIX = 'gcad.fusion.notes.';
 /** Newest first. Each record is a manifest; a big design is about half a megabyte. */
 const KEEP = 3;
 
@@ -92,7 +93,18 @@ export function loadImport(gcadDesignId: string | null): SavedImport | null {
     const raw = store.getItem(`${PREFIX}${gcadDesignId}`);
     if (!raw) return null;
     const saved = JSON.parse(raw) as SavedImport;
-    return saved?.version === 1 && saved.manifest ? saved : null;
+    if (!(saved?.version === 1 && saved.manifest)) return null;
+    try {
+      const notesRaw = store.getItem(`${NOTES_PREFIX}${gcadDesignId}`);
+      if (notesRaw) {
+        const extra = JSON.parse(notesRaw) as { skips?: number[]; notes?: SavedStepNote[] };
+        if (Array.isArray(extra.skips)) saved.skips = extra.skips;
+        if (Array.isArray(extra.notes)) saved.notes = extra.notes;
+      }
+    } catch {
+      // Ignore malformed sidecar notes; keep base record.
+    }
+    return saved;
   } catch {
     return null;
   }
@@ -103,13 +115,23 @@ export function rememberSkips(
   skips: number[],
   notes?: SavedStepNote[],
 ): void {
-  const saved = loadImport(gcadDesignId);
-  if (!saved || !gcadDesignId) return;
-  saveImport({ ...saved, skips, ...(notes !== undefined ? { notes } : {}) });
+  const store = storage();
+  if (!store || !gcadDesignId) return;
+  // Store lightweight step notes/skips in a tiny sidecar key (~2 KB) instead of re-serializing
+  // the full 500 KB–2 MB manifest JSON on every single step of a long walk.
+  try {
+    store.setItem(
+      `${NOTES_PREFIX}${gcadDesignId}`,
+      JSON.stringify({ skips, ...(notes !== undefined ? { notes } : {}) }),
+    );
+  } catch {
+    // Ignore quota errors on sidecar notes.
+  }
 }
 
 export function forgetImport(gcadDesignId: string | null): void {
   const store = storage();
   if (!store || !gcadDesignId) return;
   store.removeItem(`${PREFIX}${gcadDesignId}`);
+  store.removeItem(`${NOTES_PREFIX}${gcadDesignId}`);
 }

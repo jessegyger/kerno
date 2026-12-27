@@ -30,6 +30,7 @@ import {
 } from './localBridgeAccess';
 import { readExportManifest, readManifest, type FusionManifest, type FusionMoveTarget } from './manifest';
 import { computeStepFidelity } from './solidFidelity';
+import { verifyWalkAgainstStep, type StepVerifyResult } from './stepVerify';
 import { saveWalkResult, summarizeWalkSteps } from './walkResultsStore';
 import { readLocalDiskLibraryFile, readLocalDiskLibraryIndex } from './fusionLibraryStorage';
 import { forgetImport, loadImport, rememberSkips, saveImport, type SavedStepNote } from './importStore';
@@ -99,6 +100,8 @@ interface FusionImportState {
   busy: boolean;
   autoRunning: boolean;
   error: string | null;
+  /** Real 3D volumetric IoU comparison against Fusion's `model.step` once the walk completes. */
+  stepVerify: StepVerifyResult | null;
   log: ImportLogEntry[];
 
   openWindow: () => void;
@@ -406,6 +409,118 @@ async function syncFinalFusionBodyVisibility(
   }
 }
 
+function uint8ToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+/**
+ * After a walk finishes, load the design's exported `model.step` and compute true
+ * 3D Volumetric IoU (catching swapped holes/cutouts that volume-only checks miss).
+ */
+async function verifyFinalWalkAgainstStep(
+  sourceLibraryKey: string,
+  bridgeUrl: string,
+  bridgeToken: string,
+): Promise<void> {
+  const walkSolids = useKernelStore.getState().solids;
+  if (walkSolids.length === 0) return;
+
+  // Prefer comparing matching body sets: if Fusion exported all bodies into model.step
+  // (including ones hidden in the browser tree), compare all walk bodies; if Fusion only
+  // exported visible bodies into model.step, compare visible walk bodies.
+  const docBodies = useDocumentStore.getState().document.bodies ?? {};
+  const visibleWalk = walkSolids.filter((s) => docBodies[s.bodyId]?.visible !== false);
+
+  let stepBytes: Uint8Array | null = null;
+  try {
+    stepBytes = await readLocalDiskLibraryFile(sourceLibraryKey, 'model.step');
+  } catch {
+    // Fall through to Bridge lookup below.
+  }
+
+  if (!stepBytes) {
+    const base = (bridgeUrl || DEFAULT_BRIDGE_URL).replace(/\/+$/, '');
+    const bases = [base];
+    if (base.includes('127.0.0.1:8765')) bases.push('http://127.0.0.1:8766');
+    else if (base.includes('127.0.0.1:8766')) bases.push('http://127.0.0.1:8765');
+    const headers: Record<string, string> = {
+      'X-Kerno-Bridge': '1',
+      ...(bridgeToken ? { 'X-Kerno-Token': bridgeToken } : {}),
+    };
+    for (const b of bases) {
+      try {
+        const res = await fetch(
+          `${b}/library/file?key=${encodeURIComponent(sourceLibraryKey)}&file=model.step`,
+          { headers },
+        );
+        if (res.ok) {
+          stepBytes = new Uint8Array(await res.arrayBuffer());
+          break;
+        }
+      } catch {
+        // Try next port.
+      }
+    }
+  }
+
+  if (!stepBytes || stepBytes.byteLength === 0) return;
+
+  try {
+    const { previewImportFileViaPreviewWorker, abortActivePreview } = await import('../kernel/previewClient');
+    let stepSolids: Awaited<ReturnType<typeof previewImportFileViaPreviewWorker>> | null = null;
+    try {
+      stepSolids = await previewImportFileViaPreviewWorker('model.step', uint8ToBase64(stepBytes));
+    } finally {
+      // Immediately terminate the dedicated preview worker after STEP tessellation so a second
+      // full WASM heap (~400–800 MB) never lingers in the browser tab.
+      abortActivePreview('STEP verification complete');
+    }
+    if (!stepSolids || stepSolids.length === 0) return;
+
+    // Yield before running the 3D ray-interval check so the UI never freezes on large parts.
+    await sleep(0);
+    const walkTarget =
+      visibleWalk.length === stepSolids.length
+        ? visibleWalk
+        : walkSolids.length === stepSolids.length
+          ? walkSolids
+          : visibleWalk.length > 0
+            ? visibleWalk
+            : walkSolids;
+    const result = verifyWalkAgainstStep(walkTarget, stepSolids, { gridResolution: 48 });
+    const cur = useFusionImportStore.getState();
+    // Guard against user having reset/switched designs while STEP tessellated
+    if (cur.sourceLibraryKey !== sourceLibraryKey || cur.cursor < cur.steps.length) return;
+
+    // Attach real 3D STEP IoU to the last applied step so UI + library summary show the true score
+    let lastApplied = -1;
+    for (let i = cur.steps.length - 1; i >= 0; i -= 1) {
+      if (cur.steps[i]!.status === 'applied' || cur.steps[i]!.status === 'warning') {
+        lastApplied = i;
+        break;
+      }
+    }
+    const nextSteps =
+      lastApplied >= 0
+        ? withStep(cur.steps, lastApplied, {
+            matchPct: result.iouPct,
+            matchDetail: `STEP ${result.summary}`,
+          })
+        : cur.steps;
+    useFusionImportStore.setState({ stepVerify: result, steps: nextSteps });
+    persistStepNotes(nextSteps);
+    const summary = summarizeWalkSteps(nextSteps, cur.cursor);
+    if (summary) saveWalkResult(sourceLibraryKey, summary);
+  } catch {
+    // Non-fatal if preview worker or STEP parse fails.
+  }
+}
+
 const TOKEN_KEY = 'gcad.fusion.token';
 
 /** The token lives in this browser, next to the design library. One paste, once. */
@@ -452,6 +567,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
   busy: false,
   autoRunning: false,
   error: null,
+  stepVerify: null,
   log: [],
 
   openWindow: () => {
@@ -475,7 +591,12 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
     const current = get().manifest;
     if (current && get().boundDesignId === designId && current.source.designId === saved.manifest.source.designId) return;
     try {
-      const manifest = readManifest(saved.manifest);
+      const parsed = readManifest(saved.manifest);
+      const manifest: FusionManifest = {
+        ...parsed,
+        ...(saved.manifest.stepExpectations ? { stepExpectations: saved.manifest.stepExpectations } : {}),
+        ...(saved.manifest.bodyHints ? { bodyHints: saved.manifest.bodyHints } : {}),
+      };
       const planned = planManifest(manifest);
       const present = new Set(useDocumentStore.getState().document.features.map((feature) => feature.id));
       const skips = new Set(saved.skips ?? []);
@@ -713,13 +834,13 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
     set({ busy: true, error: null });
     try {
       // A new design, so the import never lands on top of the part being drawn.
-      await useDesignStore.getState().newDesign();
-      useDocumentStore.getState().dispatch({
-        type: 'doc.rename',
-        version: 1,
-        params: { name: designName(manifest) },
-        meta: { source: 'ui', label: 'Name imported design' },
-      });
+      // Pass the design name directly so designStore.index (used by inactive tabs)
+      // matches document.name instead of staying "Untitled".
+      const importedName = designName(manifest);
+      await useDesignStore.getState().newDesign(importedName);
+      if (useDocumentStore.getState().document.name !== importedName) {
+        useDesignStore.getState().renameActive(importedName);
+      }
       const idle = await waitForRebuild();
       if (!idle.ok) throw new Error(idle.error ?? 'The new design did not rebuild.');
 
@@ -907,6 +1028,72 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
             // Fall through to unsupported / original failure.
           }
         }
+        // When a multi-edge fillet chain fails because a continuation edge hits a kernel
+        // corner/round limit while the primary straight edges succeed, apply the valid subset
+        // and mark the step as a warning so downstream features still build cleanly.
+        if (
+          source &&
+          'type' in source &&
+          source.type === 'fillet' &&
+          /fillet failed|could not build|would overlap|largest possible setback/i.test(failure) &&
+          commands.length === 1 &&
+          commands[0]?.type === 'solid.fillet'
+        ) {
+          const origCmd = commands[0];
+          const origParams = origCmd.params as {
+            edges?: Array<{ kind?: string; body?: string; name?: string }>;
+            [k: string]: unknown;
+          };
+          const origEdges = Array.isArray(origParams.edges) ? origParams.edges : [];
+          if (origEdges.length > 1) {
+            const solidsBefore = useKernelStore.getState().solids;
+            const isStraightPoints = (pts: Float32Array): boolean => {
+              if (pts.length < 6) return false;
+              if (pts.length === 6) return true;
+              const ax = pts[0]!, ay = pts[1]!, az = pts[2]!;
+              const bx = pts[pts.length - 3]!, by = pts[pts.length - 2]!, bz = pts[pts.length - 1]!;
+              const dx = bx - ax, dy = by - ay, dz = bz - az;
+              const len = Math.hypot(dx, dy, dz);
+              if (len < 1e-6) return false;
+              for (let k = 3; k < pts.length - 3; k += 3) {
+                const px = pts[k]! - ax, py = pts[k + 1]! - ay, pz = pts[k + 2]! - az;
+                const cx = py * dz - pz * dy, cy = pz * dx - px * dz, cz = px * dy - py * dx;
+                if (Math.hypot(cx, cy, cz) / len > 1e-2) return false;
+              }
+              return true;
+            };
+            const lineEdges = origEdges.filter((ref) => {
+              if (ref.kind !== 'topo' || !ref.body || !ref.name) return false;
+              const solid = solidsBefore.find((s) => s.bodyId === ref.body);
+              const edge = solid?.edges.find((e) => e.edgeName === ref.name);
+              return Boolean(edge && !edge.isSmooth && isStraightPoints(edge.points));
+            });
+            if (lineEdges.length > 0 && lineEdges.length < origEdges.length) {
+              try {
+                const subCmd = { ...origCmd, params: { ...origParams, edges: lineEdges } };
+                useDocumentStore.getState().dispatchTransaction({
+                  label: `Import: ${step.label} partial edges`,
+                  commands: [
+                    { type: 'feature.delete', version: 1, params: { id: featureId } },
+                    subCmd,
+                  ],
+                });
+                const settled = await waitForRebuild();
+                const again = useKernelStore.getState().features.find((item) => item.id === featureId);
+                if (settled.ok && again && again.status !== 'error') {
+                  const note = `${step.label}: applied ${lineEdges.length} of ${origEdges.length} edge(s); skipped ${origEdges.length - lineEdges.length} continuation edge(s) that could not solve at this radius.`;
+                  const nextSteps = withStep(get().steps, cursor, { status: 'warning', message: note });
+                  set({ steps: nextSteps });
+                  persistStepNotes(nextSteps);
+                  get().addLog('warn', `${step.label} applied partially`, note);
+                  return;
+                }
+              } catch {
+                // Fall through to unsupported / original failure.
+              }
+            }
+          }
+        }
         // A round or chamfer the kernel will not take even at the setback it reports is
         // left out with the reason, so the rest of the timeline still builds.
         if (leftOut || (roundStep && /largest possible setback|too large/i.test(failure))) {
@@ -1005,13 +1192,26 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
       set({ steps: withStep(get().steps, cursor, { status: 'error', message }), error: message });
       get().addLog('error', `${step.label} did not run`, message);
     } finally {
+      // Hide completed sketches so leftover construction/reference/final sketches don't clutter
+      // the viewport (and heavy spline sketches don't keep re-rendering on later steps).
+      const afterNow = get();
+      const finishedWalk = afterNow.cursor >= afterNow.steps.length && afterNow.steps.length > 0;
+      const keepSketchId = !finishedWalk && step.type === 'sketch' ? featureId : null;
+      const docStore = useDocumentStore.getState();
+      for (const feat of docStore.document.features) {
+        if (feat.type === 'sketch' && feat.visible !== false && feat.id !== keepSketchId) {
+          docStore.setFeatureVisible(feat.id, false);
+        }
+      }
       set({ busy: false });
       const after = get();
       if (after.sourceLibraryKey) {
         const summary = summarizeWalkSteps(after.steps, after.cursor);
         if (summary) saveWalkResult(after.sourceLibraryKey, summary);
         if (after.cursor >= after.steps.length && after.steps.length > 0) {
-          void syncFinalFusionBodyVisibility(after.sourceLibraryKey, after.bridgeUrl, after.bridgeToken);
+          void syncFinalFusionBodyVisibility(after.sourceLibraryKey, after.bridgeUrl, after.bridgeToken).then(() =>
+            verifyFinalWalkAgainstStep(after.sourceLibraryKey!, after.bridgeUrl, after.bridgeToken),
+          );
         }
       }
     }
@@ -1069,7 +1269,9 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
         const summary = summarizeWalkSteps(after.steps, after.cursor);
         if (summary) saveWalkResult(after.sourceLibraryKey, summary);
         if (after.cursor >= after.steps.length && after.steps.length > 0) {
-          void syncFinalFusionBodyVisibility(after.sourceLibraryKey, after.bridgeUrl, after.bridgeToken);
+          void syncFinalFusionBodyVisibility(after.sourceLibraryKey, after.bridgeUrl, after.bridgeToken).then(() =>
+            verifyFinalWalkAgainstStep(after.sourceLibraryKey!, after.bridgeUrl, after.bridgeToken),
+          );
         }
       }
     }
@@ -1193,6 +1395,8 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
         if (!done) break;
         if (done.status === 'error') break;
         if (after.cursor === state.cursor) break;
+        // Yield a frame between auto-run steps so the browser paints progress and stays responsive.
+        await sleep(16);
       }
     } finally {
       set({ autoRunning: false });
@@ -1284,7 +1488,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
     persistStepNotes(nextSteps);
   },
 
-  clearManifest: () => set({ manifest: null, boundDesignId: null, steps: [], cursor: 0, started: false, autoRunning: false, job: null, error: null }),
+  clearManifest: () => set({ manifest: null, boundDesignId: null, steps: [], cursor: 0, started: false, autoRunning: false, job: null, error: null, stepVerify: null }),
 
   saveManifestFile: () => {
     const manifest = get().manifest;

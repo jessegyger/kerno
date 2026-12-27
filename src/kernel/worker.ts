@@ -341,6 +341,7 @@ type HydrationOutcome =
 
 /** Tip prefix keys already persisted to durable storage (OPFS / host disk) in this worker session. */
 const persistedTipKeys = new Set<string>();
+const pendingCheckpointTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 /**
  * Designs whose RAM cache holds geometry hydrated from a checkpoint that a later geometry
@@ -613,11 +614,19 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       self.postMessage(response, { transfer: transferables });
 
       // Serialize & persist B-Rep checkpoint after posting the mesh so the viewport renders first.
+      // Debounce per document so rapid multi-step walks (e.g. 91-step Fusion walks) only serialize
+      // and gzip ONE checkpoint when the walk settles instead of 91 full B-Rep snapshots in a row.
+      const prevCkptTimer = pendingCheckpointTimers.get(data.document.id);
+      if (prevCkptTimer !== undefined) {
+        clearTimeout(prevCkptTimer);
+        pendingCheckpointTimers.delete(data.document.id);
+      }
       if (!data.preview && rebuilt.buildCheckpoint) {
         const buildCkpt = rebuilt.buildCheckpoint;
         const ckptGen = data.generation;
         const ckptDocId = data.document.id;
-        setTimeout(() => {
+        const timer = setTimeout(() => {
+          pendingCheckpointTimers.delete(ckptDocId);
           // Only skip if a newer regen for the SAME document superseded this one; never drop
           // a finished checkpoint just because the user switched to a different design tab.
           if (ckptGen < latestFullRegenGen && latestFullRegenDocId === ckptDocId) return;
@@ -669,7 +678,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           } catch (err) {
             console.warn(`[gcad:checkpoint] deferred checkpoint build failed:`, err);
           }
-        }, 0);
+        }, 1200);
+        pendingCheckpointTimers.set(ckptDocId, timer);
       }
     } catch (err: any) {
       self.postMessage({

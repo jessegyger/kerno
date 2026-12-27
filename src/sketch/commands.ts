@@ -2218,6 +2218,146 @@ globalCommandRegistry.register({
   },
 });
 
+const AddCurvesBatchSchema = z.object({
+  sketch: z.string(),
+  plane: z.enum(['xy', 'xz', 'yz']),
+  lines: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        start: XyPoint,
+        length: z.union([z.number(), z.string()]),
+        angle: z.union([z.number(), z.string()]),
+        construction: z.boolean().optional(),
+      }),
+    )
+    .optional(),
+  circles: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        center: XyPoint,
+        radius: z.union([z.number(), z.string()]),
+        construction: z.boolean().optional(),
+      }),
+    )
+    .optional(),
+  arcs: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        start: XyPoint,
+        end: XyPoint,
+        mid: XyPoint,
+        construction: z.boolean().optional(),
+      }),
+    )
+    .optional(),
+  splines: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        points: z.array(XyPoint).min(2),
+        closed: z.boolean().optional(),
+        construction: z.boolean().optional(),
+        ptIds: z.array(z.string()).optional(),
+      }),
+    )
+    .optional(),
+});
+
+globalCommandRegistry.register({
+  type: 'sketch.addCurvesBatch',
+  version: 1,
+  description: 'Adds a batch of lines, circles, arcs, and splines to a sketch and solves once.',
+  schema: AddCurvesBatchSchema,
+  execute: (doc, params) => {
+    const found = findSketch(doc, params.sketch);
+    if (!found) throw new Error(`No sketch named '${params.sketch}'.`);
+    if (found.sketch.plane !== params.plane) {
+      throw new Error(`Sketch ${found.sketch.name} is on the ${found.sketch.plane} plane.`);
+    }
+    const ctx = parameterContext(doc);
+    const nextLines = found.sketch.lines.slice();
+    for (const item of params.lines ?? []) {
+      const lineId = item.id || mintId('ln_');
+      const line: SketchLine = {
+        id: lineId,
+        start: [item.start[0], item.start[1]],
+        length: toExpression(item.length, 'length'),
+        angle: toExpression(item.angle, 'angle'),
+        ...(item.construction ? { construction: true } : {}),
+        p1: `${lineId}_p1`,
+        p2: `${lineId}_p2`,
+      };
+      const ends = lineWorld(found.sketch.plane, line, ctx, found.sketch.placement);
+      const len = Math.hypot(ends.end[0] - ends.start[0], ends.end[1] - ends.start[1], ends.end[2] - ends.start[2]);
+      if (len <= 0) throw new Error('Line length must be greater than zero.');
+      nextLines.push(line);
+    }
+    const nextCircles = found.sketch.circles.slice();
+    for (const item of params.circles ?? []) {
+      const r = lengthMm(item.radius, ctx);
+      if (r <= 0) throw new Error('Circle radius must be greater than zero.');
+      const circleId = item.id || mintId('cir_');
+      nextCircles.push({
+        id: circleId,
+        center: [item.center[0], item.center[1]],
+        radius: toExpression(item.radius, 'length'),
+        ...(item.construction ? { construction: true } : {}),
+        centerId: `${circleId}_c`,
+      });
+    }
+    const nextArcs = found.sketch.arcs.slice();
+    for (const item of params.arcs ?? []) {
+      const chord = Math.hypot(item.end[0] - item.start[0], item.end[1] - item.start[1]);
+      if (chord < 1e-6) throw new Error('Arc start and end points must be distinct.');
+      const arcId = item.id || mintId('arc_');
+      nextArcs.push({
+        id: arcId,
+        start: [item.start[0], item.start[1]],
+        end: [item.end[0], item.end[1]],
+        mid: [item.mid[0], item.mid[1]],
+        ...(item.construction ? { construction: true } : {}),
+        p1: `${arcId}_p1`,
+        p2: `${arcId}_p2`,
+        centerId: `${arcId}_c`,
+      });
+    }
+    const nextSplines = found.sketch.splines.slice();
+    for (const item of params.splines ?? []) {
+      const minPts = item.closed ? 3 : 2;
+      if (item.points.length < minPts) throw new Error(`Spline requires at least ${minPts} points.`);
+      const splineId = item.id || mintId('sp_');
+      const ptIds =
+        item.ptIds && item.ptIds.length === item.points.length
+          ? item.ptIds
+          : item.points.map((_, i) => `${splineId}_pt_${i}`);
+      nextSplines.push({
+        id: splineId,
+        points: item.points.map((p) => [p[0], p[1]] as [number, number]),
+        ...(item.closed ? { closed: true } : {}),
+        ...(item.construction ? { construction: true } : {}),
+        ptIds,
+      });
+    }
+    const rawParams: SketchParams = {
+      plane: found.sketch.plane,
+      lines: nextLines,
+      circles: nextCircles,
+      arcs: nextArcs,
+      splines: nextSplines,
+      entities: found.sketch.entities,
+      constraints: found.sketch.constraints,
+      dimensions: found.sketch.dimensions,
+      solved: found.sketch.solved,
+      ...(found.sketch.placement ? { placement: found.sketch.placement } : {}),
+      ...(found.sketch.outline.length ? { outline: found.sketch.outline } : {}),
+    };
+    return updateSketchFeatureWithSolve(doc, found.feature, rawParams);
+  },
+});
+
 const InsertSplinePointSchema = z.object({
   sketch: z.string(),
   splineId: z.string(),

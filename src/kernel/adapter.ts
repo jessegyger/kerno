@@ -802,11 +802,11 @@ export class SMLibKernelAdapter {
   private readonly maxImportCacheEntries = 6;
   private prefixCache = new Map<string, CachedPrefixEntry>();
   private prefixCacheSeq = 0;
-  private readonly maxPrefixCacheEntries = 128;
-  private readonly maxPinnedPrefixEntries = 16;
+  private readonly maxPrefixCacheEntries = 32;
+  private readonly maxPinnedPrefixEntries = 8;
   private stepCache = new Map<string, CachedStepEntry>();
   private stepCacheSeq = 0;
-  private readonly maxStepCacheEntries = 256;
+  private readonly maxStepCacheEntries = 64;
   private tessCache = new WeakMap<object, Map<string, TessellatedSolid>>();
   private bodyIncrementalTessCache = new Map<string, BodyIncrementalTessCache>();
   private tessQuality: ResolvedTessQuality = DEFAULT_RESOLVED_TESS_QUALITY;
@@ -975,7 +975,10 @@ export class SMLibKernelAdapter {
   }
 
   private evictStepCache(): void {
-    while (this.stepCache.size > this.maxStepCacheEntries) {
+    const mem = this.getMemoryUsage();
+    const wasmMb = mem ? mem.used / (1024 * 1024) : 0;
+    const effectiveMaxStep = wasmMb > 220 ? 12 : wasmMb > 140 ? 24 : this.maxStepCacheEntries;
+    while (this.stepCache.size > effectiveMaxStep) {
       let oldestKey: string | null = null;
       let oldestUsed = Infinity;
       for (const [k, entry] of this.stepCache) {
@@ -1281,7 +1284,13 @@ export class SMLibKernelAdapter {
       pinnedCount -= 1;
     }
 
-    while (this.prefixCache.size > this.maxPrefixCacheEntries) {
+    // Under high WASM heap pressure (e.g. long multi-body walks with dense NURBS text faces),
+    // aggressively trim unpinned cache entries so the browser tab never hits Out of Memory.
+    const mem = this.getMemoryUsage();
+    const wasmMb = mem ? mem.used / (1024 * 1024) : 0;
+    const effectiveMaxPrefix = wasmMb > 220 ? 6 : wasmMb > 140 ? 12 : this.maxPrefixCacheEntries;
+
+    while (this.prefixCache.size > effectiveMaxPrefix) {
       // Prefer evicting unpinned intermediate steps so open tabs' tip snapshots survive tab switches.
       let oldestKey: string | null = null;
       let oldestUsed = Infinity;
@@ -7374,11 +7383,68 @@ export class SMLibKernelAdapter {
         try {
           const unioned = unionProfiles2D(loops);
           if (unioned && unioned.length > 0) {
+            // Preserve original sketch edgeIds (splines + arcs + lines) across 2D Clipper2 union
+            // so spline and arc boundaries stay single smooth NURBS/cylindrical faces instead of
+            // collapsing into dozens of flat vertical strip facets.
+            let allSplineIds: Set<string> | undefined;
+            const origSegs: { ax: number; ay: number; bx: number; by: number; eid: string }[] = [];
+            if (hasSmoothSplines) {
+              allSplineIds = new Set<string>();
+              for (const l of loops) {
+                if (l.splineIds) {
+                  for (const sid of l.splineIds) allSplineIds.add(sid);
+                }
+                if (!l.edgeIds || l.edgeIds.length !== l.uv.length) continue;
+                const n = l.uv.length;
+                for (let k = 0; k < n; k += 1) {
+                  const eid = l.edgeIds[k];
+                  if (!eid) continue;
+                  const a = l.uv[k]!;
+                  const b = l.uv[(k + 1) % n]!;
+                  origSegs.push({ ax: a[0], ay: a[1], bx: b[0], by: b[1], eid });
+                }
+              }
+            }
+            const recoverEdgeIds = (uv: [number, number][]): string[] | undefined => {
+              if (!allSplineIds || origSegs.length === 0) return undefined;
+              const n = uv.length;
+              const out: string[] = new Array(n);
+              let anySpline = false;
+              const tol2 = 1e-4; // 0.01 mm squared
+              for (let k = 0; k < n; k += 1) {
+                const a = uv[k]!;
+                const b = uv[(k + 1) % n]!;
+                const mx = 0.5 * (a[0] + b[0]);
+                const my = 0.5 * (a[1] + b[1]);
+                let matched = `u_${k}`;
+                for (const seg of origSegs) {
+                  const smx = 0.5 * (seg.ax + seg.bx);
+                  const smy = 0.5 * (seg.ay + seg.by);
+                  const dm2 = (mx - smx) * (mx - smx) + (my - smy) * (my - smy);
+                  if (dm2 <= tol2) {
+                    matched = seg.eid;
+                    if (allSplineIds.has(seg.eid)) anySpline = true;
+                    break;
+                  }
+                }
+                out[k] = matched;
+              }
+              return anySpline ? out : undefined;
+            };
             let builtUnion: SmlibPart | null = null;
             const pieces: SmlibPart[] = [];
             for (const uLoop of unioned) {
+              const uEdgeIds = recoverEdgeIds(uLoop.uv);
               const piece = extrudeSketchRegion(
-                buildRegionWithHoles(this.smlib, host, uLoop.uv, uLoop.holes, undefined, undefined, polygonOnly),
+                buildRegionWithHoles(
+                  this.smlib,
+                  host,
+                  uLoop.uv,
+                  uLoop.holes,
+                  uEdgeIds,
+                  uEdgeIds ? allSplineIds : undefined,
+                  polygonOnly,
+                ),
               );
               pieces.push(piece);
               builtUnion = builtUnion ? builtUnion.fuse(piece) : piece;
@@ -14994,9 +15060,15 @@ function buildSplineAwareEdges(
         let pushedArc = false;
         if (j - i >= 2) {
           const midPt = orderedUv[i + Math.floor((j - i) / 2)]!;
-          const ax = a[0], ay = a[1];
+          // When a run has >= 4 segments, fit the circle from interior vertices (i+1, mid, j-1)
+          // so chord-intersection rounding at chopped arc endpoints (a, endPt) doesn't distort
+          // the circle fit, while still requiring every interior vertex to lie on the exact
+          // circle within 1e-3 mm (rejecting gently-curved non-circular polylines/splines).
+          const fitA = j - i >= 4 ? orderedUv[i + 1]! : a;
+          const fitC = j - i >= 4 ? orderedUv[j - 1]! : endPt;
+          const ax = fitA[0], ay = fitA[1];
           const bx = midPt[0], by = midPt[1];
-          const cx = endPt[0], cy = endPt[1];
+          const cx = fitC[0], cy = fitC[1];
           const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
           if (Math.abs(d) > 1e-8) {
             const a2 = ax * ax + ay * ay;
@@ -15006,10 +15078,12 @@ function buildSplineAwareEdges(
             const uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
             const r = Math.hypot(ax - ux, ay - uy);
             if (r > 1e-4 && r < 1e6) {
+              const endTol = j - i >= 4 ? Math.max(0.015, r * 2.5e-3) : 1e-3;
               let allOnCircle = true;
               for (let k = i; k <= j; k += 1) {
                 const p = k === j ? endPt : orderedUv[k]!;
-                if (Math.abs(Math.hypot(p[0] - ux, p[1] - uy) - r) > 1e-3) {
+                const tol = k === i || k === j ? endTol : 1e-3;
+                if (Math.abs(Math.hypot(p[0] - ux, p[1] - uy) - r) > tol) {
                   allOnCircle = false;
                   break;
                 }

@@ -4558,7 +4558,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         applyAppearanceToMaterial(
           mat,
           useBodyAppearance ? effectiveBodyAppearance : undefined,
-          bodyMeta?.color && !bodySelected && !bodyHovered ? bodyMeta.color : baseStyle.color,
+          baseStyle.color,
           0.34,
           0.12,
           opacity,
@@ -4620,7 +4620,8 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
           combineActive ||
           patRectActive ||
           patCircActive ||
-          patPathActive;
+          patPathActive ||
+          (appearanceActive && appearanceTargetMode === 'body');
         const hasHover = hoveredFace != null && !toolOwnsFaceHover;
         const batchedHoverByToken =
           hasHover && solid.faces.some((f) => f.pickToken === hoveredFace);
@@ -5080,7 +5081,8 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
           combineActive ||
           patRectActive ||
           patCircActive ||
-          patPathActive;
+          patPathActive ||
+          (appearanceActive && appearanceTargetMode === 'body');
         const isHovered =
           isShellBodyHover ||
           isAppearanceBodyMode ||

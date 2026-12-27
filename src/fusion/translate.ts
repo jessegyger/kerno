@@ -786,7 +786,48 @@ export function sketchCommands(
     .map((curve, curveIndex) => ({ curve, curveIndex }))
     .filter(({ curve }) => !(curve.kind === 'line' && Math.hypot(curve.end[0] - curve.start[0], curve.end[1] - curve.start[1]) <= 1e-9));
   const validCurves = new Set(keptCurves.map((c) => c.curveIndex));
-  const curves = keptCurves.map(({ curve, curveIndex }) => curveCommand(stepIndex, curve, curveIndex));
+  const curves: Command[] = [];
+  if (keptCurves.length === 1) {
+    curves.push(curveCommand(stepIndex, keptCurves[0]!.curve, keptCurves[0]!.curveIndex));
+  } else if (keptCurves.length > 1) {
+    const lines: Array<{ id: string; start: [number, number]; length: string; angle: string; construction?: boolean }> = [];
+    const circles: Array<{ id: string; center: [number, number]; radius: string; construction?: boolean }> = [];
+    const arcs: Array<{ id: string; start: [number, number]; mid: [number, number]; end: [number, number]; construction?: boolean }> = [];
+    const splines: Array<{ id: string; points: [number, number][]; closed?: boolean; construction?: boolean }> = [];
+    for (const { curve, curveIndex } of keptCurves) {
+      const id = curveGcadId(stepIndex, curveIndex);
+      const construction = curve.construction ? { construction: true } : {};
+      if (curve.kind === 'circle') {
+        circles.push({ id, center: curve.center, radius: mmText(curve.radius), ...construction });
+      } else if (curve.kind === 'arc') {
+        arcs.push({ id, start: curve.start, mid: curve.mid, end: curve.end, ...construction });
+      } else if (curve.kind === 'spline') {
+        splines.push({ id, points: curve.points, ...(curve.closed ? { closed: true } : {}), ...construction });
+      } else {
+        const dx = curve.end[0] - curve.start[0];
+        const dy = curve.end[1] - curve.start[1];
+        lines.push({
+          id,
+          start: curve.start,
+          length: mmText(Math.hypot(dx, dy)),
+          angle: degText((Math.atan2(dy, dx) * 180) / Math.PI),
+          ...construction,
+        });
+      }
+    }
+    curves.push({
+      type: 'sketch.addCurvesBatch',
+      version: 1,
+      params: {
+        sketch: sketchGcadId(stepIndex),
+        plane: 'xy',
+        ...(lines.length > 0 ? { lines } : {}),
+        ...(circles.length > 0 ? { circles } : {}),
+        ...(arcs.length > 0 ? { arcs } : {}),
+        ...(splines.length > 0 ? { splines } : {}),
+      },
+    });
+  }
   const defaultFontUrl = fontFileUrl(fontById('inter'), false, false);
   const texts: Command[] = (step.texts ?? []).map((t, ti) => ({
     type: 'sketch.addText',
@@ -1021,11 +1062,60 @@ function regionArea(loop: SketchLoop): number {
   return Math.abs(area);
 }
 
+function polygonSignedAreaAndCentroid(uv: [number, number][]): { area: number; cx: number; cy: number } {
+  let twice = 0;
+  let cx6 = 0;
+  let cy6 = 0;
+  for (let i = 0; i < uv.length; i += 1) {
+    const [u0, v0] = uv[i];
+    const [u1, v1] = uv[(i + 1) % uv.length];
+    const cross = u0 * v1 - u1 * v0;
+    twice += cross;
+    cx6 += (u0 + u1) * cross;
+    cy6 += (v0 + v1) * cross;
+  }
+  const area = twice / 2;
+  if (Math.abs(twice) < 1e-12) {
+    const n = Math.max(1, uv.length);
+    let su = 0;
+    let sv = 0;
+    for (const [u, v] of uv) {
+      su += u;
+      sv += v;
+    }
+    return { area: 0, cx: su / n, cy: sv / n };
+  }
+  return { area, cx: cx6 / (3 * twice), cy: cy6 / (3 * twice) };
+}
+
+function regionCentroid(loop: SketchLoop): [number, number] {
+  const outer = polygonSignedAreaAndCentroid(loop.uv);
+  let totalArea = Math.abs(outer.area);
+  let sumX = totalArea * outer.cx;
+  let sumY = totalArea * outer.cy;
+  for (const hole of loop.holes) {
+    const h = polygonSignedAreaAndCentroid(hole);
+    const ha = Math.abs(h.area);
+    totalArea -= ha;
+    sumX -= ha * h.cx;
+    sumY -= ha * h.cy;
+  }
+  if (Math.abs(totalArea) < 1e-9) return [outer.cx, outer.cy];
+  return [sumX / totalArea, sumY / totalArea];
+}
+
+function centroidDist(loop: SketchLoop, target?: [number, number]): number {
+  if (!target) return 0;
+  const [cx, cy] = regionCentroid(loop);
+  return Math.hypot(cx - target[0], cy - target[1]);
+}
+
 function pickExactLoop(
   pool: SketchLoop[],
   wanted: string,
   area?: number,
   usedLoops?: Set<string>,
+  centroid?: [number, number],
 ): SketchLoop | undefined {
   const all = pool.filter(
     (loop) => [...uniqueIds(loopIdSet(loop))].sort(byIndexOrder).join(',') === wanted,
@@ -1033,7 +1123,13 @@ function pickExactLoop(
   if (all.length === 0) return undefined;
   const unused = usedLoops ? all.filter((loop) => !usedLoops.has(loop.key)) : all;
   const choices = unused.length > 0 ? unused : all;
-  if (choices.length === 1 || typeof area !== 'number' || !(area > 0)) {
+  if (choices.length === 1) return choices[0];
+  if (centroid) {
+    return choices.reduce((best, item) =>
+      centroidDist(item, centroid) < centroidDist(best, centroid) ? item : best,
+    );
+  }
+  if (typeof area !== 'number' || !(area > 0)) {
     return choices[0];
   }
   return choices.reduce((best, item) =>
@@ -1047,6 +1143,7 @@ function loopForProfile(
   want: string[],
   area?: number,
   usedLoops?: Set<string>,
+  centroid?: [number, number],
 ): SketchLoop | null {
   const wanted = [...uniqueIds(want)].sort(byIndexOrder).join(',');
   const wantSet = new Set(want);
@@ -1075,24 +1172,30 @@ function loopForProfile(
   // Exact: every curve the profile named is in this region, counting its holes. A curve
   // that Fusion kept whole but gcad split shows up more than once in the walk, so this
   // compares the curves themselves, not how many pieces each became.
-  const exact = pickExactLoop(candidates, wanted, area, usedLoops);
+  const exact = pickExactLoop(candidates, wanted, area, usedLoops, centroid);
   if (exact) return exact;
 
   // Curve lists cannot describe a region when two of the sketch's curves lie on top of
   // each other: Fusion's profile uses one and gcad's region uses the other. The area
   // can, and it does not care how the boundary was chopped up. When multiple regions
-  // share the same area (e.g. twin symmetric slots), prefer unused regions and higher
-  // curve-ID overlap with the profile's requested curves.
+  // share the same area (e.g. twin symmetric slots), prefer centroid proximity, unused
+  // regions, and higher curve-ID overlap with the profile's requested curves.
   if (typeof area === 'number' && area > 0) {
     const scored = candidates
       .map((loop) => ({
         loop,
         unused: isUnused(loop) ? 1 : 0,
         overlap: overlapScore(loop),
+        cDist: centroidDist(loop, centroid),
         delta: Math.abs(regionArea(loop) - area) / area,
       }))
       .filter((entry) => entry.delta <= 0.02)
-      .sort((a, b) => b.unused - a.unused || b.overlap - a.overlap || a.delta - b.delta);
+      .sort((a, b) =>
+        b.unused - a.unused ||
+        (centroid ? a.cDist - b.cDist : 0) ||
+        b.overlap - a.overlap ||
+        a.delta - b.delta,
+      );
     if (scored[0]) return scored[0].loop;
   }
 
@@ -1180,7 +1283,7 @@ function loftCommand(
       }
       return hits;
     };
-    const ownExact = pickExactLoop(isolated, wanted, profile.area, usedLoops);
+    const ownExact = pickExactLoop(isolated, wanted, profile.area, usedLoops, profile.centroid);
     const ownByArea =
       !ownExact && typeof profile.area === 'number' && profile.area > 0
         ? isolated
@@ -1188,12 +1291,18 @@ function loftCommand(
               item,
               unused: usedLoops.has(item.key) ? 0 : 1,
               overlap: overlapCount(item),
+              cDist: centroidDist(item, profile.centroid),
               delta: Math.abs(regionArea(item) - profile.area!) / profile.area!,
             }))
             .filter((entry) => entry.delta <= 0.02)
-            .sort((a, b) => b.unused - a.unused || b.overlap - a.overlap || a.delta - b.delta)[0]?.item
+            .sort((a, b) =>
+              b.unused - a.unused ||
+              (profile.centroid ? a.cDist - b.cDist : 0) ||
+              b.overlap - a.overlap ||
+              a.delta - b.delta,
+            )[0]?.item
         : undefined;
-    const loop = ownExact ?? ownByArea ?? loopForProfile(ctx.loops, sketchId, want, profile.area, usedLoops);
+    const loop = ownExact ?? ownByArea ?? loopForProfile(ctx.loops, sketchId, want, profile.area, usedLoops, profile.centroid);
     if (!loop) {
       throw new Error(`${step.name}: could not match loft section ${sIdx + 1} profile on ${sec.sketchName}.`);
     }
@@ -1328,7 +1437,7 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
       }
       return hits;
     };
-    const ownExact = pickExactLoop(isolated, wanted, profile.area, usedLoops);
+    const ownExact = pickExactLoop(isolated, wanted, profile.area, usedLoops, profile.centroid);
     const ownByArea =
       !ownExact && typeof profile.area === 'number' && profile.area > 0
         ? isolated
@@ -1336,12 +1445,18 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
               item,
               unused: usedLoops.has(item.key) ? 0 : 1,
               overlap: overlapCount(item),
+              cDist: centroidDist(item, profile.centroid),
               delta: Math.abs(regionArea(item) - profile.area!) / profile.area!,
             }))
             .filter((entry) => entry.delta <= 0.02)
-            .sort((a, b) => b.unused - a.unused || b.overlap - a.overlap || a.delta - b.delta)[0]?.item
+            .sort((a, b) =>
+              b.unused - a.unused ||
+              (profile.centroid ? a.cDist - b.cDist : 0) ||
+              b.overlap - a.overlap ||
+              a.delta - b.delta,
+            )[0]?.item
         : undefined;
-    const loop = ownExact ?? ownByArea ?? loopForProfile(ctx.loops, sketchId, want, profile.area, usedLoops);
+    const loop = ownExact ?? ownByArea ?? loopForProfile(ctx.loops, sketchId, want, profile.area, usedLoops, profile.centroid);
     if (loop) usedLoops.add(loop.key);
     if (!loop) {
       const regions = ctx.loops.filter((item) => item.sketchId === sketchId);
@@ -2718,7 +2833,7 @@ function sweepCommand(
       : ctx.loops.filter((l) => l.sketchId === sketchId || l.sketchIds.includes(sketchId));
   const used = new Set<string>();
   const want = step.profiles[0]?.curves.map((ci) => curveGcadId(sketchIndex, ci)) ?? [];
-  const matched = step.profiles[0] ? loopForProfile(pool, sketchId, want, step.profiles[0].area, used) : null;
+  const matched = step.profiles[0] ? loopForProfile(pool, sketchId, want, step.profiles[0].area, used, step.profiles[0].centroid) : null;
   const loop = matched ?? pool[0];
   if (!loop) {
     throw new Error(`${step.name}: no closed profile loop found on sketch "${sketchStep.name}".`);
@@ -2934,7 +3049,7 @@ function revolveCommand(step: FusionRevolveStep, plan: PlannedStep, manifest: Fu
       isolated.length > 0
         ? isolated
         : ctx.loops.filter((item) => item.sketchId === sketchId);
-    const ownExact = pickExactLoop(sketchLoops, wanted, profile.area, usedLoops);
+    const ownExact = pickExactLoop(sketchLoops, wanted, profile.area, usedLoops, profile.centroid);
     const ownByArea =
       !ownExact && profile.area !== undefined
         ? sketchLoops
@@ -2946,12 +3061,12 @@ function revolveCommand(step: FusionRevolveStep, plan: PlannedStep, manifest: Fu
                 const b = item.uv[(i + 1) % item.uv.length];
                 area2 += a[0] * b[1] - b[0] * a[1];
               }
-              return { item, err: Math.abs(Math.abs(area2) * 0.5 - profile.area!) };
+              return { item, cDist: centroidDist(item, profile.centroid), err: Math.abs(Math.abs(area2) * 0.5 - profile.area!) };
             })
-            .sort((a, b) => a.err - b.err)
+            .sort((a, b) => (profile.centroid ? a.cDist - b.cDist : 0) || a.err - b.err)
             .find((c) => c.err <= Math.max(0.05 * profile.area!, 0.05))?.item
         : undefined;
-    const loop = ownExact ?? ownByArea ?? loopForProfile(ctx.loops, sketchId, want, profile.area, usedLoops);
+    const loop = ownExact ?? ownByArea ?? loopForProfile(ctx.loops, sketchId, want, profile.area, usedLoops, profile.centroid);
     if (loop) usedLoops.add(loop.key);
     if (!loop) {
       throw new Error(`${step.name}: profile ${at + 1} is not a closed loop in Kerno on ${step.sketchName}.`);

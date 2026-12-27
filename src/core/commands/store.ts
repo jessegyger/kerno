@@ -56,6 +56,97 @@ function stampModified(current: DocumentModel, updated: DocumentModel): Document
   };
 }
 
+/**
+ * Applies a shallow/structural diff from `target` onto an Immer `draft` of `current`
+ * so `produceWithPatches` emits minimal per-feature/per-key patches instead of
+ * `{ op: 'replace', path: [], value: ENTIRE_DOCUMENT }` (which previously stored two
+ * full copies of multi-megabyte sketches on every single undo step).
+ */
+function applyDocDiffToDraft(
+  draft: DocumentModel,
+  current: DocumentModel,
+  target: DocumentModel,
+): void {
+  if (target === current) return;
+
+  // Diff `features` array minimally (append / pop / splice / per-index replace)
+  if (current.features !== target.features) {
+    const prevF = current.features;
+    const nextF = target.features;
+    let commonPrefix = 0;
+    const minLen = Math.min(prevF.length, nextF.length);
+    while (commonPrefix < minLen && prevF[commonPrefix] === nextF[commonPrefix]) {
+      commonPrefix += 1;
+    }
+    if (prevF.length === nextF.length) {
+      for (let i = commonPrefix; i < nextF.length; i += 1) {
+        if (prevF[i] !== nextF[i]) draft.features[i] = nextF[i];
+      }
+    } else if (commonPrefix === prevF.length && nextF.length > prevF.length) {
+      // Pure append (the common case for adding sketches/features)
+      for (let i = prevF.length; i < nextF.length; i += 1) {
+        draft.features.push(nextF[i]);
+      }
+    } else if (commonPrefix === nextF.length && prevF.length > nextF.length) {
+      // Pure tail pop
+      draft.features.splice(nextF.length, prevF.length - nextF.length);
+    } else {
+      // General splice between commonPrefix and commonSuffix
+      let prevEnd = prevF.length;
+      let nextEnd = nextF.length;
+      while (prevEnd > commonPrefix && nextEnd > commonPrefix && prevF[prevEnd - 1] === nextF[nextEnd - 1]) {
+        prevEnd -= 1;
+        nextEnd -= 1;
+      }
+      draft.features.splice(commonPrefix, prevEnd - commonPrefix, ...nextF.slice(commonPrefix, nextEnd));
+    }
+  }
+
+  // Diff record-typed top-level maps by key
+  const diffRecord = <T>(
+    prevRec: Record<string, T> | undefined,
+    nextRec: Record<string, T> | undefined,
+    draftRec: Record<string, T> | undefined,
+    assignTop: (v: Record<string, T> | undefined) => void,
+  ) => {
+    if (prevRec === nextRec) return;
+    if (!prevRec || !nextRec || !draftRec) {
+      assignTop(nextRec);
+      return;
+    }
+    for (const key of Object.keys(prevRec)) {
+      if (!(key in nextRec)) delete draftRec[key];
+    }
+    for (const key of Object.keys(nextRec)) {
+      if (prevRec[key] !== nextRec[key]) draftRec[key] = nextRec[key];
+    }
+  };
+
+  diffRecord(current.bodies, target.bodies, draft.bodies, (v) => {
+    draft.bodies = v ?? {};
+  });
+  diffRecord(current.parameters, target.parameters, draft.parameters, (v) => {
+    draft.parameters = v ?? {};
+  });
+  diffRecord(current.metadata as unknown as Record<string, unknown>, target.metadata as unknown as Record<string, unknown>, draft.metadata as unknown as Record<string, unknown>, (v) => {
+    if (v) draft.metadata = v as unknown as DocumentModel['metadata'];
+  });
+
+  // Diff any remaining top-level keys (e.g. rollbackIndex, units, printProfiles, etc.)
+  const handled = new Set(['features', 'bodies', 'parameters', 'metadata']);
+  const prevAny = current as unknown as Record<string, unknown>;
+  const nextAny = target as unknown as Record<string, unknown>;
+  const draftAny = draft as unknown as Record<string, unknown>;
+  for (const key of Object.keys(prevAny)) {
+    if (handled.has(key)) continue;
+    if (!(key in nextAny)) delete draftAny[key];
+  }
+  for (const key of Object.keys(nextAny)) {
+    if (handled.has(key)) continue;
+    if (prevAny[key] !== nextAny[key]) draftAny[key] = nextAny[key];
+  }
+}
+
 export interface UndoRedoStep {
   label: string;
   patches: Patch[];
@@ -186,9 +277,10 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     const currentDoc = get().document;
     const stepLabel = label || cmd.meta?.label || cmd.type;
 
+    const updated = globalCommandRegistry.execute(currentDoc, cmd);
+    const stamped = stampModified(currentDoc, updated);
     const [nextDoc, patches, inversePatches] = produceWithPatches(currentDoc, (draft) => {
-      const updated = globalCommandRegistry.execute(draft as DocumentModel, cmd);
-      return stampModified(draft as DocumentModel, updated);
+      applyDocDiffToDraft(draft as DocumentModel, currentDoc, stamped);
     });
 
     const journalEntry: JournalEntry = {
@@ -222,12 +314,13 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     noteUserEdit();
     const currentDoc = get().document;
 
+    let cur = currentDoc;
+    for (const cmd of txn.commands) {
+      cur = globalCommandRegistry.execute(cur, cmd);
+    }
+    const stamped = stampModified(currentDoc, cur);
     const [nextDoc, patches, inversePatches] = produceWithPatches(currentDoc, (draft) => {
-      let cur = draft as DocumentModel;
-      for (const cmd of txn.commands) {
-        cur = globalCommandRegistry.execute(cur, cmd);
-      }
-      return stampModified(draft as DocumentModel, cur);
+      applyDocDiffToDraft(draft as DocumentModel, currentDoc, stamped);
     });
 
     const source = txn.commands.find((c) => c.meta?.source)?.meta?.source;

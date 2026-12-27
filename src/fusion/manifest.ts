@@ -120,6 +120,8 @@ export interface FusionProfile {
   textIndex?: number;
   /** Area in mm², as Fusion measures the region. Used when curve ids cannot settle it. */
   area?: number;
+  /** Optional 2D sketch-plane centroid [u, v] in mm to disambiguate symmetric profiles. */
+  centroid?: [number, number];
 }
 
 export interface FusionExtrudeStep {
@@ -637,6 +639,7 @@ export interface FusionBodyExpectation {
   volumeMm3?: number;
   areaMm2?: number;
   bbox?: [number, number, number, number, number, number];
+  centerOfMass?: [number, number, number];
   faceCount?: number;
   edgeCount?: number;
 }
@@ -805,9 +808,19 @@ function readProfiles(value: unknown, where: string): FusionProfile[] {
       if (typeof curve !== 'number' || !Number.isInteger(curve) || curve < 0) fail(`${where}[${index}].curves[${at}]`, 'must be a curve index');
       return curve;
     });
+    const centroid =
+      Array.isArray(item.centroid) &&
+      item.centroid.length >= 2 &&
+      typeof item.centroid[0] === 'number' &&
+      Number.isFinite(item.centroid[0]) &&
+      typeof item.centroid[1] === 'number' &&
+      Number.isFinite(item.centroid[1])
+        ? ([item.centroid[0], item.centroid[1]] as [number, number])
+        : undefined;
     return {
       curves,
       ...(typeof item.area === 'number' && Number.isFinite(item.area) && item.area > 0 ? { area: item.area } : {}),
+      ...(centroid ? { centroid } : {}),
     };
   });
 }
@@ -2017,12 +2030,21 @@ export function readExportManifest(raw: unknown): FusionManifest {
           Array.isArray(b.bbox) && b.bbox.length === 6
             ? (b.bbox as [number, number, number, number, number, number])
             : undefined;
+        const centerOfMass =
+          Array.isArray(b.centerOfMass) &&
+          b.centerOfMass.length === 3 &&
+          typeof b.centerOfMass[0] === 'number' &&
+          typeof b.centerOfMass[1] === 'number' &&
+          typeof b.centerOfMass[2] === 'number'
+            ? (b.centerOfMass as [number, number, number])
+            : undefined;
         if (typeof b.volumeMm3 === 'number' && Number.isFinite(b.volumeMm3) && b.volumeMm3 > 0) {
           expectations.push({
             ...(name ? { name } : {}),
             volumeMm3: b.volumeMm3,
             ...(typeof b.areaMm2 === 'number' ? { areaMm2: b.areaMm2 } : {}),
             ...(bbox ? { bbox } : {}),
+            ...(centerOfMass ? { centerOfMass } : {}),
             ...(typeof b.faceCount === 'number' ? { faceCount: b.faceCount } : {}),
             ...(typeof b.edgeCount === 'number' ? { edgeCount: b.edgeCount } : {}),
           });

@@ -678,6 +678,7 @@ export function FusionLibraryPage() {
         .map((d) => d.key),
     [library.designs, cloudDesigns],
   );
+  const unsyncedExportedSet = useMemo(() => new Set(unsyncedExportedKeys), [unsyncedExportedKeys]);
   const missingLocalCloudKeys = useMemo(
     () =>
       Object.keys(cloudDesigns).filter((k) => {
@@ -3033,7 +3034,38 @@ export function FusionLibraryPage() {
                             style={{ position: 'absolute', top: 6, left: 6, zIndex: 2 }}
                             title="Check item (Shift+Click for range, Ctrl+Click to toggle anywhere on card)"
                           />
-                          {(importStatus.incomplete || isCloudSynced) && (
+                          {isProCloud && !isCloudOnly && unsyncedExportedSet.has(entry.key) ? (
+                            <button
+                              type="button"
+                              disabled={Boolean(cloudSyncJob?.active)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (cloudSyncJob?.active) return;
+                                void syncKeysToCloud([entry.key]);
+                              }}
+                              title={`Upload "${entry.name}" to Pro Cloud Vault`}
+                              style={{
+                                position: 'absolute',
+                                top: 6,
+                                right: 6,
+                                zIndex: 3,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 3,
+                                padding: '2px 7px',
+                                borderRadius: 999,
+                                fontSize: 10,
+                                fontWeight: 600,
+                                background: 'rgba(15, 23, 42, 0.88)',
+                                color: cssVar('palette-construction'),
+                                border: `1px solid color-mix(in srgb, ${cssVar('palette-construction')} 55%, transparent)`,
+                                cursor: cloudSyncJob?.active ? 'wait' : 'pointer',
+                              }}
+                            >
+                              <Cloud size={10} />
+                              Sync
+                            </button>
+                          ) : (importStatus.incomplete || isCloudSynced) && (
                             <span
                               style={{
                                 position: 'absolute',
@@ -3383,6 +3415,34 @@ export function FusionLibraryPage() {
                           >
                             · Created {entry.created ? formatShortDate(entry.created) : '—'}
                           </span>
+                          {isProCloud && !isCloudOnly && unsyncedExportedSet.has(entry.key) && (
+                            <button
+                              type="button"
+                              disabled={Boolean(cloudSyncJob?.active)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (cloudSyncJob?.active) return;
+                                void syncKeysToCloud([entry.key]);
+                              }}
+                              title={`Upload "${entry.name}" to Pro Cloud Vault`}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 3,
+                                padding: '0 6px',
+                                borderRadius: 4,
+                                background: `color-mix(in srgb, ${cssVar('palette-construction')} 16%, transparent)`,
+                                border: `1px solid color-mix(in srgb, ${cssVar('palette-construction')} 45%, transparent)`,
+                                color: cssVar('palette-construction'),
+                                fontSize: 10.5,
+                                fontWeight: 600,
+                                cursor: cloudSyncJob?.active ? 'wait' : 'pointer',
+                              }}
+                            >
+                              <Cloud size={9} />
+                              Sync
+                            </button>
+                          )}
                           {(entry.needsUpdate || isDumpOutdated(entry)) && (
                             <button
                               type="button"

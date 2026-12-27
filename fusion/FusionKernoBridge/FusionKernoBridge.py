@@ -1705,9 +1705,13 @@ def serialize_extrude(feature, index, curves_for_sketch):
         # The area tells Kerno which region Fusion meant even when the sketch has two
         # curves lying on top of each other, which no curve list can express.
         try:
-            area = float(item.areaProperties().area)
+            ap = item.areaProperties()
+            area = float(ap.area)
             if area > 0:
                 entry['area'] = round(area * 100.0, 3)
+            c = getattr(ap, 'centroid', None)
+            if c is not None:
+                entry['centroid'] = [round(float(c.x) * 10.0, 4), round(float(c.y) * 10.0, 4)]
         except Exception:
             pass
         profiles.append(entry)
@@ -2349,9 +2353,13 @@ def serialize_loft(feature, index, curves_for_sketch):
                     )
                 entry = {'curves': indexes}
                 try:
-                    area = float(p.areaProperties().area)
+                    ap = p.areaProperties()
+                    area = float(ap.area)
                     if area > 0:
                         entry['area'] = round(area * 100.0, 3)
+                    c = getattr(ap, 'centroid', None)
+                    if c is not None:
+                        entry['centroid'] = [round(float(c.x) * 10.0, 4), round(float(c.y) * 10.0, 4)]
                 except Exception:
                     pass
                 profiles.append(entry)
@@ -2442,9 +2450,13 @@ def serialize_revolve(feature, index, curves_for_sketch):
             return unsupported(feature, index, 'Revolve %s: could not match profile curves to sketch.' % (feature.name or ''))
         entry = {'curves': indexes}
         try:
-            area = float(item.areaProperties().area)
+            ap = item.areaProperties()
+            area = float(ap.area)
             if area > 0:
                 entry['area'] = round(area * 100.0, 3)
+            c = getattr(ap, 'centroid', None)
+            if c is not None:
+                entry['centroid'] = [round(float(c.x) * 10.0, 4), round(float(c.y) * 10.0, 4)]
         except Exception:
             pass
         profiles.append(entry)
@@ -3693,8 +3705,12 @@ def serialize_sweep(feature, index, curves_for_sketch):
         matched = profile_curves(prof, curves)
         entry = {'curves': matched}
         try:
-            area = prof.areaProperties().area
+            ap = prof.areaProperties()
+            area = ap.area
             entry['area'] = round(area * 100.0, 3)
+            c = getattr(ap, 'centroid', None)
+            if c is not None:
+                entry['centroid'] = [round(float(c.x) * 10.0, 4), round(float(c.y) * 10.0, 4)]
         except Exception:
             pass
         profiles.append(entry)

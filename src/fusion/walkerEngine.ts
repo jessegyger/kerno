@@ -340,6 +340,65 @@ export class FusionWalkerSession {
         }
       }
 
+      // Retry partial-edge subset for multi-edge fillets when a tangent-chain continuation edge
+      // hits a kernel corner/round limit while the primary edges succeed cleanly.
+      let partialFilletNote: string | null = null;
+      if (
+        report?.status === 'error' &&
+        step.type === 'fillet' &&
+        commands.length === 1 &&
+        commands[0]?.type === 'solid.fillet' &&
+        /fillet failed|could not build|would overlap|largest possible setback/i.test(report.statusMessage ?? '')
+      ) {
+        const origCmd = commands[0];
+        const origParams = origCmd.params as { edges?: Array<{ kind?: string; body?: string; name?: string }>; [k: string]: unknown };
+        const origEdges = Array.isArray(origParams.edges) ? origParams.edges : [];
+        if (origEdges.length > 1) {
+          const trySubset = (subset: typeof origEdges) => {
+            if (subset.length === 0 || subset.length >= origEdges.length) return null;
+            const subCmd: Command = { ...origCmd, params: { ...origParams, edges: subset } };
+            const subDoc = globalCommandRegistry.execute(prevDoc, subCmd);
+            const subRegen = regenerateDocument(subDoc, this.adapter);
+            const subReport = pickStepReport(subRegen);
+            if (subReport && subReport.status !== 'error') {
+              return { subCmd, subDoc, subRegen, subReport };
+            }
+            return null;
+          };
+          // Fast path: try straight-line edges first (e.g. primary corner edges of a tangent chain).
+          const isStraightPoints = (pts: Float32Array): boolean => {
+            if (pts.length < 6) return false;
+            if (pts.length === 6) return true;
+            const ax = pts[0]!, ay = pts[1]!, az = pts[2]!;
+            const bx = pts[pts.length - 3]!, by = pts[pts.length - 2]!, bz = pts[pts.length - 1]!;
+            const dx = bx - ax, dy = by - ay, dz = bz - az;
+            const len = Math.hypot(dx, dy, dz);
+            if (len < 1e-6) return false;
+            for (let k = 3; k < pts.length - 3; k += 3) {
+              const px = pts[k]! - ax, py = pts[k + 1]! - ay, pz = pts[k + 2]! - az;
+              const cx = py * dz - pz * dy, cy = pz * dx - px * dz, cz = px * dy - py * dx;
+              if (Math.hypot(cx, cy, cz) / len > 1e-2) return false;
+            }
+            return true;
+          };
+          const lineEdges = origEdges.filter((ref) => {
+            if (ref.kind !== 'topo' || !ref.body || !ref.name) return false;
+            const solid = solidsNow.find((s) => s.bodyId === ref.body);
+            const edge = solid?.edges.find((e) => e.edgeName === ref.name);
+            return Boolean(edge && !edge.isSmooth && isStraightPoints(edge.points));
+          });
+          const win = trySubset(lineEdges);
+          if (win) {
+            nextDoc = win.subDoc;
+            regen = win.subRegen;
+            report = win.subReport;
+            commands = [win.subCmd];
+            const kept = ((win.subCmd.params as { edges?: unknown[] }).edges ?? []).length;
+            partialFilletNote = `${step.label}: applied ${kept} of ${origEdges.length} edge(s); skipped ${origEdges.length - kept} edge(s) that could not solve at this radius.`;
+          }
+        }
+      }
+
       if (report?.status === 'error') {
         const msg = report.statusMessage || 'Kerno kernel failed to build this step.';
         // Roll back the failed step so subsequent steps can still inspect clean geometry.
@@ -372,14 +431,15 @@ export class FusionWalkerSession {
           }
         }
       }
-      const status: WalkerStepStatus = report?.status === 'warning' ? 'warning' : 'applied';
+      const status: WalkerStepStatus = partialFilletNote || report?.status === 'warning' ? 'warning' : 'applied';
+      const stepMsg = partialFilletNote ?? report?.statusMessage;
       const res: WalkerStepResult = {
         index: step.index,
         id: step.stepId,
         name: step.label,
         type: step.type,
         status,
-        ...(report?.statusMessage ? { message: report.statusMessage } : {}),
+        ...(stepMsg ? { message: stepMsg } : {}),
         elapsedMs: Math.round(performance.now() - started),
         commandCount: commands.length,
         bodyCount: regen.solids.length,
