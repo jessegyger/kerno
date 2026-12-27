@@ -62,6 +62,25 @@ export interface BugReportSubmitResult {
   code?: string;
 }
 
+export interface BugFollowupEntry {
+  createdAt: string;
+  message: string;
+  addedScreenshots?: number;
+  addedVideos?: number;
+}
+
+export interface BugFollowupSubmission {
+  message?: string;
+  screenshots?: BugScreenshotUpload[];
+  videos?: BugVideoUpload[];
+}
+
+export interface BugFollowupResult {
+  ok: boolean;
+  report?: MyBugReportItem;
+  error?: string;
+}
+
 export interface MyBugReportItem {
   id: string;
   kind?: BugReportKind;
@@ -79,6 +98,7 @@ export interface MyBugReportItem {
   hasKrno: boolean;
   krnoName: string | null;
   allowPublicTest?: boolean;
+  followups?: BugFollowupEntry[];
 }
 
 export interface MyBugReportsResponse {
@@ -105,6 +125,13 @@ export async function fetchMyBugReports(): Promise<MyBugReportsResponse | null> 
 
 export async function markMyBugReportsSeen(_ids?: string[]): Promise<boolean> {
   return false;
+}
+
+export async function submitBugFollowup(
+  _bugId: string,
+  _payload: BugFollowupSubmission,
+): Promise<BugFollowupResult> {
+  return { ok: false, error: 'Follow-ups are only available on mycad.space.' };
 }
 
 export function onMyBugReportsChanged(_listener: () => void): () => void {

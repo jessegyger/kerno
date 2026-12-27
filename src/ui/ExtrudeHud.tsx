@@ -563,7 +563,7 @@ function ExtrudeHudBody({
         ? `${faceCount} faces`
         : 'Face';
   const selectionRow = (
-    <div style={isVertical || isPhoneHorizontal ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
+    <div style={isVertical ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
       <HudSteps ariaLabel="Extrude selection step">
         <span
           data-step-state={selectionDone ? 'done' : 'active'}
@@ -595,13 +595,7 @@ function ExtrudeHudBody({
     <>
       {!isPhoneHorizontal && modeTabs}
 
-      {isPhoneHorizontal ? (
-        <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 5 }}>
-          {selectionRow}
-        </div>
-      ) : (
-        selectionRow
-      )}
+      {selectionRow}
 
       {isPushPullMode && pullMode === 'push-pull' && !isEditing ? (
         <HudSection title="Offset Type" divided={false}>
@@ -637,6 +631,7 @@ function ExtrudeHudBody({
             ] as const).map(([id, label, tip]) => {
               const isExplicit = offsetType === id;
               const isDisabled = id === 'constrained' && !hasSketchBinding;
+              if (isDisabled && isPhoneHorizontal) return null;
               const isAutoChosen = !isDisabled && offsetType === 'auto' && id === autoResolvedOffset;
               const solidAccent = hudAccent('solid');
               return (

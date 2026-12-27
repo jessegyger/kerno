@@ -21,6 +21,7 @@ import {
   Monitor,
   Paperclip,
   Pen,
+  Plus,
   RefreshCw,
   Send,
   Sparkles,
@@ -40,6 +41,7 @@ import {
   fetchMyBugReports,
   markMyBugReportsSeen,
   notifyBugReportSubmitted,
+  submitBugFollowup,
   submitBugReport,
   type BugReportKind,
   type MyBugReportItem,
@@ -515,11 +517,19 @@ export const BugReportWindow: React.FC = () => {
   const [myReports, setMyReports] = useState<MyBugReportItem[]>([]);
   const [myUnreadCount, setMyUnreadCount] = useState(0);
   const [loadingMine, setLoadingMine] = useState(false);
+  const [myFilter, setMyFilter] = useState<'all' | 'open' | 'resolved'>('all');
   const [expandedReportId, setExpandedReportId] = useState<string | null>(null);
   const [highlightedUnreadIds, setHighlightedUnreadIds] = useState<Set<string>>(() => new Set());
+  const [followupTargetId, setFollowupTargetId] = useState<string | null>(null);
+  const [followupText, setFollowupText] = useState('');
+  const [followupShots, setFollowupShots] = useState<CapturedScreenshot[]>([]);
+  const [followupVideos, setFollowupVideos] = useState<CapturedVideo[]>([]);
+  const [sendingFollowup, setSendingFollowup] = useState(false);
+  const [followupError, setFollowupError] = useState<string | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const followupFileInputRef = useRef<HTMLInputElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recordingStreamRef = useRef<MediaStream | null>(null);
   const recordingTimerRef = useRef<number | null>(null);
@@ -587,6 +597,21 @@ export const BugReportWindow: React.FC = () => {
       }
     };
   }, []);
+
+  // Auto-reset the "Submitted" confirmation state whenever the window closes
+  // so reopening always lands directly on a fresh report form.
+  useEffect(() => {
+    if (!open && submittedId) {
+      setDescription('');
+      setScreenshots([]);
+      clearVideos();
+      setAttachKrno(false);
+      setAllowPublicTest(false);
+      setConfirmNoKrno(false);
+      setSubmitError(null);
+      setSubmittedId(null);
+    }
+  }, [open, submittedId, clearVideos]);
 
   // Refresh diagnostics snapshot & My Reports whenever window opens or tab/user changes
   useEffect(() => {
@@ -1122,6 +1147,179 @@ export const BugReportWindow: React.FC = () => {
     void executeSubmit(attachKrno);
   };
 
+  const resetFollowupComposer = useCallback(() => {
+    setFollowupTargetId(null);
+    setFollowupText('');
+    setFollowupShots([]);
+    setFollowupVideos((prev) => {
+      for (const v of prev) {
+        if (v.objectUrl) URL.revokeObjectURL(v.objectUrl);
+      }
+      return [];
+    });
+    setFollowupError(null);
+  }, []);
+
+  const handleFollowupCapture = useCallback(
+    async (mode: 'screen' | 'viewport', remainingShots: number) => {
+      if (remainingShots <= 0) {
+        setFollowupError(`Maximum of ${BUG_MAX_SCREENSHOTS} screenshots per report reached.`);
+        return;
+      }
+      setFollowupError(null);
+      setCapturing(mode);
+      if (mode === 'screen') setHiddenForCapture(true);
+      try {
+        if (mode === 'screen') await waitFrames(2);
+        let shot: CapturedScreenshot | null = null;
+        if (mode === 'screen') {
+          shot = await captureFullAppScreenshot();
+        } else {
+          const snap =
+            (await captureLiveViewport({ includeOverlays: false, maxDim: MAX_SCREENSHOT_DIM })) ??
+            (await captureAiViewport('current'));
+          if (snap) {
+            const dataUrl = `data:${snap.mimeType};base64,${snap.data}`;
+            const bytes = estimateBase64Bytes(snap.data);
+            shot =
+              bytes > BUG_SCREENSHOT_MAX_BYTES
+                ? await captureImageBlobToScreenshot(await (await fetch(dataUrl)).blob(), 'viewport')
+                : {
+                    id: nextShotId(),
+                    mimeType: snap.mimeType,
+                    dataBase64: snap.data,
+                    dataUrl,
+                    originalDataUrl: dataUrl,
+                    strokes: [],
+                    width: snap.width,
+                    height: snap.height,
+                    bytes,
+                    source: 'viewport',
+                  };
+          }
+        }
+        if (shot) {
+          setFollowupShots((prev) => [...prev, shot!]);
+        } else {
+          setFollowupError('Could not capture screenshot.');
+        }
+      } catch {
+        setFollowupError('Screenshot capture failed.');
+      } finally {
+        if (mode === 'screen') setHiddenForCapture(false);
+        setCapturing(null);
+      }
+    },
+    [setHiddenForCapture],
+  );
+
+  const handleFollowupUpload = useCallback(
+    async (fileList: FileList | null, remainingShots: number, remainingVideos: number) => {
+      if (!fileList || fileList.length === 0) return;
+      setFollowupError(null);
+      let remShots = remainingShots;
+      let remVids = remainingVideos;
+      for (const file of Array.from(fileList)) {
+        if (file.type.startsWith('image/')) {
+          if (remShots <= 0) {
+            setFollowupError(`At most ${BUG_MAX_SCREENSHOTS} screenshots total per report.`);
+            continue;
+          }
+          try {
+            const shot = await captureImageBlobToScreenshot(file, 'upload');
+            if (shot) {
+              setFollowupShots((prev) => [...prev, shot]);
+              remShots -= 1;
+            } else {
+              setFollowupError(`"${file.name}" exceeds 2 MB limit.`);
+            }
+          } catch {
+            setFollowupError(`Could not read "${file.name}".`);
+          }
+        } else if (
+          file.type === 'video/mp4' ||
+          file.type === 'video/webm' ||
+          file.type === 'video/quicktime' ||
+          /\.(mp4|webm|mov)$/i.test(file.name)
+        ) {
+          if (remVids <= 0) {
+            setFollowupError(`At most ${BUG_MAX_VIDEOS} video clips total per report.`);
+            continue;
+          }
+          if (file.size > BUG_VIDEO_MAX_BYTES) {
+            setFollowupError(`"${file.name}" exceeds 8 MB limit.`);
+            continue;
+          }
+          const mimeType: CapturedVideo['mimeType'] =
+            file.type === 'video/webm' || /\.webm$/i.test(file.name)
+              ? 'video/webm'
+              : file.type === 'video/quicktime' || /\.mov$/i.test(file.name)
+                ? 'video/quicktime'
+                : 'video/mp4';
+          try {
+            const dataBase64 = await blobToBase64(file);
+            setFollowupVideos((prev) => [
+              ...prev,
+              {
+                id: nextVideoId(),
+                mimeType,
+                dataBase64,
+                objectUrl: URL.createObjectURL(file),
+                bytes: file.size,
+                durationSec: null,
+                source: 'upload',
+              },
+            ]);
+            remVids -= 1;
+          } catch {
+            setFollowupError(`Could not read video "${file.name}".`);
+          }
+        }
+      }
+    },
+    [],
+  );
+
+  const handleSendFollowup = useCallback(
+    async (item: MyBugReportItem) => {
+      const msg = followupText.trim();
+      if (!msg && followupShots.length === 0 && followupVideos.length === 0) {
+        setFollowupError('Add a comment, screenshot, or video clip first.');
+        return;
+      }
+      setSendingFollowup(true);
+      setFollowupError(null);
+      try {
+        const res = await submitBugFollowup(item.id, {
+          message: msg || undefined,
+          screenshots: followupShots.map((s) => ({
+            mimeType: s.mimeType,
+            dataBase64: s.dataBase64,
+            label: sourceLabel(s.source),
+          })),
+          videos: followupVideos.map((v) => ({
+            mimeType: v.mimeType,
+            dataBase64: v.dataBase64,
+          })),
+        });
+        if (!res.ok) {
+          setFollowupError(res.error || 'Could not send follow-up.');
+          return;
+        }
+        if (res.report) {
+          setMyReports((prev) => prev.map((r) => (r.id === item.id ? res.report! : r)));
+        } else {
+          void loadMyReports(false);
+        }
+        resetFollowupComposer();
+        showToast('Follow-up added to report');
+      } finally {
+        setSendingFollowup(false);
+      }
+    },
+    [followupText, followupShots, followupVideos, loadMyReports, resetFollowupComposer, showToast],
+  );
+
   const handleReset = () => {
     setDescription('');
     setScreenshots([]);
@@ -1317,6 +1515,7 @@ export const BugReportWindow: React.FC = () => {
             <button
               type="button"
               onClick={() => {
+                if (submittedId) handleReset();
                 setKind('bug');
                 setActiveTab('new');
                 setConfirmNoKrno(false);
@@ -1354,6 +1553,7 @@ export const BugReportWindow: React.FC = () => {
             <button
               type="button"
               onClick={() => {
+                if (submittedId) handleReset();
                 setKind('feature');
                 setActiveTab('new');
                 setConfirmNoKrno(false);
@@ -1483,12 +1683,48 @@ export const BugReportWindow: React.FC = () => {
 
             {BUG_REPORT_CLOUD_ENABLED && activeTab === 'mine' ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {(() => {
+                  const openCnt = myReports.filter((r) => r.status === 'open').length;
+                  const resolvedCnt = myReports.filter((r) => r.status !== 'open').length;
+                  const visibleReports = myReports.filter((r) => {
+                    if (myFilter === 'open') return r.status === 'open';
+                    if (myFilter === 'resolved') return r.status !== 'open';
+                    return true;
+                  });
+                  return (
+                    <>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                  <span style={{ fontSize: 11, color: cssVar('text-muted') }}>
-                    {myReports.length > 0
-                      ? `${myReports.length} submitted report${myReports.length === 1 ? '' : 's'}`
-                      : 'Track fixes and replies to your bug reports'}
-                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                    {(
+                      [
+                        { id: 'all', label: `All (${myReports.length})` },
+                        { id: 'open', label: `Open (${openCnt})` },
+                        { id: 'resolved', label: `Resolved (${resolvedCnt})` },
+                      ] as const
+                    ).map((f) => {
+                      const active = myFilter === f.id;
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setMyFilter(f.id)}
+                          style={{
+                            padding: '2.5px 8px',
+                            borderRadius: 999,
+                            border: `1px solid ${active ? cssVar('accent') : cssVar('border')}`,
+                            background: active ? cssVar('accent') : cssVar('surface-raised'),
+                            color: active ? cssVar('accent-text') : cssVar('text-muted'),
+                            fontSize: 10,
+                            fontWeight: active ? 700 : 500,
+                            cursor: 'pointer',
+                            fontFamily: 'inherit',
+                          }}
+                        >
+                          {f.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                   <button
                     type="button"
                     disabled={loadingMine}
@@ -1497,7 +1733,6 @@ export const BugReportWindow: React.FC = () => {
                     style={secondaryBtnStyle(loadingMine)}
                   >
                     <RefreshCw size={11} />
-                    <span>Refresh</span>
                   </button>
                 </div>
 
@@ -1506,7 +1741,7 @@ export const BugReportWindow: React.FC = () => {
                     <Loader2 size={14} />
                     <span>Loading your reports…</span>
                   </div>
-                ) : myReports.length === 0 ? (
+                ) : visibleReports.length === 0 ? (
                   <div
                     style={{
                       display: 'flex',
@@ -1522,15 +1757,19 @@ export const BugReportWindow: React.FC = () => {
                   >
                     <Inbox size={24} style={{ color: cssVar('text-faint') }} />
                     <div style={{ fontSize: 12.5, fontWeight: 600, color: cssVar('text') }}>
-                      No bug reports yet
+                      {myReports.length > 0
+                        ? `No ${myFilter} reports`
+                        : 'No bug reports yet'}
                     </div>
                     <div style={{ fontSize: 11.5, color: cssVar('text-muted'), lineHeight: 1.45 }}>
-                      {user
-                        ? 'Any bugs you report appear here so you get notified when they are fixed.'
-                        : 'Reports you submit from this browser (or while signed in) appear here so you get notified when they are fixed.'}
+                      {myReports.length > 0
+                        ? 'Switch the filter above to view your other reports.'
+                        : user
+                          ? 'Any bugs or feature requests you submit appear here so you get notified when they are updated.'
+                          : 'Reports you submit from this browser (or while signed in) appear here so you get notified when they are updated.'}
                     </div>
                     <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
-                      {!user && CLOUD_SYNC_BUILD_ENABLED ? (
+                      {!user && CLOUD_SYNC_BUILD_ENABLED && myReports.length === 0 ? (
                         <button
                           type="button"
                           onClick={() => openAuthModal('signin')}
@@ -1540,18 +1779,20 @@ export const BugReportWindow: React.FC = () => {
                           <span>Sign in</span>
                         </button>
                       ) : null}
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('new')}
-                        style={primaryBtnStyle()}
-                      >
-                        <Bug size={11.5} />
-                        <span>Report a Bug</span>
-                      </button>
+                      {myReports.length === 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('new')}
+                          style={primaryBtnStyle()}
+                        >
+                          <Bug size={11.5} />
+                          <span>Report a Bug</span>
+                        </button>
+                      ) : null}
                     </div>
                   </div>
                 ) : (
-                  myReports.map((item) => {
+                  visibleReports.map((item) => {
                     const isExpanded = expandedReportId === item.id;
                     const isNew = item.unread || highlightedUnreadIds.has(item.id);
                     const statusBadge =
@@ -1767,10 +2008,204 @@ export const BugReportWindow: React.FC = () => {
                             <span>Marked fixed — refresh your tab to make sure you have the latest build!</span>
                           </div>
                         ) : null}
+
+                        {/* Reporter follow-up history */}
+                        {item.followups && item.followups.length > 0 ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                            {item.followups.map((fu, fIdx) => (
+                              <div
+                                key={`${fu.createdAt}_${fIdx}`}
+                                style={{
+                                  padding: '5px 8px',
+                                  borderRadius: 6,
+                                  background: cssVar('surface-solid'),
+                                  border: `1px solid ${cssVar('border')}`,
+                                  fontSize: 11,
+                                  color: cssVar('text'),
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  gap: 2,
+                                }}
+                              >
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 9.5, color: cssVar('text-faint') }}>
+                                  <span>Follow-up</span>
+                                  <span>{formatReportAge(fu.createdAt)}</span>
+                                </div>
+                                {fu.message ? (
+                                  <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{fu.message}</div>
+                                ) : null}
+                                {(fu.addedScreenshots ?? 0) > 0 || (fu.addedVideos ?? 0) > 0 ? (
+                                  <div style={{ fontSize: 10, color: cssVar('text-muted') }}>
+                                    {[
+                                      fu.addedScreenshots ? `+${fu.addedScreenshots} screenshot${fu.addedScreenshots === 1 ? '' : 's'}` : null,
+                                      fu.addedVideos ? `+${fu.addedVideos} clip${fu.addedVideos === 1 ? '' : 's'}` : null,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                  </div>
+                                ) : null}
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
+
+                        {/* Inline follow-up composer */}
+                        {followupTargetId === item.id ? (() => {
+                          const remShots = Math.max(0, BUG_MAX_SCREENSHOTS - item.screenshotCount - followupShots.length);
+                          const existingVidCount = item.videoCount ?? (item.hasVideo ? 1 : 0);
+                          const remVids = Math.max(0, BUG_MAX_VIDEOS - existingVidCount - followupVideos.length);
+                          return (
+                            <div
+                              style={{
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 6,
+                                padding: 7,
+                                borderRadius: 7,
+                                background: cssVar('surface-solid'),
+                                border: `1px solid ${cssVar('accent-border')}`,
+                              }}
+                            >
+                              <input
+                                ref={followupFileInputRef}
+                                type="file"
+                                accept="image/*,video/mp4,video/webm,video/quicktime"
+                                multiple
+                                style={{ display: 'none' }}
+                                onChange={(e) => {
+                                  void handleFollowupUpload(e.target.files, remShots, remVids);
+                                  e.currentTarget.value = '';
+                                }}
+                              />
+                              <textarea
+                                rows={2}
+                                maxLength={2000}
+                                value={followupText}
+                                onChange={(e) => setFollowupText(e.target.value)}
+                                placeholder="Add more details, steps, or attach extra screenshots/clips..."
+                                style={{
+                                  width: '100%',
+                                  boxSizing: 'border-box',
+                                  resize: 'vertical',
+                                  padding: '6px 7px',
+                                  borderRadius: 6,
+                                  border: `1px solid ${cssVar('border-strong')}`,
+                                  background: cssVar('surface-raised'),
+                                  color: cssVar('text'),
+                                  fontSize: 11.5,
+                                  fontFamily: 'inherit',
+                                  outline: 'none',
+                                }}
+                              />
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(capturing) || remShots <= 0}
+                                  onClick={() => void handleFollowupCapture('screen', remShots)}
+                                  style={{ ...secondaryBtnStyle(Boolean(capturing) || remShots <= 0), padding: '3px 6px', fontSize: 10 }}
+                                >
+                                  <Monitor size={10.5} />
+                                  <span>Screen</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(capturing) || remShots <= 0}
+                                  onClick={() => void handleFollowupCapture('viewport', remShots)}
+                                  style={{ ...secondaryBtnStyle(Boolean(capturing) || remShots <= 0), padding: '3px 6px', fontSize: 10 }}
+                                >
+                                  <Camera size={10.5} />
+                                  <span>3D</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(capturing) || (remShots <= 0 && remVids <= 0)}
+                                  onClick={() => followupFileInputRef.current?.click()}
+                                  style={{ ...secondaryBtnStyle(Boolean(capturing) || (remShots <= 0 && remVids <= 0)), padding: '3px 6px', fontSize: 10 }}
+                                >
+                                  <Upload size={10.5} />
+                                  <span>Upload</span>
+                                </button>
+                              </div>
+                              {followupShots.length > 0 || followupVideos.length > 0 ? (
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, fontSize: 10, color: cssVar('text-muted') }}>
+                                  {followupShots.map((s, idx) => (
+                                    <span key={s.id} style={{ ...diagChipStyle(), display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                      <span>Img {idx + 1}</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => setFollowupShots((prev) => prev.filter((x) => x.id !== s.id))}
+                                        style={{ border: 'none', background: 'transparent', color: 'inherit', padding: 0, cursor: 'pointer', display: 'inline-flex' }}
+                                      >
+                                        <X size={10} />
+                                      </button>
+                                    </span>
+                                  ))}
+                                  {followupVideos.map((v, idx) => (
+                                    <span key={v.id} style={{ ...diagChipStyle(), display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                      <span>Clip {idx + 1}</span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setFollowupVideos((prev) => {
+                                            const t = prev.find((x) => x.id === v.id);
+                                            if (t?.objectUrl) URL.revokeObjectURL(t.objectUrl);
+                                            return prev.filter((x) => x.id !== v.id);
+                                          })
+                                        }
+                                        style={{ border: 'none', background: 'transparent', color: 'inherit', padding: 0, cursor: 'pointer', display: 'inline-flex' }}
+                                      >
+                                        <X size={10} />
+                                      </button>
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : null}
+                              {followupError ? (
+                                <div style={{ fontSize: 10.5, color: cssVar('danger') }}>{followupError}</div>
+                              ) : null}
+                              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 5 }}>
+                                <button
+                                  type="button"
+                                  disabled={sendingFollowup}
+                                  onClick={resetFollowupComposer}
+                                  style={{ ...secondaryBtnStyle(sendingFollowup), padding: '3px 7px', fontSize: 10.5 }}
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={sendingFollowup}
+                                  onClick={() => void handleSendFollowup(item)}
+                                  style={{ ...primaryBtnStyle(sendingFollowup), padding: '3px 9px', fontSize: 10.5 }}
+                                >
+                                  {sendingFollowup ? <Loader2 size={10.5} /> : <Send size={10.5} />}
+                                  <span>{sendingFollowup ? 'Sending…' : 'Send'}</span>
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })() : (
+                          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                resetFollowupComposer();
+                                setFollowupTargetId(item.id);
+                              }}
+                              style={{ ...secondaryBtnStyle(), padding: '2.5px 7px', fontSize: 10 }}
+                            >
+                              <Plus size={10} />
+                              <span>Add info / media</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
                     );
                   })
                 )}
+                    </>
+                  );
+                })()}
               </div>
             ) : submittedId ? (
               <div
