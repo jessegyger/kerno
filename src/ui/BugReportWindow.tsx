@@ -500,7 +500,7 @@ export const BugReportWindow: React.FC = () => {
   const [attachKrno, setAttachKrno] = useState(false);
   const [allowPublicTest, setAllowPublicTest] = useState(false);
   const [screenshots, setScreenshots] = useState<CapturedScreenshot[]>([]);
-  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [lightbox, setLightbox] = useState<{ list: 'main' | 'followup'; index: number } | null>(null);
   const [videos, setVideos] = useState<CapturedVideo[]>([]);
   const [recording, setRecording] = useState(false);
   const [recordingSec, setRecordingSec] = useState(0);
@@ -530,6 +530,45 @@ export const BugReportWindow: React.FC = () => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const followupFileInputRef = useRef<HTMLInputElement>(null);
+  const touchTapStartRef = useRef<{ x: number; y: number } | null>(null);
+  const lastTouchFireAtRef = useRef<number>(0);
+
+  /**
+   * Ensures tapping Send / Submit on mobile while the virtual keyboard is open triggers
+   * immediately on the FIRST tap instead of being swallowed by textarea blur / viewport shift.
+   */
+  const firstTapProps = useCallback(
+    (action: () => void, disabled = false) => ({
+      onMouseDown: (e: React.MouseEvent) => {
+        if (!disabled) e.preventDefault();
+      },
+      onPointerDown: (e: React.PointerEvent) => {
+        if (disabled) return;
+        if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+          e.preventDefault();
+          touchTapStartRef.current = { x: e.clientX, y: e.clientY };
+        }
+      },
+      onPointerUp: (e: React.PointerEvent) => {
+        if (disabled) return;
+        if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+        const start = touchTapStartRef.current;
+        touchTapStartRef.current = null;
+        if (!start || Math.hypot(e.clientX - start.x, e.clientY - start.y) > 14) return;
+        lastTouchFireAtRef.current = Date.now();
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+        action();
+      },
+      onClick: () => {
+        if (disabled) return;
+        if (Date.now() - lastTouchFireAtRef.current < 450) return;
+        action();
+      },
+    }),
+    [],
+  );
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recordingStreamRef = useRef<MediaStream | null>(null);
   const recordingTimerRef = useRef<number | null>(null);
@@ -688,12 +727,14 @@ export const BugReportWindow: React.FC = () => {
   }, [open, appendScreenshot, showToast]);
 
   const handleSaveAnnotations = useCallback(
-    (shotId: string, nextStrokes: AnnotationStroke[]) => {
-      const target = screenshots.find((s) => s.id === shotId);
+    (list: 'main' | 'followup', shotId: string, nextStrokes: AnnotationStroke[]) => {
+      const sourceList = list === 'followup' ? followupShots : screenshots;
+      const setList = list === 'followup' ? setFollowupShots : setScreenshots;
+      const target = sourceList.find((s) => s.id === shotId);
       if (!target) return;
       if (nextStrokes.length === 0) {
         const cleanBase64 = target.originalDataUrl.slice(target.originalDataUrl.indexOf(',') + 1);
-        setScreenshots((prev) =>
+        setList((prev) =>
           prev.map((s) =>
             s.id === shotId
               ? {
@@ -712,10 +753,11 @@ export const BugReportWindow: React.FC = () => {
         if (!canvas) return;
         const encoded = encodeCanvasToScreenshot(canvas, target.source);
         if (!encoded) {
-          setSubmitError('Annotated screenshot exceeded the 2 MB limit.');
+          if (list === 'followup') setFollowupError('Annotated screenshot exceeded the 2 MB limit.');
+          else setSubmitError('Annotated screenshot exceeded the 2 MB limit.');
           return;
         }
-        setScreenshots((prev) =>
+        setList((prev) =>
           prev.map((s) =>
             s.id === shotId
               ? {
@@ -731,7 +773,7 @@ export const BugReportWindow: React.FC = () => {
         );
       });
     },
-    [screenshots],
+    [screenshots, followupShots],
   );
 
   const handleCaptureFullScreen = useCallback(async () => {
@@ -741,7 +783,7 @@ export const BugReportWindow: React.FC = () => {
     }
     setCapturing('screen');
     setSubmitError(null);
-    setLightboxIndex(null);
+    setLightbox(null);
     setHiddenForCapture(true);
     try {
       await waitFrames(2);
@@ -844,7 +886,7 @@ export const BugReportWindow: React.FC = () => {
     }
 
     setSubmitError(null);
-    setLightboxIndex(null);
+    setLightbox(null);
     setHiddenForCapture(true);
 
     let stream: MediaStream | null = null;
@@ -1398,7 +1440,8 @@ export const BugReportWindow: React.FC = () => {
           ? `${warningCount} warn`
           : '0 err';
   const logCount = (diag?.recentLogs.length ?? 0) + (diag?.recentToasts.length ?? 0);
-  const activeLightboxShot = lightboxIndex !== null ? screenshots[lightboxIndex] ?? null : null;
+  const activeLightboxList = lightbox?.list === 'followup' ? followupShots : screenshots;
+  const activeLightboxShot = lightbox !== null ? activeLightboxList[lightbox.index] ?? null : null;
   const mediaSummary = submittedId
     ? 'Sent'
     : screenshots.length > 0 || videos.length > 0
@@ -2126,23 +2169,116 @@ export const BugReportWindow: React.FC = () => {
                                   <span>Upload</span>
                                 </button>
                               </div>
-                              {followupShots.length > 0 || followupVideos.length > 0 ? (
-                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, fontSize: 10, color: cssVar('text-muted') }}>
-                                  {followupShots.map((s, idx) => (
-                                    <span key={s.id} style={{ ...diagChipStyle(), display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                      <span>Img {idx + 1}</span>
+                              {followupShots.length > 0 ? (
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    gap: 6,
+                                    overflowX: 'auto',
+                                    paddingBottom: 2,
+                                    scrollbarWidth: 'thin',
+                                    scrollbarColor: `${cssVar('border-strong')} transparent`,
+                                  }}
+                                >
+                                  {followupShots.map((shot, idx) => (
+                                    <div
+                                      key={shot.id}
+                                      style={{
+                                        position: 'relative',
+                                        flexShrink: 0,
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: 2,
+                                        padding: 4,
+                                        borderRadius: 7,
+                                        background: cssVar('surface-raised'),
+                                        border: `1px solid ${shot.strokes.length > 0 ? cssVar('accent-border') : cssVar('border')}`,
+                                      }}
+                                    >
                                       <button
                                         type="button"
-                                        onClick={() => setFollowupShots((prev) => prev.filter((x) => x.id !== s.id))}
-                                        style={{ border: 'none', background: 'transparent', color: 'inherit', padding: 0, cursor: 'pointer', display: 'inline-flex' }}
+                                        onClick={() => setLightbox({ list: 'followup', index: idx })}
+                                        title={`${sourceLabel(shot.source)} · ${shot.width}×${shot.height} · ${formatBytes(shot.bytes)} — tap to zoom / draw`}
+                                        style={{
+                                          position: 'relative',
+                                          padding: 0,
+                                          border: `1px solid ${cssVar('border-strong')}`,
+                                          borderRadius: 4,
+                                          overflow: 'hidden',
+                                          cursor: 'pointer',
+                                          background: '#101114',
+                                        }}
                                       >
-                                        <X size={10} />
+                                        <img
+                                          src={shot.dataUrl}
+                                          alt={`Follow-up screenshot ${idx + 1}`}
+                                          style={{ display: 'block', width: 92, height: 58, objectFit: 'cover' }}
+                                        />
+                                        <span
+                                          style={{
+                                            position: 'absolute',
+                                            right: 3,
+                                            bottom: 3,
+                                            height: 16,
+                                            padding: '0 4px',
+                                            borderRadius: 4,
+                                            background: shot.strokes.length > 0 ? '#ef4444' : 'rgba(0,0,0,0.72)',
+                                            color: '#fff',
+                                            fontSize: 9,
+                                            fontWeight: 600,
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: 2,
+                                          }}
+                                        >
+                                          <Pen size={8.5} />
+                                          <span>{shot.strokes.length > 0 ? shot.strokes.length : 'Draw'}</span>
+                                        </span>
                                       </button>
-                                    </span>
+                                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                                        <span style={{ fontSize: 9.5, color: cssVar('text-muted') }}>
+                                          {sourceLabel(shot.source)}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setFollowupShots((prev) => prev.filter((x) => x.id !== shot.id));
+                                            setLightbox((cur) =>
+                                              cur?.list === 'followup' && cur.index === idx
+                                                ? null
+                                                : cur?.list === 'followup' && cur.index > idx
+                                                  ? { ...cur, index: cur.index - 1 }
+                                                  : cur,
+                                            );
+                                          }}
+                                          title="Remove screenshot"
+                                          aria-label="Remove screenshot"
+                                          style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            width: 16,
+                                            height: 16,
+                                            padding: 0,
+                                            borderRadius: 4,
+                                            border: 'none',
+                                            background: 'transparent',
+                                            color: cssVar('text-muted'),
+                                            cursor: 'pointer',
+                                          }}
+                                        >
+                                          <X size={11} />
+                                        </button>
+                                      </div>
+                                    </div>
                                   ))}
+                                </div>
+                              ) : null}
+                              {followupVideos.length > 0 ? (
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, fontSize: 10, color: cssVar('text-muted') }}>
                                   {followupVideos.map((v, idx) => (
                                     <span key={v.id} style={{ ...diagChipStyle(), display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                      <span>Clip {idx + 1}</span>
+                                      <span>Clip {idx + 1} · {formatBytes(v.bytes)}</span>
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -2175,7 +2311,7 @@ export const BugReportWindow: React.FC = () => {
                                 <button
                                   type="button"
                                   disabled={sendingFollowup}
-                                  onClick={() => void handleSendFollowup(item)}
+                                  {...firstTapProps(() => void handleSendFollowup(item), sendingFollowup)}
                                   style={{ ...primaryBtnStyle(sendingFollowup), padding: '3px 9px', fontSize: 10.5 }}
                                 >
                                   {sendingFollowup ? <Loader2 size={10.5} /> : <Send size={10.5} />}
@@ -2501,7 +2637,7 @@ export const BugReportWindow: React.FC = () => {
                         >
                           <button
                             type="button"
-                            onClick={() => setLightboxIndex(idx)}
+                            onClick={() => setLightbox({ list: 'main', index: idx })}
                             title={`${sourceLabel(shot.source)} · ${shot.width}×${shot.height} · ${formatBytes(shot.bytes)} — click to draw / annotate`}
                             style={{
                               position: 'relative',
@@ -2547,7 +2683,13 @@ export const BugReportWindow: React.FC = () => {
                               type="button"
                               onClick={() => {
                                 setScreenshots((prev) => prev.filter((s) => s.id !== shot.id));
-                                setLightboxIndex((cur) => (cur === idx ? null : cur !== null && cur > idx ? cur - 1 : cur));
+                                setLightbox((cur) =>
+                                  cur?.list === 'main' && cur.index === idx
+                                    ? null
+                                    : cur?.list === 'main' && cur.index > idx
+                                      ? { ...cur, index: cur.index - 1 }
+                                      : cur,
+                                );
                               }}
                               title="Remove screenshot"
                               aria-label="Remove screenshot"
@@ -3007,7 +3149,7 @@ export const BugReportWindow: React.FC = () => {
                         <button
                           type="button"
                           disabled={submitting}
-                          onClick={handleSubmitClick}
+                          {...firstTapProps(handleSubmitClick, submitting)}
                           style={
                             kind === 'feature'
                               ? {
@@ -3051,26 +3193,33 @@ export const BugReportWindow: React.FC = () => {
       </div>
 
       {/* Full-screen screenshot annotator & preview modal */}
-      {activeLightboxShot && lightboxIndex !== null ? (
+      {activeLightboxShot && lightbox !== null ? (
         <ScreenshotAnnotatorModal
           originalDataUrl={activeLightboxShot.originalDataUrl}
           initialStrokes={activeLightboxShot.strokes}
-          index={lightboxIndex}
-          total={screenshots.length}
+          index={lightbox.index}
+          total={activeLightboxList.length}
           metaLabel={`${sourceLabel(activeLightboxShot.source)} · ${activeLightboxShot.width}×${activeLightboxShot.height} · ${formatBytes(activeLightboxShot.bytes)}`}
-          onSave={(nextStrokes) => handleSaveAnnotations(activeLightboxShot.id, nextStrokes)}
+          onSave={(nextStrokes) => handleSaveAnnotations(lightbox.list, activeLightboxShot.id, nextStrokes)}
           onRemove={() => {
             const removeId = activeLightboxShot.id;
-            setScreenshots((prev) => prev.filter((s) => s.id !== removeId));
-            setLightboxIndex(null);
+            if (lightbox.list === 'followup') {
+              setFollowupShots((prev) => prev.filter((s) => s.id !== removeId));
+            } else {
+              setScreenshots((prev) => prev.filter((s) => s.id !== removeId));
+            }
+            setLightbox(null);
           }}
           onNavigate={
-            screenshots.length > 1
+            activeLightboxList.length > 1
               ? (delta) =>
-                  setLightboxIndex((lightboxIndex + delta + screenshots.length) % screenshots.length)
+                  setLightbox({
+                    ...lightbox,
+                    index: (lightbox.index + delta + activeLightboxList.length) % activeLightboxList.length,
+                  })
               : undefined
           }
-          onClose={() => setLightboxIndex(null)}
+          onClose={() => setLightbox(null)}
         />
       ) : null}
     </>
