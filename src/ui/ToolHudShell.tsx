@@ -66,6 +66,7 @@ export function useIsPhoneHorizontal(): boolean {
 const VERTICAL_ESTIMATED_WIDTH = 200;
 const ESTIMATED_HORIZONTAL_WIDTH = 520;
 const VERTICAL_DEFAULT_INPUT_PX = 72; // Fits ~10 characters such as 23456.1234
+const PHONE_DEFAULT_INPUT_MIN_PX = 34; // Compact on portrait phones; expands as you type
 
 export interface ToolHudShellProps {
   category: HudCategory;
@@ -1842,16 +1843,23 @@ export function adaptiveInputStyle(
       padding: '0 4px 0 6px',
     };
   }
-  const autoHorizontalWidth =
-    len > 0 ? Math.max(horizontalWidth, Math.min(132, len * 8 + 16)) : horizontalWidth;
+  const isPhone = typeof window !== 'undefined' && window.innerWidth < 540;
+  const baseMinWidth = isPhone ? Math.min(horizontalWidth, PHONE_DEFAULT_INPUT_MIN_PX) : horizontalWidth;
+  const autoHorizontalWidth = isPhone
+    ? len > 0
+      ? Math.max(baseMinWidth, Math.min(120, len * 7 + 12))
+      : baseMinWidth
+    : len > 0
+      ? Math.max(baseMinWidth, Math.min(132, len * 8 + 16))
+      : baseMinWidth;
   return {
     ...hudInputStyle,
     width: autoHorizontalWidth,
-    minWidth: horizontalWidth,
+    minWidth: baseMinWidth,
     flexShrink: 0,
     fontSize: 12,
     fontFamily: 'inherit',
-    padding: '0 4px 0 6px',
+    padding: isPhone ? '0 3px 0 4px' : '0 4px 0 6px',
   };
 }
 
@@ -1893,6 +1901,7 @@ export function HudQtyStepper({
   onChange: (next: string) => void;
 }) {
   const layout = useHudLayout();
+  const isPhoneHorizontal = useIsPhoneHorizontal();
   const isVertical = layout === 'vertical';
   const num = Number(value);
   const current = Number.isFinite(num) ? Math.round(num) : min;
@@ -1901,7 +1910,7 @@ export function HudQtyStepper({
     onChange(String(next));
   };
   const btnStyle: React.CSSProperties = {
-    width: isVertical ? 28 : 24,
+    width: isVertical ? 28 : isPhoneHorizontal ? 22 : 24,
     height: '100%',
     border: 'none',
     background: 'transparent',
@@ -1927,7 +1936,7 @@ export function HudQtyStepper({
         overflow: 'hidden',
         boxSizing: 'border-box',
         height: isVertical ? 30 : 26,
-        width: isVertical ? 96 : 86,
+        width: isVertical ? 96 : isPhoneHorizontal ? 74 : 86,
         flexShrink: 0,
       }}
     >
@@ -1948,8 +1957,8 @@ export function HudQtyStepper({
         onChange={(e) => onChange(e.target.value)}
         style={{
           flex: 1,
-          minWidth: 32,
-          width: 34,
+          minWidth: isPhoneHorizontal ? 26 : 32,
+          width: isPhoneHorizontal ? 28 : 34,
           textAlign: 'center',
           border: 'none',
           outline: 'none',

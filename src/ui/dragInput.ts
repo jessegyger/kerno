@@ -111,6 +111,70 @@ type ArmedTouchInputListener = (input: HTMLInputElement | null, state: TouchInpu
 let armedTouchInput: HTMLInputElement | null = null;
 const armedTouchInputListeners = new Set<ArmedTouchInputListener>();
 let armedInputStyleInjected = false;
+let armedMeasureCtx: CanvasRenderingContext2D | null | undefined;
+let armedSyncRaf = 0;
+
+function measureArmedTextWidth(field: HTMLInputElement): number {
+  const text = field.value;
+  if (!text) return 0;
+  if (armedMeasureCtx === undefined && typeof document !== 'undefined') {
+    try {
+      armedMeasureCtx = document.createElement('canvas').getContext('2d');
+    } catch {
+      armedMeasureCtx = null;
+    }
+  }
+  const cs =
+    typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+      ? window.getComputedStyle(field)
+      : null;
+  if (armedMeasureCtx && cs) {
+    const font =
+      cs.font ||
+      `${cs.fontWeight || '500'} ${cs.fontSize || '12px'} ${cs.fontFamily || 'sans-serif'}`;
+    armedMeasureCtx.font = font;
+    const w = armedMeasureCtx.measureText(text).width;
+    if (Number.isFinite(w) && w > 0) return Math.ceil(w);
+  }
+  return Math.ceil(text.length * 7.2);
+}
+
+function syncArmedInputHighlight(field: HTMLInputElement): void {
+  const cs =
+    typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+      ? window.getComputedStyle(field)
+      : null;
+  const padRight = cs ? parseFloat(cs.paddingRight) || 0 : 4;
+  const padLeft = cs ? parseFloat(cs.paddingLeft) || 0 : 6;
+  const textAlign = cs?.textAlign || 'right';
+  const textW = measureArmedTextWidth(field);
+  const innerW = Math.max(0, field.clientWidth - padLeft - padRight);
+  const hlW = textW > 0 ? Math.min(textW + 4, innerW > 0 ? innerW + 2 : textW + 4) : 0;
+
+  let selectPos: string;
+  let caretPos: string;
+  if (textAlign === 'center') {
+    selectPos = 'center center';
+    caretPos = `calc(50% + ${Math.round(textW / 2) + 1}px) center`;
+  } else if (textAlign === 'left' || textAlign === 'start') {
+    selectPos = `left ${Math.max(0, padLeft - 2)}px center`;
+    caretPos = `left ${Math.round(padLeft + textW + 1)}px center`;
+  } else {
+    selectPos = `right ${Math.max(0, padRight - 2)}px center`;
+    caretPos = `right ${Math.max(1, padRight - 1)}px center`;
+  }
+
+  field.style.setProperty('--gcad-armed-w', `${hlW}px`);
+  field.style.setProperty('--gcad-armed-pos', selectPos);
+  field.style.setProperty('--gcad-armed-caret-pos', caretPos);
+}
+
+function clearArmedInputProps(field: HTMLInputElement): void {
+  field.removeAttribute('data-gcad-armed');
+  field.style.removeProperty('--gcad-armed-w');
+  field.style.removeProperty('--gcad-armed-pos');
+  field.style.removeProperty('--gcad-armed-caret-pos');
+}
 
 function ensureArmedInputStyle(): void {
   if (armedInputStyleInjected || typeof document === 'undefined') return;
@@ -123,13 +187,20 @@ function ensureArmedInputStyle(): void {
       border-color: var(--gcad-accent) !important;
       box-shadow: 0 0 0 1px var(--gcad-accent);
     }
-    input[data-gcad-armed="select"] {
-      background: color-mix(in srgb, var(--gcad-accent) 28%, transparent) !important;
-      border-radius: 3px;
+    input[data-gcad-armed="select"]:not(:focus) {
+      background-image: linear-gradient(
+        color-mix(in srgb, var(--gcad-accent) 34%, transparent),
+        color-mix(in srgb, var(--gcad-accent) 34%, transparent)
+      ) !important;
+      background-repeat: no-repeat !important;
+      background-size: var(--gcad-armed-w, 0px) 1.35em !important;
+      background-position: var(--gcad-armed-pos, right 2px center) !important;
     }
-    input[data-gcad-armed="editing"] {
-      background: color-mix(in srgb, var(--gcad-accent) 10%, transparent) !important;
-      border-radius: 3px;
+    input[data-gcad-armed="editing"]:not(:focus) {
+      background-image: linear-gradient(var(--gcad-accent), var(--gcad-accent)) !important;
+      background-repeat: no-repeat !important;
+      background-size: 1.5px 1.25em !important;
+      background-position: var(--gcad-armed-caret-pos, right 3px center) !important;
     }
   `;
   document.head?.appendChild(style);
@@ -143,8 +214,12 @@ export function getArmedTouchInput(): HTMLInputElement | null {
 }
 
 export function clearArmedTouchInput(): void {
+  if (armedSyncRaf && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(armedSyncRaf);
+    armedSyncRaf = 0;
+  }
   if (armedTouchInput) {
-    armedTouchInput.removeAttribute('data-gcad-armed');
+    clearArmedInputProps(armedTouchInput);
     armedTouchInput = null;
   }
   for (const listener of armedTouchInputListeners) listener(null, 'select');
@@ -162,10 +237,22 @@ export function armTouchInput(
   if (typeof HTMLInputElement === 'undefined' || !(field instanceof HTMLInputElement)) return;
   ensureArmedInputStyle();
   if (armedTouchInput && armedTouchInput !== field) {
-    armedTouchInput.removeAttribute('data-gcad-armed');
+    clearArmedInputProps(armedTouchInput);
   }
   armedTouchInput = field;
   field.setAttribute('data-gcad-armed', state);
+  syncArmedInputHighlight(field);
+  if (typeof requestAnimationFrame === 'function') {
+    if (armedSyncRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(armedSyncRaf);
+    }
+    armedSyncRaf = requestAnimationFrame(() => {
+      armedSyncRaf = 0;
+      if (armedTouchInput === field && document.contains(field)) {
+        syncArmedInputHighlight(field);
+      }
+    });
+  }
   for (const listener of armedTouchInputListeners) listener(field, state);
 }
 
