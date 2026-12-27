@@ -2036,10 +2036,24 @@ export class SMLibKernelAdapter {
           [-1, 0, 0],
           [1, 0, 0],
         ];
-        unitDirs.sort(
-          (a, b) =>
-            b[0] * scx + b[1] * scy + b[2] * scz - (a[0] * scx + a[1] * scy + a[2] * scz),
-        );
+        const leavesExteriorSkin = ([ux, uy, uz]: [number, number, number]): boolean => {
+          const flushTol = 1e-2;
+          if (ux > 0 && Math.abs(tb.min.x - sb.min.x) < flushTol) return true;
+          if (ux < 0 && Math.abs(tb.max.x - sb.max.x) < flushTol) return true;
+          if (uy > 0 && Math.abs(tb.min.y - sb.min.y) < flushTol) return true;
+          if (uy < 0 && Math.abs(tb.max.y - sb.max.y) < flushTol) return true;
+          if (uz > 0 && Math.abs(tb.min.z - sb.min.z) < flushTol) return true;
+          if (uz < 0 && Math.abs(tb.max.z - sb.max.z) < flushTol) return true;
+          return false;
+        };
+        unitDirs.sort((a, b) => {
+          const aSkin = leavesExteriorSkin(a) ? 1 : 0;
+          const bSkin = leavesExteriorSkin(b) ? 1 : 0;
+          if (aSkin !== bSkin) return aSkin - bSkin;
+          return (
+            b[0] * scx + b[1] * scy + b[2] * scz - (a[0] * scx + a[1] * scy + a[2] * scz)
+          );
+        });
         for (const eps of [1e-3, 2e-3, 5e-3]) {
           for (const [ux, uy, uz] of unitDirs) {
             try {
