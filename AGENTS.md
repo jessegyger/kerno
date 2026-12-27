@@ -101,3 +101,17 @@ When debugging or fixing Fusion 360 parametric timeline walks (Sketch Walker):
    - **Fast headless iteration:** Use `node tools/fusion-walk.mjs walk "<Design>" --limit N --stop-on-error` to stop at step `N` instead of walking all 40+ steps.
    - **Bridge live reload:** Copying `fusion/FusionKernoBridge/FusionKernoBridge.py` to `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns\FusionKernoBridge\FusionKernoBridge.py` auto-reloads Fusion's Bridge in ~3s; verify via `GET /health` (`build` string), then re-export the open design with `POST /library/export` (`{"designIds":["open:<name>"],"formats":[],"walkTimeline":true,"overwrite":true}`).
 
+## Admin Bug Triage API (`$MYCAD_ADMIN_TOKEN`)
+
+Use `curl` directly against `https://mycad.space/api/admin/bugs` with `Authorization: Bearer $MYCAD_ADMIN_TOKEN` — do **not** try browser OAuth login or guess `/api/bugs` (the public submit endpoint), and **never print, echo, or commit** the token value.
+
+- **List bugs:** `curl -sS -H "Authorization: Bearer $MYCAD_ADMIN_TOKEN" "https://mycad.space/api/admin/bugs"`
+- **Bug counts:** `curl -sS -H "Authorization: Bearer $MYCAD_ADMIN_TOKEN" "https://mycad.space/api/admin/bugs/count"`
+- **Single bug metadata:** `curl -sS -H "Authorization: Bearer $MYCAD_ADMIN_TOKEN" "https://mycad.space/api/admin/bugs/<bugId>"`
+- **Download `.krno` / video / screenshot** (always save into a scratch/temp folder outside git repos and obey `allowPublicTest` above):
+  - `GET /api/admin/bugs/<bugId>/krno`
+  - `GET /api/admin/bugs/<bugId>/video`
+  - `GET /api/admin/bugs/<bugId>/screenshot` (or `/screenshot/<index>`)
+- **Update status / notes / public reply:** `PATCH /api/admin/bugs/<bugId>` with JSON body (`status`, `adminNotes`, `publicReply`). (`DELETE` is intentionally blocked for Bearer tokens.)
+- **If `$MYCAD_ADMIN_TOKEN` is unset:** Never ask the user to paste the token in chat — prompt for a proxy-swapped HTTP secret (`env-var="MYCAD_ADMIN_TOKEN"`, `allowed-hosts="mycad.space"`), or start the chat inside the project where `$MYCAD_ADMIN_TOKEN` is saved.
+
