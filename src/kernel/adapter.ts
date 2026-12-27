@@ -241,7 +241,9 @@ function isFlushRefusal(error: unknown): boolean {
     /touch only along an edge/i.test(message) ||
     /touch only in a degenerate way/i.test(message) ||
     /SmApiFaceInternalPoint failed/i.test(message) ||
-    /tessellate failed/i.test(message)
+    /tessellate failed/i.test(message) ||
+    /returned host solid uncut/i.test(message) ||
+    /given back uncut/i.test(message)
   );
 }
 
@@ -292,25 +294,27 @@ function flushResultIsExact(shape: ShapeHandle, tool: ShapeHandle, result: Shape
     // degeneracy that broke the direct boolean. Estimate overlap with a 1-micron probe shift.
     exactOverlap = false;
     let probed = false;
+    let bestOverlap = 0;
     for (const [dx, dy, dz] of [
+      [0, 0, -1e-3],
+      [0, 0, 1e-3],
       [1e-3, 0, 0],
       [-1e-3, 0, 0],
       [0, 1e-3, 0],
       [0, -1e-3, 0],
-      [0, 0, 1e-3],
-      [0, 0, -1e-3],
     ]) {
       try {
-        overlap = part.intersect(toolPart.translate(dx, dy, dz)).volume;
-        if (Number.isFinite(overlap)) {
+        const v = part.intersect(toolPart.translate(dx, dy, dz)).volume;
+        if (Number.isFinite(v)) {
+          if (!probed || v > bestOverlap) bestOverlap = v;
           probed = true;
-          break;
         }
       } catch {
         // try next probe axis
       }
     }
     if (!probed) return false;
+    overlap = bestOverlap;
   }
   if (!Number.isFinite(overlap)) return false;
   const partVol = part.volume;
@@ -1968,7 +1972,18 @@ export class SMLibKernelAdapter {
   private booleanFlush(shape: ShapeHandle, tool: ShapeHandle, operation: 'cut' | 'fuse', smooth: boolean): ShapeHandle {
     const exact = () => (operation === 'cut' ? this.cut(shape, tool) : smooth ? this.fuseSmooth(shape, tool) : this.fuse(shape, tool));
     try {
-      return exact();
+      const res = exact();
+      // SMLib can silently return the host solid untouched when a revolved or curved cutter
+      // touches a face tangentially (e.g. a 360° corner-bevel revolve tangent to a square post).
+      // If a cut removed zero volume despite real overlap, trigger the flush/shift fallback.
+      if (operation === 'cut') {
+        const baseVol = asPart(shape).volume;
+        const resVol = asPart(res).volume;
+        if (Math.abs(baseVol - resVol) <= 1e-7 && this.overlaps(shape, tool)) {
+          throw new Error('cut: flush/tangent degeneracy returned host solid uncut');
+        }
+      }
+      return res;
     } catch (error) {
       if (!isFlushRefusal(error)) throw error;
       // If a multi-profile tool is a multi-solid compound (for cuts, or for a non-manifold
@@ -2059,9 +2074,13 @@ export class SMLibKernelAdapter {
           const aSkin = leavesExteriorSkin(a) ? 1 : 0;
           const bSkin = leavesExteriorSkin(b) ? 1 : 0;
           if (aSkin !== bSkin) return aSkin - bSkin;
-          return (
-            b[0] * scx + b[1] * scy + b[2] * scz - (a[0] * scx + a[1] * scy + a[2] * scz)
-          );
+          const aDot = a[0] * scx + a[1] * scy + a[2] * scz;
+          const bDot = b[0] * scx + b[1] * scy + b[2] * scz;
+          // Prefer shifting along the dominant offset axis (both into and away from the host)
+          // before sideways shifts so axisymmetric tools (like 360° revolves) stay centered.
+          const absDiff = Math.abs(bDot) - Math.abs(aDot);
+          if (Math.abs(absDiff) > 1e-6) return absDiff;
+          return bDot - aDot;
         });
         for (const eps of [1e-3, 2e-3, 5e-3]) {
           for (const [ux, uy, uz] of unitDirs) {
@@ -2946,7 +2965,45 @@ export class SMLibKernelAdapter {
         }
       }
 
-      return partA.intersect(partB).volume > 0.05;
+      try {
+        return partA.intersect(partB).volume > 0.05;
+      } catch {
+        // When exact Boolean intersect() throws on a tangent/flush degeneracy (e.g. a 360°
+        // revolve ring tangent to a square post's sides), fall back to interior point probing
+        // so genuinely overlapping cut tools are never misclassified as disjoint.
+        if (insideB.length > 0 && classifyAll(partA, insideB).some((w) => w === 'inside')) {
+          return true;
+        }
+        const cxA = 0.5 * (boxA.min.x + boxA.max.x);
+        const cyA = 0.5 * (boxA.min.y + boxA.max.y);
+        const czA = 0.5 * (boxA.min.z + boxA.max.z);
+        const probes: [number, number, number][] = [];
+        for (const v of partA.vertices()) {
+          if (probes.length >= 64) break;
+          const vx = v.x, vy = v.y, vz = v.z;
+          if (
+            vx < boxB.min.x - 0.1 || vx > boxB.max.x + 0.1 ||
+            vy < boxB.min.y - 0.1 || vy > boxB.max.y + 0.1 ||
+            vz < boxB.min.z - 0.1 || vz > boxB.max.z + 0.1
+          ) {
+            continue;
+          }
+          const dx = cxA - vx, dy = cyA - vy, dz = czA - vz;
+          const d = Math.hypot(dx, dy, dz);
+          if (d < 1e-6) continue;
+          const step = Math.min(0.05, d * 0.25);
+          probes.push([vx + (dx / d) * step, vy + (dy / d) * step, vz + (dz / d) * step]);
+        }
+        if (probes.length > 0) {
+          const clsB = classifyAll(partB, probes);
+          for (let i = 0; i < probes.length; i += 1) {
+            if (clsB[i] === 'inside' && classifyAll(partA, [probes[i]!])[0] === 'inside') {
+              return true;
+            }
+          }
+        }
+        return false;
+      }
     } catch {
       return false;
     }
@@ -19693,6 +19750,8 @@ function filletWithOverlapRetry(
     if (isCornerOrKernelFail) {
       const convexArc = tryConvexArcPlaneFillet(smlib, work, selected, radius, options?.cutOp);
       if (convexArc) return convexArc;
+      const curvedPlane = tryConvexCurvedPlaneLoftFillet(smlib, work, selected, radius, options?.cutOp);
+      if (curvedPlane) return curvedPlane;
     }
     if ((isCornerOrKernelFail || isOverlap) && selected.length > 1) {
       // Connected-component fallback: when a multi-edge fillet spans disjoint edge chains
@@ -20058,6 +20117,203 @@ function tryConcaveCircularPocketRolloverFillet(
  * each arc's span — extending only ends that exit into open air so flat corner walls cut cleanly
  * without leaving slivers — and subtract it from the solid.
  */
+/**
+ * Lofted rolling-ball fillet fallback for convex curved edges (e.g. torus ∩ plane or bspline ∩ plane)
+ * that lie on planar faces when native SMLib fails at corner/tangent transitions.
+ * Groups edges sharing the same planar face, lofts a smooth non-rational spline rolling-ball cutter
+ * along parallel cross-sections perpendicular to the side's span axis, cuts cleanly across corners,
+ * and discards any tiny detached corner-sliver micro-lumps (< 0.01 mm³).
+ */
+function tryConvexCurvedPlaneLoftFillet(
+  smlib: typeof import('@classcad/smlibwasm'),
+  work: SmlibPart,
+  selected: Edge[],
+  radius: number,
+  cutOp?: (target: SmlibPart, tool: SmlibPart) => SmlibPart,
+): SmlibPart | null {
+  if (!(radius > 1e-4) || selected.length === 0) return null;
+  const hasCurvedNonCircle = selected.some((e) => e.geomType === 'bspline' || e.geomType === 'ellipse');
+  if (!hasCurvedNonCircle) return null;
+
+  type V3 = [number, number, number];
+  const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+  const mul = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
+  const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a: V3, b: V3): V3 => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+  const norm = (a: V3): V3 => {
+    const l = Math.hypot(a[0], a[1], a[2]) || 1;
+    return [a[0] / l, a[1] / l, a[2] / l];
+  };
+  const toV3 = (v: { x: number; y: number; z: number }): V3 => [v.x, v.y, v.z];
+
+  const byPlaneFace = new Map<unknown, { fPlane: Face; edges: { edge: Edge; fOther: Face }[] }>();
+  for (const e of selected) {
+    if (e.convexity !== 'convex') return null;
+    const fs = [...e.faces()];
+    if (fs.length !== 2) return null;
+    const fPlane = fs.find((f) => f.isPlanar);
+    const fOther = fs.find((f) => f !== fPlane);
+    if (!fPlane || !fOther || fOther.isPlanar) return null;
+    const key = (fPlane as unknown as { _f?: unknown })._f ?? fPlane;
+    let group = byPlaneFace.get(key);
+    if (!group) {
+      group = { fPlane, edges: [] };
+      byPlaneFace.set(key, group);
+    }
+    group.edges.push({ edge: e, fOther });
+  }
+  if (byPlaneFace.size === 0) return null;
+
+  const beforeVol = work.volume;
+  const beforeSolidCount = [...work.solids()].length;
+  const pad = Math.max(radius * 1.2, 1.0);
+  const extMargin = Math.max(radius * 0.9, 0.6);
+  let cur = work;
+
+  for (const { fPlane, edges } of byPlaneFace.values()) {
+    const nPlane = norm(toV3(fPlane.normalAt()));
+    // Collect raw samples to determine the dominant span axis in fPlane (works for any orientation).
+    const rawPts: { p: V3; nB: V3 }[] = [];
+    for (const { edge, fOther } of edges) {
+      const N = 8;
+      for (let i = 0; i <= N; i += 1) {
+        const p = toV3(edge.pointAt(i / N));
+        const nB = norm(toV3(fOther.normalAt(p)));
+        rawPts.push({ p, nB });
+      }
+    }
+    if (rawPts.length < 2) return null;
+
+    // Pick the pair of sample points with maximum distance projected onto fPlane to define sideDir.
+    let bestDir: V3 | null = null;
+    let bestDist2 = 0;
+    for (let i = 0; i < rawPts.length; i += 1) {
+      for (let j = i + 1; j < rawPts.length; j += 1) {
+        const d = sub(rawPts[j]!.p, rawPts[i]!.p);
+        const inPlane = sub(d, mul(nPlane, dot(d, nPlane)));
+        const d2 = dot(inPlane, inPlane);
+        if (d2 > bestDist2) {
+          bestDist2 = d2;
+          bestDir = inPlane;
+        }
+      }
+    }
+    if (!bestDir || bestDist2 < 1e-6) return null;
+    const sideDir = norm(bestDir);
+
+    const sorted = rawPts
+      .map((item) => ({ s: dot(item.p, sideDir), p: item.p, nA: nPlane, nB: item.nB }))
+      .sort((a, b) => a.s - b.s);
+
+    const dedup: typeof sorted = [];
+    for (let i = 0; i < sorted.length; i += 1) {
+      const item = sorted[i]!;
+      if (dedup.length === 0 || item.s - dedup[dedup.length - 1]!.s >= 0.05) {
+        dedup.push(item);
+      }
+    }
+    if (dedup.length < 2) return null;
+
+    // If two edges on the same planar face meet across a small flat bridge (e.g. 0.1..0.5 mm
+    // at the apex of two symmetric corner bevels), keep both endpoints and insert a symmetric
+    // midpoint station so the loft never pinches or creates an asymmetric crease at the center.
+    const balanced: typeof dedup = [];
+    for (let i = 0; i < dedup.length; i += 1) {
+      balanced.push(dedup[i]!);
+      if (i + 1 < dedup.length) {
+        const a = dedup[i]!;
+        const b = dedup[i + 1]!;
+        const gap = b.s - a.s;
+        if (gap >= 0.08 && gap <= 0.45 && Math.hypot(a.nB[0] - b.nB[0], a.nB[1] - b.nB[1], a.nB[2] - b.nB[2]) > 1e-3) {
+          const midP = mul(add(a.p, b.p), 0.5);
+          const midNB = norm(add(a.nB, b.nB));
+          balanced.push({ s: 0.5 * (a.s + b.s), p: midP, nA: a.nA, nB: midNB });
+        }
+      }
+    }
+
+    const extendEnd = (a: (typeof dedup)[number], b: (typeof dedup)[number], dist: number) => {
+      const dir = norm(sub(a.p, b.p));
+      const p = add(a.p, mul(dir, dist));
+      return { s: dot(p, sideDir), p, nA: a.nA, nB: a.nB };
+    };
+    const stations = [
+      extendEnd(balanced[0]!, balanced[1]!, extMargin),
+      ...balanced,
+      extendEnd(balanced[balanced.length - 1]!, balanced[balanced.length - 2]!, extMargin),
+    ];
+
+    const wires: InstanceType<typeof smlib.Wire>[] = [];
+    for (const st of stations) {
+      const { p, nA, nB } = st;
+      const nBpar = sub(nB, mul(sideDir, dot(nB, sideDir)));
+      if (Math.hypot(nBpar[0], nBpar[1], nBpar[2]) < 1e-4) continue;
+      const nBp = norm(nBpar);
+      let tA = norm(cross(sideDir, nA));
+      if (dot(tA, nBp) > 0) tA = mul(tA, -1);
+      let tB = norm(cross(sideDir, nBp));
+      if (dot(tB, nA) > 0) tB = mul(tB, -1);
+
+      const cosPhi = Math.max(-0.999, Math.min(0.999, dot(nA, nBp)));
+      const halfPhi = Math.acos(cosPhi) * 0.5;
+      const tanHalf = Math.tan(halfPhi);
+      if (tanHalf < 1e-4) continue;
+      // Use the true rolling-ball radius R in the section plane so the fillet never over-bulges
+      // or under-cuts when the adjacent curved face slopes away from the planar wall.
+      const setback = radius * tanHalf;
+      const qA = add(p, mul(tA, setback));
+      const qB = add(p, mul(tB, setback));
+      const cBall = sub(qA, mul(nA, radius));
+      const bis = norm(add(nA, nBp));
+      const arcMid = add(cBall, mul(bis, radius));
+      const rA = norm(sub(qA, cBall));
+      const rB = norm(sub(qB, cBall));
+      const arc25 = add(cBall, mul(norm(add(mul(rA, 0.75), mul(rB, 0.25))), radius));
+      const arc75 = add(cBall, mul(norm(add(mul(rA, 0.25), mul(rB, 0.75))), radius));
+      const pOut = add(p, mul(bis, pad * 1.4));
+
+      wires.push(
+        new smlib.Wire([
+          smlib.Spline([qA, arc25, arcMid, arc75, qB]),
+          smlib.Line(qB, pOut),
+          smlib.Line(pOut, qA),
+        ]),
+      );
+    }
+    if (wires.length < 2) return null;
+
+    try {
+      const cutter = smlib.loft(wires, { ruled: false }) as SmlibPart;
+      if (typeof cutter.isValid !== 'function' || !cutter.isValid()) return null;
+      cur = cutOp ? cutOp(cur, cutter) : cur.cut(cutter);
+    } catch {
+      return null;
+    }
+  }
+
+  // Drop tiny detached corner-sliver micro-lumps (< 0.01 mm³) severed by rolling past corner needles.
+  const lumps = [...cur.solids()];
+  if (lumps.length > beforeSolidCount && lumps.length > 1) {
+    lumps.sort((a, b) => b.volume - a.volume);
+    const mainVol = lumps[0]!.volume;
+    const minKeep = Math.max(1e-2, mainVol * 1e-4);
+    const kept = lumps.filter((l) => l.volume >= minKeep);
+    if (kept.length === beforeSolidCount && kept.length === 1) {
+      cur = kept[0]!;
+    }
+  }
+
+  if (!cur.isValid()) return null;
+  const afterVol = cur.volume;
+  if (!(afterVol < beforeVol - 1e-4 && afterVol > beforeVol * 0.5)) return null;
+  return cur;
+}
+
 function tryConvexArcPlaneFillet(
   smlib: typeof import('@classcad/smlibwasm'),
   solid: SmlibPart,

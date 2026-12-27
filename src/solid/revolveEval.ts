@@ -282,6 +282,12 @@ registerFeatureEvaluator('solid.revolve', (adapter, doc, feature, bodies, ctx) =
     }
 
     const cutTargets = operation === 'cut' ? bodies.map((b) => b.shape) : [];
+    const preparedGroups: Array<{
+      frame: ProfileFrame;
+      axisSpec: { origin: [number, number, number]; dir: [number, number, number] };
+      prepared: { uv: [number, number][]; holes?: [number, number][][] }[];
+      planeTag: string;
+    }> = [];
     for (const group of byPlane.values()) {
       const frame = profileFrame(group.plane, group.placement);
       const axisSpec = { origin: liveAxis.origin, dir: liveAxis.dir };
@@ -296,6 +302,7 @@ registerFeatureEvaluator('solid.revolve', (adapter, doc, feature, bodies, ctx) =
               sweepAngleDeg,
             )
           : group.profiles;
+      preparedGroups.push({ frame, axisSpec, prepared, planeTag: group.plane });
       const piece = adapter.revolveProfiles(
         frame,
         prepared,
@@ -305,6 +312,72 @@ registerFeatureEvaluator('solid.revolve', (adapter, doc, feature, bodies, ctx) =
         { featureId: feature.id, planeTag: group.plane },
       );
       revolvedTool = revolvedTool ? adapter.fuse(revolvedTool, piece) : piece;
+    }
+
+    if (operation === 'cut' && preparedGroups.length === 1) {
+      const pg = preparedGroups[0]!;
+      // Attach a lazy radial-clearance builder used only if direct cut hits a cylindrical tangency
+      // (e.g. a 360° revolve ring tangent to a square post's sides), avoiding axial Z shifts
+      // that would leave 1 µm vertical micro-steps on planar caps and break downstream fillets.
+      (revolvedTool as unknown as { __radialCutRetry?: () => ShapeHandle | null }).__radialCutRetry = () => {
+        const { frame, axisSpec, prepared, planeTag } = pg;
+        const xl = Math.hypot(frame.x[0], frame.x[1], frame.x[2]) || 1;
+        const fx: [number, number, number] = [frame.x[0] / xl, frame.x[1] / xl, frame.x[2] / xl];
+        const nl = Math.hypot(frame.normal[0], frame.normal[1], frame.normal[2]) || 1;
+        const fn: [number, number, number] = [frame.normal[0] / nl, frame.normal[1] / nl, frame.normal[2] / nl];
+        const fy: [number, number, number] = [
+          fn[1] * fx[2] - fn[2] * fx[1],
+          fn[2] * fx[0] - fn[0] * fx[2],
+          fn[0] * fx[1] - fn[1] * fx[0],
+        ];
+        const rx = axisSpec.origin[0] - frame.origin[0];
+        const ry = axisSpec.origin[1] - frame.origin[1];
+        const rz = axisSpec.origin[2] - frame.origin[2];
+        const axOu = rx * fx[0] + ry * fx[1] + rz * fx[2];
+        const axOv = rx * fy[0] + ry * fy[1] + rz * fy[2];
+        let axDu = axisSpec.dir[0] * fx[0] + axisSpec.dir[1] * fx[1] + axisSpec.dir[2] * fx[2];
+        let axDv = axisSpec.dir[0] * fy[0] + axisSpec.dir[1] * fy[1] + axisSpec.dir[2] * fy[2];
+        const axDLen = Math.hypot(axDu, axDv);
+        if (axDLen < 1e-6) return null;
+        axDu /= axDLen;
+        axDv /= axDLen;
+        // Perpendicular unit vector in sketch 2D pointing away from the revolve axis.
+        const perpU = -axDv;
+        const perpV = axDu;
+        let minAbsR = Infinity;
+        let avgSign = 0;
+        let ptCount = 0;
+        for (const p of prepared) {
+          for (const [u, v] of p.uv) {
+            const signedR = (u - axOu) * perpU + (v - axOv) * perpV;
+            minAbsR = Math.min(minAbsR, Math.abs(signedR));
+            avgSign += signedR;
+            ptCount += 1;
+          }
+        }
+        // Only apply radial clearance when the entire profile sits strictly off the revolve axis.
+        if (ptCount === 0 || minAbsR < 0.05 || Math.abs(avgSign) < 1e-6) return null;
+        const outSign = avgSign >= 0 ? 1 : -1;
+        const dr = 1e-3 * outSign;
+        const nudged = prepared.map((p) => ({
+          uv: p.uv.map(([u, v]) => [u + perpU * dr, v + perpV * dr] as [number, number]),
+          ...(p.holes
+            ? {
+                holes: p.holes.map((h) =>
+                  h.map(([u, v]) => [u + perpU * dr, v + perpV * dr] as [number, number]),
+                ),
+              }
+            : {}),
+        }));
+        try {
+          return adapter.revolveProfiles(frame, nudged, axisSpec, startAngleDeg, sweepAngleDeg, {
+            featureId: feature.id,
+            planeTag,
+          });
+        } catch {
+          return null;
+        }
+      };
     }
   }
 
@@ -324,9 +397,34 @@ registerFeatureEvaluator('solid.revolve', (adapter, doc, feature, bodies, ctx) =
     : {};
 
   if (operation === 'cut') {
+    const radialCutRetry = (
+      revolvedTool as unknown as { __radialCutRetry?: () => ShapeHandle | null }
+    ).__radialCutRetry;
+    let cachedRadialTool: ShapeHandle | null | undefined;
+    const cutTarget = (targetShape: ShapeHandle): ShapeHandle => {
+      const baseVol = adapter.volume(targetShape);
+      try {
+        const direct = adapter.cut(targetShape, revolvedTool!);
+        if (adapter.volume(direct) < baseVol - 1e-6) return direct;
+      } catch {
+        // Fall through to radial clearance / flush cut fallback.
+      }
+      if (radialCutRetry) {
+        if (cachedRadialTool === undefined) cachedRadialTool = radialCutRetry();
+        if (cachedRadialTool) {
+          try {
+            const radialCut = adapter.cut(targetShape, cachedRadialTool);
+            if (adapter.volume(radialCut) < baseVol - 1e-6) return radialCut;
+          } catch {
+            // Fall through to cutFlush.
+          }
+        }
+      }
+      return adapter.cutFlush(targetShape, revolvedTool!);
+    };
     for (let i = 0; i < next.length; i += 1) {
       if (!adapter.overlaps(next[i].shape, revolvedTool)) continue;
-      const cut = adapter.cutFlush(next[i].shape, revolvedTool);
+      const cut = cutTarget(next[i].shape);
       next[i] = {
         bodyId: next[i].bodyId,
         shape: cut,
@@ -336,7 +434,7 @@ registerFeatureEvaluator('solid.revolve', (adapter, doc, feature, bodies, ctx) =
     }
     if (touched.length === 0) {
       if (hostIndex >= 0) {
-        const cut = adapter.cutFlush(next[hostIndex].shape, revolvedTool);
+        const cut = cutTarget(next[hostIndex].shape);
         next[hostIndex] = {
           bodyId: next[hostIndex].bodyId,
           shape: cut,
