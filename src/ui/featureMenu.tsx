@@ -4,7 +4,7 @@
  */
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowDownToLine, Check, Crosshair, Download, Focus, Grid3X3, Layers, Orbit, Pencil, RotateCcw } from 'lucide-react';
+import { ArrowDownToLine, Check, Crosshair, Download, Focus, Grid3X3, Layers, Orbit, Pencil, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
 import '../core/commands/coreCommands';
 import type { FeatureNode } from '../core/document/types';
 import { useDocumentStore } from '../core/commands/store';
@@ -238,6 +238,8 @@ export function FeatureMenu({
   gridToggle,
   onCreateSketch,
   onSetPrintBottom,
+  onHealFaces,
+  onDeleteFace,
   onSelectThrough,
   onCenterOrbit,
   onCenterHere,
@@ -261,6 +263,8 @@ export function FeatureMenu({
   gridToggle?: { visible: boolean; onToggle: () => void };
   onCreateSketch?: () => void;
   onSetPrintBottom?: () => void;
+  onHealFaces?: () => void;
+  onDeleteFace?: () => void;
   onSelectThrough?: () => void;
   onCenterOrbit?: () => void;
   onCenterHere?: () => void;
@@ -323,6 +327,8 @@ export function FeatureMenu({
       gridToggle ||
       onCreateSketch ||
       onSetPrintBottom ||
+      onHealFaces ||
+      onDeleteFace ||
       sketchConstructionAction ||
       constraintCount > 0 ||
       loopSelectionCount > 0 ||
@@ -342,6 +348,8 @@ export function FeatureMenu({
     (gridToggle ? 1 : 0) +
     (onCreateSketch ? 1 : 0) +
     (onSetPrintBottom ? 1 : 0) +
+    (onHealFaces ? 1 : 0) +
+    (onDeleteFace ? 1 : 0) +
     (sketchConstructionAction ? 1 : 0) +
     constraintCount +
     loopSelectionCount +
@@ -532,6 +540,34 @@ export function FeatureMenu({
       >
         <ArrowDownToLine size={14} style={{ flex: 'none', color: cssVar('accent') }} />
         <span>Set as Print Bottom</span>
+      </MenuItem>,
+    );
+  }
+  if (onHealFaces) {
+    sketchSection.push(
+      <MenuItem
+        key="heal-faces"
+        onClick={() => {
+          onHealFaces();
+          onClose();
+        }}
+      >
+        <Sparkles size={14} style={{ flex: 'none', color: cssVar('accent') }} />
+        <span>Heal Coplanar Faces</span>
+      </MenuItem>,
+    );
+  }
+  if (onDeleteFace) {
+    sketchSection.push(
+      <MenuItem
+        key="delete-face"
+        onClick={() => {
+          onDeleteFace();
+          onClose();
+        }}
+      >
+        <Trash2 size={14} style={{ flex: 'none', color: cssVar('danger') }} />
+        <span>Delete Face</span>
       </MenuItem>,
     );
   }
