@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ExternalLink, Flame, History, Package, RefreshCw } from 'lucide-react';
+import { Download, ExternalLink, Flame, History, Package, RefreshCw } from 'lucide-react';
 import { AdminBugsSlot } from '../cloud/adminBugsSlot';
 import { cssVar } from './theme';
 import { STAMP_BOTTOM } from './chromeLayout';
 import { ToolHudShell } from './ToolHudShell';
 import { useSettingsStore } from './settingsStore';
+import { useUpdateStore } from './updateStore';
 import { Z_MENU } from './windowFocus';
 
 export function clampPopoverAboveAnchor(opts: {
@@ -133,6 +134,26 @@ export const BuildStamp: React.FC = () => {
   const [updatePopoverPos, setUpdatePopoverPos] = useState<{ left: number; bottom: number; width: number } | null>(null);
   const updateRef = useRef<HTMLDivElement>(null);
 
+  const localAvailable = useUpdateStore((s) => s.localAvailable);
+  const canLocalUpdate = useUpdateStore((s) => s.canUpdate);
+  const autoCheckUpdates = useUpdateStore((s) => s.autoCheckUpdates);
+  const autoCheckIntervalMinutes = useUpdateStore((s) => s.autoCheckIntervalMinutes);
+  const localUpdateAvailable = useUpdateStore((s) => s.updateAvailable);
+  const behindCount = useUpdateStore((s) => s.behindCount);
+  const remoteSummary = useUpdateStore((s) => s.remoteSummary);
+  const applying = useUpdateStore((s) => s.applying);
+  const restarting = useUpdateStore((s) => s.restarting);
+  const needsRestart = useUpdateStore((s) => s.needsRestart);
+  const localError = useUpdateStore((s) => s.error);
+  const fetchLocalStatus = useUpdateStore((s) => s.fetchStatus);
+  const checkLocalUpdates = useUpdateStore((s) => s.checkForUpdates);
+  const applyLocalUpdate = useUpdateStore((s) => s.applyUpdate);
+  const restartLocalApp = useUpdateStore((s) => s.restartApp);
+
+  const showLocalRestart = localAvailable && needsRestart;
+  const showLocalUpdate = localAvailable && !needsRestart && localUpdateAvailable;
+  const showPackage = updateAvailable || showLocalRestart || showLocalUpdate;
+
   const syncUpdatePopoverPos = useCallback(() => {
     const el = updateRef.current;
     if (!el || typeof window === 'undefined') return;
@@ -232,6 +253,25 @@ export const BuildStamp: React.FC = () => {
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
+
+  useEffect(() => {
+    void fetchLocalStatus();
+  }, [fetchLocalStatus]);
+
+  useEffect(() => {
+    if (!localAvailable || !canLocalUpdate || !autoCheckUpdates) return;
+    const intervalMs = Math.max(1, autoCheckIntervalMinutes) * 60 * 1000;
+    const initialTimer = window.setTimeout(() => {
+      void checkLocalUpdates();
+    }, 4_000);
+    const interval = window.setInterval(() => {
+      void checkLocalUpdates();
+    }, intervalMs);
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(interval);
+    };
+  }, [localAvailable, canLocalUpdate, autoCheckUpdates, autoCheckIntervalMinutes, checkLocalUpdates]);
 
   useEffect(() => {
     if (!updatePopoverOpen) return;
@@ -476,7 +516,7 @@ export const BuildStamp: React.FC = () => {
           WebkitUserSelect: 'none',
         }}
       >
-        {updateAvailable ? (
+        {showPackage ? (
           <div ref={updateRef} style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
             {updatePopoverOpen ? (
               <div
@@ -511,11 +551,34 @@ export const BuildStamp: React.FC = () => {
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: cssVar('text') }}>
                   <Package size={13} style={{ color: '#e68a2e', flexShrink: 0 }} />
-                  <span>Update available</span>
+                  <span>
+                    {showLocalRestart
+                      ? restarting
+                        ? 'Restarting…'
+                        : 'Update installed'
+                      : showLocalUpdate && behindCount > 0
+                        ? `Update available (${behindCount})`
+                        : 'Update available'}
+                  </span>
                 </div>
+                {localError && (showLocalUpdate || showLocalRestart) ? (
+                  <div style={{ fontSize: 11, color: cssVar('danger'), lineHeight: 1.35, wordBreak: 'break-word' }}>
+                    {localError}
+                  </div>
+                ) : null}
                 <button
                   type="button"
-                  onClick={() => window.location.reload()}
+                  disabled={showLocalRestart ? restarting : showLocalUpdate ? applying : false}
+                  title={showLocalUpdate && remoteSummary ? `Latest: ${remoteSummary}` : undefined}
+                  onClick={() => {
+                    if (showLocalRestart) {
+                      void restartLocalApp();
+                    } else if (showLocalUpdate) {
+                      void applyLocalUpdate();
+                    } else {
+                      window.location.reload();
+                    }
+                  }}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -529,18 +592,34 @@ export const BuildStamp: React.FC = () => {
                     color: '#ffffff',
                     fontSize: 12,
                     fontWeight: 600,
-                    cursor: 'pointer',
+                    cursor: (showLocalRestart ? restarting : showLocalUpdate ? applying : false) ? 'wait' : 'pointer',
                     fontFamily: 'inherit',
                   }}
                 >
-                  <RefreshCw size={12} />
-                  <span>Restart &amp; Update</span>
+                  {showLocalUpdate && !showLocalRestart ? <Download size={12} /> : <RefreshCw size={12} />}
+                  <span>
+                    {showLocalRestart
+                      ? restarting
+                        ? 'Restarting…'
+                        : 'Restart Now'
+                      : showLocalUpdate
+                        ? applying
+                          ? 'Updating…'
+                          : 'Update & Restart'
+                        : 'Restart & Update'}
+                  </span>
                 </button>
               </div>
             ) : null}
             <button
               type="button"
-              title="Update available — click to restart & update"
+              title={
+                showLocalRestart
+                  ? 'Update installed — click to restart Kerno'
+                  : showLocalUpdate && remoteSummary
+                    ? `Update available — ${remoteSummary}`
+                    : 'Update available — click to restart & update'
+              }
               aria-label="Update available"
               aria-expanded={updatePopoverOpen}
               onClick={() => {
