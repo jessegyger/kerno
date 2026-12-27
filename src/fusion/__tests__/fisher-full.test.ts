@@ -13,11 +13,11 @@ describe('Fusion regression: fisher-full', () => {
     SMLibKernelAdapter.prototype.cut = function (this: any, shape: any, tool: any) {
       if (curStep === 40) {
         cutIdx++;
-        const tb = tool.bbox();
-        const sVol = shape.volume;
-        const tVol = tool.volume;
+        const tb = (tool as any).bbox();
+        const sVol = (shape as any).volume;
+        const tVol = (tool as any).volume;
         try {
-          const r = origCut.call(this, shape, tool);
+          const r: any = origCut.call(this, shape, tool);
           cutLogs.push(
             `[EX12 cut #${cutIdx}] OK valid=${r.isValid()} f=${[...r.faces()].length} e=${[...r.edges()].length} dVol=${(sVol - r.volume).toFixed(6)} tVol=${tVol.toFixed(6)} tMin=[${tb.min.x.toFixed(4)},${tb.min.y.toFixed(4)},${tb.min.z.toFixed(4)}]`,
           );
