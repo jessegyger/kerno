@@ -3345,6 +3345,11 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       if (isOrthographicCamera(camera)) fitOrthoDepth(camera, nowMs);
       renderer.clear();
       renderer.render(scene, camera);
+      if (deferredMaterialDisposeRef.current.length > 0) {
+        const staleMats = deferredMaterialDisposeRef.current;
+        deferredMaterialDisposeRef.current = [];
+        for (const mat of staleMats) mat.dispose();
+      }
       viewCubeHUD.update(renderer);
       if (cameraAnimating || viewCubeHUD.isFlashing || previewPulsing || spaceMouseActive) {
         scheduleRender(false, false);
@@ -4212,6 +4217,11 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       controller.dispose();
       scene.environment = null;
       envRenderTarget.dispose();
+      if (deferredMaterialDisposeRef.current.length > 0) {
+        const staleMats = deferredMaterialDisposeRef.current;
+        deferredMaterialDisposeRef.current = [];
+        for (const mat of staleMats) mat.dispose();
+      }
       renderer.dispose();
       if (container.contains(renderer.domElement)) {
         container.removeChild(renderer.domElement);
@@ -4247,18 +4257,22 @@ function hasKernelNormals(normals: Float32Array | undefined, expectedLength: num
   return false;
 }
 
-function disposeThreeObject(obj: THREE.Object3D): void {
+function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material[]): void {
   for (const child of [...obj.children]) {
     obj.remove(child);
-    disposeThreeObject(child);
+    disposeThreeObject(child, deferMaterials);
   }
   const withGeo = obj as { geometry?: THREE.BufferGeometry };
   if (withGeo.geometry) withGeo.geometry.dispose();
   const withMat = obj as { material?: THREE.Material | THREE.Material[] };
   if (Array.isArray(withMat.material)) {
-    for (const m of withMat.material) m.dispose();
+    for (const m of withMat.material) {
+      if (deferMaterials) deferMaterials.push(m);
+      else m.dispose();
+    }
   } else if (withMat.material) {
-    withMat.material.dispose();
+    if (deferMaterials) deferMaterials.push(withMat.material);
+    else withMat.material.dispose();
   }
 }
 
@@ -4269,6 +4283,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
   const solidFaceMeshMapRef = useRef<Map<string, THREE.Mesh>>(new Map());
   const batchedSolidMeshMapRef = useRef<Map<string, THREE.Mesh>>(new Map());
   const batchedHighlightGroupRef = useRef<THREE.Group>(new THREE.Group());
+  /**
+   * Materials removed during solid/edge rebuilds are disposed right AFTER the next
+   * `renderer.render()` so Three.js WebGLPrograms `usedTimes` never drops to 0 and
+   * triggers ~240ms synchronous GLSL shader recompilations on every live preview frame.
+   */
+  const deferredMaterialDisposeRef = useRef<THREE.Material[]>([]);
   const coplanarGroupsBySolid = useMemo(() => {
     const out = new Map<string, { groups: number[]; tokenGroup: Map<string, number> }>();
     for (const solid of displaySolids) {
@@ -4291,7 +4311,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       while (group.children.length > 0) {
         const obj = group.children[0];
         group.remove(obj);
-        disposeThreeObject(obj);
+        disposeThreeObject(obj, deferredMaterialDisposeRef.current);
       }
       faceMeshesMap.current.clear();
       solidFaceMeshMapRef.current.clear();
@@ -4472,7 +4492,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     while (hlGroup.children.length > 0) {
       const obj = hlGroup.children[0];
       hlGroup.remove(obj);
-      disposeThreeObject(obj);
+      disposeThreeObject(obj, deferredMaterialDisposeRef.current);
     }
 
     for (const solid of displaySolids) {
@@ -7821,7 +7841,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     while (group.children.length) {
       const child = group.children[0];
       group.remove(child);
-      disposeThreeObject(child);
+      disposeThreeObject(child, deferredMaterialDisposeRef.current);
     }
     solidEdgeLineMapRef.current.clear();
     const resolution = new THREE.Vector2();

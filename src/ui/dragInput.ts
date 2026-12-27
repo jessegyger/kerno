@@ -174,20 +174,32 @@ export function subscribeArmedTouchInput(listener: ArmedTouchInputListener): () 
   return () => armedTouchInputListeners.delete(listener);
 }
 
+let pendingAutoFocusRaf = 0;
+
 export function autoFocusSelect(field: SelectableField | null | undefined): void {
   if (!field) return;
   if (!shouldAutoFocusInput()) {
     armTouchInput(field, 'select');
     return;
   }
-  field.focus();
+  const alreadyFocused =
+    typeof document !== 'undefined' && (document.activeElement as unknown) === field;
+  if (!alreadyFocused) {
+    field.focus();
+  }
   field.select();
   // A controlled number field re-renders with the drag value after this call, which
   // can collapse the selection to the caret. Re-assert it after that render so a
   // drag-release followed by typing replaces the value instead of appending to it.
   if (typeof requestAnimationFrame === 'function') {
-    requestAnimationFrame(() => {
-      field.focus();
+    if (pendingAutoFocusRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(pendingAutoFocusRaf);
+    }
+    pendingAutoFocusRaf = requestAnimationFrame(() => {
+      pendingAutoFocusRaf = 0;
+      if (typeof document === 'undefined' || (document.activeElement as unknown) !== field) {
+        field.focus();
+      }
       field.select();
     });
   }
