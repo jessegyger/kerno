@@ -376,14 +376,46 @@ registerFeatureEvaluator('solid.revolve', (adapter, doc, feature, bodies, ctx) =
     return { kind: 'solid', bodies: next, touched, ...warning };
   }
 
-  if (operation === 'join' && hostIndex >= 0) {
-    const joined = adapter.joinTouching(next[hostIndex].shape, revolvedTool);
-    next[hostIndex] = {
-      bodyId: next[hostIndex].bodyId,
-      shape: joined,
-      nameTable: adapter.index(joined),
-    };
-    return { kind: 'solid', bodies: next, touched: [next[hostIndex].bodyId], ...warning };
+  if (operation === 'join') {
+    let joinIdx = hostIndex;
+    if (joinIdx < 0) {
+      // Fall back to the sketch's hosted body if the revolved profile sits on an existing face.
+      for (const p of storedProfiles(feature)) {
+        const sk = doc.features.find((f) => f.id === p.sketch && f.type === 'sketch');
+        const hostRef = sk?.refs?.host;
+        const planeRef = sk?.refs?.plane;
+        const topoRef =
+          hostRef && !Array.isArray(hostRef) && hostRef.kind === 'topo'
+            ? hostRef
+            : planeRef && !Array.isArray(planeRef) && planeRef.kind === 'topo'
+              ? planeRef
+              : null;
+        const refBody =
+          topoRef?.body ?? (sk?.params.hostFace as { body?: string } | undefined)?.body;
+        if (refBody) {
+          const idx = next.findIndex((b) => b.bodyId === refBody);
+          if (idx >= 0) {
+            joinIdx = idx;
+            break;
+          }
+        }
+      }
+    }
+    if (joinIdx < 0) {
+      joinIdx = next.findIndex((b) => adapter.overlaps(b.shape, revolvedTool));
+    }
+    if (joinIdx < 0) {
+      joinIdx = next.findIndex((b) => adapter.bboxesOverlap(b.shape, revolvedTool));
+    }
+    if (joinIdx >= 0) {
+      const joined = adapter.joinTouching(next[joinIdx].shape, revolvedTool);
+      next[joinIdx] = {
+        bodyId: next[joinIdx].bodyId,
+        shape: joined,
+        nameTable: adapter.index(joined),
+      };
+      return { kind: 'solid', bodies: next, touched: [next[joinIdx].bodyId], ...warning };
+    }
   }
 
   const bodyId = requested || `body_${feature.id}`;

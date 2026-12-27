@@ -45,3 +45,33 @@ registerFeatureEvaluator('solid.removeFaces', (adapter, _doc, feature, bodies) =
     touched,
   };
 });
+
+registerFeatureEvaluator('solid.healFaces', (adapter, _doc, feature, bodies) => {
+  if (!bodies.length) throw new Error('Heal faces needs a solid body before it.');
+  const rawFaces = Array.isArray(feature.params.faces) ? (feature.params.faces as RemoveFaceRefParam[]) : [];
+  const bodyId =
+    typeof feature.params.body === 'string' && feature.params.body
+      ? feature.params.body
+      : rawFaces[0]?.body || bodies[0].bodyId;
+
+  const next = bodies.slice();
+  const idx = next.findIndex((b) => b.bodyId === bodyId);
+  const hostIdx = idx >= 0 ? idx : bodies.length === 1 ? 0 : -1;
+  if (hostIdx < 0) throw new Error(`Target body '${bodyId}' was not found.`);
+
+  const faceRefs = rawFaces
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => ({
+      faceName: typeof item.faceName === 'string' ? item.faceName : '',
+      at: Array.isArray(item.at) && item.at.length === 3 ? item.at : undefined,
+    }));
+
+  const host = next[hostIdx]!;
+  const built = adapter.healCoplanarFaces(host.shape, faceRefs);
+  next[hostIdx] = { bodyId: host.bodyId, shape: built.shape, nameTable: built.nameTable };
+  return {
+    kind: 'solid',
+    bodies: next,
+    touched: [host.bodyId],
+  };
+});

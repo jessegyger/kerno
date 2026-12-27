@@ -142,9 +142,14 @@ function applyOperation(
     if (touched.length === 0) throw new Error('Intersect does not overlap any body.');
     return { kind: 'solid', bodies: next, touched, ...status };
   }
-  if (operation === 'join' && hostIndex >= 0) {
-    replace(hostIndex, adapter.joinTouching(next[hostIndex].shape, tool));
-    return { kind: 'solid', bodies: next, touched, ...status };
+  if (operation === 'join') {
+    let joinIdx = hostIndex;
+    if (joinIdx < 0) joinIdx = next.findIndex((b) => adapter.overlaps(b.shape, tool));
+    if (joinIdx < 0) joinIdx = next.findIndex((b) => adapter.bboxesOverlap(b.shape, tool));
+    if (joinIdx >= 0) {
+      replace(joinIdx, adapter.joinTouching(next[joinIdx].shape, tool));
+      return { kind: 'solid', bodies: next, touched, ...status };
+    }
   }
   const bodyId = requested || `body_${feature.id}`;
   const added = next.filter((body) => body.bodyId !== bodyId);

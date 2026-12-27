@@ -6899,6 +6899,65 @@ export class SMLibKernelAdapter {
   }
 
   /**
+   * Merge coplanar planar faces and coaxial cylindrical faces on a solid body
+   * (scoped around `faces` when provided, falling back to full-body merge if needed).
+   */
+  public healCoplanarFaces(
+    part: SmlibPart | ShapeHandle,
+    faces?: { faceName?: string; at?: [number, number, number] }[],
+  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    const solid = asPart(part);
+    let focusBox: MergeFocusBox | undefined;
+    if (faces && faces.length > 0) {
+      const allFaces = [...solid.faces()];
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      let matchedAny = false;
+      for (const ref of faces) {
+        const name = typeof ref.faceName === 'string' ? ref.faceName : '';
+        const namedPool = name ? allFaces.filter((item) => item.name === name) : [];
+        const pool = namedPool.length > 0 ? namedPool : allFaces;
+        let chosen: Face | null = null;
+        if (ref.at) {
+          let bestDist = Infinity;
+          for (const cand of pool) {
+            const c = cand.center();
+            const d = Math.hypot(c.x - ref.at[0], c.y - ref.at[1], c.z - ref.at[2]);
+            if (d < bestDist) {
+              bestDist = d;
+              chosen = cand;
+            }
+          }
+          if (namedPool.length === 0 && bestDist > 5.0) chosen = null;
+        } else {
+          chosen = pool[0] ?? null;
+        }
+        if (chosen) {
+          const bb = chosen.bbox();
+          minX = Math.min(minX, bb.min.x);
+          minY = Math.min(minY, bb.min.y);
+          minZ = Math.min(minZ, bb.min.z);
+          maxX = Math.max(maxX, bb.max.x);
+          maxY = Math.max(maxY, bb.max.y);
+          maxZ = Math.max(maxZ, bb.max.z);
+          matchedAny = true;
+        }
+      }
+      if (matchedAny) {
+        focusBox = expandFocusBox({ min: [minX, minY, minZ], max: [maxX, maxY, maxZ] }, 2.0);
+      }
+    }
+
+    const beforeCount = [...solid.faces()].length;
+    let healed = mergeSmoothSplits(solid, focusBox);
+    if (focusBox && [...healed.faces()].length >= beforeCount) {
+      healed = mergeSmoothSplits(solid);
+    }
+    return { part: healed, shape: asShape(healed), nameTable: indexPart(healed) };
+  }
+
+  /**
    * Remove (defeature) selected faces from a solid and heal the surrounding geometry.
    * Automatically includes tangent sibling cylinder/cone faces (e.g., split hole halves)
    * and strips touching fillet rounds first so filleted holes heal cleanly.

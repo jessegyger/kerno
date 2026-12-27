@@ -96,7 +96,7 @@ import { lastCommandTool, sketchSections, toolForFeature } from '../sketch/regis
 import { runToolPointer, ToolGestureHost, ToolPointer } from '../sketch/gesture';
 import { documentRecipeKey } from '../core/document/recipe';
 import type { DocumentModel } from '../core/document/types';
-import { ConstraintRef, CurveRef, PickedFace, bodyIdsOf, constraintsOf, curvesOf, featureIdOf, pickedFaceOf, pickedFacesOf, regionKeysOf, sameCurve, useSelectionStore } from '../session/selection';
+import { ConstraintRef, CurveRef, PickedFace, bodyIdsOf, canDeleteFaceTarget, canHealFaceTarget, constraintsOf, curvesOf, deleteSelectedHole, featureIdOf, healSelectedFaces, pickedFaceOf, pickedFacesOf, regionKeysOf, sameCurve, useSelectionStore } from '../session/selection';
 import { allBodiesCenter, bodyCenter, bodyOwnsSolid, highlightBody } from '../ui/bodyHighlight';
 import { FeatureMenu, featureForFace } from '../ui/featureMenu';
 import { TOUCH_SHIFT_AIM_OFFSET_X, TOUCH_SHIFT_AIM_OFFSET_Y, isTouchShiftActive, useTouchShiftStore } from '../ui/touchShiftStore';
@@ -604,6 +604,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       outline: [number, number][][];
       host?: PickedFace['ref'];
     };
+    /** Solid face under the right click, for "Heal Coplanar Faces" / "Delete Face". */
+    faceTarget?: PickedFace;
     /** Sketch curves targeted by right-click (either selected curves or the curve under pointer). */
     sketchCurves?: { sketchId: string; lineId: string }[];
     /** Closed sketch profile loop under right-click that contains nested inner loops. */
@@ -18430,6 +18432,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         }
       | undefined;
     let planeFaces: { faces: PickedFace[]; initialFaces: PickedFace[] } | undefined;
+    let menuFaceTarget: PickedFace | undefined;
     if (faceHit && useSketchStore.getState().mode !== 'draw') {
       const pickToken = faceHit.object.userData?.pickToken as string | undefined;
       const geomType = faceHit.object.userData?.geomType as string | undefined;
@@ -18441,12 +18444,13 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
           })
         : -1;
       const faceMesh = solid && faceMeshIdx >= 0 ? solid.faces[faceMeshIdx] : undefined;
+      const pickedTarget = faceFromHit(faceHit);
+      if (pickedTarget) menuFaceTarget = pickedTarget;
       const planar =
         geomType === 'plane' ||
         (faceMesh ? isPlanarFace(faceMesh as Parameters<typeof isPlanarFace>[0]) : geomType === undefined);
-      if (planar) {
-        const picked = faceFromHit(faceHit);
-        if (picked) {
+      if (planar && pickedTarget) {
+        const picked = pickedTarget;
           const planeOrigin = projectWorldOriginToPlane(picked.origin, picked.normal);
           sketchFace = {
             origin: planeOrigin,
@@ -18491,7 +18495,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
               }
             }
           }
-        }
       }
     }
     // Detect selected sketch curves or a sketch curve directly under the right-click pointer
@@ -18542,6 +18545,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         ? [faceHit.point.x, faceHit.point.y, faceHit.point.z]
         : null,
       ...(sketchFace ? { sketchFace } : {}),
+      ...(menuFaceTarget ? { faceTarget: menuFaceTarget } : {}),
       ...(menuSketchCurves.length > 0 ? { sketchCurves: menuSketchCurves } : {}),
       ...(loopSelection ? { loopSelection } : {}),
       ...(planeFaces ? { planeFaces } : {}),
@@ -19921,6 +19925,24 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
                   usePrintOrientationStore
                     .getState()
                     .pickFace(solidMenu.bodyId!, sf.origin, sf.normal);
+                }
+              : undefined
+          }
+          onHealFaces={
+            solidMenu.faceTarget &&
+            sketchMode !== 'draw' &&
+            canHealFaceTarget(solids, solidMenu.faceTarget)
+              ? () => {
+                  healSelectedFaces(solids, [solidMenu.faceTarget!]);
+                }
+              : undefined
+          }
+          onDeleteFace={
+            solidMenu.faceTarget &&
+            sketchMode !== 'draw' &&
+            canDeleteFaceTarget(solids, solidMenu.faceTarget)
+              ? () => {
+                  deleteSelectedHole(solids, [solidMenu.faceTarget!]);
                 }
               : undefined
           }

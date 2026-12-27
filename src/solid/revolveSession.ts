@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { useDocumentStore } from '../core/commands/store';
 import { runAcceptedCommand } from '../kernel/commitGate';
-import { FeatureNode } from '../core/document/types';
+import { type DocumentModel, FeatureNode } from '../core/document/types';
 import {
   angleDeg,
   asExprString,
@@ -180,6 +180,23 @@ function faceFromFeature(feature: FeatureNode): PickedFace | null {
   };
 }
 
+function sketchHostBodyId(doc: DocumentModel, sketchIds: readonly string[]): string | null {
+  for (const sid of sketchIds) {
+    const feat = doc.features.find((f) => f.id === sid && f.type === 'sketch');
+    if (!feat) continue;
+    for (const ref of [feat.refs?.host, feat.refs?.plane]) {
+      if (ref && !Array.isArray(ref) && ref.kind === 'topo' && ref.body) {
+        return ref.body;
+      }
+    }
+    const hostFace = feat.params.hostFace as { body?: string } | undefined;
+    if (hostFace && typeof hostFace.body === 'string' && hostFace.body.length > 0) {
+      return hostFace.body;
+    }
+  }
+  return null;
+}
+
 function asRevolveOperation(value: unknown): RevolveOperation {
   if (value === 'join' || value === 'cut' || value === 'intersect') return value;
   return 'new';
@@ -256,6 +273,10 @@ export const useRevolveStore = create<RevolveSession>((set, get) => ({
     }
     const hasProfile = selected.length > 0 || !!face;
     const hasBody = !!lastSolidBodyId(doc);
+    const selectedSketchIds = selected
+      .map((key) => loops.find((l) => l.key === key)?.sketchId)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+    const hostedBody = face?.bodyId ?? sketchHostBodyId(doc, selectedSketchIds);
     set({
       active: true,
       editingId: null,
@@ -268,7 +289,7 @@ export const useRevolveStore = create<RevolveSession>((set, get) => ({
       angle2: '90',
       angleTyped: false,
       angle2Typed: false,
-      operation: face && hasBody ? 'join' : 'new',
+      operation: (face || hostedBody) && hasBody ? 'join' : 'new',
       operationLocked: false,
       error: null,
       hoveredEdge: null,
@@ -390,10 +411,21 @@ export const useRevolveStore = create<RevolveSession>((set, get) => ({
     if (face) useSelectionStore.getState().clearRegions();
     const doc = useDocumentStore.getState().document;
     const hasBody = !!lastSolidBodyId(doc);
+    let hostedBody: string | null = face?.bodyId ?? null;
+    if (!hostedBody && hasBody) {
+      const selKeys = regionKeysOf(useSelectionStore.getState().items);
+      if (selKeys.length > 0) {
+        const loops = documentLoops(doc);
+        const sids = selKeys
+          .map((k) => loops.find((l) => l.key === k)?.sketchId)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0);
+        hostedBody = sketchHostBodyId(doc, sids);
+      }
+    }
     set((s) => ({
       face,
       error: null,
-      operation: s.operationLocked ? s.operation : face && hasBody ? 'join' : 'new',
+      operation: s.operationLocked ? s.operation : (face || hostedBody) && hasBody ? 'join' : 'new',
     }));
   },
 
@@ -485,8 +517,20 @@ export const useRevolveStore = create<RevolveSession>((set, get) => ({
 
   nudgeOperation: (cutsMaterial) => {
     if (get().operationLocked) return;
-    const hasBody = !!lastSolidBodyId(useDocumentStore.getState().document);
-    const next = inferRevolveOperation(hasBody, !!get().face, cutsMaterial);
+    const doc = useDocumentStore.getState().document;
+    const hasBody = !!lastSolidBodyId(doc);
+    let hasHost = !!get().face;
+    if (!hasHost && hasBody) {
+      const selKeys = regionKeysOf(useSelectionStore.getState().items);
+      if (selKeys.length > 0) {
+        const loops = documentLoops(doc);
+        const sids = selKeys
+          .map((k) => loops.find((l) => l.key === k)?.sketchId)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0);
+        hasHost = !!sketchHostBodyId(doc, sids);
+      }
+    }
+    const next = inferRevolveOperation(hasBody, hasHost, cutsMaterial);
     if (get().operation !== next) set({ operation: next });
   },
 
@@ -620,6 +664,14 @@ export const useRevolveStore = create<RevolveSession>((set, get) => ({
       return;
     }
 
+    const profileHostBody =
+      !face && state.operation !== 'new'
+        ? sketchHostBodyId(
+            doc,
+            profiles.map((p) => p.sketch).filter((id) => id.length > 0),
+          )
+        : null;
+    const commitBody = face?.bodyId ?? profileHostBody ?? undefined;
     const cmd = {
       type: 'solid.revolve' as const,
       version: 1,
@@ -642,7 +694,7 @@ export const useRevolveStore = create<RevolveSession>((set, get) => ({
         angle2: state.span === 'two' ? storedAngle(state.angle2, '0 deg') : '0 deg',
         span: state.span,
         operation: state.operation,
-        ...(face ? { body: face.bodyId } : {}),
+        ...(commitBody ? { body: commitBody } : {}),
       },
       meta: { source: 'ui' as const, label: 'Revolve' },
     };

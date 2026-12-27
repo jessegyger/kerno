@@ -33,7 +33,41 @@ globalCommandRegistry.register({
       suppressed: false,
       params: {
         body: params.body,
-        faces: params.faces.map((f) => ({
+        faces: (params.faces ?? []).map((f) => ({
+          body: f.body,
+          faceName: f.faceName ?? '',
+          at: [f.at[0], f.at[1], f.at[2]],
+        })),
+      },
+      refs: {},
+      status: 'ok',
+    };
+    return insertFeature(doc, feat);
+  },
+});
+
+const HealFacesSchema = z.object({
+  id: z.string().optional(),
+  name: z.string().optional(),
+  body: z.string().min(1),
+  faces: z.array(RemoveFaceTargetSchema).default([]),
+});
+
+globalCommandRegistry.register({
+  type: 'solid.healFaces',
+  version: 1,
+  description: 'Heals unwanted seams by merging coplanar planar and coaxial cylindrical faces on a solid body.',
+  schema: HealFacesSchema,
+  execute: (doc, params) => {
+    const feat: FeatureNode = {
+      id: params.id || mintId('feat_'),
+      type: 'solid.healFaces',
+      typeVersion: 1,
+      name: params.name || nextDisplayName(doc, 'solid.healFaces', 'Heal Faces '),
+      suppressed: false,
+      params: {
+        body: params.body,
+        faces: (params.faces ?? []).map((f) => ({
           body: f.body,
           faceName: f.faceName ?? '',
           at: [f.at[0], f.at[1], f.at[2]],

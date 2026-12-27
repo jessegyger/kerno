@@ -975,9 +975,117 @@ function matchFaceMesh(solid: TessellatedSolid, face: PickedFace): TessellatedFa
   return best;
 }
 
-/** Delete selected face(s) on a solid body (holes, pockets, chamfers, fillets, lips) via defeature healing. */
-export function deleteSelectedHole(solids: TessellatedSolid[]): boolean {
-  const picked = pickedFacesOf(useSelectionStore.getState().items);
+function faceBboxOf(face: TessellatedFaceMesh): [number, number, number, number, number, number] | null {
+  if (face.signature?.bbox && face.signature.bbox.length === 6) {
+    return face.signature.bbox;
+  }
+  const pos = face.positions;
+  if (!pos || pos.length < 3) return null;
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i + 2 < pos.length; i += 3) {
+    const x = pos[i]!, y = pos[i + 1]!, z = pos[i + 2]!;
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (z < minZ) minZ = z;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+    if (z > maxZ) maxZ = z;
+  }
+  return Number.isFinite(minX) ? [minX, minY, minZ, maxX, maxY, maxZ] : null;
+}
+
+function bboxesTouch(
+  a: [number, number, number, number, number, number],
+  b: [number, number, number, number, number, number],
+  pad = 0.25,
+): boolean {
+  return (
+    a[0] <= b[3] + pad &&
+    b[0] <= a[3] + pad &&
+    a[1] <= b[4] + pad &&
+    b[1] <= a[4] + pad &&
+    a[2] <= b[5] + pad &&
+    b[2] <= a[5] + pad
+  );
+}
+
+/**
+ * True when `faceMesh` shares a coplanar planar seam or coaxial cylindrical seam
+ * with another face on the same solid body.
+ */
+export function hasCoplanarOrCoaxialNeighbor(
+  solid: TessellatedSolid,
+  faceMesh: TessellatedFaceMesh,
+): boolean {
+  const bbA = faceBboxOf(faceMesh);
+  if (!bbA) return false;
+
+  if (faceMesh.geomType === 'plane') {
+    const nA = averageNormal(faceMesh.normals, [0, 0, 1]);
+    const cA = faceMesh.signature?.centroid ?? centroidOf(faceMesh.positions);
+    for (const other of solid.faces) {
+      if (other === faceMesh || other.geomType !== 'plane') continue;
+      const bbB = faceBboxOf(other);
+      if (!bbB || !bboxesTouch(bbA, bbB)) continue;
+      const nB = averageNormal(other.normals, [0, 0, 1]);
+      if (Math.abs(nA[0] * nB[0] + nA[1] * nB[1] + nA[2] * nB[2]) < 0.998) continue;
+      const cB = other.signature?.centroid ?? centroidOf(other.positions);
+      const planeDist = Math.abs(
+        (cB[0] - cA[0]) * nA[0] + (cB[1] - cA[1]) * nA[1] + (cB[2] - cA[2]) * nA[2],
+      );
+      if (planeDist < 0.05) return true;
+    }
+    return false;
+  }
+
+  if (faceMesh.geomType === 'cylinder' && faceMesh.cylinder) {
+    const cA = faceMesh.cylinder;
+    for (const other of solid.faces) {
+      if (other === faceMesh || other.geomType !== 'cylinder' || !other.cylinder) continue;
+      const cB = other.cylinder;
+      if (Math.abs(cA.radius - cB.radius) > 0.05) continue;
+      const dot = Math.abs(
+        cA.axis[0] * cB.axis[0] + cA.axis[1] * cB.axis[1] + cA.axis[2] * cB.axis[2],
+      );
+      if (dot < 0.998) continue;
+      const dx = cB.origin[0] - cA.origin[0];
+      const dy = cB.origin[1] - cA.origin[1];
+      const dz = cB.origin[2] - cA.origin[2];
+      const proj = dx * cA.axis[0] + dy * cA.axis[1] + dz * cA.axis[2];
+      const perpSq = Math.max(0, dx * dx + dy * dy + dz * dz - proj * proj);
+      if (perpSq > 0.05 * 0.05) continue;
+      const bbB = faceBboxOf(other);
+      if (bbB && bboxesTouch(bbA, bbB)) return true;
+    }
+  }
+
+  return false;
+}
+
+export function canHealFaceTarget(solids: TessellatedSolid[], face: PickedFace): boolean {
+  const solid = solids.find((s) => s.bodyId === face.bodyId);
+  if (!solid) return false;
+  const faceMesh = matchFaceMesh(solid, face);
+  if (!faceMesh) return false;
+  return hasCoplanarOrCoaxialNeighbor(solid, faceMesh);
+}
+
+export function canDeleteFaceTarget(solids: TessellatedSolid[], face: PickedFace): boolean {
+  const solid = solids.find((s) => s.bodyId === face.bodyId);
+  if (!solid) return false;
+  const faceMesh = matchFaceMesh(solid, face);
+  if (!faceMesh) return false;
+  if (hasCoplanarOrCoaxialNeighbor(solid, faceMesh)) return false;
+  return isRemovableSolidFace(solid, faceMesh);
+}
+
+/** Heal unwanted coplanar/coaxial seams on the selected (or provided) solid face(s). */
+export function healSelectedFaces(
+  solids: TessellatedSolid[],
+  explicitFaces?: PickedFace[],
+): boolean {
+  const picked = explicitFaces && explicitFaces.length > 0 ? explicitFaces : pickedFacesOf(useSelectionStore.getState().items);
   if (picked.length === 0) return false;
   const bodyId = picked[0].bodyId;
   const sameBody = picked.filter((item) => item.bodyId === bodyId);
@@ -987,9 +1095,60 @@ export function deleteSelectedHole(solids: TessellatedSolid[]): boolean {
   const targets: { body: string; faceName: string; at: [number, number, number] }[] = [];
   for (const face of sameBody) {
     const faceMesh = matchFaceMesh(solid, face);
-    if (!faceMesh) continue;
-    if (sameBody.length === 1 && !isRemovableSolidFace(solid, faceMesh)) return false;
-    const at = faceMesh.signature?.centroid ?? face.origin;
+    const at = faceMesh?.signature?.centroid ?? face.origin;
+    targets.push({
+      body: bodyId,
+      faceName: face.faceName,
+      at: [at[0], at[1], at[2]],
+    });
+  }
+  if (targets.length === 0) return false;
+
+  useDocumentStore.getState().dispatch({
+    type: 'solid.healFaces',
+    version: 1,
+    params: {
+      body: bodyId,
+      faces: targets,
+    },
+    meta: { source: 'ui', label: 'Heal Coplanar Faces' },
+  });
+  useSelectionStore.getState().setFace(null);
+  return true;
+}
+
+/**
+ * Delete selected face(s) on a solid body.
+ * - If a selected face shares a coplanar/coaxial seam with an adjacent face, heals/merges the seam.
+ * - Otherwise defeatures the face(s) (holes, pockets, chamfers, fillets, lips) via `solid.removeFaces`.
+ */
+export function deleteSelectedHole(
+  solids: TessellatedSolid[],
+  explicitFaces?: PickedFace[],
+): boolean {
+  const picked = explicitFaces && explicitFaces.length > 0 ? explicitFaces : pickedFacesOf(useSelectionStore.getState().items);
+  if (picked.length === 0) return false;
+  const bodyId = picked[0].bodyId;
+  const sameBody = picked.filter((item) => item.bodyId === bodyId);
+  const solid = solids.find((s) => s.bodyId === bodyId);
+  if (!solid) return false;
+
+  const matchedMeshes: { face: PickedFace; mesh: TessellatedFaceMesh }[] = [];
+  for (const face of sameBody) {
+    const faceMesh = matchFaceMesh(solid, face);
+    if (faceMesh) matchedMeshes.push({ face, mesh: faceMesh });
+  }
+  if (matchedMeshes.length === 0) return false;
+
+  // Fusion-style smart Delete: a face split by a coplanar/coaxial seam heals the seam instead of failing removeFaces.
+  if (matchedMeshes.some(({ mesh }) => hasCoplanarOrCoaxialNeighbor(solid, mesh))) {
+    return healSelectedFaces(solids, sameBody);
+  }
+
+  const targets: { body: string; faceName: string; at: [number, number, number] }[] = [];
+  for (const { face, mesh } of matchedMeshes) {
+    if (sameBody.length === 1 && !isRemovableSolidFace(solid, mesh)) return false;
+    const at = mesh.signature?.centroid ?? face.origin;
     targets.push({
       body: bodyId,
       faceName: face.faceName,
