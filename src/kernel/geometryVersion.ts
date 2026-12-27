@@ -56,6 +56,7 @@ export const GEOMETRY_CHANGES: readonly GeometryChange[] = [
   { kernos: '0.6.96', features: [], note: 'Faster Forge multi-edge fillets and chamfers' },
   { epoch: 9, features: ['solid.revolve', 'solid.loft'], note: 'Join touching bodies cleanly in Revolve and Loft' },
   { epoch: 10, features: ['solid.extrude', 'solid.combine'], note: 'Avoid 1 µm phantom skins when shifting flush cut tools' },
+  { kernos: '0.6.97', features: [], note: 'Faster live-drag Forge preview volume checks' },
 ];
 
 /** Installed Kernos (`@classcad/smlibwasm`) version, e.g. `0.6.79`. */

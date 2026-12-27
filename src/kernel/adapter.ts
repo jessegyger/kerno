@@ -5480,6 +5480,7 @@ export class SMLibKernelAdapter {
     const smlibPreview = this.smlib as typeof this.smlib & { setForgePreviewMode?: (enabled: boolean) => void };
     if (useFastForgePreview) smlibPreview.setForgePreviewMode?.(true);
     let filleted: SmlibPart;
+    const previewT0 = isPreview ? performance.now() : 0;
     try {
       filleted = filletWithOverlapRetry(this.smlib, prepared.work, selected, radius, {
         ...options,
@@ -5489,6 +5490,7 @@ export class SMLibKernelAdapter {
       });
       filleted = restoreClosedShellVoids(filleted, prepared.voids, 'Fillet');
     } finally {
+      if (isPreview) this.lastPreviewOpMs = performance.now() - previewT0;
       if (useFastForgePreview) smlibPreview.setForgePreviewMode?.(false);
     }
     if (isPreview) {
@@ -11594,6 +11596,8 @@ export class SMLibKernelAdapter {
     });
   }
 
+  private lastPreviewOpMs = 0;
+
   public tessellateDragPreview(bodyId: string, shape: ShapeHandle): TessellatedSolid {
     return this.withScope(() => this.tessellateDragPreviewSolid(bodyId, asPart(shape)));
   }
@@ -11607,6 +11611,14 @@ export class SMLibKernelAdapter {
     const prevEdgePoints = prevBodyCache?.edgePoints;
     const tessFaces: TessellatedFaceMesh[] = [];
     const edges: TessellatedEdgeWire[] = [];
+    const faces = solid.faces();
+    const heavyDrag = this.lastPreviewOpMs > 200 || faces.length >= 48;
+    const edgeAngleRad = heavyDrag
+      ? (11 * Math.PI) / 180
+      : this.tessQuality.crispDragEdges
+        ? (7 * Math.PI) / 180
+        : (10 * Math.PI) / 180;
+    const edgeMaxSteps = heavyDrag ? 40 : this.tessQuality.crispDragEdges ? 64 : 48;
     try {
       let ei = 0;
       for (const edge of solid.edges()) {
@@ -11628,9 +11640,7 @@ export class SMLibKernelAdapter {
           if (efp) pts = prevEdgePoints.get(efp);
         }
         if (!pts) {
-          pts = this.tessQuality.crispDragEdges
-            ? sampleEdge(edge, (7 * Math.PI) / 180, 64, 4)
-            : sampleEdge(edge, (10 * Math.PI) / 180, 48, 4);
+          pts = sampleEdge(edge, edgeAngleRad, edgeMaxSteps, heavyDrag ? 3 : 4);
         }
         if (pts.length >= 6) {
           edges.push({
@@ -11648,13 +11658,14 @@ export class SMLibKernelAdapter {
       // Fall back to shaded faces without edges
     }
 
-    const faces = solid.faces();
     // Use scale-invariant auto-tolerance (`null`) during live drag previews whenever the user
     // hasn't explicitly configured a custom fixed mm tolerance — forcing a tiny fixed 0.08 mm
     // absolute chord tolerance on 200mm+ parts emitted >2x more triangles than idle High quality
-    // and added ~100ms per drag frame. Keep `dragAngle` smooth (<= 15deg with crispDragEdges).
+    // and added ~100ms per drag frame. On heavy solves (>200ms or >=48 faces), step dragAngle up to 22deg.
     const dragFaceTol = this.tessQuality.dragTol;
-    const dragFaceAngle = this.tessQuality.dragAngle;
+    const dragFaceAngle = heavyDrag
+      ? Math.max(this.tessQuality.dragAngle, 22)
+      : this.tessQuality.dragAngle;
     // Skip per-face fingerprinting on compact solids (< 24 faces) where curved fillet faces
     // invalidate subset meshing anyway — calling a single whole-part faceMeshes is faster.
     const dragPrevFaceCache = faces.length >= 24 ? prevBodyCache?.faces : undefined;
@@ -19193,6 +19204,64 @@ function hasThreeWayCornerInSubset(edges: Edge[]): boolean {
   return clusters.some((c) => c.count >= 3);
 }
 
+const wallCornerPairsCache = new Map<string, Array<{ outIdx: number; inIdx: number; thickness: number }>>();
+const thinWallSplitCache = new Map<string, { pass1Indices: number[]; pass2Indices: number[] } | null>();
+const MAX_FILLET_TOPO_CACHE = 128;
+
+function filletSelectionCacheKey(part: SmlibPart, edges: readonly Edge[]): string | null {
+  const partId = (part as unknown as { _h?: { id?: number } })._h?.id;
+  if (typeof partId !== 'number') return null;
+  let key = `${partId}|`;
+  for (let i = 0; i < edges.length; i += 1) {
+    const eid = (edges[i] as unknown as { _h?: { id?: number } })._h?.id;
+    if (typeof eid !== 'number') return null;
+    key += `${eid},`;
+  }
+  return key;
+}
+
+function findWallCornerPairsCached(
+  part: SmlibPart,
+  edges: Edge[],
+): Array<{ outIdx: number; inIdx: number; thickness: number }> {
+  const key = filletSelectionCacheKey(part, edges);
+  if (key) {
+    const hit = wallCornerPairsCache.get(key);
+    if (hit) return hit;
+  }
+  const res = findWallCornerPairs(edges);
+  if (key) {
+    if (wallCornerPairsCache.size >= MAX_FILLET_TOPO_CACHE) {
+      const oldest = wallCornerPairsCache.keys().next().value;
+      if (oldest !== undefined) wallCornerPairsCache.delete(oldest);
+    }
+    wallCornerPairsCache.set(key, res);
+  }
+  return res;
+}
+
+function splitThinWallFilletPassesCached(
+  part: SmlibPart,
+  activeEdges: Edge[],
+  pairs: ReadonlyArray<{ outIdx: number; inIdx: number }>,
+): { pass1Indices: number[]; pass2Indices: number[] } | null {
+  if (pairs.length === 0 || activeEdges.length < 2) return null;
+  const key = filletSelectionCacheKey(part, activeEdges);
+  if (key) {
+    const hit = thinWallSplitCache.get(key);
+    if (hit !== undefined) return hit;
+  }
+  const res = splitThinWallFilletPasses(activeEdges, pairs);
+  if (key) {
+    if (thinWallSplitCache.size >= MAX_FILLET_TOPO_CACHE) {
+      const oldest = thinWallSplitCache.keys().next().value;
+      if (oldest !== undefined) thinWallSplitCache.delete(oldest);
+    }
+    thinWallSplitCache.set(key, res);
+  }
+  return res;
+}
+
 function filletWithOverlapRetry(
   smlib: typeof import('@classcad/smlibwasm'),
   work: SmlibPart,
@@ -19227,7 +19296,7 @@ function filletWithOverlapRetry(
       upAxis: options.printUpAxis,
     });
   }
-  const initialWallPairs = findWallCornerPairs(selected);
+  const initialWallPairs = findWallCornerPairsCached(work, selected);
   const concentric =
     !isVariable && filletType === 'constant' && options?.concentricWall
       ? computeConcentricEdgeRadii(
@@ -19238,7 +19307,7 @@ function filletWithOverlapRetry(
         )
       : null;
   const activeSelected = concentric ? concentric.edges : selected;
-  const activeWallPairs = concentric ? findWallCornerPairs(activeSelected) : initialWallPairs;
+  const activeWallPairs = concentric ? findWallCornerPairsCached(work, activeSelected) : initialWallPairs;
   const isTwoDist =
     !isVariable &&
     filletType === 'twoDistances' &&
@@ -19370,7 +19439,7 @@ function filletWithOverlapRetry(
     // Thin-wall two-pass ordering: whenever outer (convex) + inner (concave) corners of the
     // same wall are selected together and don't share vertices, fillet inner corners first so
     // they reinforce the corner before outer fillets trim the outside wall.
-    const wallSplit = splitThinWallFilletPasses(activeSelected, activeWallPairs);
+    const wallSplit = splitThinWallFilletPassesCached(work, activeSelected, activeWallPairs);
     if (wallSplit) {
       const p1Edges = wallSplit.pass1Indices.map((i) => activeSelected[i]!);
       const p1Radius = Array.isArray(radiusArg)
@@ -19456,7 +19525,7 @@ function filletWithOverlapRetry(
     // A valid fillet (convex or concave) can never expand the solid's bounding box beyond the
     // input solid. If SMLib silently extruded a shallow pocket/step wall out into open air instead
     // of rolling over onto the outer boundary, fall back to exact rollover construction.
-    if (!isVariable && !hasCustomOpts && typeof radiusArg === 'number' && bboxOvershoots(work, built)) {
+    if (!options?.previewFast && !isVariable && !hasCustomOpts && typeof radiusArg === 'number' && bboxOvershoots(work, built)) {
       const rolled = tryConcaveCircularPocketRolloverFillet(smlib, work, activeSelected, radiusArg);
       if (rolled) return rolled;
     }
