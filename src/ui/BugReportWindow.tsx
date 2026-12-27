@@ -5,7 +5,6 @@ import {
   Camera,
   CheckCircle2,
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
   ClipboardPaste,
   Copy,
@@ -21,18 +20,20 @@ import {
   MessageSquare,
   Monitor,
   Paperclip,
+  Pen,
   RefreshCw,
   Send,
+  Sparkles,
   Square,
   Trash2,
   Upload,
   X,
-  ZoomIn,
 } from 'lucide-react';
 import {
   BUG_DESCRIPTION_MAX_CHARS,
   BUG_KRNO_MAX_BYTES,
   BUG_MAX_SCREENSHOTS,
+  BUG_MAX_VIDEOS,
   BUG_REPORT_CLOUD_ENABLED,
   BUG_SCREENSHOT_MAX_BYTES,
   BUG_VIDEO_MAX_BYTES,
@@ -40,6 +41,7 @@ import {
   markMyBugReportsSeen,
   notifyBugReportSubmitted,
   submitBugReport,
+  type BugReportKind,
   type MyBugReportItem,
 } from '../cloud/bugReport';
 import { CLOUD_SYNC_BUILD_ENABLED, formatBytes } from '../cloud/plans';
@@ -65,12 +67,20 @@ import { useThemeStore } from './themeStore';
 import { useToolbarStore } from './toolbarStore';
 import { useToastStore } from './Toast';
 import { ToolHudShell } from './ToolHudShell';
+import {
+  bakeAnnotatedScreenshot,
+  ScreenshotAnnotatorModal,
+  type AnnotationStroke,
+} from './ScreenshotAnnotatorModal';
 
 interface CapturedScreenshot {
   id: string;
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
   dataBase64: string;
   dataUrl: string;
+  /** Unannotated base image so users can re-open and continue editing/undoing strokes. */
+  originalDataUrl: string;
+  strokes: AnnotationStroke[];
   width: number;
   height: number;
   bytes: number;
@@ -78,6 +88,7 @@ interface CapturedScreenshot {
 }
 
 interface CapturedVideo {
+  id: string;
   mimeType: 'video/webm' | 'video/mp4' | 'video/quicktime';
   dataBase64: string;
   objectUrl: string;
@@ -96,6 +107,12 @@ let shotSeq = 0;
 function nextShotId(): string {
   shotSeq += 1;
   return `shot_${Date.now()}_${shotSeq}`;
+}
+
+let vidSeq = 0;
+function nextVideoId(): string {
+  vidSeq += 1;
+  return `vid_${Date.now()}_${vidSeq}`;
 }
 
 function waitFrames(count = 2): Promise<void> {
@@ -162,6 +179,8 @@ function encodeCanvasToScreenshot(
     mimeType: 'image/jpeg',
     dataBase64,
     dataUrl,
+    originalDataUrl: dataUrl,
+    strokes: [],
     width: canvas.width,
     height: canvas.height,
     bytes,
@@ -472,6 +491,7 @@ export const BugReportWindow: React.FC = () => {
   const doc = useDocumentStore((s) => s.document);
   const showToast = useToastStore((s) => s.show);
 
+  const [kind, setKind] = useState<BugReportKind>('bug');
   const [description, setDescription] = useState('');
   const [contactEmail, setContactEmail] = useState('');
   const [honeypot, setHoneypot] = useState('');
@@ -479,7 +499,7 @@ export const BugReportWindow: React.FC = () => {
   const [allowPublicTest, setAllowPublicTest] = useState(false);
   const [screenshots, setScreenshots] = useState<CapturedScreenshot[]>([]);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
-  const [video, setVideo] = useState<CapturedVideo | null>(null);
+  const [videos, setVideos] = useState<CapturedVideo[]>([]);
   const [recording, setRecording] = useState(false);
   const [recordingSec, setRecordingSec] = useState(0);
   const [capturing, setCapturing] = useState<'screen' | 'viewport' | null>(null);
@@ -525,11 +545,34 @@ export const BugReportWindow: React.FC = () => {
     }
   }, []);
 
-  // Clean up video object URL when replaced or unmounted
-  const replaceVideo = useCallback((next: CapturedVideo | null) => {
-    setVideo((prev) => {
-      if (prev?.objectUrl) URL.revokeObjectURL(prev.objectUrl);
-      return next;
+  const videosRef = useRef<CapturedVideo[]>([]);
+  videosRef.current = videos;
+
+  const appendVideo = useCallback((next: CapturedVideo) => {
+    setVideos((prev) => {
+      if (prev.length >= BUG_MAX_VIDEOS) {
+        URL.revokeObjectURL(next.objectUrl);
+        setSubmitError(`Maximum of ${BUG_MAX_VIDEOS} video clips reached. Remove one to add another.`);
+        return prev;
+      }
+      return [...prev, next];
+    });
+  }, []);
+
+  const removeVideo = useCallback((videoId: string) => {
+    setVideos((prev) => {
+      const target = prev.find((v) => v.id === videoId);
+      if (target?.objectUrl) URL.revokeObjectURL(target.objectUrl);
+      return prev.filter((v) => v.id !== videoId);
+    });
+  }, []);
+
+  const clearVideos = useCallback(() => {
+    setVideos((prev) => {
+      for (const v of prev) {
+        if (v.objectUrl) URL.revokeObjectURL(v.objectUrl);
+      }
+      return [];
     });
   }, []);
 
@@ -538,6 +581,9 @@ export const BugReportWindow: React.FC = () => {
       if (recordingTimerRef.current !== null) window.clearInterval(recordingTimerRef.current);
       if (recordingStreamRef.current) {
         for (const t of recordingStreamRef.current.getTracks()) t.stop();
+      }
+      for (const v of videosRef.current) {
+        if (v.objectUrl) URL.revokeObjectURL(v.objectUrl);
       }
     };
   }, []);
@@ -616,24 +662,52 @@ export const BugReportWindow: React.FC = () => {
     return () => window.removeEventListener('paste', onPaste);
   }, [open, appendScreenshot, showToast]);
 
-  // Keyboard navigation in screenshot lightbox
-  useEffect(() => {
-    if (lightboxIndex === null) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setLightboxIndex(null);
-      } else if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        setLightboxIndex((idx) => (idx === null ? null : (idx - 1 + screenshots.length) % screenshots.length));
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        setLightboxIndex((idx) => (idx === null ? null : (idx + 1) % screenshots.length));
+  const handleSaveAnnotations = useCallback(
+    (shotId: string, nextStrokes: AnnotationStroke[]) => {
+      const target = screenshots.find((s) => s.id === shotId);
+      if (!target) return;
+      if (nextStrokes.length === 0) {
+        const cleanBase64 = target.originalDataUrl.slice(target.originalDataUrl.indexOf(',') + 1);
+        setScreenshots((prev) =>
+          prev.map((s) =>
+            s.id === shotId
+              ? {
+                  ...s,
+                  strokes: [],
+                  dataUrl: s.originalDataUrl,
+                  dataBase64: cleanBase64,
+                  bytes: estimateBase64Bytes(cleanBase64),
+                }
+              : s,
+          ),
+        );
+        return;
       }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [lightboxIndex, screenshots.length]);
+      void bakeAnnotatedScreenshot(target.originalDataUrl, nextStrokes).then((canvas) => {
+        if (!canvas) return;
+        const encoded = encodeCanvasToScreenshot(canvas, target.source);
+        if (!encoded) {
+          setSubmitError('Annotated screenshot exceeded the 2 MB limit.');
+          return;
+        }
+        setScreenshots((prev) =>
+          prev.map((s) =>
+            s.id === shotId
+              ? {
+                  ...s,
+                  mimeType: encoded.mimeType,
+                  dataBase64: encoded.dataBase64,
+                  dataUrl: encoded.dataUrl,
+                  bytes: encoded.bytes,
+                  strokes: nextStrokes,
+                }
+              : s,
+          ),
+        );
+      });
+    },
+    [screenshots],
+  );
 
   const handleCaptureFullScreen = useCallback(async () => {
     if (screenshots.length >= BUG_MAX_SCREENSHOTS) {
@@ -692,6 +766,8 @@ export const BugReportWindow: React.FC = () => {
           mimeType: snap.mimeType,
           dataBase64: snap.data,
           dataUrl,
+          originalDataUrl: dataUrl,
+          strokes: [],
           width: snap.width,
           height: snap.height,
           bytes,
@@ -732,6 +808,10 @@ export const BugReportWindow: React.FC = () => {
   }, []);
 
   const handleStartRecording = useCallback(async () => {
+    if (videos.length >= BUG_MAX_VIDEOS) {
+      setSubmitError(`Maximum of ${BUG_MAX_VIDEOS} video clips reached. Remove one first.`);
+      return;
+    }
     const codec = pickSupportedVideoMime();
     if (!codec) {
       setSubmitError('In-browser video recording is not supported here. Use Upload to attach a short screen recording.');
@@ -849,7 +929,8 @@ export const BugReportWindow: React.FC = () => {
       }
       void blobToBase64(blob)
         .then((dataBase64) => {
-          replaceVideo({
+          appendVideo({
+            id: nextVideoId(),
             mimeType: codec.uploadMime,
             dataBase64,
             objectUrl: URL.createObjectURL(blob),
@@ -876,14 +957,16 @@ export const BugReportWindow: React.FC = () => {
         stopRecording();
       }
     }, 250);
-  }, [setHiddenForCapture, showToast, replaceVideo, stopRecording]);
+  }, [videos.length, setHiddenForCapture, showToast, appendVideo, stopRecording]);
 
   const handleUploadFiles = useCallback(
     async (fileList: FileList | null) => {
       if (!fileList || fileList.length === 0) return;
       setSubmitError(null);
       let addedImages = 0;
+      let addedVideos = 0;
       let remainingSlots = Math.max(0, BUG_MAX_SCREENSHOTS - screenshots.length);
+      let remainingVideoSlots = Math.max(0, BUG_MAX_VIDEOS - videos.length);
 
       for (const file of Array.from(fileList)) {
         if (file.type.startsWith('image/')) {
@@ -909,6 +992,10 @@ export const BugReportWindow: React.FC = () => {
           file.type === 'video/quicktime' ||
           /\.(mp4|webm|mov)$/i.test(file.name)
         ) {
+          if (remainingVideoSlots <= 0) {
+            setSubmitError(`Maximum of ${BUG_MAX_VIDEOS} video clips reached.`);
+            continue;
+          }
           if (file.size > BUG_VIDEO_MAX_BYTES) {
             setSubmitError(`Video "${file.name}" (${formatBytes(file.size)}) exceeds the 8 MB limit.`);
             continue;
@@ -921,7 +1008,8 @@ export const BugReportWindow: React.FC = () => {
                 : 'video/mp4';
           try {
             const dataBase64 = await blobToBase64(file);
-            replaceVideo({
+            appendVideo({
+              id: nextVideoId(),
               mimeType,
               dataBase64,
               objectUrl: URL.createObjectURL(file),
@@ -929,7 +1017,8 @@ export const BugReportWindow: React.FC = () => {
               durationSec: null,
               source: 'upload',
             });
-            showToast(`Attached video (${formatBytes(file.size)})`);
+            addedVideos += 1;
+            remainingVideoSlots -= 1;
           } catch {
             setSubmitError(`Could not read video "${file.name}".`);
           }
@@ -937,11 +1026,17 @@ export const BugReportWindow: React.FC = () => {
           setSubmitError(`Unsupported file "${file.name}". Attach images (PNG/JPG/WebP) or short MP4/WebM/MOV videos.`);
         }
       }
-      if (addedImages > 0) {
+      if (addedImages > 0 && addedVideos > 0) {
+        showToast(
+          `Attached ${addedImages} screenshot${addedImages === 1 ? '' : 's'} & ${addedVideos} video${addedVideos === 1 ? '' : 's'}`,
+        );
+      } else if (addedImages > 0) {
         showToast(`Attached ${addedImages} screenshot${addedImages === 1 ? '' : 's'}`);
+      } else if (addedVideos > 0) {
+        showToast(`Attached ${addedVideos} video clip${addedVideos === 1 ? '' : 's'}`);
       }
     },
-    [screenshots.length, appendScreenshot, replaceVideo, showToast],
+    [screenshots.length, videos.length, appendScreenshot, appendVideo, showToast],
   );
 
   const executeSubmit = useCallback(
@@ -974,6 +1069,7 @@ export const BugReportWindow: React.FC = () => {
 
       try {
         const res = await submitBugReport({
+          kind,
           description: trimmed,
           contactEmail: !user && trimmedEmail ? trimmedEmail : undefined,
           website: honeypot || undefined,
@@ -983,35 +1079,42 @@ export const BugReportWindow: React.FC = () => {
             dataBase64: s.dataBase64,
             label: sourceLabel(s.source),
           })),
-          video: video ? { mimeType: video.mimeType, dataBase64: video.dataBase64 } : null,
+          videos: videos.map((v) => ({
+            mimeType: v.mimeType,
+            dataBase64: v.dataBase64,
+          })),
           krno: includeKrno ? { filename: krnoInfo.filename, json: krnoInfo.json } : null,
           allowPublicTest: includeKrno ? allowPublicTest : false,
         });
         if (!res.ok) {
-          setSubmitError(res.error || 'Could not submit bug report. Please try again.');
+          setSubmitError(res.error || 'Could not submit report. Please try again.');
           return;
         }
         setSubmittedId(res.id ?? 'submitted');
         notifyBugReportSubmitted();
         void loadMyReports(false);
-        showToast('Bug report submitted — thank you!');
+        showToast(kind === 'feature' ? 'Feature request submitted — thank you!' : 'Bug report submitted — thank you!');
       } catch {
-        setSubmitError('Network error while submitting bug report.');
+        setSubmitError('Network error while submitting report.');
       } finally {
         setSubmitting(false);
       }
     },
-    [description, contactEmail, user, honeypot, screenshots, video, krnoInfo, allowPublicTest, showToast, loadMyReports],
+    [kind, description, contactEmail, user, honeypot, screenshots, videos, krnoInfo, allowPublicTest, showToast, loadMyReports],
   );
 
   const handleSubmitClick = () => {
     const trimmed = description.trim();
     if (!trimmed) {
-      setSubmitError('Please describe what went wrong before submitting.');
+      setSubmitError(
+        kind === 'feature'
+          ? 'Please describe your feature request before submitting.'
+          : 'Please describe what went wrong before submitting.',
+      );
       textareaRef.current?.focus();
       return;
     }
-    if (!attachKrno && krnoInfo.hasContent && !krnoInfo.tooLarge && !confirmNoKrno) {
+    if (kind === 'bug' && !attachKrno && krnoInfo.hasContent && !krnoInfo.tooLarge && !confirmNoKrno) {
       setSubmitError(null);
       setConfirmNoKrno(true);
       return;
@@ -1022,7 +1125,7 @@ export const BugReportWindow: React.FC = () => {
   const handleReset = () => {
     setDescription('');
     setScreenshots([]);
-    replaceVideo(null);
+    clearVideos();
     setAttachKrno(false);
     setAllowPublicTest(false);
     setConfirmNoKrno(false);
@@ -1100,10 +1203,10 @@ export const BugReportWindow: React.FC = () => {
   const activeLightboxShot = lightboxIndex !== null ? screenshots[lightboxIndex] ?? null : null;
   const mediaSummary = submittedId
     ? 'Sent'
-    : screenshots.length > 0 || video
+    : screenshots.length > 0 || videos.length > 0
       ? [
           screenshots.length > 0 ? `${screenshots.length} img` : null,
-          video ? '1 clip' : null,
+          videos.length > 0 ? `${videos.length} clip${videos.length === 1 ? '' : 's'}` : null,
         ]
           .filter(Boolean)
           .join(' · ')
@@ -1177,9 +1280,15 @@ export const BugReportWindow: React.FC = () => {
       >
         <ToolHudShell
           category="solid"
-          title={activeTab === 'mine' && BUG_REPORT_CLOUD_ENABLED ? 'My Bug Reports' : 'Report a Bug'}
+          title={
+            activeTab === 'mine' && BUG_REPORT_CLOUD_ENABLED
+              ? 'My Reports'
+              : kind === 'feature'
+                ? 'Feature Request'
+                : 'Report a Bug'
+          }
           toolId="bug-report"
-          icon={<Bug size={13} />}
+          icon={kind === 'feature' && activeTab === 'new' ? <Sparkles size={13} /> : <Bug size={13} />}
           as="div"
           variant="panel"
           verticalWidth={400}
@@ -1227,7 +1336,7 @@ export const BugReportWindow: React.FC = () => {
                 }}
               >
                 <Bug size={11.5} />
-                <span>Report a Bug</span>
+                <span>{kind === 'feature' ? 'Feature Request' : 'Report a Bug'}</span>
               </button>
               <button
                 type="button"
@@ -1438,6 +1547,26 @@ export const BugReportWindow: React.FC = () => {
                           <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                             <span
                               style={{
+                                padding: '1px 6px',
+                                borderRadius: 999,
+                                fontSize: 9.5,
+                                fontWeight: 700,
+                                textTransform: 'uppercase',
+                                background:
+                                  item.kind === 'feature'
+                                    ? 'rgba(168, 85, 247, 0.2)'
+                                    : 'rgba(239, 68, 68, 0.16)',
+                                color: item.kind === 'feature' ? '#d8b4fe' : '#fca5a5',
+                                border:
+                                  item.kind === 'feature'
+                                    ? '1px solid rgba(192, 132, 252, 0.42)'
+                                    : '1px solid rgba(248, 113, 113, 0.35)',
+                              }}
+                            >
+                              {item.kind === 'feature' ? 'Feature' : 'Bug'}
+                            </span>
+                            <span
+                              style={{
                                 padding: '1px 7px',
                                 borderRadius: 999,
                                 fontSize: 10,
@@ -1504,7 +1633,11 @@ export const BugReportWindow: React.FC = () => {
                                 {item.screenshotCount} screenshot{item.screenshotCount === 1 ? '' : 's'}
                               </span>
                             ) : null}
-                            {item.hasVideo ? <span style={diagChipStyle()}>Video clip</span> : null}
+                            {item.hasVideo ? (
+                              <span style={diagChipStyle()}>
+                                {(item.videoCount ?? 1) > 1 ? `${item.videoCount} video clips` : 'Video clip'}
+                              </span>
+                            ) : null}
                             {item.hasKrno ? (
                               <span style={diagChipStyle()}>{item.krnoName || '.krno'}</span>
                             ) : null}
@@ -1600,7 +1733,7 @@ export const BugReportWindow: React.FC = () => {
               >
                 <CheckCircle2 size={32} style={{ color: '#4ade80' }} />
                 <div style={{ fontSize: 14, fontWeight: 700, color: cssVar('text') }}>
-                  Bug report submitted
+                  {kind === 'feature' ? 'Feature request submitted' : 'Bug report submitted'}
                 </div>
                 <div style={{ fontSize: 12, color: cssVar('text-muted'), lineHeight: 1.45 }}>
                   Thanks for helping improve Kerno! You&apos;ll see a green notification dot here when
@@ -1643,6 +1776,80 @@ export const BugReportWindow: React.FC = () => {
               </div>
             ) : (
               <>
+                {/* Prominent Bug Report <-> Feature Request toggle */}
+                <div
+                  role="radiogroup"
+                  aria-label="Submission type"
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 1fr',
+                    gap: 5,
+                    padding: 3,
+                    borderRadius: 9,
+                    background: cssVar('surface-solid'),
+                    border: `1px solid ${cssVar('border-strong')}`,
+                  }}
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={kind === 'bug'}
+                    onClick={() => {
+                      setKind('bug');
+                      setConfirmNoKrno(false);
+                      setSubmitError(null);
+                    }}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 5,
+                      padding: '6px 8px',
+                      borderRadius: 6,
+                      border: `1px solid ${kind === 'bug' ? 'rgba(248, 113, 113, 0.55)' : 'transparent'}`,
+                      background: kind === 'bug' ? 'rgba(239, 68, 68, 0.2)' : 'transparent',
+                      color: kind === 'bug' ? '#fca5a5' : cssVar('text-muted'),
+                      fontSize: 11.5,
+                      fontWeight: kind === 'bug' ? 700 : 500,
+                      cursor: 'pointer',
+                      fontFamily: 'inherit',
+                      transition: 'background 0.12s ease, border-color 0.12s ease, color 0.12s ease',
+                    }}
+                  >
+                    <Bug size={12.5} />
+                    <span>Report a Bug</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={kind === 'feature'}
+                    onClick={() => {
+                      setKind('feature');
+                      setConfirmNoKrno(false);
+                      setSubmitError(null);
+                    }}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 5,
+                      padding: '6px 8px',
+                      borderRadius: 6,
+                      border: `1px solid ${kind === 'feature' ? 'rgba(192, 132, 252, 0.55)' : 'transparent'}`,
+                      background: kind === 'feature' ? 'rgba(168, 85, 247, 0.22)' : 'transparent',
+                      color: kind === 'feature' ? '#d8b4fe' : cssVar('text-muted'),
+                      fontSize: 11.5,
+                      fontWeight: kind === 'feature' ? 700 : 500,
+                      cursor: 'pointer',
+                      fontFamily: 'inherit',
+                      transition: 'background 0.12s ease, border-color 0.12s ease, color 0.12s ease',
+                    }}
+                  >
+                    <Sparkles size={12.5} />
+                    <span>Feature Request</span>
+                  </button>
+                </div>
+
                 {/* Reporter identity */}
                 <div
                   style={{
@@ -1737,7 +1944,7 @@ export const BugReportWindow: React.FC = () => {
                       htmlFor="kerno-bug-description"
                       style={{ fontSize: 11.5, fontWeight: 600, color: cssVar('text') }}
                     >
-                      What went wrong?
+                      {kind === 'feature' ? 'What would you like to see?' : 'What went wrong?'}
                     </label>
                     <span
                       style={{
@@ -1762,7 +1969,11 @@ export const BugReportWindow: React.FC = () => {
                       setDescription(e.target.value);
                       if (submitError) setSubmitError(null);
                     }}
-                    placeholder="Steps to reproduce, what you expected, and what actually happened..."
+                    placeholder={
+                      kind === 'feature'
+                        ? 'Describe the feature, tool, or workflow improvement you would like...'
+                        : 'Steps to reproduce, what you expected, and what actually happened...'
+                    }
                     style={{
                       width: '100%',
                       boxSizing: 'border-box',
@@ -1798,7 +2009,7 @@ export const BugReportWindow: React.FC = () => {
                 >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                     <span style={{ fontSize: 11.5, fontWeight: 600, color: cssVar('text') }}>
-                      Screenshots ({screenshots.length}/{BUG_MAX_SCREENSHOTS}) &amp; Clip
+                      Screenshots ({screenshots.length}/{BUG_MAX_SCREENSHOTS}) &amp; Clips ({videos.length}/{BUG_MAX_VIDEOS})
                     </span>
                     <span style={{ fontSize: 10, color: cssVar('text-faint'), display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                       <ClipboardPaste size={10} />
@@ -1828,19 +2039,19 @@ export const BugReportWindow: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      disabled={Boolean(capturing) || recording}
+                      disabled={Boolean(capturing) || recording || videos.length >= BUG_MAX_VIDEOS}
                       onClick={() => void handleStartRecording()}
-                      title={`Record a short screen clip (up to ${MAX_VIDEO_SECONDS}s, max 8 MB)`}
-                      style={secondaryBtnStyle(Boolean(capturing) || recording)}
+                      title={`Record a short screen clip (up to ${MAX_VIDEO_SECONDS}s, max 8 MB each, up to ${BUG_MAX_VIDEOS} clips)`}
+                      style={secondaryBtnStyle(Boolean(capturing) || recording || videos.length >= BUG_MAX_VIDEOS)}
                     >
                       <Film size={12} />
-                      <span>{video ? 'Re-record' : 'Record Clip'}</span>
+                      <span>{videos.length > 0 ? 'Add Clip' : 'Record Clip'}</span>
                     </button>
                     <button
                       type="button"
                       disabled={Boolean(capturing) || recording}
                       onClick={() => fileInputRef.current?.click()}
-                      title="Attach screenshots or a short screen recording (MP4/WebM/MOV, max 8 MB) from Photos or Files"
+                      title={`Attach screenshots (up to ${BUG_MAX_SCREENSHOTS}) or short screen recordings (MP4/WebM/MOV, max 8 MB each, up to ${BUG_MAX_VIDEOS})`}
                       style={secondaryBtnStyle(Boolean(capturing) || recording)}
                     >
                       <Upload size={12} />
@@ -1872,13 +2083,13 @@ export const BugReportWindow: React.FC = () => {
                             padding: 4,
                             borderRadius: 7,
                             background: cssVar('surface-solid'),
-                            border: `1px solid ${cssVar('border')}`,
+                            border: `1px solid ${shot.strokes.length > 0 ? cssVar('accent-border') : cssVar('border')}`,
                           }}
                         >
                           <button
                             type="button"
                             onClick={() => setLightboxIndex(idx)}
-                            title={`${sourceLabel(shot.source)} · ${shot.width}×${shot.height} · ${formatBytes(shot.bytes)} — click to zoom`}
+                            title={`${sourceLabel(shot.source)} · ${shot.width}×${shot.height} · ${formatBytes(shot.bytes)} — click to draw / annotate`}
                             style={{
                               position: 'relative',
                               padding: 0,
@@ -1899,17 +2110,20 @@ export const BugReportWindow: React.FC = () => {
                                 position: 'absolute',
                                 right: 3,
                                 bottom: 3,
-                                width: 15,
-                                height: 15,
+                                height: 16,
+                                padding: '0 4px',
                                 borderRadius: 4,
-                                background: 'rgba(0,0,0,0.68)',
+                                background: shot.strokes.length > 0 ? '#ef4444' : 'rgba(0,0,0,0.72)',
                                 color: '#fff',
+                                fontSize: 9,
+                                fontWeight: 600,
                                 display: 'inline-flex',
                                 alignItems: 'center',
-                                justifyContent: 'center',
+                                gap: 2,
                               }}
                             >
-                              <ZoomIn size={9.5} />
+                              <Pen size={8.5} />
+                              <span>{shot.strokes.length > 0 ? shot.strokes.length : 'Draw'}</span>
                             </span>
                           </button>
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
@@ -1946,50 +2160,56 @@ export const BugReportWindow: React.FC = () => {
                     </div>
                   ) : null}
 
-                  {/* Attached video preview */}
-                  {video ? (
-                    <div
-                      style={{
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 5,
-                        padding: 6,
-                        borderRadius: 7,
-                        background: cssVar('surface-solid'),
-                        border: `1px solid ${cssVar('border')}`,
-                      }}
-                    >
-                      <video
-                        src={video.objectUrl}
-                        controls
-                        playsInline
-                        muted
-                        style={{
-                          width: '100%',
-                          maxHeight: 150,
-                          borderRadius: 5,
-                          background: '#000',
-                          objectFit: 'contain',
-                          display: 'block',
-                        }}
-                      />
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                        <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>
-                          Video clip{video.durationSec ? ` (${video.durationSec}s)` : ''} · {formatBytes(video.bytes)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => replaceVideo(null)}
+                  {/* Attached video clips (up to 3) */}
+                  {videos.length > 0 ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {videos.map((clip, idx) => (
+                        <div
+                          key={clip.id}
                           style={{
-                            ...secondaryBtnStyle(),
-                            padding: '2px 6px',
-                            fontSize: 10,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 5,
+                            padding: 6,
+                            borderRadius: 7,
+                            background: cssVar('surface-solid'),
+                            border: `1px solid ${cssVar('border')}`,
                           }}
                         >
-                          <Trash2 size={10.5} />
-                          <span>Remove</span>
-                        </button>
-                      </div>
+                          <video
+                            src={clip.objectUrl}
+                            controls
+                            playsInline
+                            muted
+                            style={{
+                              width: '100%',
+                              maxHeight: 140,
+                              borderRadius: 5,
+                              background: '#000',
+                              objectFit: 'contain',
+                              display: 'block',
+                            }}
+                          />
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                            <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>
+                              Clip {idx + 1}
+                              {clip.durationSec ? ` (${clip.durationSec}s)` : ''} · {formatBytes(clip.bytes)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => removeVideo(clip.id)}
+                              style={{
+                                ...secondaryBtnStyle(),
+                                padding: '2px 6px',
+                                fontSize: 10,
+                              }}
+                            >
+                              <Trash2 size={10.5} />
+                              <span>Remove</span>
+                            </button>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   ) : null}
                 </div>
@@ -2375,10 +2595,25 @@ export const BugReportWindow: React.FC = () => {
                           type="button"
                           disabled={submitting}
                           onClick={handleSubmitClick}
-                          style={primaryBtnStyle(submitting)}
+                          style={
+                            kind === 'feature'
+                              ? {
+                                  ...primaryBtnStyle(submitting),
+                                  border: '1px solid rgba(192, 132, 252, 0.75)',
+                                  background: '#9333ea',
+                                  color: '#faf5ff',
+                                }
+                              : primaryBtnStyle(submitting)
+                          }
                         >
                           {submitting ? <Loader2 size={12} /> : <Send size={12} />}
-                          <span>{submitting ? 'Submitting…' : 'Submit Bug Report'}</span>
+                          <span>
+                            {submitting
+                              ? 'Submitting…'
+                              : kind === 'feature'
+                                ? 'Submit Feature Request'
+                                : 'Submit Bug Report'}
+                          </span>
                         </button>
                       </>
                     ) : (
@@ -2402,92 +2637,28 @@ export const BugReportWindow: React.FC = () => {
         </ToolHudShell>
       </div>
 
-      {/* Full-screen screenshot lightbox with Prev/Next navigation */}
+      {/* Full-screen screenshot annotator & preview modal */}
       {activeLightboxShot && lightboxIndex !== null ? (
-        <div
-          data-bug-report-ignore="true"
-          role="dialog"
-          aria-label="Screenshot preview"
-          onClick={() => setLightboxIndex(null)}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 10050,
-            background: 'rgba(10, 11, 14, 0.88)',
-            backdropFilter: 'blur(4px)',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 20,
-            gap: 12,
+        <ScreenshotAnnotatorModal
+          originalDataUrl={activeLightboxShot.originalDataUrl}
+          initialStrokes={activeLightboxShot.strokes}
+          index={lightboxIndex}
+          total={screenshots.length}
+          metaLabel={`${sourceLabel(activeLightboxShot.source)} · ${activeLightboxShot.width}×${activeLightboxShot.height} · ${formatBytes(activeLightboxShot.bytes)}`}
+          onSave={(nextStrokes) => handleSaveAnnotations(activeLightboxShot.id, nextStrokes)}
+          onRemove={() => {
+            const removeId = activeLightboxShot.id;
+            setScreenshots((prev) => prev.filter((s) => s.id !== removeId));
+            setLightboxIndex(null);
           }}
-        >
-          <img
-            src={activeLightboxShot.dataUrl}
-            alt={`Bug screenshot ${lightboxIndex + 1}`}
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              maxWidth: '92vw',
-              maxHeight: '78vh',
-              borderRadius: 10,
-              border: `1px solid ${cssVar('border-strong')}`,
-              boxShadow: '0 24px 64px rgba(0,0,0,0.65)',
-              objectFit: 'contain',
-              background: '#101114',
-            }}
-          />
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}
-          >
-            {screenshots.length > 1 ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setLightboxIndex((lightboxIndex - 1 + screenshots.length) % screenshots.length)
-                  }
-                  style={secondaryBtnStyle()}
-                >
-                  <ChevronLeft size={12} />
-                  <span>Prev</span>
-                </button>
-                <span style={{ fontSize: 11.5, color: '#cbd5e1', fontVariantNumeric: 'tabular-nums' }}>
-                  {lightboxIndex + 1} / {screenshots.length}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setLightboxIndex((lightboxIndex + 1) % screenshots.length)}
-                  style={secondaryBtnStyle()}
-                >
-                  <span>Next</span>
-                  <ChevronRight size={12} />
-                </button>
-              </>
-            ) : null}
-            <span style={{ fontSize: 11, color: '#94a3b8' }}>
-              {sourceLabel(activeLightboxShot.source)} · {activeLightboxShot.width}×
-              {activeLightboxShot.height} · {formatBytes(activeLightboxShot.bytes)}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                const removeId = activeLightboxShot.id;
-                setScreenshots((prev) => prev.filter((s) => s.id !== removeId));
-                setLightboxIndex(null);
-              }}
-              style={secondaryBtnStyle()}
-            >
-              <Trash2 size={12} />
-              <span>Remove</span>
-            </button>
-            <button type="button" onClick={() => setLightboxIndex(null)} style={primaryBtnStyle()}>
-              <X size={12} />
-              <span>Close</span>
-            </button>
-          </div>
-        </div>
+          onNavigate={
+            screenshots.length > 1
+              ? (delta) =>
+                  setLightboxIndex((lightboxIndex + delta + screenshots.length) % screenshots.length)
+              : undefined
+          }
+          onClose={() => setLightboxIndex(null)}
+        />
       ) : null}
     </>
   );

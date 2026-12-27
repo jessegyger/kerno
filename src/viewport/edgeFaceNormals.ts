@@ -79,8 +79,24 @@ function makeFaceEvaluator(face: TessellatedFaceMesh): FaceNormalEvaluator | nul
 }
 
 export interface FaceNormalLookup {
+  /**
+   * Unambiguously unique `faceName -> evaluator` map.
+   * Names shared by 2+ faces (e.g. multiple `blend(round)` faces from one fillet feature)
+   * are intentionally excluded here so an edge never borrows a normal from an unrelated
+   * face elsewhere on the solid.
+   */
   byName: Map<string, FaceNormalEvaluator>;
-  /** Lazy spatial fallback for edges whose `edgeName` does not match two named faces. */
+  /** All face indices per `faceName`, used to disambiguate shared names spatially. */
+  indicesByName: Map<string, number[]>;
+  /** Evaluators indexed by `solid.faces` position (`null` for non-analytic faces). */
+  evaluators: readonly (FaceNormalEvaluator | null)[];
+  /**
+   * Resolves `[evalA, evalB]` for a segment by matching its endpoints against the actual
+   * face meshes. When `expectedNames` is provided, candidates are restricted to faces
+   * with those names (handling shared names like `blend(round)` accurately). Returns `null`
+   * whenever either adjacent face is non-analytic or ambiguous so the shader never falsely
+   * culls a visible edge.
+   */
   findPairForSegment: (
     x0: number,
     y0: number,
@@ -88,6 +104,7 @@ export interface FaceNormalLookup {
     x1: number,
     y1: number,
     z1: number,
+    expectedNames?: readonly [string, string] | null,
   ) => [FaceNormalEvaluator, FaceNormalEvaluator] | null;
 }
 
@@ -100,13 +117,29 @@ function quantKey(x: number, y: number, z: number): string {
 export function buildFaceNormalLookup(
   faces: readonly TessellatedFaceMesh[],
 ): FaceNormalLookup {
-  const byName = new Map<string, FaceNormalEvaluator>();
+  const indicesByName = new Map<string, number[]>();
   const evaluators: (FaceNormalEvaluator | null)[] = new Array(faces.length);
   for (let i = 0; i < faces.length; i += 1) {
     const face = faces[i];
     const evalFn = makeFaceEvaluator(face);
     evaluators[i] = evalFn;
-    if (face.faceName && evalFn) byName.set(face.faceName, evalFn);
+    if (face.faceName) {
+      let list = indicesByName.get(face.faceName);
+      if (!list) {
+        list = [i];
+        indicesByName.set(face.faceName, list);
+      } else {
+        list.push(i);
+      }
+    }
+  }
+
+  const byName = new Map<string, FaceNormalEvaluator>();
+  for (const [name, indices] of indicesByName) {
+    if (indices.length === 1) {
+      const ev = evaluators[indices[0]];
+      if (ev) byName.set(name, ev);
+    }
   }
 
   let vertexMap: Map<string, number[]> | null = null;
@@ -115,7 +148,9 @@ export function buildFaceNormalLookup(
     vertexMap = new Map<string, number[]>();
     let totalVerts = 0;
     for (let fi = 0; fi < faces.length; fi += 1) {
-      if (!evaluators[fi]) continue;
+      // Index ALL faces (including non-analytic ones with `evaluators[fi] === null`) so
+      // `findPairForSegment` sees the true adjacent faces and never substitutes an unrelated
+      // analytic neighbor when a segment borders a sphere/revolution/NURBS face.
       const pos = faces[fi].positions;
       const count = Math.floor(pos.length / 3);
       totalVerts += count;
@@ -146,6 +181,7 @@ export function buildFaceNormalLookup(
     x1: number,
     y1: number,
     z1: number,
+    expectedNames?: readonly [string, string] | null,
   ): [FaceNormalEvaluator, FaceNormalEvaluator] | null => {
     const map = ensureVertexMap();
     if (map.size === 0) return null;
@@ -153,25 +189,42 @@ export function buildFaceNormalLookup(
     if (!f0 || f0.length < 2) return null;
     const f1 = map.get(quantKey(x1, y1, z1));
     if (!f1 || f1.length < 2) return null;
-    let a = -1;
-    let b = -1;
+
+    const common: number[] = [];
     for (let i = 0; i < f0.length; i += 1) {
       const fi = f0[i];
-      if (f1.includes(fi)) {
-        if (a < 0) a = fi;
-        else if (fi !== a) {
-          b = fi;
-          break;
+      if (f1.includes(fi)) common.push(fi);
+    }
+    if (common.length < 2) return null;
+
+    if (expectedNames) {
+      const [nameA, nameB] = expectedNames;
+      let matchA = -1;
+      let matchB = -1;
+      for (let i = 0; i < common.length; i += 1) {
+        const fi = common[i];
+        const fn = faces[fi].faceName;
+        if (fn === nameA) {
+          if (matchA >= 0) return null; // ambiguous
+          matchA = fi;
+        } else if (fn === nameB) {
+          if (matchB >= 0) return null; // ambiguous
+          matchB = fi;
         }
       }
+      if (matchA < 0 || matchB < 0) return null;
+      const evA = evaluators[matchA];
+      const evB = evaluators[matchB];
+      return evA && evB ? [evA, evB] : null;
     }
-    if (a < 0 || b < 0) return null;
-    const evA = evaluators[a];
-    const evB = evaluators[b];
+
+    if (common.length !== 2) return null;
+    const evA = evaluators[common[0]];
+    const evB = evaluators[common[1]];
     return evA && evB ? [evA, evB] : null;
   };
 
-  return { byName, findPairForSegment };
+  return { byName, indicesByName, evaluators, findPairForSegment };
 }
 
 export interface EdgePolylineEntry {
@@ -219,11 +272,20 @@ export function packEdgePolylinesWithFaceNormals(
     const curvedFlag = boundsCurve ? 1 : 0;
     let evalA: FaceNormalEvaluator | null = null;
     let evalB: FaceNormalEvaluator | null = null;
+    let parsedPair: [string, string] | null = null;
+    let skipSpatialFallback = false;
     if (faceLookup && edgeName) {
-      const pair = parseEdgeFaceNames(edgeName);
-      if (pair) {
-        evalA = faceLookup.byName.get(pair[0]) ?? null;
-        evalB = faceLookup.byName.get(pair[1]) ?? null;
+      parsedPair = parseEdgeFaceNames(edgeName);
+      if (parsedPair) {
+        const listA = faceLookup.indicesByName.get(parsedPair[0]);
+        const listB = faceLookup.indicesByName.get(parsedPair[1]);
+        if (listA && listA.length === 1 && listB && listB.length === 1) {
+          evalA = faceLookup.evaluators[listA[0]] ?? null;
+          evalB = faceLookup.evaluators[listB[0]] ?? null;
+          // Both adjacent faces were uniquely identified; if either is non-analytic
+          // (sphere/revolution/bspline), do not fall back to spatial matching.
+          if (!evalA || !evalB) skipSpatialFallback = true;
+        }
       }
     }
     for (let i = 0; i < verts - 1; i += 1) {
@@ -247,8 +309,8 @@ export function packEdgePolylinesWithFaceNormals(
 
       let segA = evalA;
       let segB = evalB;
-      if ((!segA || !segB) && faceLookup) {
-        const pair = faceLookup.findPairForSegment(x0, y0, z0, x1, y1, z1);
+      if ((!segA || !segB) && !skipSpatialFallback && faceLookup) {
+        const pair = faceLookup.findPairForSegment(x0, y0, z0, x1, y1, z1, parsedPair);
         if (pair) {
           segA = pair[0];
           segB = pair[1];

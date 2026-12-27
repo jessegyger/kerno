@@ -11,11 +11,13 @@ export const BUG_REPORT_CLOUD_ENABLED = false;
 
 export const BUG_DESCRIPTION_MAX_CHARS = 4000;
 export const BUG_MAX_SCREENSHOTS = 5;
+export const BUG_MAX_VIDEOS = 3;
 export const BUG_SCREENSHOT_MAX_BYTES = 2 * 1024 * 1024;
 export const BUG_VIDEO_MAX_BYTES = 8 * 1024 * 1024;
 export const BUG_KRNO_MAX_BYTES = 5 * 1024 * 1024;
 
 export type BugStatus = 'open' | 'fixed' | 'archived' | 'ignored';
+export type BugReportKind = 'bug' | 'feature';
 export type ReporterVisibleStatus = 'open' | 'fixed' | 'closed';
 
 export interface BugScreenshotUpload {
@@ -30,6 +32,7 @@ export interface BugVideoUpload {
 }
 
 export interface BugReportSubmission {
+  kind?: BugReportKind;
   description: string;
   contactEmail?: string;
   /** Hidden anti-bot honeypot field — must remain empty for real users. */
@@ -39,7 +42,9 @@ export interface BugReportSubmission {
   screenshots?: BugScreenshotUpload[];
   /** Legacy single screenshot field (kept for compatibility). */
   screenshot?: BugScreenshotUpload | null;
-  /** Optional short low-bitrate screen/viewport recording (<= 8 MB). */
+  /** Up to 3 short low-bitrate screen/viewport recordings (<= 8 MB each, preferred). */
+  videos?: BugVideoUpload[];
+  /** Legacy single video clip field (kept for compatibility). */
   video?: BugVideoUpload | null;
   krno?: {
     filename: string;
@@ -59,6 +64,7 @@ export interface BugReportSubmitResult {
 
 export interface MyBugReportItem {
   id: string;
+  kind?: BugReportKind;
   status: ReporterVisibleStatus;
   createdAt: string;
   updatedAt: string;
@@ -69,6 +75,7 @@ export interface MyBugReportItem {
   unread: boolean;
   screenshotCount: number;
   hasVideo: boolean;
+  videoCount?: number;
   hasKrno: boolean;
   krnoName: string | null;
   allowPublicTest?: boolean;

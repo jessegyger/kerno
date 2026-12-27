@@ -80,6 +80,71 @@ describe('buildFaceNormalLookup & packEdgePolylinesWithFaceNormals', () => {
     expect(packed.normalsB[1]).toBeCloseTo(1, 6);
     expect(packed.normalsB[2]).toBeCloseTo(0, 6);
   });
+
+  it('never borrows normals from another face when multiple fillet faces share a faceName', () => {
+    // Two distinct cylindrical fillet faces on opposite sides of a part sharing `Fillet1/blend(round)`.
+    const filletRight: TessellatedFaceMesh = {
+      faceName: 'Fillet1/blend(round)',
+      geomType: 'cylinder',
+      positions: new Float32Array([10, 0, 0, 10, 5, 0]),
+      normals: new Float32Array([1, 0, 0, 1, 0, 0]),
+      indices: new Uint32Array([0, 1, 0]),
+      cylinder: { origin: [9, 0, 0], axis: [0, 1, 0], radius: 1 },
+    };
+    const filletLeft: TessellatedFaceMesh = {
+      faceName: 'Fillet1/blend(round)',
+      geomType: 'cylinder',
+      positions: new Float32Array([-10, 0, 0, -10, 5, 0]),
+      normals: new Float32Array([-1, 0, 0, -1, 0, 0]),
+      indices: new Uint32Array([0, 1, 0]),
+      cylinder: { origin: [-9, 0, 0], axis: [0, 1, 0], radius: 1 },
+    };
+    const rightWall: TessellatedFaceMesh = {
+      faceName: 'side.posX',
+      geomType: 'plane',
+      positions: new Float32Array([10, 0, 0, 10, 5, 0, 10, 0, 5]),
+      normals: new Float32Array([1, 0, 0, 1, 0, 0, 1, 0, 0]),
+      indices: new Uint32Array([0, 1, 2]),
+    };
+
+    const lookup = buildFaceNormalLookup([filletRight, filletLeft, rightWall]);
+    // Shared name must not be in the unambiguous `byName` map.
+    expect(lookup.byName.has('Fillet1/blend(round)')).toBe(false);
+
+    // Edge on the +X fillet resolves spatially to filletRight (+X), NOT filletLeft (-X)!
+    const packedRight = packEdgePolylinesWithFaceNormals(
+      [{ points: [10, 0, 0, 10, 5, 0], edgeName: 'E{Fillet1/blend(round) | side.posX}' }],
+      lookup,
+    );
+    expect(packedRight.normalsA[0]).toBeCloseTo(1, 6);
+    expect(packedRight.normalsB[0]).toBeCloseTo(1, 6);
+
+    // Edge whose endpoints don't match any shared-name mesh leaves normals zero (never culls).
+    const packedUnmatched = packEdgePolylinesWithFaceNormals(
+      [{ points: [10, 99, 0, 10, 105, 0], edgeName: 'E{Fillet1/blend(round) | side.posX}' }],
+      lookup,
+    );
+    expect(Array.from(packedUnmatched.normalsA)).toEqual([0, 0, 0]);
+    expect(Array.from(packedUnmatched.normalsB)).toEqual([0, 0, 0]);
+  });
+
+  it('leaves normals zero when an adjacent face is non-analytic (sphere/revolution/bspline)', () => {
+    const cornerSphere: TessellatedFaceMesh = {
+      faceName: 'Fillet1/blend.1(round)',
+      geomType: 'sphere',
+      positions: new Float32Array([1, 0, 0, 1, 1, 0, 0, 1, 0]),
+      normals: new Float32Array([1, 0, 0, 0.7, 0.7, 0, 0, 1, 0]),
+      indices: new Uint32Array([0, 1, 2]),
+    };
+    const topPlane = planarFace('top', [0, 0, 1]);
+    const lookup = buildFaceNormalLookup([cornerSphere, topPlane]);
+    const packed = packEdgePolylinesWithFaceNormals(
+      [{ points: [1, 0, 0, 1, 1, 0], edgeName: 'E{Fillet1/blend.1(round) | top}' }],
+      lookup,
+    );
+    expect(Array.from(packed.normalsA)).toEqual([0, 0, 0]);
+    expect(Array.from(packed.normalsB)).toEqual([0, 0, 0]);
+  });
 });
 
 describe('injectBackfaceEdgeCull', () => {
