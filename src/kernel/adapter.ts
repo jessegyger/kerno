@@ -11548,16 +11548,16 @@ export class SMLibKernelAdapter {
         } catch {
           adjFaces = [];
         }
-        if (splitsCoplanarFromFaces(adjFaces)) continue;
+        if (splitsCoplanarFromFaces(adjFaces, { skipNurbsPlanarCheck: true })) continue;
         let pts: Float32Array | undefined;
-    if (prevEdgePoints && prevEdgePoints.size > 0) {
+        if (prevEdgePoints && prevEdgePoints.size > 0) {
           const efp = edgeCurveFingerprint(edge);
           if (efp) pts = prevEdgePoints.get(efp);
         }
         if (!pts) {
           pts = this.tessQuality.crispDragEdges
-            ? sampleEdge(edge, (5 * Math.PI) / 180, 96)
-            : sampleEdge(edge, (6 * Math.PI) / 180, 96);
+            ? sampleEdge(edge, (7 * Math.PI) / 180, 64, 4)
+            : sampleEdge(edge, (10 * Math.PI) / 180, 48, 4);
         }
         if (pts.length >= 6) {
           edges.push({
@@ -11581,9 +11581,7 @@ export class SMLibKernelAdapter {
     // absolute chord tolerance on 200mm+ parts emitted >2x more triangles than idle High quality
     // and added ~100ms per drag frame. Keep `dragAngle` smooth (<= 15deg with crispDragEdges).
     const dragFaceTol = this.tessQuality.dragTol;
-    const dragFaceAngle = this.tessQuality.crispDragEdges
-      ? Math.min(this.tessQuality.dragAngle, 10)
-      : this.tessQuality.dragAngle;
+    const dragFaceAngle = this.tessQuality.dragAngle;
     // Skip per-face fingerprinting on compact solids (< 24 faces) where curved fillet faces
     // invalidate subset meshing anyway — calling a single whole-part faceMeshes is faster.
     const dragPrevFaceCache = faces.length >= 24 ? prevBodyCache?.faces : undefined;
@@ -11850,6 +11848,7 @@ function tessellateEdges(
   prevEdgePoints?: Map<string, Float32Array>,
   nextEdgePoints?: Map<string, Float32Array>,
 ): TessellatedEdgeWire[] {
+  const planarCache = new Map<number, boolean>();
   return clickableEdges(part).map(({ edge, edgeName }) => {
     let isSeam = false;
     let isSmooth = false;
@@ -11873,7 +11872,7 @@ function tessellateEdges(
       isSmooth &&
       adjFaces.some((face) => face.geomType !== 'plane' && rounds.some((round) => round.equals(face)));
     const boundsCurve = adjFaces.some((face) => face.geomType !== 'plane');
-    const splitsCoplanar = splitsCoplanarFromFaces(adjFaces);
+    const splitsCoplanar = splitsCoplanarFromFaces(adjFaces, { planarCache });
     const efp = (prevEdgePoints || nextEdgePoints) ? edgeCurveFingerprint(edge) : null;
     let points = efp && prevEdgePoints ? prevEdgePoints.get(efp) : undefined;
     if (!points) {
@@ -13022,7 +13021,34 @@ export function drawnModelEdge(edge: { isSeam?: boolean; isSmooth?: boolean; isF
 }
 
 /** True when every face on the edge lies on one plane or one smooth coaxial cylinder, so the edge is not a corner. */
-function splitsCoplanarFromFaces(adjFaces: Face[]): boolean {
+function isFacePlanarFast(
+  face: Face,
+  options?: { skipNurbsPlanarCheck?: boolean; planarCache?: Map<number, boolean> },
+): boolean {
+  let gt: string | undefined;
+  try {
+    gt = face.geomType;
+  } catch {
+    gt = undefined;
+  }
+  if (gt === 'plane') return true;
+  if (gt === 'cylinder' || gt === 'cone' || gt === 'sphere' || gt === 'torus') return false;
+  if (options?.skipNurbsPlanarCheck) return false;
+  const fid = (face as unknown as { _h?: { id?: number } })._h?.id;
+  if (typeof fid === 'number' && options?.planarCache?.has(fid)) {
+    return options.planarCache.get(fid)!;
+  }
+  const planar = Boolean(face.isPlanar);
+  if (typeof fid === 'number' && options?.planarCache) {
+    options.planarCache.set(fid, planar);
+  }
+  return planar;
+}
+
+function splitsCoplanarFromFaces(
+  adjFaces: Face[],
+  options?: { skipNurbsPlanarCheck?: boolean; planarCache?: Map<number, boolean> },
+): boolean {
   try {
     if (adjFaces.length >= 2 && adjFaces.every((face) => face.geomType === 'cylinder')) {
       const ax0 = adjFaces[0].axis;
@@ -13057,7 +13083,7 @@ function splitsCoplanarFromFaces(adjFaces: Face[]): boolean {
       if (sameCyl) return true;
     }
 
-    const faces = adjFaces.filter((face) => face.isPlanar);
+    const faces = adjFaces.filter((face) => isFacePlanarFast(face, options));
     if (faces.length < 2) return false;
     const normal = faces[0].normalAt();
     let origin: { x: number; y: number; z: number } | null = null;
@@ -18697,10 +18723,17 @@ function resolveNamedEdges(
  * edges lie on the outer shell of a single-solid body with voids, run the
  * blend on the healed outer shell and re-cut the voids afterward.
  */
+const partNoVoidsCache = new Set<number>();
+const MAX_NO_VOIDS_CACHE = 256;
+
 function prepareClosedShellBlend(
   solid: SmlibPart,
   edges: Edge[],
 ): { work: SmlibPart; voids: SmlibPart[]; workEdges: Edge[] | null } {
+  const partId = (solid as unknown as { _h?: { id?: number } })._h?.id;
+  if (typeof partId === 'number' && partNoVoidsCache.has(partId)) {
+    return { work: solid, voids: [], workEdges: null };
+  }
   let voids: SmlibPart[] = [];
   try {
     voids = solid.voids();
@@ -18708,6 +18741,13 @@ function prepareClosedShellBlend(
     return { work: solid, voids: [], workEdges: null };
   }
   if (voids.length === 0 || solid.solids().length !== 1) {
+    if (voids.length === 0 && typeof partId === 'number') {
+      if (partNoVoidsCache.size >= MAX_NO_VOIDS_CACHE) {
+        const oldest = partNoVoidsCache.values().next().value;
+        if (oldest !== undefined) partNoVoidsCache.delete(oldest);
+      }
+      partNoVoidsCache.add(partId);
+    }
     return { work: solid, voids: [], workEdges: null };
   }
   try {
