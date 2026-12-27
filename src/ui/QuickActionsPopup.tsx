@@ -3,6 +3,7 @@ import { MoreHorizontal, Pencil } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
 import { useKernelStore } from '../kernel/client';
+import { useMeasureStore } from '../measure/measureSession';
 import { usePrintStore } from '../print/printStore';
 import { useAssetStore } from '../session/assetStore';
 import { curvesOf, pickedFacesOf, useSelectionStore } from '../session/selection';
@@ -21,6 +22,8 @@ import {
   useQuickActionsStore,
 } from './quickActionsStore';
 import { useSettingsStore } from './settingsStore';
+import { EdgeReadoutPill } from './SelectionReadout';
+import { computeEdgeSelectionReadout } from './selectionReadoutMath';
 import { cssVar } from './theme';
 
 const SHORT_LABELS: Record<string, string> = {
@@ -91,10 +94,13 @@ function buildEntry(id: string, byId: Map<string, SketchToolDef>): QuickActionEn
 
 export function QuickActionsPopup() {
   const quickActions = useSettingsStore((s) => s.quickActions);
+  const edgeReadout = useSettingsStore((s) => s.edgeReadout);
+  const displayUnit = useSettingsStore((s) => s.displayUnit);
   const settingsOpen = useSettingsStore((s) => s.open);
   const assetsOpen = useAssetStore((s) => s.open);
   const fusionLibraryOpen = useFusionLibraryStore((s) => s.open);
   const printActive = usePrintStore((s) => s.active);
+  const measureActive = useMeasureStore((s) => s.active);
   const device = useDeviceKind();
   const chrome = useChromeInsets();
 
@@ -102,7 +108,8 @@ export function QuickActionsPopup() {
   const hide = useQuickActionsStore((s) => s.hide);
   const selectionItems = useSelectionStore((s) => s.items);
   const selectionCount = selectionItems.length;
-  const docFeatures = useDocumentStore((s) => s.document.features);
+  const doc = useDocumentStore((s) => s.document);
+  const docFeatures = doc.features;
   const featureCount = docFeatures.length;
   const solids = useKernelStore((s) => s.solids);
   const sketchMode = useSketchStore((s) => s.mode);
@@ -124,8 +131,15 @@ export function QuickActionsPopup() {
   const isBlank = anchor?.kind === 'blank';
   const contextValid = isBlank ? featureCount === 0 && sketchMode === 'idle' : selectionCount > 0;
 
-  const visible =
-    enabled &&
+  const edgeReadoutSummary = useMemo(() => {
+    void displayUnit;
+    if (edgeReadout !== 'quick-actions' || isBlank || measureActive || selectionCount === 0) {
+      return null;
+    }
+    return computeEdgeSelectionReadout(selectionItems, doc, solids);
+  }, [edgeReadout, isBlank, measureActive, selectionCount, selectionItems, doc, solids, displayUnit]);
+
+  const canShowPopup =
     anchor !== null &&
     contextValid &&
     !hasActiveTool &&
@@ -133,6 +147,9 @@ export function QuickActionsPopup() {
     !assetsOpen &&
     !fusionLibraryOpen &&
     !printActive;
+  const showActions = enabled && canShowPopup;
+  const showReadoutOnly = !enabled && canShowPopup && edgeReadoutSummary !== null;
+  const visible = showActions || showReadoutOnly;
 
   useEffect(() => {
     setExpanded(false);
@@ -321,6 +338,37 @@ export function QuickActionsPopup() {
     transform: 'scale(1)',
   });
 
+  if (showReadoutOnly && edgeReadoutSummary) {
+    return (
+      <>
+        <style>{`
+          @keyframes gcad-qa-in {
+            from { opacity: 0; transform: scale(0.92) translateY(2px); }
+            to { opacity: 1; transform: scale(1) translateY(0); }
+          }
+        `}</style>
+        <div
+          key={anchor.nonce}
+          ref={containerRef}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: 'fixed',
+            left: pos.left,
+            top: pos.top,
+            zIndex: 920,
+            pointerEvents: 'auto',
+            userSelect: 'none',
+            WebkitUserSelect: 'none',
+            animation: 'gcad-qa-in 120ms ease-out',
+          }}
+        >
+          <EdgeReadoutPill summary={edgeReadoutSummary} compact />
+        </div>
+      </>
+    );
+  }
+
   return (
     <>
       <style>{`
@@ -341,9 +389,10 @@ export function QuickActionsPopup() {
           left: pos.left,
           top: pos.top,
           zIndex: 920,
-          display: isBlank ? 'grid' : 'inline-flex',
-          ...(isBlank ? { gridTemplateColumns: `repeat(2, ${chipSize}px)` } : { alignItems: 'center' }),
-          gap,
+          display: 'inline-flex',
+          flexDirection: 'column',
+          alignItems: alignRight ? 'flex-end' : 'flex-start',
+          gap: 5,
           pointerEvents: 'auto',
           touchAction: 'none',
           userSelect: 'none',
@@ -351,6 +400,14 @@ export function QuickActionsPopup() {
           animation: 'gcad-qa-in 120ms ease-out',
         }}
       >
+        {edgeReadoutSummary ? <EdgeReadoutPill summary={edgeReadoutSummary} compact /> : null}
+        <div
+          style={{
+            display: isBlank ? 'grid' : 'inline-flex',
+            ...(isBlank ? { gridTemplateColumns: `repeat(2, ${chipSize}px)` } : { alignItems: 'center' }),
+            gap,
+          }}
+        >
         {primary.map((action) => {
           const hovered = hoveredId === action.id;
           return (
@@ -481,6 +538,7 @@ export function QuickActionsPopup() {
             ) : null}
           </div>
         ) : null}
+        </div>
       </div>
     </>
   );

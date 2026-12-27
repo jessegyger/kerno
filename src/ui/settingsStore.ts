@@ -24,10 +24,12 @@ export type ProjectionMode = 'isometric' | 'perspective' | 'perspective-ortho';
 export type TouchKeysSetting = 'auto' | 'on' | 'off';
 /** Device-local only (never synced to cloud): Auto shows on tablet/phone, On forces it, Off hides it. */
 export type QuickActionsSetting = 'auto' | 'on' | 'off';
+export type EdgeReadoutSetting = 'top-center' | 'quick-actions' | 'off';
 
 const PROJECTION_KEY = 'gcad:projection:v1';
 const TOUCH_KEYS_KEY = 'gcad:touchKeys:v1';
 const QUICK_ACTIONS_KEY = 'gcad:quickActions:v1';
+const EDGE_READOUT_KEY = 'gcad:edgeReadout:v1';
 const PERF_LOG_KEY = 'gcad:showPerfLog:v1';
 const CONFIRM_BEFORE_CLOSE_KEY = 'gcad:confirmBeforeClose:v1';
 const AUTO_LOOK_AT_SKETCH_KEY = 'gcad:autoLookAtSketch:v1';
@@ -354,6 +356,25 @@ function saveQuickActions(mode: QuickActionsSetting): void {
   }
 }
 
+function loadEdgeReadout(): EdgeReadoutSetting {
+  if (typeof window === 'undefined' || !window.localStorage) return 'top-center';
+  try {
+    const raw = window.localStorage.getItem(EDGE_READOUT_KEY);
+    return raw === 'top-center' || raw === 'quick-actions' || raw === 'off' ? raw : 'top-center';
+  } catch {
+    return 'top-center';
+  }
+}
+
+function saveEdgeReadout(mode: EdgeReadoutSetting): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(EDGE_READOUT_KEY, mode);
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
 interface SettingsState {
   open: boolean;
   section: SettingsSection;
@@ -362,6 +383,7 @@ interface SettingsState {
   projection: ProjectionMode;
   touchKeys: TouchKeysSetting;
   quickActions: QuickActionsSetting;
+  edgeReadout: EdgeReadoutSetting;
   showPerfLog: boolean;
   showVersionStamp: boolean;
   confirmBeforeClose: boolean;
@@ -382,6 +404,7 @@ interface SettingsState {
   applyProjection: (projection: ProjectionMode) => void;
   setTouchKeys: (mode: TouchKeysSetting) => void;
   setQuickActions: (mode: QuickActionsSetting) => void;
+  setEdgeReadout: (mode: EdgeReadoutSetting) => void;
   setShowPerfLog: (show: boolean) => void;
   setShowVersionStamp: (show: boolean) => void;
   setConfirmBeforeClose: (enabled: boolean) => void;
@@ -408,6 +431,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   projection: loadProjection(),
   touchKeys: loadTouchKeys(),
   quickActions: loadQuickActions(),
+  edgeReadout: loadEdgeReadout(),
   showPerfLog: loadShowPerfLog(),
   showVersionStamp: loadShowVersionStamp(),
   confirmBeforeClose: loadConfirmBeforeClose(),
@@ -479,6 +503,10 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   setQuickActions: (quickActions) => {
     saveQuickActions(quickActions);
     set({ quickActions });
+  },
+  setEdgeReadout: (edgeReadout) => {
+    saveEdgeReadout(edgeReadout);
+    set({ edgeReadout });
   },
   setShowPerfLog: (showPerfLog) => {
     saveShowPerfLog(showPerfLog);

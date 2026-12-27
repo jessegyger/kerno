@@ -693,6 +693,8 @@ function GeneralSection() {
   const setTouchKeys = useSettingsStore((s) => s.setTouchKeys);
   const quickActions = useSettingsStore((s) => s.quickActions);
   const setQuickActions = useSettingsStore((s) => s.setQuickActions);
+  const edgeReadout = useSettingsStore((s) => s.edgeReadout);
+  const setEdgeReadout = useSettingsStore((s) => s.setEdgeReadout);
   const showPerfLog = useSettingsStore((s) => s.showPerfLog);
   const setShowPerfLog = useSettingsStore((s) => s.setShowPerfLog);
   const showVersionStamp = useSettingsStore((s) => s.showVersionStamp);
@@ -788,6 +790,27 @@ function GeneralSection() {
           label="Off"
           active={quickActions === 'off'}
           onClick={() => setQuickActions('off')}
+        />
+      </PlaceholderCard>
+
+      <PlaceholderCard
+        title="Edge & curve measurement readout"
+        body="Show a compact length, diameter, or radius readout when you click an edge, line, circle, or arc. Works independently from Quick Actions."
+      >
+        <ModeChip
+          label="Top center"
+          active={edgeReadout === 'top-center'}
+          onClick={() => setEdgeReadout('top-center')}
+        />
+        <ModeChip
+          label="With Quick Actions"
+          active={edgeReadout === 'quick-actions'}
+          onClick={() => setEdgeReadout('quick-actions')}
+        />
+        <ModeChip
+          label="Off"
+          active={edgeReadout === 'off'}
+          onClick={() => setEdgeReadout('off')}
         />
       </PlaceholderCard>
 

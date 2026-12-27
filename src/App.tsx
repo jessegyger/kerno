@@ -20,6 +20,7 @@ import { useFusionLibraryStore } from './fusion/fusionLibraryStore';
 import { CommandPalette } from './ui/CommandPalette';
 import { useAppearanceStore } from './ui/appearanceSession';
 import { BuildStamp } from './ui/BuildStamp';
+import { SelectionReadout } from './ui/SelectionReadout';
 import { BugReportWindow } from './ui/BugReportWindow';
 import { PerfLogWindow } from './ui/PerfLogWindow';
 import { KernelBusyIndicator } from './ui/KernelBusyIndicator';
@@ -829,6 +830,7 @@ export const App: React.FC = () => {
       <ToastHost />
       <MinimizedWindowTray />
       <KernelBusyIndicator />
+      <SelectionReadout />
       <BuildStamp />
       <BugReportWindow />
       {windowFileDropActive ? (
