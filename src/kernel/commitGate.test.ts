@@ -326,7 +326,7 @@ describe('worker preview preemption and commit-probe cancellation', () => {
     expect(useDocumentStore.getState().document.features).toHaveLength(2);
   });
 
-  it('preempts a slow (>220ms) in-flight preview worker immediately when the user types a new preview radius or clears preview', async () => {
+  it('coalesces normal warm Forge previews without kill-looping cold boots, and preempts genuinely stuck previews', async () => {
     const instances: Array<{
       terminated: boolean;
       posted: Array<{ type?: string; generation?: number; preview?: boolean }>;
@@ -360,25 +360,84 @@ describe('worker preview preemption and commit-probe cancellation', () => {
     try {
       const doc1 = createNewDocument('Preview1');
       const doc2 = createNewDocument('Preview2');
+      const doc3 = createNewDocument('Preview3');
 
+      // 1. Cold-boot guard: while WASM has not completed its first call yet, dragging at 300ms
+      //    or even 2000ms must NOT kill-loop the booting worker — it coalesces instead.
       useKernelStore.getState().regeneratePreview(doc1);
       await flush();
       expect(instances).toHaveLength(1);
       expect(instances[0]!.terminated).toBe(false);
 
-      // Advance >220ms while worker 0 is still blocked inside the heavy preview:
+      nowSpy.offset += 2000;
+      useKernelStore.getState().regeneratePreview(doc2);
+      await flush();
+      expect(instances[0]!.terminated).toBe(false);
+      expect(instances).toHaveLength(1);
+
+      // Complete the first preview (and its coalesced doc2) so worker 0 is now WASM-warm:
+      const firstPreviewMsg = instances[0]!.posted.find((m) => m.type === 'REGEN_DOCUMENT' && m.preview === true);
+      instances[0]!.onmessage?.({
+        data: {
+          type: 'REGEN_RESULT',
+          preview: true,
+          generation: firstPreviewMsg!.generation,
+          solids: [],
+          features: [],
+          solveTimeMs: 40,
+        },
+      });
+      await flush();
+      const secondPreviewMsg = instances[0]!.posted
+        .filter((m) => m.type === 'REGEN_DOCUMENT' && m.preview === true)
+        .at(-1);
+      instances[0]!.onmessage?.({
+        data: {
+          type: 'REGEN_RESULT',
+          preview: true,
+          generation: secondPreviewMsg!.generation,
+          solids: [],
+          features: [],
+          solveTimeMs: 228,
+          usedForge: true,
+        },
+      });
+      await flush();
+
+      // 2. Warm normal Forge frame (300ms < 1800ms): must NOT kill the warm worker.
+      useKernelStore.getState().regeneratePreview(doc1);
+      await flush();
       nowSpy.offset += 300;
       useKernelStore.getState().regeneratePreview(doc2);
       await flush();
+      expect(instances[0]!.terminated).toBe(false);
+      expect(instances).toHaveLength(1);
 
-      // Worker 0 was terminated immediately and Worker 1 silently took over without flashing loading_worker:
+      // 3. Warm genuinely stuck preview (>1800ms): terminates Worker 0 and silently recycles Worker 1.
+      nowSpy.offset += 1600;
+      useKernelStore.getState().regeneratePreview(doc3);
+      await flush();
       expect(instances[0]!.terminated).toBe(true);
       expect(instances).toHaveLength(2);
       expect(useKernelStore.getState().status).toBe('ready');
       expect(instances[1]!.posted.some((m) => m.type === 'REGEN_DOCUMENT' && m.preview === true)).toBe(true);
 
-      // Advancing >220ms again and pressing Escape / clearPreview also kills the abandoned preview worker:
-      nowSpy.offset += 300;
+      // 4. Warm Worker 1, then verify clearPreview preempts a slow (>600ms) preview:
+      const w1First = instances[1]!.posted.find((m) => m.type === 'REGEN_DOCUMENT' && m.preview === true);
+      instances[1]!.onmessage?.({
+        data: {
+          type: 'REGEN_RESULT',
+          preview: true,
+          generation: w1First!.generation,
+          solids: [],
+          features: [],
+          solveTimeMs: 120,
+        },
+      });
+      await flush();
+      useKernelStore.getState().regeneratePreview(doc1);
+      await flush();
+      nowSpy.offset += 700;
       useKernelStore.getState().clearPreview();
       expect(instances[1]!.terminated).toBe(true);
       expect(useKernelStore.getState().previewBusy).toBe(false);

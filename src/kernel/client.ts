@@ -146,6 +146,8 @@ let currentPreviewGeneration = 0;
 let previewWorkerBusy = false;
 let inFlightPreviewStartedAt = 0;
 let inFlightMaxFilletStartedAt = 0;
+/** True once the active worker has completed at least one WASM-backed call (prevents cold-boot kill loops). */
+let workerWasmWarm = false;
 let pendingPreviewDoc: DocumentModel | null = null;
 let pendingPreviewGen = 0;
 let pendingFacePullReq: Omit<WorkerPreviewFacePullRequest, 'type'> | null = null;
@@ -263,6 +265,7 @@ function terminateActiveWorker(reason = 'Worker terminated'): void {
   regenPreviewGenAtDispatch.clear();
   previewWorkerBusy = false;
   inFlightPreviewStartedAt = 0;
+  workerWasmWarm = false;
   pendingPreviewDoc = null;
   pendingPreviewGen = 0;
   pendingFacePullReq = null;
@@ -278,11 +281,17 @@ function terminateActiveWorker(reason = 'Worker terminated'): void {
 
 /**
  * Returns true when the local worker is blocked inside an obsolete preview or max-fillet search
- * for at least `thresholdMs` with no committed regen, probe, or export in flight — safe to preempt
- * immediately so a new user action never queues behind an abandoned multi-second preview.
+ * for at least `previewThresholdMs` / `maxFilletThresholdMs` with no committed regen, probe, or
+ * export in flight — safe to preempt so a new user action never queues behind an abandoned
+ * multi-second preview.
+ *
+ * Guards against worker kill-thrashing: never preempts while the worker script is still booting
+ * (`!workerQueue.isReady()`), and applies a cold-boot grace floor while WASM is still loading
+ * (`!workerWasmWarm`) so continuous mouse drags never repeatedly kill a restarting worker.
  */
-function canPreemptPreviewWorker(thresholdMs = 220): boolean {
+function canPreemptPreviewWorker(previewThresholdMs = 1800, maxFilletThresholdMs = 450): boolean {
   if (!workerInstance || typeof Worker === 'undefined') return false;
+  if (!workerQueue.isReady()) return false;
   if (useKernelStore.getState().computeBackend !== 'local') return false;
   if (inFlightRegenActive) return false;
   if (
@@ -294,12 +303,15 @@ function canPreemptPreviewWorker(thresholdMs = 220): boolean {
     return false;
   }
   const now = performance.now();
+  const coldFloorMs = workerWasmWarm ? 0 : 3500;
+  const effectivePreviewMs = Math.max(previewThresholdMs, coldFloorMs);
+  const effectiveMaxFilletMs = Math.max(maxFilletThresholdMs, coldFloorMs);
   const previewStuck =
-    previewWorkerBusy && inFlightPreviewStartedAt > 0 && now - inFlightPreviewStartedAt >= thresholdMs;
+    previewWorkerBusy && inFlightPreviewStartedAt > 0 && now - inFlightPreviewStartedAt >= effectivePreviewMs;
   const maxFilletStuck =
     pendingMaxFillets.size > 0 &&
     inFlightMaxFilletStartedAt > 0 &&
-    now - inFlightMaxFilletStartedAt >= thresholdMs;
+    now - inFlightMaxFilletStartedAt >= effectiveMaxFilletMs;
   return previewStuck || maxFilletStuck;
 }
 
@@ -573,6 +585,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     }
 
     workerQueue.reset();
+    workerWasmWarm = false;
 
     let activeWorker: KernelWorkerLike;
     if (wantRemote) {
@@ -604,6 +617,9 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     activeWorker.onmessage = (e: MessageEvent<WorkerResponse>) => {
       const data = e.data;
       if (data.type === 'WORKER_READY') {
+        const now = performance.now();
+        if (inFlightPreviewStartedAt > 0) inFlightPreviewStartedAt = now;
+        if (inFlightMaxFilletStartedAt > 0) inFlightMaxFilletStartedAt = now;
         workerQueue.markReady(workerInstance);
         workerInstance?.postMessage({ type: 'SET_TESS_QUALITY', quality: activeTessQuality });
         return;
@@ -662,6 +678,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         return;
       }
       if (data.type === 'PROBE_RESULT') {
+        workerWasmWarm = true;
         const pending = pendingProbes.get(data.requestId);
         if (!pending) return;
         pendingProbes.delete(data.requestId);
@@ -669,6 +686,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         return;
       }
       if (data.type === 'MAX_FILLET_RESULT') {
+        workerWasmWarm = true;
         const pending = pendingMaxFillets.get(data.requestId);
         if (!pending) return;
         pendingMaxFillets.delete(data.requestId);
@@ -684,6 +702,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         return;
       }
       if (data.type === 'PREVIEW_FACE_PULL_RESULT') {
+        workerWasmWarm = true;
         previewWorkerBusy = false;
         inFlightPreviewStartedAt = 0;
 
@@ -760,6 +779,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       }
 
       if (data.type === 'REGEN_RESULT') {
+        workerWasmWarm = true;
         if (data.preview) {
           previewWorkerBusy = false;
           inFlightPreviewStartedAt = 0;
@@ -994,6 +1014,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       const msg = err.message || 'Worker encountered an unexpected error';
       inFlightRegenActive = false;
       workerQueue.reset();
+    workerWasmWarm = false;
       rejectAllPending(msg);
       workerInstance?.terminate();
       workerInstance = null;
@@ -1087,7 +1108,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     // If the single WASM worker is busy on another document OR the user just deleted/undid
     // features to rescue a slow/bricked import, terminate the wedged worker so the new rebuild runs immediately.
     clearDocSwitchWatchdog();
-    if (!inFlightRegenActive && canPreemptPreviewWorker(150)) {
+    if (!inFlightRegenActive && canPreemptPreviewWorker(400, 250)) {
       terminateActiveWorker('Preview superseded by rebuild');
     }
     const switchingBehindInFlight = Boolean(
@@ -1359,7 +1380,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
   },
 
   clearPreview: () => {
-    if (canPreemptPreviewWorker()) {
+    if (canPreemptPreviewWorker(600, 300)) {
       preemptPreviewWorker('Preview cleared');
     }
     keepPreviewForEditRollback = false;
@@ -1465,7 +1486,7 @@ export function kernelCanProbe(): boolean {
 export function probeFeatureReports(
   doc: DocumentModel,
 ): Promise<{ features: FeatureReport[]; error?: string }> {
-  if (canPreemptPreviewWorker(150)) {
+  if (canPreemptPreviewWorker(400, 250)) {
     preemptPreviewWorker('Preempted for commit');
   }
   if (!workerInstance) {
