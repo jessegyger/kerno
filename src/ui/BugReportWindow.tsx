@@ -1302,42 +1302,93 @@ export const BugReportWindow: React.FC = () => {
           closeTitle="Close bug reporter"
           dataTestId="bug-report-window"
         >
-          {BUG_REPORT_CLOUD_ENABLED ? (
-            <div
-              onPointerDown={(e) => e.stopPropagation()}
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 4,
+              paddingBottom: 7,
+              marginBottom: 2,
+              borderBottom: `1px solid ${cssVar('border')}`,
+              flex: 'none',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setKind('bug');
+                setActiveTab('new');
+                setConfirmNoKrno(false);
+                setSubmitError(null);
+              }}
               style={{
-                display: 'flex',
+                flex: 1,
+                display: 'inline-flex',
                 alignItems: 'center',
-                gap: 5,
-                paddingBottom: 7,
-                marginBottom: 2,
-                borderBottom: `1px solid ${cssVar('border')}`,
-                flex: 'none',
+                justifyContent: 'center',
+                gap: 4,
+                padding: '5px 6px',
+                borderRadius: 7,
+                border: `1px solid ${
+                  activeTab === 'new' && kind === 'bug'
+                    ? 'rgba(248, 113, 113, 0.65)'
+                    : cssVar('border')
+                }`,
+                background:
+                  activeTab === 'new' && kind === 'bug'
+                    ? 'rgba(239, 68, 68, 0.22)'
+                    : cssVar('surface-raised'),
+                color:
+                  activeTab === 'new' && kind === 'bug' ? '#fca5a5' : cssVar('text-muted'),
+                fontSize: 11,
+                fontWeight: activeTab === 'new' && kind === 'bug' ? 700 : 500,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                fontFamily: 'inherit',
               }}
             >
-              <button
-                type="button"
-                onClick={() => setActiveTab('new')}
-                style={{
-                  flex: 1,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 5,
-                  padding: '5px 8px',
-                  borderRadius: 7,
-                  border: `1px solid ${activeTab === 'new' ? cssVar('accent') : cssVar('border')}`,
-                  background: activeTab === 'new' ? cssVar('accent') : cssVar('surface-raised'),
-                  color: activeTab === 'new' ? cssVar('accent-text') : cssVar('text-muted'),
-                  fontSize: 11.5,
-                  fontWeight: activeTab === 'new' ? 700 : 500,
-                  cursor: 'pointer',
-                  fontFamily: 'inherit',
-                }}
-              >
-                <Bug size={11.5} />
-                <span>{kind === 'feature' ? 'Feature Request' : 'Report a Bug'}</span>
-              </button>
+              <Bug size={11} />
+              <span>Report a Bug</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setKind('feature');
+                setActiveTab('new');
+                setConfirmNoKrno(false);
+                setSubmitError(null);
+              }}
+              style={{
+                flex: 1,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 4,
+                padding: '5px 6px',
+                borderRadius: 7,
+                border: `1px solid ${
+                  activeTab === 'new' && kind === 'feature'
+                    ? 'rgba(192, 132, 252, 0.65)'
+                    : cssVar('border')
+                }`,
+                background:
+                  activeTab === 'new' && kind === 'feature'
+                    ? 'rgba(168, 85, 247, 0.24)'
+                    : cssVar('surface-raised'),
+                color:
+                  activeTab === 'new' && kind === 'feature' ? '#d8b4fe' : cssVar('text-muted'),
+                fontSize: 11,
+                fontWeight: activeTab === 'new' && kind === 'feature' ? 700 : 500,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                fontFamily: 'inherit',
+              }}
+            >
+              <Sparkles size={11} />
+              <span>Feature Request</span>
+            </button>
+            {BUG_REPORT_CLOUD_ENABLED ? (
               <button
                 type="button"
                 onClick={() => setActiveTab('mine')}
@@ -1346,19 +1397,20 @@ export const BugReportWindow: React.FC = () => {
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: 5,
-                  padding: '5px 8px',
+                  gap: 4,
+                  padding: '5px 6px',
                   borderRadius: 7,
                   border: `1px solid ${activeTab === 'mine' ? cssVar('accent') : cssVar('border')}`,
                   background: activeTab === 'mine' ? cssVar('accent') : cssVar('surface-raised'),
                   color: activeTab === 'mine' ? cssVar('accent-text') : cssVar('text-muted'),
-                  fontSize: 11.5,
+                  fontSize: 11,
                   fontWeight: activeTab === 'mine' ? 700 : 500,
                   cursor: 'pointer',
+                  whiteSpace: 'nowrap',
                   fontFamily: 'inherit',
                 }}
               >
-                <Inbox size={11.5} />
+                <Inbox size={11} />
                 <span>My Reports{myReports.length > 0 ? ` (${myReports.length})` : ''}</span>
                 {myUnreadCount > 0 ? (
                   <span
@@ -1373,8 +1425,8 @@ export const BugReportWindow: React.FC = () => {
                   />
                 ) : null}
               </button>
-            </div>
-          ) : null}
+            ) : null}
+          </div>
 
           <div
             className="gcad-tool-hud-scroll"
@@ -1776,80 +1828,6 @@ export const BugReportWindow: React.FC = () => {
               </div>
             ) : (
               <>
-                {/* Prominent Bug Report <-> Feature Request toggle */}
-                <div
-                  role="radiogroup"
-                  aria-label="Submission type"
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: '1fr 1fr',
-                    gap: 5,
-                    padding: 3,
-                    borderRadius: 9,
-                    background: cssVar('surface-solid'),
-                    border: `1px solid ${cssVar('border-strong')}`,
-                  }}
-                >
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={kind === 'bug'}
-                    onClick={() => {
-                      setKind('bug');
-                      setConfirmNoKrno(false);
-                      setSubmitError(null);
-                    }}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 5,
-                      padding: '6px 8px',
-                      borderRadius: 6,
-                      border: `1px solid ${kind === 'bug' ? 'rgba(248, 113, 113, 0.55)' : 'transparent'}`,
-                      background: kind === 'bug' ? 'rgba(239, 68, 68, 0.2)' : 'transparent',
-                      color: kind === 'bug' ? '#fca5a5' : cssVar('text-muted'),
-                      fontSize: 11.5,
-                      fontWeight: kind === 'bug' ? 700 : 500,
-                      cursor: 'pointer',
-                      fontFamily: 'inherit',
-                      transition: 'background 0.12s ease, border-color 0.12s ease, color 0.12s ease',
-                    }}
-                  >
-                    <Bug size={12.5} />
-                    <span>Report a Bug</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={kind === 'feature'}
-                    onClick={() => {
-                      setKind('feature');
-                      setConfirmNoKrno(false);
-                      setSubmitError(null);
-                    }}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 5,
-                      padding: '6px 8px',
-                      borderRadius: 6,
-                      border: `1px solid ${kind === 'feature' ? 'rgba(192, 132, 252, 0.55)' : 'transparent'}`,
-                      background: kind === 'feature' ? 'rgba(168, 85, 247, 0.22)' : 'transparent',
-                      color: kind === 'feature' ? '#d8b4fe' : cssVar('text-muted'),
-                      fontSize: 11.5,
-                      fontWeight: kind === 'feature' ? 700 : 500,
-                      cursor: 'pointer',
-                      fontFamily: 'inherit',
-                      transition: 'background 0.12s ease, border-color 0.12s ease, color 0.12s ease',
-                    }}
-                  >
-                    <Sparkles size={12.5} />
-                    <span>Feature Request</span>
-                  </button>
-                </div>
-
                 {/* Reporter identity */}
                 <div
                   style={{
