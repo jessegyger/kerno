@@ -110,25 +110,36 @@ function CopyButton({
   text,
   copied,
   copy,
+  iconOnly = false,
 }: {
   id: string;
   text: string;
   copied: string | null;
   copy: (key: string, text: string) => void;
+  iconOnly?: boolean;
 }) {
   const done = copied === id;
   const failed = copied === `failed:${id}`;
   return (
     <button
       type="button"
-      title={failed ? 'Copy failed. Your browser blocked the clipboard.' : 'Copy for AI'}
+      aria-label={done ? 'Copied' : failed ? 'Copy failed' : 'Copy for AI'}
+      title={
+        done
+          ? 'Copied!'
+          : failed
+            ? 'Copy failed. Your browser blocked the clipboard.'
+            : 'Copy for AI'
+      }
       onClick={() => copy(id, text)}
       style={{
         display: 'inline-flex',
         alignItems: 'center',
+        justifyContent: 'center',
         gap: 4,
         height: 24,
-        padding: '0 7px',
+        width: iconOnly ? 24 : undefined,
+        padding: iconOnly ? 0 : '0 7px',
         borderRadius: 6,
         border: `1px solid ${done ? cssVar('accent-border') : cssVar('border')}`,
         background: done ? cssVar('accent-soft') : cssVar('surface-raised'),
@@ -140,7 +151,7 @@ function CopyButton({
       }}
     >
       {done ? <Check size={11} /> : <Copy size={11} />}
-      {done ? 'Copied' : failed ? 'Copy failed' : 'Copy'}
+      {iconOnly ? null : done ? 'Copied' : failed ? 'Copy failed' : 'Copy'}
     </button>
   );
 }
@@ -516,6 +527,22 @@ export function FusionImportWindow() {
       minWidth={380}
       minHeight={160}
       variant="panel"
+      titleMeta={
+        manifest ? (
+          <span
+            style={{
+              fontSize: 10.5,
+              fontWeight: 600,
+              color: cssVar('text-muted'),
+              fontVariantNumeric: 'tabular-nums',
+              whiteSpace: 'nowrap',
+              marginLeft: 4,
+            }}
+          >
+            {started ? `${Math.min(cursor + 1, steps.length)} / ${steps.length}` : `${steps.length} steps`}
+          </span>
+        ) : undefined
+      }
       minimizedSummary={statusDetail}
       minimizedDone={finished}
       minimizedError={hasError}
@@ -589,16 +616,6 @@ export function FusionImportWindow() {
               >
                 Start over
               </ToolbarButton>
-              <span
-                style={{
-                  fontSize: 11,
-                  color: cssVar('text-muted'),
-                  fontVariantNumeric: 'tabular-nums',
-                  paddingLeft: 2,
-                }}
-              >
-                {started ? `${Math.min(cursor + 1, steps.length)} / ${steps.length}` : `${steps.length} steps`}
-              </span>
               <span style={{ flex: 1 }} />
               {busy ? <span style={{ fontSize: 10.5, color: cssVar('palette-analysis') }}>working…</span> : null}
               <CopyButton
@@ -606,6 +623,7 @@ export function FusionImportWindow() {
                 text={importReport({ manifest, steps, cursor })}
                 copied={copied}
                 copy={copy}
+                iconOnly
               />
               <ToolbarButton onClick={openLibrary} title="Open My Fusion Library to pick another design">
                 <Boxes size={11} /> Library
@@ -796,7 +814,7 @@ export function FusionImportWindow() {
                   >
                     {detailsOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                     <span style={{ fontWeight: 600, flex: 'none' }}>
-                      {shownStep ? `Step ${shownIdx + 1}: ${shownStep.label}` : 'Walk Details'}
+                      {shownStep ? `Step ${shownIdx + 1}` : 'Walk Details'}
                     </span>
                     <span
                       title={

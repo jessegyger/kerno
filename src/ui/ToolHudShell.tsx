@@ -101,6 +101,8 @@ export interface ToolHudShellProps {
   forceVertical?: boolean;
   /** Compact inline slot rendered inside the top header bar when docked full-width on portrait phones. */
   phoneHeaderSlot?: React.ReactNode;
+  /** Optional compact badge/counter rendered right next to the title text on the left of the top header bar. */
+  titleMeta?: React.ReactNode;
   /** Hide the touch numpad toggle on tools that have no numeric inputs (e.g. Mirror). */
   hideNumpad?: boolean;
   /** One-line status shown on this panel's pill while it is minimized. */
@@ -248,6 +250,7 @@ export function ToolHudShell({
   independentPosition = false,
   forceVertical = false,
   phoneHeaderSlot,
+  titleMeta,
   hideNumpad = false,
   minimizedSummary,
   minimizedTitle,
@@ -904,6 +907,11 @@ export function ToolHudShell({
           >
             {title}
           </strong>
+          {titleMeta ? (
+            <span style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+              {titleMeta}
+            </span>
+          ) : null}
           {hasTopHeaderBar && error ? (
             <span
               role="alert"
