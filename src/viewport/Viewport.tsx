@@ -291,7 +291,7 @@ import {
 } from './alignGlyph';
 import { edgeWirePointAtFraction, filletGizmoFrame, FilletGizmoFrame } from '../solid/filletGizmo';
 import { chamferGizmoFrame } from '../solid/chamferGizmo';
-import { FACE_PULL_PREVIEW_ID, screenSolids, sketchFacePreviewDocument } from '../solid/filletPreview';
+import { capFacePreviewDocument, FACE_PULL_PREVIEW_ID, screenSolids, sketchFacePreviewDocument } from '../solid/filletPreview';
 import { topoEdgeRef } from '../solid/fillet';
 import {
   buildSwipeEdgeCandidates,
@@ -306,7 +306,7 @@ import {
 import { kernelSolidsWhileSolidText } from '../sketch/solidTextPreview';
 import { solveSketchForFaceDrag } from '../solid/sketchFaceLink';
 import { multiFacePullPreview } from './multiFacePreview';
-import { angleDeg, type ExpressionInput, lengthMm, parameterContext, userLengthMm } from '../core/expressions/parameters';
+import { angleDeg, type ExpressionInput, lengthMm, parameterContext, toLengthExpression, userLengthMm } from '../core/expressions/parameters';
 import {
   applyOriginPlanesTheme,
   createOriginPlanes,
@@ -8643,6 +8643,33 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
                   return;
                 } catch {
                   // Fall through to direct tip-level B-Rep preview
+                }
+              }
+              if (
+                activeFaceBinding?.kind === 'cap' &&
+                activeFaceBinding.span === 'one' &&
+                !(operationNow === 'cut' && distance > 0)
+              ) {
+                const nextDist =
+                  activeFaceBinding.initialDistance >= 0
+                    ? activeFaceBinding.initialDistance + distance
+                    : activeFaceBinding.initialDistance - distance;
+                if (Math.abs(nextDist) > 1e-4) {
+                  try {
+                    const ctx = parameterContext(document);
+                    useKernelStore
+                      .getState()
+                      .regeneratePreview(
+                        capFacePreviewDocument(
+                          document,
+                          activeFaceBinding.featureId,
+                          toLengthExpression(`${nextDist.toFixed(4)} mm`, ctx),
+                        ),
+                      );
+                    return;
+                  } catch {
+                    // Fall through to direct tip-level B-Rep preview
+                  }
                 }
               }
               useKernelStore

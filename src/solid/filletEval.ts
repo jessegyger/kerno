@@ -183,17 +183,33 @@ export function resolveFilletEdges(
   refs: Extract<Ref, { kind: 'topo' }>[],
 ): { names: string[]; warning?: string } {
   const names: string[] = [];
+  const missing: string[] = [];
+  let firstError: string | undefined;
   let warning: string | undefined;
   for (const ref of refs) {
     const result = resolveTopoRef(ref.name, ref.signature, ref.policy, host.nameTable);
     if (result.status === 'error' || result.entities.length === 0) {
-      throw new Error(result.message || `Reference lost: entity '${ref.name}' could not be resolved after regeneration. Pick again.`);
+      missing.push(ref.name);
+      if (!firstError) {
+        firstError =
+          result.message || `Reference lost: entity '${ref.name}' could not be resolved after regeneration. Pick again.`;
+      }
+      continue;
     }
     if (result.status === 'warning' && result.message) warning = result.message;
     for (const entity of result.entities) {
       if (!names.includes(entity.name)) names.push(entity.name);
     }
   }
-  if (names.length === 0) throw new Error('Fillet needs an edge.');
+  if (names.length === 0) {
+    throw new Error(firstError || 'Fillet needs an edge.');
+  }
+  if (missing.length > 0) {
+    const skipMsg =
+      missing.length === 1
+        ? '1 edge no longer exists and was skipped.'
+        : `${missing.length} edges no longer exist and were skipped.`;
+    warning = warning ? `${warning} ${skipMsg}` : skipMsg;
+  }
   return { names, warning };
 }

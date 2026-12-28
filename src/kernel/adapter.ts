@@ -17976,6 +17976,7 @@ function pullBoundaryCap(
       if (cap.some((kept) => kept.equals(item))) return true;
       const bb = item.bbox();
       let outsideUv = true;
+      let maxAlong = -Infinity;
       for (const x of [bb.min.x, bb.max.x]) {
         for (const y of [bb.min.y, bb.max.y]) {
           for (const z of [bb.min.z, bb.max.z]) {
@@ -17984,6 +17985,8 @@ function pullBoundaryCap(
             const dz = z - origin.z;
             const pu = dx * ext.u.x + dy * ext.u.y + dz * ext.u.z;
             const pv = dx * ext.v.x + dy * ext.v.y + dz * ext.v.z;
+            const a = dx * normal.x + dy * normal.y + dz * normal.z;
+            if (a > maxAlong) maxAlong = a;
             if (pu >= ext.uMin - 0.1 && pu <= ext.uMax + 0.1 && pv >= ext.vMin - 0.1 && pv <= ext.vMax + 0.1) {
               outsideUv = false;
             }
@@ -17991,15 +17994,95 @@ function pullBoundaryCap(
         }
       }
       if (!outsideUv) return true;
-      return signedAlong(normal, item.center(), origin) <= seat + 0.05;
+      return maxAlong <= seat + 0.05;
     });
 
+  // If any internal through-holes/bores straddle the split plane at `seat` within the cap's
+  // UV footprint (e.g. mounting holes centered on a corner-fillet tangent plane), seal them
+  // before splitting/bridging and carve them back out afterward so pulling the outer wall
+  // never stretches round holes into slots.
+  const sealStraddlingHoles = (
+    srcPart: SmlibPart,
+  ): { workPart: SmlibPart; holeVoid: SmlibPart | null } => {
+    try {
+      const straddlingSeeds: Face[] = [];
+      for (const item of srcPart.faces()) {
+        if (item.geomType !== 'cylinder' || cap.some((kept) => kept.equals(item))) continue;
+        const bb = item.bbox();
+        let minA = Infinity;
+        let maxA = -Infinity;
+        let inUv = false;
+        for (const x of [bb.min.x, bb.max.x]) {
+          for (const y of [bb.min.y, bb.max.y]) {
+            for (const z of [bb.min.z, bb.max.z]) {
+              const dx = x - origin.x;
+              const dy = y - origin.y;
+              const dz = z - origin.z;
+              const a = dx * normal.x + dy * normal.y + dz * normal.z;
+              if (a < minA) minA = a;
+              if (a > maxA) maxA = a;
+              const pu = dx * ext.u.x + dy * ext.u.y + dz * ext.u.z;
+              const pv = dx * ext.v.x + dy * ext.v.y + dz * ext.v.z;
+              if (pu >= ext.uMin - 0.5 && pu <= ext.uMax + 0.5 && pv >= ext.vMin - 0.5 && pv <= ext.vMax + 0.5) {
+                inUv = true;
+              }
+            }
+          }
+        }
+        if (!inUv || !(minA < seat - 0.1 && maxA > seat + 0.1)) continue;
+        const fp = facePoint(item);
+        const fn = item.normalAt([fp.x, fp.y, fp.z]);
+        const cx = 0.5 * (bb.min.x + bb.max.x);
+        const cy = 0.5 * (bb.min.y + bb.max.y);
+        const cz = 0.5 * (bb.min.z + bb.max.z);
+        if ((cx - fp.x) * fn.x + (cy - fp.y) * fn.y + (cz - fp.z) * fn.z <= 0) continue;
+        straddlingSeeds.push(item);
+      }
+      if (straddlingSeeds.length === 0) return { workPart: srcPart, holeVoid: null };
+      const holeChain: Face[] = [...straddlingSeeds];
+      let added = true;
+      while (added) {
+        added = false;
+        for (const item of [...holeChain]) {
+          for (const edge of item.edges()) {
+            let isSmooth = false;
+            try {
+              isSmooth = edge.convexity === 'smooth';
+            } catch {
+              isSmooth = false;
+            }
+            if (!isSmooth) continue;
+            for (const nb of edge.faces()) {
+              if (nb.isPlanar || cap.some((kept) => kept.equals(nb)) || holeChain.some((h) => h.equals(nb))) {
+                continue;
+              }
+              holeChain.push(nb);
+              added = true;
+            }
+          }
+        }
+      }
+      const sealed = srcPart.removeFaces(holeChain);
+      if (sealed.isValid()) {
+        const v = sealed.cut(srcPart);
+        if (v.volume > 1e-4) {
+          return { workPart: sealed, holeVoid: v };
+        }
+      }
+    } catch {
+      // Fall back to unsealed part
+    }
+    return { workPart: srcPart, holeVoid: null };
+  };
+
   if (canSplitGlobal) {
+    const { workPart, holeVoid } = sealStraddlingHoles(part);
     const cut = face.plane.offset(seat);
-    const [sideA, sideB] = part.split(cut, 'both');
+    const [sideA, sideB] = workPart.split(cut, 'both');
     const capPart = signedAlong(normal, sideA.center(), origin) > signedAlong(normal, sideB.center(), origin) ? sideA : sideB;
     const base = capPart === sideA ? sideB : sideA;
     const moved = capPart.translate(normal.x * distance, normal.y * distance, normal.z * distance);
+    let result: SmlibPart;
     if (distance > 0) {
       const seatFaces = [...base.faces()].filter((item) => {
         if (!item.isPlanar) return false;
@@ -18012,22 +18095,68 @@ function pullBoundaryCap(
       for (const bf of bridges) {
         out = out.fuse(smlib.extrude(bf, distance, { direction: [normal.x, normal.y, normal.z] }));
       }
-      return out.fuse(moved);
+      result = out.fuse(moved);
+    } else {
+      result = base.split(face.plane.offset(seat + distance), 'below').fuse(moved);
     }
-    return base.split(face.plane.offset(seat + distance), 'below').fuse(moved);
+    return holeVoid ? result.cut(holeVoid) : result;
   }
 
   // Host body extends past `face` (or has unrelated geometry past `seat`): isolate only the cap within its own footprint.
-  const capFrontMargin = [...part.faces()].some(
+  const { workPart: localWorkPart, holeVoid: localHoleVoid } = sealStraddlingHoles(part);
+  // If pulling forward (`distance > 0`) would carry a concave front fillet past the top of
+  // the adjacent perpendicular wall it rests against (creating a floating "shark fin" above
+  // a flush/higher top), slice the cap at `face` (`alongMax = 0`) so the concave fillet is
+  // left behind and absorbed cleanly by the upward bridge instead of sticking out into air.
+  let frontBlendExceedsWall = false;
+  if (distance > 0 && ext.front > 1e-3) {
+    for (const item of cap) {
+      if (item.equals(face) || signedAlong(normal, item.center(), origin) <= 1e-3) continue;
+      for (const nb of item.neighbors()) {
+        if (!nb.isPlanar || cap.some((kept) => kept.equals(nb))) continue;
+        const wn = nb.normalAt();
+        if (Math.abs(wn.x * normal.x + wn.y * normal.y + wn.z * normal.z) > 0.05) continue;
+        const wbb = nb.bbox();
+        let wallMax = -Infinity;
+        for (const x of [wbb.min.x, wbb.max.x]) {
+          for (const y of [wbb.min.y, wbb.max.y]) {
+            for (const z of [wbb.min.z, wbb.max.z]) {
+              const a = (x - origin.x) * normal.x + (y - origin.y) * normal.y + (z - origin.z) * normal.z;
+              if (a > wallMax) wallMax = a;
+            }
+          }
+        }
+        if (ext.front + distance > wallMax + 0.05) {
+          frontBlendExceedsWall = true;
+          break;
+        }
+      }
+      if (frontBlendExceedsWall) break;
+    }
+  }
+  const capFrontMargin = [...localWorkPart.faces()].some(
     (item) =>
       !cap.some((kept) => kept.equals(item)) &&
       signedAlong(normal, item.center(), origin) > ext.front + 0.05,
   )
     ? 0.01
     : 1;
-  const capBox = localCapBox(smlib, cap, normal, origin, seat, ext.front + capFrontMargin);
-  const capPart = part.intersect(capBox);
-  const base = part.cut(capBox);
+  const capTopAlong = frontBlendExceedsWall ? 0 : ext.front + capFrontMargin;
+  const hullTopAlong = frontBlendExceedsWall ? 0 : ext.front + Math.max(capFrontMargin, 0.05);
+  let usedHullBox = false;
+  let capBox: SmlibPart;
+  let capPart: SmlibPart;
+  let base: SmlibPart;
+  try {
+    capBox = localCapBox(smlib, cap, normal, origin, seat, capTopAlong);
+    capPart = localWorkPart.intersect(capBox);
+    base = localWorkPart.cut(capBox);
+  } catch {
+    capBox = localCapHullBox(smlib, cap, normal, origin, seat, hullTopAlong);
+    capPart = localWorkPart.intersect(capBox);
+    base = localWorkPart.cut(capBox);
+    usedHullBox = true;
+  }
 
   // If the cap footprint encloses an internal opposing pocket wall between `face` and `seat`,
   // seal the pocket inside `capPart` before translating/bridging and carve `pocket` back out at the end.
@@ -18526,6 +18655,7 @@ function pullBoundaryCap(
   }
 
   const moved = capPart.translate(normal.x * distance, normal.y * distance, normal.z * distance);
+  let localResult: SmlibPart;
   if (distance > 0) {
     const bridgeFaces = [...capPart.faces()].filter((item) => {
       if (!item.isPlanar) return false;
@@ -18537,10 +18667,169 @@ function pullBoundaryCap(
     for (const bf of bridgeFaces) {
       out = out.fuse(smlib.extrude(bf, distance, { direction: [normal.x, normal.y, normal.z] }));
     }
-    return out.fuse(moved);
+    localResult = out.fuse(moved);
+  } else {
+    const negBox = usedHullBox
+      ? localCapHullBox(smlib, cap, normal, origin, seat + distance, seat)
+      : localCapBox(smlib, cap, normal, origin, seat + distance, seat);
+    localResult = base.cut(negBox).fuse(moved);
   }
-  const negBox = localCapBox(smlib, cap, normal, origin, seat + distance, seat);
-  return base.cut(negBox).fuse(moved);
+  return localHoleVoid ? localResult.cut(localHoleVoid) : localResult;
+}
+
+function localCapHullBox(
+  smlib: typeof import('@classcad/smlibwasm'),
+  cap: Face[],
+  normal: { x: number; y: number; z: number },
+  origin: { x: number; y: number; z: number },
+  alongMin: number,
+  alongMax: number,
+): SmlibPart {
+  const { u, v } = capUvExtents(cap, normal, origin);
+  const pts: [number, number][] = [];
+  const push3 = (p: { x: number; y: number; z: number }) => {
+    const dx = p.x - origin.x;
+    const dy = p.y - origin.y;
+    const dz = p.z - origin.z;
+    pts.push([dx * u.x + dy * u.y + dz * u.z, dx * v.x + dy * v.y + dz * v.z]);
+  };
+  for (const item of cap) {
+    for (const edge of item.edges()) {
+      try {
+        push3(edge.start);
+        push3(edge.end);
+        if (edge.geomType !== 'line') {
+          const eAny = edge as unknown as { pointAt?: (t: number) => { x: number; y: number; z: number } };
+          if (typeof eAny.pointAt === 'function') {
+            for (let k = 1; k < 16; k += 1) {
+              push3(eAny.pointAt(k / 16));
+            }
+          } else {
+            push3(edge.center());
+          }
+        }
+      } catch {
+        // Ignore degenerate edges
+      }
+    }
+  }
+  if (pts.length < 3) {
+    return localCapBox(smlib, cap, normal, origin, alongMin, alongMax, 0.5);
+  }
+  const computeHull = (raw: [number, number][]): [number, number][] => {
+    const sorted = [...raw].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const dedup: [number, number][] = [];
+    for (const p of sorted) {
+      const prev = dedup[dedup.length - 1];
+      if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 1e-2) {
+        dedup.push(p);
+      }
+    }
+    const cross = (o: [number, number], a: [number, number], b: [number, number]) =>
+      (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lower: [number, number][] = [];
+    for (const p of dedup) {
+      while (lower.length >= 2 && cross(lower[lower.length - 2]!, lower[lower.length - 1]!, p) <= 1e-3) {
+        lower.pop();
+      }
+      lower.push(p);
+    }
+    const upper: [number, number][] = [];
+    for (let i = dedup.length - 1; i >= 0; i -= 1) {
+      const p = dedup[i]!;
+      while (upper.length >= 2 && cross(upper[upper.length - 2]!, upper[upper.length - 1]!, p) <= 1e-3) {
+        upper.pop();
+      }
+      upper.push(p);
+    }
+    lower.pop();
+    upper.pop();
+    return lower.concat(upper);
+  };
+
+  const hull = computeHull(pts);
+  if (hull.length < 3) {
+    return localCapBox(smlib, cap, normal, origin, alongMin, alongMax, 0.5);
+  }
+
+  // Collect perpendicular planar walls of `part` that touch `cap` (e.g. a housing wall
+  // meeting a boss's concave fillet). We clamp padded hull points to these wall planes so
+  // the hull never cuts into an adjacent wall, while padding all open-air edges outward by
+  // 1.0mm so curved outer rims are never grazed tangentially.
+  const wallConstraints: { a: [number, number]; nx: number; ny: number }[] = [];
+  for (const item of cap) {
+    for (const nb of item.neighbors()) {
+      if (!nb.isPlanar || cap.some((kept) => kept.equals(nb))) continue;
+      const wn = nb.normalAt();
+      if (Math.abs(wn.x * normal.x + wn.y * normal.y + wn.z * normal.z) > 0.05) continue;
+      const nx = -(wn.x * u.x + wn.y * u.y + wn.z * u.z);
+      const ny = -(wn.x * v.x + wn.y * v.y + wn.z * v.z);
+      const nLen = Math.hypot(nx, ny);
+      if (nLen < 0.5) continue;
+      const wc = nb.center();
+      const dx = wc.x - origin.x;
+      const dy = wc.y - origin.y;
+      const dz = wc.z - origin.z;
+      const au = dx * u.x + dy * u.y + dz * u.z;
+      const av = dx * v.x + dy * v.y + dz * v.z;
+      const unx = nx / nLen;
+      const uny = ny / nLen;
+      if (
+        !wallConstraints.some(
+          (w) =>
+            w.nx * unx + w.ny * uny > 0.999 &&
+            Math.abs((au - w.a[0]) * w.nx + (av - w.a[1]) * w.ny) < 0.05,
+        )
+      ) {
+        wallConstraints.push({ a: [au, av], nx: unx, ny: uny });
+      }
+    }
+  }
+  const clampToWalls = (p: [number, number]): [number, number] => {
+    let px = p[0];
+    let py = p[1];
+    for (const w of wallConstraints) {
+      const over = (px - w.a[0]) * w.nx + (py - w.a[1]) * w.ny;
+      if (over > 0) {
+        px -= over * w.nx;
+        py -= over * w.ny;
+      }
+    }
+    return [px, py];
+  };
+  const paddedPts: [number, number][] = [];
+  for (let i = 0; i < hull.length; i += 1) {
+    const a = hull[i]!;
+    const b = hull[(i + 1) % hull.length]!;
+    const ex = b[0] - a[0];
+    const ey = b[1] - a[1];
+    const len = Math.hypot(ex, ey);
+    if (len < 1e-4) continue;
+    const nx = ey / len;
+    const ny = -ex / len;
+    let ox = nx * 1.0;
+    let oy = ny * 1.0;
+    for (const w of wallConstraints) {
+      const towardWall = ox * w.nx + oy * w.ny;
+      if (towardWall > 0) {
+        ox -= towardWall * w.nx;
+        oy -= towardWall * w.ny;
+      }
+    }
+    const nearWall = (p: [number, number]) =>
+      wallConstraints.some((w) => Math.abs((p[0] - w.a[0]) * w.nx + (p[1] - w.a[1]) * w.ny) < 0.05);
+    paddedPts.push(nearWall(a) ? a : clampToWalls([a[0] + ox, a[1] + oy]));
+    paddedPts.push(nearWall(b) ? b : clampToWalls([b[0] + ox, b[1] + oy]));
+  }
+  const finalHull = computeHull(paddedPts);
+  const poly: [number, number, number][] = (finalHull.length >= 3 ? finalHull : hull).map(([pu, pv]) => [pu, pv, 0]);
+  const baseOrigin: [number, number, number] = [
+    origin.x + normal.x * alongMin,
+    origin.y + normal.y * alongMin,
+    origin.z + normal.z * alongMin,
+  ];
+  const plane = new smlib.Plane(baseOrigin, [u.x, u.y, u.z], [normal.x, normal.y, normal.z]);
+  return smlib.Polygon(...poly).on(plane).extrude(Math.max(1e-3, alongMax - alongMin));
 }
 
 function localCapBox(
@@ -18643,12 +18932,17 @@ function boundaryCap(part: SmlibPart, face: Face): Face[] | null {
     return sawShared;
   };
   const isCornerBlend = (item: Face) => {
-    if (isRound(item)) return alignOf(item) > 0.2;
+    if (isRound(item)) return true;
+    if (!item.isPlanar && (item.geomType === 'bspline' || item.geomType === 'sphere' || item.geomType === 'revolution' || item.geomType === 'torus')) {
+      return Boolean(item.name && item.name.includes('blend'));
+    }
     const sa = signedAlignOf(item);
     return item.isPlanar && sa > 0.2 && sa < 0.98 && meetsBeveledWall(item);
   };
   const isCapBlend = (item: Face) => {
-    if (isRound(item)) return alignOf(item) > 0.2 && isSmoothToFace(item);
+    if ((isRound(item) || (!item.isPlanar && (item.geomType === 'revolution' || item.geomType === 'torus'))) && isSmoothToFace(item)) {
+      return true;
+    }
     const sa = signedAlignOf(item);
     return item.isPlanar && sa > 0.2 && sa < 0.98 && isConvexToFace(item) && meetsBeveledWall(item);
   };

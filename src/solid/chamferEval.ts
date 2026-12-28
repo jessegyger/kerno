@@ -126,13 +126,20 @@ function resolveChamferEdges(
 ): { names: string[]; swapped: boolean[]; warning?: string } {
   const names: string[] = [];
   const swapped: boolean[] = [];
+  const missing: string[] = [];
+  let firstError: string | undefined;
   let warning: string | undefined;
   for (let i = 0; i < refs.length; i++) {
     const ref = refs[i];
     const isSwapped = Boolean(rawSwapped[i]);
     const result = resolveTopoRef(ref.name, ref.signature, ref.policy, host.nameTable);
     if (result.status === 'error' || result.entities.length === 0) {
-      throw new Error(result.message || `Reference lost: entity '${ref.name}' could not be resolved after regeneration. Pick again.`);
+      missing.push(ref.name);
+      if (!firstError) {
+        firstError =
+          result.message || `Reference lost: entity '${ref.name}' could not be resolved after regeneration. Pick again.`;
+      }
+      continue;
     }
     if (result.status === 'warning' && result.message) warning = result.message;
     for (const entity of result.entities) {
@@ -142,6 +149,15 @@ function resolveChamferEdges(
       }
     }
   }
-  if (names.length === 0) throw new Error('Chamfer needs an edge.');
+  if (names.length === 0) {
+    throw new Error(firstError || 'Chamfer needs an edge.');
+  }
+  if (missing.length > 0) {
+    const skipMsg =
+      missing.length === 1
+        ? '1 edge no longer exists and was skipped.'
+        : `${missing.length} edges no longer exist and were skipped.`;
+    warning = warning ? `${warning} ${skipMsg}` : skipMsg;
+  }
   return { names, swapped, warning };
 }

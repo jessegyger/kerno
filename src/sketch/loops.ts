@@ -214,7 +214,11 @@ function storeGroupLoops(features: FeatureNode[], paramsRef: unknown, loops: Ske
   groupLoopsCache.push({ features, paramsRef, loops });
 }
 
-export function documentLoops(doc: DocumentModel, includeHidden = false): SketchLoop[] {
+export function documentLoops(
+  doc: DocumentModel,
+  includeHidden = false,
+  includeSketchIds?: readonly string[],
+): SketchLoop[] {
   const limit = playheadLimit(doc);
   const ctx = parameterContext(doc);
   // First bucket active sketch features by coplanar plane key so unchanged coplanar groups
@@ -230,7 +234,7 @@ export function documentLoops(doc: DocumentModel, includeHidden = false): Sketch
   for (let i = 0; i < limit; i++) {
     const feature = doc.features[i];
     if (!feature || feature.suppressed) continue;
-    if (!includeHidden && sketchSuppressedAtPlayhead(doc, i)) continue;
+    if (!includeHidden && !includeSketchIds?.includes(feature.id) && sketchSuppressedAtPlayhead(doc, i)) continue;
     const sketch = readSketch(feature);
     if (!sketch) continue;
     const key = coplanarKey(sketch.plane, sketch.placement);
@@ -1589,12 +1593,8 @@ export function closedLoopMemberIds(doc: DocumentModel, sketchId: string, curveI
 
 /** Loops on screen, plus hidden sketches a feature edit has to show so its arrow has a profile. */
 export function documentLoopsForEdit(doc: DocumentModel, sketchIds: readonly string[]): SketchLoop[] {
-  const visible = documentLoops(doc);
-  if (sketchIds.length === 0) return visible;
-  const extra = documentLoops(doc, true).filter(
-    (loop) => sketchIds.includes(loop.sketchId) && !visible.some((item) => item.key === loop.key),
-  );
-  return extra.length === 0 ? visible : [...visible, ...extra];
+  if (sketchIds.length === 0) return documentLoops(doc);
+  return documentLoops(doc, false, sketchIds);
 }
 
 function signedArea(poly: [number, number][]): number {

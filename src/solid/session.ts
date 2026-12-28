@@ -397,7 +397,8 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       return;
     }
     const doc = useDocumentStore.getState().document;
-    const loops = documentLoops(doc, true);
+    const sketchIds = [...new Set(profiles.flatMap((profile) => (profile.sketches?.length ? profile.sketches : [profile.sketch])))];
+    const loops = sketchIds.length > 0 ? documentLoopsForEdit(doc, sketchIds) : documentLoops(doc, true);
     const keys: string[] = [];
     for (const profile of profiles) {
       const want = loopLineKey(profile.lines);
@@ -412,8 +413,10 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       if (match && !keys.includes(match.key)) keys.push(match.key);
     }
     useSelectionStore.getState().setRegions(keys);
-    const sketchIds = [...new Set(profiles.flatMap((profile) => (profile.sketches?.length ? profile.sketches : [profile.sketch])))];
-    const distance = asExprString((feature.params.distance as ExpressionInput | undefined) ?? '');
+    const rawDistance = asExprString((feature.params.distance as ExpressionInput | undefined) ?? '');
+    const distance = /^\s*-?\d+(?:\.\d+)?\s*mm\s*$/i.test(rawDistance)
+      ? rawDistance.replace(/\s*mm\s*$/i, '').trim()
+      : rawDistance;
     const span = asSpan(feature.params.span);
     const op = asOperation(feature.params.operation);
     let parsedDist = 0;

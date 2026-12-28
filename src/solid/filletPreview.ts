@@ -133,6 +133,41 @@ export function sketchFacePreviewDocument(
   };
 }
 
+/**
+ * Live preview document for Push/Pull in Constrained/Auto mode on an extrude cap face:
+ * updates the originating Extrude's distance in-place so downstream features (e.g. fillets)
+ * regenerate live to match the exact commit result.
+ */
+export function capFacePreviewDocument(
+  doc: DocumentModel,
+  featureId: string,
+  nextDistance: unknown,
+): DocumentModel {
+  const baseFeatures = doc.rollbackIndex !== null ? doc.features.slice(0, doc.rollbackIndex) : doc.features;
+  return {
+    ...doc,
+    rollbackIndex: null,
+    features: [
+      ...baseFeatures.map((feature) => {
+        const clean = withoutKernelStatus(feature);
+        if (clean.id === featureId) {
+          return { ...clean, params: { ...clean.params, distance: nextDistance } };
+        }
+        return clean;
+      }),
+      {
+        id: FACE_PULL_PREVIEW_ID,
+        type: 'sketch',
+        typeVersion: 1,
+        name: 'Preview Cap Face',
+        suppressed: false,
+        params: { plane: 'xy', lines: [] },
+        refs: {},
+      },
+    ],
+  };
+}
+
 export interface FilletPreviewReport {
   id: string;
   status: string;
