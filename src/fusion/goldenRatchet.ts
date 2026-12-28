@@ -113,20 +113,44 @@ export function assertGoldenScoreRatchet(
   manifest: FusionManifest,
   report: WalkerRunReport,
   solids: ReadonlyArray<{ faces: ReadonlyArray<{ positions: Float32Array; indices: Uint32Array }> }>,
-  options?: { scoresUrl?: URL; stepIouPct?: number },
+  options?: { scoresUrl?: URL; stepIouPct?: number; stepTarget?: { volumeMm3: number; faceCount: number } },
 ): GoldenRatchetMetrics {
   const scoresPath = fileURLToPath(options?.scoresUrl ?? DEFAULT_SCORES_URL);
   const store: GoldenScoreStore = existsSync(scoresPath)
     ? (JSON.parse(readFileSync(scoresPath, 'utf8')) as GoldenScoreStore)
     : {};
   const baseline = store[designKey];
+  const explicitTarget =
+    options?.stepTarget ??
+    (baseline ? { volumeMm3: baseline.targetVolumeMm3, faceCount: baseline.targetFaceCount } : undefined);
   const metrics = measureGoldenMetrics(
     manifest,
     report,
     solids,
     options?.stepIouPct,
-    baseline ? { volumeMm3: baseline.targetVolumeMm3, faceCount: baseline.targetFaceCount } : undefined,
+    explicitTarget,
   );
+
+  // When a real STEP target is supplied with UPDATE_GOLDEN_SCORES=1 and replaces a self-referenced
+  // (non-STEP) baseline, re-seed against the real Fusion STEP ground truth cleanly.
+  if (
+    baseline &&
+    options?.stepTarget &&
+    process.env.UPDATE_GOLDEN_SCORES === '1' &&
+    baseline.minStepIouPct === undefined
+  ) {
+    store[designKey] = {
+      targetVolumeMm3: Number(options.stepTarget.volumeMm3.toFixed(2)),
+      targetFaceCount: options.stepTarget.faceCount,
+      minVolMatchPct: metrics.volMatchPct,
+      maxFaceDiff: metrics.faceDiff,
+      maxErrors: metrics.errors,
+      maxUnsupported: metrics.unsupported,
+      ...(metrics.stepIouPct !== undefined ? { minStepIouPct: metrics.stepIouPct } : {}),
+    };
+    writeFileSync(scoresPath, `${JSON.stringify(store, null, 2)}\n`, 'utf8');
+    return metrics;
+  }
 
   if (!baseline) {
     if (process.env.UPDATE_GOLDEN_SCORES === '1') {

@@ -182,29 +182,26 @@ describe('planning', () => {
 });
 
 describe('sketch commands', () => {
-  it('creates the sketch once and one command per curve', () => {
+  it('creates the sketch once and batches multiple curves into sketch.addCurvesBatch', () => {
     const parsed = manifest();
     const step = parsed.steps[0];
     if (step.kind !== 'sketch') throw new Error('expected a sketch');
     const commands = sketchCommands(step, 0);
     expect(commands[0].type).toBe('sketch.create');
     expect(commands[0].params).toMatchObject({ id: sketchGcadId(0), name: 'Sketch1', plane: 'xy' });
-    expect(commands.slice(1).map((command) => command.type)).toEqual([
-      'sketch.addLine',
-      'sketch.addLine',
-      'sketch.addLine',
-      'sketch.addLine',
-      'sketch.addCircle',
-    ]);
+    expect(commands.slice(1).map((command) => command.type)).toEqual(['sketch.addCurvesBatch']);
+    const batch = commands[1].params as { lines?: unknown[]; circles?: unknown[] };
+    expect(batch.lines).toHaveLength(4);
+    expect(batch.circles).toHaveLength(1);
   });
 
   it('writes a line as start, length, and angle', () => {
     const parsed = manifest();
     const step = parsed.steps[0];
     if (step.kind !== 'sketch') throw new Error('expected a sketch');
-    const line = sketchCommands(step, 0)[2];
-    expect(line.params).toMatchObject({
-      sketch: sketchGcadId(0),
+    const batch = sketchCommands(step, 0)[1].params as { sketch: string; lines: Array<Record<string, unknown>> };
+    expect(batch.sketch).toBe(sketchGcadId(0));
+    expect(batch.lines[1]).toMatchObject({
       id: curveGcadId(0, 1),
       start: [40, 0],
       length: mmText(30),
@@ -220,7 +217,11 @@ describe('sketch commands', () => {
       ...step,
       curves: [...step.curves, { kind: 'line' as const, start: [0, 0] as [number, number], end: [0, 0] as [number, number] }],
     };
-    expect(sketchCommands(degenerate, 0)).toHaveLength(6);
+    const commands = sketchCommands(degenerate, 0);
+    expect(commands).toHaveLength(2);
+    const batch = commands[1].params as { lines?: unknown[]; circles?: unknown[] };
+    expect(batch.lines).toHaveLength(4);
+    expect(batch.circles).toHaveLength(1);
   });
 });
 

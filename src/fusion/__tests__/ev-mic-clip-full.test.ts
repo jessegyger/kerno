@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { assertGoldenScoreRatchet } from '../goldenRatchet';
 import { FusionWalkerSession } from '../walkerEngine';
-import { assertBrepGolden } from '../brepSignature';
 
 describe('Fusion regression: ev-mic-clip-full', () => {
-  it('walks all steps without errors', async () => {
+  it('walks all steps without errors and ratchets Fusion fidelity', async () => {
     const raw = JSON.parse(
       readFileSync(new URL('../__fixtures__/ev-mic-clip-full.manifest.json', import.meta.url), 'utf8'),
     );
@@ -13,9 +13,6 @@ describe('Fusion regression: ev-mic-clip-full', () => {
 
     expect(report.errors, report.firstError?.message).toBe(0);
     expect(report.solids.length).toBeGreaterThanOrEqual(1);
-    assertBrepGolden(
-      session.getSolids(),
-      new URL('../__fixtures__/ev-mic-clip-full.golden.json', import.meta.url),
-    );
+    assertGoldenScoreRatchet('ev-mic-clip-full', session.manifest, report, session.getSolids());
   }, 60_000);
 });

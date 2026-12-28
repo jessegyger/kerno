@@ -1,10 +1,95 @@
 {
   "soap-holder-full": {
-    "targetVolumeMm3": 89281.58,
+    "targetVolumeMm3": 89355.27,
     "targetFaceCount": 129,
-    "minVolMatchPct": 99.87,
+    "minVolMatchPct": 99.95,
     "maxFaceDiff": 39,
     "maxErrors": 0,
+    "maxUnsupported": 0,
+    "minStepIouPct": 99.6
+  },
+  "chimney-cleaning-cap-loft": {
+    "targetVolumeMm3": 247060.05,
+    "targetFaceCount": 42,
+    "minVolMatchPct": 100,
+    "maxFaceDiff": 0,
+    "maxErrors": 0,
     "maxUnsupported": 0
+  },
+  "ethereum-logo-full": {
+    "targetVolumeMm3": 3895.32,
+    "targetFaceCount": 54,
+    "minVolMatchPct": 82.84,
+    "maxFaceDiff": 10,
+    "maxErrors": 0,
+    "maxUnsupported": 0,
+    "minStepIouPct": 99.4
+  },
+  "fantik-accessories-pinched-profile": {
+    "targetVolumeMm3": 8565.54,
+    "targetFaceCount": 30,
+    "minVolMatchPct": 100,
+    "maxFaceDiff": 0,
+    "maxErrors": 0,
+    "maxUnsupported": 0
+  },
+  "hibrew-tool-holder-full": {
+    "targetVolumeMm3": 159354.98,
+    "targetFaceCount": 672,
+    "minVolMatchPct": 99.9,
+    "maxFaceDiff": 200,
+    "maxErrors": 0,
+    "maxUnsupported": 0,
+    "minStepIouPct": 100
+  },
+  "tooth-brush-holder-combine1": {
+    "targetVolumeMm3": 3720.17,
+    "targetFaceCount": 47,
+    "minVolMatchPct": 100,
+    "maxFaceDiff": 0,
+    "maxErrors": 0,
+    "maxUnsupported": 0
+  },
+  "tooth-brush-holder-extrude15": {
+    "targetVolumeMm3": 3922.92,
+    "targetFaceCount": 79,
+    "minVolMatchPct": 100,
+    "maxFaceDiff": 0,
+    "maxErrors": 0,
+    "maxUnsupported": 0
+  },
+  "tooth-brush-holder-fillet5": {
+    "targetVolumeMm3": 3923.17,
+    "targetFaceCount": 77,
+    "minVolMatchPct": 100,
+    "maxFaceDiff": 0,
+    "maxErrors": 0,
+    "maxUnsupported": 0
+  },
+  "tripod-conical-chamfer": {
+    "targetVolumeMm3": 31935.37,
+    "targetFaceCount": 41,
+    "minVolMatchPct": 100,
+    "maxFaceDiff": 0,
+    "maxErrors": 0,
+    "maxUnsupported": 0
+  },
+  "ev-mic-clip-full": {
+    "targetVolumeMm3": 11834.03,
+    "targetFaceCount": 18,
+    "minVolMatchPct": 99.92,
+    "maxFaceDiff": 3,
+    "maxErrors": 0,
+    "maxUnsupported": 0,
+    "minStepIouPct": 99.6
+  },
+  "emery-sanding-block-full": {
+    "targetVolumeMm3": 45167.06,
+    "targetFaceCount": 53,
+    "minVolMatchPct": 100,
+    "maxFaceDiff": 0,
+    "maxErrors": 0,
+    "maxUnsupported": 0,
+    "minStepIouPct": 100
   }
 }

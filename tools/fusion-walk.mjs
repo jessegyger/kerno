@@ -102,9 +102,9 @@ async function withWalkerModule(fn) {
   try {
     const mod = await server.ssrLoadModule('/src/fusion/walkerEngine.ts');
     const adapterMod = await server.ssrLoadModule('/src/kernel/adapter.ts');
-    const sigMod = await server.ssrLoadModule('/src/fusion/brepSignature.ts');
+    const ratchetMod = await server.ssrLoadModule('/src/fusion/goldenRatchet.ts');
     const verifyMod = await server.ssrLoadModule('/src/fusion/stepVerify.ts');
-    return await fn(mod, adapterMod, sigMod, verifyMod);
+    return await fn(mod, adapterMod, ratchetMod, verifyMod);
   } finally {
     await server.close();
   }
@@ -195,7 +195,8 @@ async function main() {
       throw new Error('Usage: node tools/fusion-walk.mjs verify <name|key|path> [--min-iou 98] [--json]  OR  --all-golden');
     }
 
-    await withWalkerModule(async ({ FusionWalkerSession }, { SMLibKernelAdapter }, _sigMod, { verifyWalkAgainstStep }) => {
+    const updateScores = Boolean(flags['update-scores']) || process.env.UPDATE_GOLDEN_SCORES === '1';
+    await withWalkerModule(async ({ FusionWalkerSession }, { SMLibKernelAdapter }, { assertGoldenScoreRatchet }, { verifyWalkAgainstStep }) => {
       const adapter = new SMLibKernelAdapter();
       await adapter.init();
 
@@ -244,6 +245,19 @@ async function main() {
         const stepSolids = imported.map((b, idx) => adapter.tessellateSolid(`step_${idx}`, b.shape, b.nameTable));
 
         const v = verifyWalkAgainstStep(walkSolids, stepSolids);
+        if (updateScores) {
+          const prev = process.env.UPDATE_GOLDEN_SCORES;
+          process.env.UPDATE_GOLDEN_SCORES = '1';
+          try {
+            assertGoldenScoreRatchet(item.label, session.manifest, report, walkSolids, {
+              stepIouPct: v.iouPct,
+              stepTarget: { volumeMm3: v.step.volumeMm3, faceCount: v.step.faceCount },
+            });
+          } finally {
+            if (prev === undefined) delete process.env.UPDATE_GOLDEN_SCORES;
+            else process.env.UPDATE_GOLDEN_SCORES = prev;
+          }
+        }
         const passed = report.errors === 0 && v.iouPct >= minIou;
         if (!passed) anyFail = true;
         results.push({ label: item.label, passed, errors: report.errors, ...v });
@@ -285,7 +299,7 @@ async function main() {
     const resolved = resolveDesignSource(target, libDir);
     const raw = JSON.parse(fs.readFileSync(resolved.filePath, 'utf8'));
 
-    await withWalkerModule(async ({ FusionWalkerSession }, _adapterMod, sigMod) => {
+    await withWalkerModule(async ({ FusionWalkerSession }, _adapterMod, { assertGoldenScoreRatchet }) => {
       const session = await FusionWalkerSession.create(raw);
       const upTo = flags['up-to'] !== undefined ? Number(flags['up-to']) : session.plan.length - 1;
       session.stepTo(upTo);
@@ -294,16 +308,21 @@ async function main() {
 
       const safeSlug = slug.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'fusion-regression';
       const fixturePath = path.join(ROOT, 'src', 'fusion', '__fixtures__', `${safeSlug}.manifest.json`);
-      const goldenPath = path.join(ROOT, 'src', 'fusion', '__fixtures__', `${safeSlug}.golden.json`);
       const testPath = path.join(ROOT, 'src', 'fusion', '__tests__', `${safeSlug}.test.ts`);
       fs.mkdirSync(path.dirname(fixturePath), { recursive: true });
       fs.mkdirSync(path.dirname(testPath), { recursive: true });
       fs.writeFileSync(fixturePath, JSON.stringify(fixture, null, 2) + '\n', 'utf8');
       fs.writeFileSync(testPath, testCode, 'utf8');
 
-      const sig = sigMod.computeBrepSignature(session.getSolids());
-      fs.writeFileSync(goldenPath, JSON.stringify(sig, null, 2) + '\n', 'utf8');
-      console.log(`Created B-Rep golden:       ${path.relative(ROOT, goldenPath)}`);
+      const prev = process.env.UPDATE_GOLDEN_SCORES;
+      process.env.UPDATE_GOLDEN_SCORES = '1';
+      try {
+        assertGoldenScoreRatchet(safeSlug, session.manifest, session.report(), session.getSolids());
+      } finally {
+        if (prev === undefined) delete process.env.UPDATE_GOLDEN_SCORES;
+        else process.env.UPDATE_GOLDEN_SCORES = prev;
+      }
+      console.log(`Updated golden ratchet:     src/fusion/__fixtures__/golden-scores.json (${safeSlug})`);
 
       console.log(`Created regression fixture: ${path.relative(ROOT, fixturePath)}`);
       console.log(`Created regression test:    ${path.relative(ROOT, testPath)}`);
