@@ -18,9 +18,11 @@ import {
   ChevronRight,
   Copy,
   Layers,
+  Loader2,
   Play,
   SkipForward,
   Square,
+  Zap,
 } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
 import { useKernelStore } from '../kernel/client';
@@ -416,6 +418,22 @@ export function FusionImportWindow() {
   const stopAuto = useFusionImportStore((s) => s.stopAuto);
   const autoRunning = useFusionImportStore((s) => s.autoRunning);
   const startOver = useFusionImportStore((s) => s.startOver);
+  const fastMode = useFusionImportStore((s) => s.fastMode);
+  const setFastMode = useFusionImportStore((s) => s.setFastMode);
+  const stepVerify = useFusionImportStore((s) => s.stepVerify);
+  const stepVerifying = useFusionImportStore((s) => s.stepVerifying);
+  const [runMenuOpen, setRunMenuOpen] = useState(false);
+  const runMenuRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!runMenuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (runMenuRef.current && !runMenuRef.current.contains(e.target as Node)) {
+        setRunMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onDown);
+    return () => window.removeEventListener('pointerdown', onDown);
+  }, [runMenuOpen]);
   const forget = useFusionImportStore((s) => s.forget);
   const syncWithDesign = useFusionImportStore((s) => s.syncWithDesign);
   const sourceLibraryKey = useFusionImportStore((s) => s.sourceLibraryKey);
@@ -427,6 +445,12 @@ export function FusionImportWindow() {
 
   const [copied, copy] = useCopy();
   const [issuesOpen, setIssuesOpen] = useState(false);
+  useEffect(() => {
+    if (!stepVerify && !stepVerifying) return;
+    const container = listRef.current;
+    if (container) container.scrollTop = container.scrollHeight;
+  }, [stepVerify, stepVerifying]);
+
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [confirmUnlinkOpen, setConfirmUnlinkOpen] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
@@ -531,6 +555,9 @@ export function FusionImportWindow() {
         manifest ? (
           <span
             style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
               fontSize: 10.5,
               fontWeight: 600,
               color: cssVar('text-muted'),
@@ -540,6 +567,20 @@ export function FusionImportWindow() {
             }}
           >
             {started ? `${Math.min(cursor + 1, steps.length)} / ${steps.length}` : `${steps.length} steps`}
+            <span style={{ display: 'inline-flex', width: 12, height: 12, alignItems: 'center', justifyContent: 'center' }}>
+              {busy || autoRunning ? (
+                <>
+                  <style>{`@keyframes kernoWalkerSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
+                  <Loader2
+                    size={12}
+                    style={{
+                      color: cssVar('palette-analysis'),
+                      animation: 'kernoWalkerSpin 0.8s linear infinite',
+                    }}
+                  />
+                </>
+              ) : null}
+            </span>
           </span>
         ) : undefined
       }
@@ -590,14 +631,137 @@ export function FusionImportWindow() {
                   <Square size={10} /> Stop
                 </ToolbarButton>
               ) : (
-                <ToolbarButton
-                  onClick={() => void runAuto()}
-                  disabled={busy || !started || !currentStep}
-                  primary={started && Boolean(currentStep)}
-                  title="Run steps automatically until done or error"
-                >
-                  <Play size={11} /> Run
-                </ToolbarButton>
+                <div ref={runMenuRef} style={{ position: 'relative', display: 'inline-flex', alignItems: 'stretch' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRunMenuOpen(false);
+                      void runAuto();
+                    }}
+                    disabled={busy || !started || !currentStep}
+                    title={
+                      fastMode
+                        ? 'Fast Run: skip intermediate viewport renders and render at end'
+                        : 'Run steps automatically until done or error'
+                    }
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      height: 24,
+                      padding: '0 7px',
+                      borderRadius: '5px 0 0 5px',
+                      border: `1px solid ${started && Boolean(currentStep) ? cssVar('palette-analysis') : cssVar('border')}`,
+                      borderRight: 'none',
+                      background:
+                        started && Boolean(currentStep)
+                          ? cssVar('palette-analysis')
+                          : cssVar('surface-raised'),
+                      color: started && Boolean(currentStep) ? '#fff' : cssVar('text'),
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: busy || !started || !currentStep ? 'default' : 'pointer',
+                      opacity: busy || !started || !currentStep ? 0.5 : 1,
+                    }}
+                  >
+                    {fastMode ? <Zap size={11} /> : <Play size={11} />} {fastMode ? 'Fast' : 'Run'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRunMenuOpen((v) => !v)}
+                    disabled={busy || !started || !currentStep}
+                    title="Choose Run mode (Normal or Fast)"
+                    aria-label="Run mode options"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      height: 24,
+                      width: 18,
+                      padding: 0,
+                      borderRadius: '0 5px 5px 0',
+                      border: `1px solid ${started && Boolean(currentStep) ? cssVar('palette-analysis') : cssVar('border')}`,
+                      borderLeft: '1px solid rgba(255,255,255,0.22)',
+                      background:
+                        started && Boolean(currentStep)
+                          ? cssVar('palette-analysis')
+                          : cssVar('surface-raised'),
+                      color: started && Boolean(currentStep) ? '#fff' : cssVar('text'),
+                      cursor: busy || !started || !currentStep ? 'default' : 'pointer',
+                      opacity: busy || !started || !currentStep ? 0.5 : 1,
+                    }}
+                  >
+                    <ChevronDown size={11} />
+                  </button>
+                  {runMenuOpen ? (
+                    <div
+                      style={{
+                        position: 'absolute',
+                        top: 'calc(100% + 4px)',
+                        left: 0,
+                        zIndex: 50,
+                        minWidth: 165,
+                        padding: 4,
+                        borderRadius: 6,
+                        background: cssVar('surface'),
+                        border: `1px solid ${cssVar('border-strong')}`,
+                        boxShadow: '0 6px 18px rgba(0,0,0,0.35)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 2,
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFastMode(false);
+                          setRunMenuOpen(false);
+                          void runAuto();
+                        }}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '5px 8px',
+                          border: 'none',
+                          borderRadius: 4,
+                          background: !fastMode ? cssVar('section-bg') : 'transparent',
+                          color: cssVar('text'),
+                          fontSize: 11,
+                          fontWeight: !fastMode ? 600 : 500,
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                        }}
+                      >
+                        <Play size={11} /> Run (watch steps)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFastMode(true);
+                          setRunMenuOpen(false);
+                          void runAuto();
+                        }}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '5px 8px',
+                          border: 'none',
+                          borderRadius: 4,
+                          background: fastMode ? cssVar('section-bg') : 'transparent',
+                          color: cssVar('text'),
+                          fontSize: 11,
+                          fontWeight: fastMode ? 600 : 500,
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                        }}
+                      >
+                        <Zap size={11} /> Fast Run (render at end)
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
               )}
               <ToolbarButton
                 onClick={() => void next()}
@@ -612,12 +776,11 @@ export function FusionImportWindow() {
               <ToolbarButton
                 onClick={() => void startOver()}
                 disabled={busy}
-                title="Start again from step 1 in a brand new design. This one is left alone."
+                title="Restart from step 1 in this tab"
               >
                 Start over
               </ToolbarButton>
               <span style={{ flex: 1 }} />
-              {busy ? <span style={{ fontSize: 10.5, color: cssVar('palette-analysis') }}>working…</span> : null}
               <CopyButton
                 id="report"
                 text={importReport({ manifest, steps, cursor })}
@@ -987,6 +1150,95 @@ export function FusionImportWindow() {
                   />
                 </div>
               ))}
+              {stepVerifying || stepVerify ? (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    marginTop: 4,
+                    padding: '4px 8px',
+                    borderRadius: 5,
+                    background: cssVar('section-bg'),
+                    border: `1px solid ${cssVar('border')}`,
+                    fontSize: 11,
+                  }}
+                >
+                  {stepVerifying ? (
+                    <>
+                      <Loader2
+                        size={11}
+                        style={{
+                          color: cssVar('palette-analysis'),
+                          animation: 'kernoWalkerSpin 0.8s linear infinite',
+                          flexShrink: 0,
+                        }}
+                      />
+                      <span style={{ fontWeight: 600, color: cssVar('text-primary'), flex: 'none' }}>STEP</span>
+                      <span style={{ color: cssVar('text-muted'), fontSize: 10.5 }}>
+                        Comparing…
+                      </span>
+                    </>
+                  ) : stepVerify ? (
+                    <>
+                      <CheckCircle2
+                        size={11}
+                        style={{
+                          color:
+                            stepVerify.iouPct >= 99.5
+                              ? '#22c55e'
+                              : stepVerify.iouPct >= 95
+                                ? '#f59e0b'
+                                : '#ef4444',
+                          flexShrink: 0,
+                        }}
+                      />
+                      <span style={{ fontWeight: 600, color: cssVar('text-primary'), flex: 'none' }}>STEP</span>
+                      <span
+                        title={stepVerify.summary}
+                        style={{
+                          color: cssVar('text-muted'),
+                          fontSize: 10.5,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {stepVerify.summary}
+                      </span>
+                      <span style={{ flex: 1 }} />
+                      <span
+                        title={stepVerify.summary}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          height: 18,
+                          padding: '0 5px',
+                          borderRadius: 4,
+                          fontSize: 9.5,
+                          fontWeight: 700,
+                          fontVariantNumeric: 'tabular-nums',
+                          background:
+                            stepVerify.iouPct >= 99.5
+                              ? 'rgba(34, 197, 94, 0.14)'
+                              : stepVerify.iouPct >= 95
+                                ? 'rgba(245, 158, 11, 0.16)'
+                                : 'rgba(239, 68, 68, 0.16)',
+                          color:
+                            stepVerify.iouPct >= 99.5
+                              ? '#22c55e'
+                              : stepVerify.iouPct >= 95
+                                ? '#f59e0b'
+                                : '#ef4444',
+                          flex: 'none',
+                        }}
+                      >
+                        {stepVerify.iouPct >= 99.95 ? '100%' : `${stepVerify.iouPct.toFixed(1)}%`}
+                      </span>
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
               {steps.length === 0 ? (
                 <div style={{ padding: 10, fontSize: 11.5, color: cssVar('text-muted') }}>This design has no timeline steps.</div>
               ) : null}

@@ -666,7 +666,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const selectedBodyIds = useMemo(() => bodyIdsOf(selectionItems), [selectionItems]);
   const selectedBodySet = useMemo(() => new Set(selectedBodyIds), [selectedBodyIds]);
 
-  const { solids, previewSolids, previewError } = useKernelStore();
+  const { solids: rawSolids, previewSolids, previewError, headlessWalkActive } = useKernelStore();
+  const solids = useMemo(() => (headlessWalkActive ? [] : rawSolids), [headlessWalkActive, rawSolids]);
   const solidTextActive = useTextSession((s) => s.active);
   const solidTextMode = useTextSession((s) => s.mode);
   const solidTextHasTarget = useTextSession((s) => Boolean(s.solidTarget));

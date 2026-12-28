@@ -145,7 +145,7 @@ interface DesignState {
   toggleDrawer: (open?: boolean) => void;
   setView: (view: DesignView) => void;
   setDrawerWidth: (width: number) => void;
-  newDesign: (preferredName?: string) => Promise<void>;
+  newDesign: (preferredName?: string, options?: { ephemeral?: boolean }) => Promise<void>;
   openDesign: (id: string, opts?: { force?: boolean; preserveFile?: boolean }) => Promise<void>;
   /** Close a tab: immediate if clean, or opens the Save / Don't Save / Cancel modal if dirty. */
   requestCloseTab: (id: string) => Promise<void>;
@@ -367,7 +367,7 @@ export const useDesignStore = create<DesignState>((set, get) => ({
     useCloudStore.getState().schedulePrefsSync();
   },
 
-  newDesign: async (preferredName) => {
+  newDesign: async (preferredName, options) => {
     const prevId = get().activeId;
     const trimmed = preferredName?.trim();
     let name: string;
@@ -383,6 +383,7 @@ export const useDesignStore = create<DesignState>((set, get) => ({
     } else {
       name = nextDesignName(get().index);
     }
+    const isEphemeral = options?.ephemeral ?? !trimmed;
     set({ switching: name });
     try {
       captureSketchSession();
@@ -395,8 +396,8 @@ export const useDesignStore = create<DesignState>((set, get) => ({
       const doc = createNewDocument(name);
       const activeFolderId = get().activeFolderId;
       const summary: DesignSummary = {
-        ...summaryOf(doc, false, Boolean(trimmed)),
-        ...(!trimmed ? { ephemeral: true } : {}),
+        ...summaryOf(doc, false, Boolean(trimmed) && !isEphemeral),
+        ...(isEphemeral ? { ephemeral: true } : {}),
         ...(activeFolderId ? { folderId: activeFolderId } : {}),
       };
       const openTabIds = [...get().openTabIds.filter((tabId) => tabId !== doc.id), doc.id];

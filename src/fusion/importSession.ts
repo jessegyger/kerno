@@ -7,7 +7,8 @@
  */
 import { create } from 'zustand';
 import { useDocumentStore } from '../core/commands/store';
-import { useKernelStore } from '../kernel/client';
+import { createNewDocument } from '../core/document/types';
+import { setHeadlessWalkSkipTess, useKernelStore } from '../kernel/client';
 import { useDesignStore } from '../session/designStore';
 import { documentLoops, type SketchLoop } from '../sketch/loops';
 import { waitUntilKernelIdle } from '../ui/ai/regenGate';
@@ -102,6 +103,8 @@ interface FusionImportState {
   error: string | null;
   /** Real 3D volumetric IoU comparison against Fusion's `model.step` once the walk completes. */
   stepVerify: StepVerifyResult | null;
+  /** True while the final 3D STEP comparison is running. */
+  stepVerifying: boolean;
   log: ImportLogEntry[];
 
   openWindow: () => void;
@@ -122,9 +125,11 @@ interface FusionImportState {
   exportSelected: () => Promise<void>;
   loadManifestText: (text: string, sourceLibraryKey?: string | null) => void;
 
-  startImport: () => Promise<void>;
-  /** Throw the import away and start again in a fresh design. */
+  startImport: (options?: { reuseActiveTab?: boolean }) => Promise<void>;
+  /** Reset the current walked tab to step 1 (reusing the active tab when already on it). */
   startOver: () => Promise<void>;
+  fastMode: boolean;
+  setFastMode: (fast: boolean) => void;
   next: () => Promise<void>;
   /** Keep applying steps until one fails or the list ends. */
   runAuto: () => Promise<void>;
@@ -244,7 +249,7 @@ function parseManifestText(text: string): FusionManifest {
   return readExportManifest(value);
 }
 
-function persistStepNotes(steps: ImportStep[]): void {
+function persistStepNotes(steps: ImportStep[], stepVerify?: StepVerifyResult | null): void {
   const skips = steps
     .filter((s) => s.status === 'skipped' || s.status === 'unsupported')
     .map((s) => s.index);
@@ -264,7 +269,8 @@ function persistStepNotes(steps: ImportStep[]): void {
       ...(typeof s.matchPct === 'number' ? { matchPct: s.matchPct } : {}),
       ...(s.matchDetail ? { matchDetail: s.matchDetail } : {}),
     }));
-  rememberSkips(useDesignStore.getState().activeId, skips, notes);
+  const verifyToSave = stepVerify !== undefined ? stepVerify : useFusionImportStore.getState().stepVerify;
+  rememberSkips(useDesignStore.getState().activeId, skips, notes, verifyToSave);
 }
 
 function isDefaultBodyName(bodyId: string, name?: string): boolean {
@@ -429,6 +435,7 @@ async function verifyFinalWalkAgainstStep(
 ): Promise<void> {
   const walkSolids = useKernelStore.getState().solids;
   if (walkSolids.length === 0) return;
+  useFusionImportStore.setState({ stepVerifying: true, stepVerify: null });
 
   // Prefer comparing matching body sets: if Fusion exported all bodies into model.step
   // (including ones hidden in the browser tree), compare all walk bodies; if Fusion only
@@ -497,27 +504,19 @@ async function verifyFinalWalkAgainstStep(
     // Guard against user having reset/switched designs while STEP tessellated
     if (cur.sourceLibraryKey !== sourceLibraryKey || cur.cursor < cur.steps.length) return;
 
-    // Attach real 3D STEP IoU to the last applied step so UI + library summary show the true score
-    let lastApplied = -1;
-    for (let i = cur.steps.length - 1; i >= 0; i -= 1) {
-      if (cur.steps[i]!.status === 'applied' || cur.steps[i]!.status === 'warning') {
-        lastApplied = i;
-        break;
-      }
-    }
-    const nextSteps =
-      lastApplied >= 0
-        ? withStep(cur.steps, lastApplied, {
-            matchPct: result.iouPct,
-            matchDetail: `STEP ${result.summary}`,
-          })
-        : cur.steps;
-    useFusionImportStore.setState({ stepVerify: result, steps: nextSteps });
-    persistStepNotes(nextSteps);
-    const summary = summarizeWalkSteps(nextSteps, cur.cursor);
-    if (summary) saveWalkResult(sourceLibraryKey, summary);
+    // Keep `stepVerify` as a dedicated final summary row rather than overwriting the last
+    // timeline step's badge (which makes a trailing Sketch step look like it dropped accuracy).
+    useFusionImportStore.setState({ stepVerify: result, stepVerifying: false });
+    persistStepNotes(cur.steps, result);
+    const summary = summarizeWalkSteps(cur.steps, cur.cursor);
+    if (summary) saveWalkResult(sourceLibraryKey, { ...summary, finalMatchPct: result.iouPct });
   } catch {
     // Non-fatal if preview worker or STEP parse fails.
+    useFusionImportStore.setState({ stepVerifying: false });
+  } finally {
+    if (useFusionImportStore.getState().stepVerifying) {
+      useFusionImportStore.setState({ stepVerifying: false });
+    }
   }
 }
 
@@ -566,8 +565,11 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
   started: false,
   busy: false,
   autoRunning: false,
+  fastMode: false,
+  setFastMode: (fast) => set({ fastMode: fast }),
   error: null,
   stepVerify: null,
+  stepVerifying: false,
   log: [],
 
   openWindow: () => {
@@ -639,6 +641,8 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
         autoRunning: false,
         job: null,
         error: null,
+        stepVerify: saved?.stepVerify ?? null,
+        stepVerifying: false,
       });
       get().addLog(
         'ok',
@@ -693,6 +697,8 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
         autoRunning: false,
         job: null,
         error: null,
+        stepVerify: null,
+        stepVerifying: false,
       });
     }
   },
@@ -827,19 +833,28 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
     }
   },
 
-  startImport: async () => {
+  startImport: async (options) => {
     const manifest = get().manifest;
     if (!manifest || get().busy) return;
     sessionBodyComponents.clear();
     set({ busy: true, error: null });
     try {
-      // A new design, so the import never lands on top of the part being drawn.
-      // Pass the design name directly so designStore.index (used by inactive tabs)
-      // matches document.name instead of staying "Untitled".
       const importedName = designName(manifest);
-      await useDesignStore.getState().newDesign(importedName);
-      if (useDocumentStore.getState().document.name !== importedName) {
-        useDesignStore.getState().renameActive(importedName);
+      const activeId = useDesignStore.getState().activeId;
+      const canReuse = Boolean(options?.reuseActiveTab) && Boolean(activeId);
+      if (canReuse) {
+        const curDoc = useDocumentStore.getState().document;
+        const fresh = createNewDocument(curDoc.name || importedName);
+        fresh.id = curDoc.id;
+        useKernelStore.getState().clearForDocumentSwitch();
+        useDocumentStore.getState().reset(fresh);
+      } else {
+        // A new ephemeral design, so the import never lands on top of the part being drawn
+        // and never clutters saved designs unless the user explicitly saves it.
+        await useDesignStore.getState().newDesign(importedName, { ephemeral: true });
+        if (useDocumentStore.getState().document.name !== importedName) {
+          useDesignStore.getState().renameActive(importedName);
+        }
       }
       const idle = await waitForRebuild();
       if (!idle.ok) throw new Error(idle.error ?? 'The new design did not rebuild.');
@@ -862,6 +877,8 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
         started: true,
         busy: false,
         error: null,
+        stepVerify: null,
+        stepVerifying: false,
       });
       // The manifest is tied to this design, so reopening it resumes here.
       if (designId) {
@@ -994,54 +1011,20 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
           /offset faces do not close the part again/i,
         ].some((pattern) => pattern.test(failure)) || ((source && 'type' in source && (source.type === 'offsetfaces' || source.type === 'deleteface')) && (/^(fuse|cut):/i.test(failure) || /could not close the gap/i.test(failure)));
         const roundStep = Boolean(source && 'type' in source && (source.type === 'chamfer' || source.type === 'fillet'));
-        // A round or a chamfer bigger than the material beside it is clamped to the value
-        // the kernel itself reports as possible, and the row says it was clamped.
-        const room = /largest possible setback here: ([\d.]+)/i.exec(failure);
-        if (room && roundStep) {
-          const limit = `${Math.max(0.05, Number(room[1]) * 0.98).toFixed(3)} mm`;
-          try {
-            const current = useDocumentStore.getState().document;
-            const commands = commandsFor(
-              step,
-              manifest,
-              makeLazyApplyContext(current),
-              { distance: limit },
-            );
-            useDocumentStore.getState().dispatchTransaction({
-              label: `Import: ${step.label} clamped`,
-              commands: [
-                { type: 'feature.delete', version: 1, params: { id: featureId } },
-                ...commands,
-              ],
-            });
-            const settled = await waitForRebuild();
-            const again = useKernelStore.getState().features.find((item) => item.id === featureId);
-            if (settled.ok && again && again.status !== 'error') {
-              const note = `${step.label}: ${limit} is the most the edges allow, so the step was clamped to it.`;
-              const nextSteps = withStep(get().steps, cursor, { status: 'warning', message: note });
-              set({ steps: nextSteps });
-              persistStepNotes(nextSteps);
-              get().addLog('warn', `${step.label} clamped to ${limit}`, note);
-              return;
-            }
-          } catch {
-            // Fall through to unsupported / original failure.
-          }
-        }
         // When a multi-edge fillet chain fails because a continuation edge hits a kernel
-        // corner/round limit while the primary straight edges succeed, apply the valid subset
-        // and mark the step as a warning so downstream features still build cleanly.
+        // corner/round limit while the primary straight edges succeed, try the valid straight
+        // subset at the requested radius BEFORE clamping down to a tiny setback.
+        const filletCmds = commands.filter((c) => c.type === 'solid.fillet');
         if (
           source &&
           'type' in source &&
           source.type === 'fillet' &&
           /fillet failed|could not build|would overlap|largest possible setback/i.test(failure) &&
-          commands.length === 1 &&
-          commands[0]?.type === 'solid.fillet'
+          filletCmds.length === 1
         ) {
-          const origCmd = commands[0];
+          const origCmd = filletCmds[0]!;
           const origParams = origCmd.params as {
-            edges?: Array<{ kind?: string; body?: string; name?: string }>;
+            edges?: Array<{ kind?: string; body?: string; name?: string; signature?: { geomType?: string } }>;
             [k: string]: unknown;
           };
           const origEdges = Array.isArray(origParams.edges) ? origParams.edges : [];
@@ -1062,26 +1045,49 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
               }
               return true;
             };
+            const edgeLength = (ref: (typeof origEdges)[number]): number => {
+              const sig = ref.signature as { size?: number } | undefined;
+              if (typeof sig?.size === 'number' && sig.size > 0) return sig.size;
+              const solid = solidsBefore.find((s) => s.bodyId === ref.body);
+              const edge = solid?.edges.find((e) => e.edgeName === ref.name);
+              if (!edge || edge.points.length < 6) return 0;
+              const pts = edge.points;
+              return Math.hypot(
+                pts[pts.length - 3]! - pts[0]!,
+                pts[pts.length - 2]! - pts[1]!,
+                pts[pts.length - 1]! - pts[2]!,
+              );
+            };
             const lineEdges = origEdges.filter((ref) => {
               if (ref.kind !== 'topo' || !ref.body || !ref.name) return false;
+              if (ref.signature?.geomType === 'line') return true;
               const solid = solidsBefore.find((s) => s.bodyId === ref.body);
               const edge = solid?.edges.find((e) => e.edgeName === ref.name);
               return Boolean(edge && !edge.isSmooth && isStraightPoints(edge.points));
             });
-            if (lineEdges.length > 0 && lineEdges.length < origEdges.length) {
+            const reqRadius = Number(String(origParams.radius ?? '0').replace(/[^0-9.-]/g, '')) || 0;
+            const nonBlendLineEdges = lineEdges.filter((ref) => !ref.name?.includes('/blend'));
+            const longLineEdges = reqRadius > 0 ? lineEdges.filter((ref) => edgeLength(ref) >= reqRadius * 2) : [];
+            const subsets = [
+              ...(lineEdges.length > 0 && lineEdges.length < origEdges.length ? [lineEdges] : []),
+              ...(nonBlendLineEdges.length > 0 && nonBlendLineEdges.length < lineEdges.length ? [nonBlendLineEdges] : []),
+              ...(longLineEdges.length > 0 && longLineEdges.length < lineEdges.length ? [longLineEdges] : []),
+            ];
+            for (const subset of subsets) {
               try {
-                const subCmd = { ...origCmd, params: { ...origParams, edges: lineEdges } };
+                const subCmd = { ...origCmd, params: { ...origParams, edges: subset, tangentChain: false } };
+                const hasExisting = useDocumentStore.getState().document.features.some((f) => f.id === featureId);
                 useDocumentStore.getState().dispatchTransaction({
                   label: `Import: ${step.label} partial edges`,
                   commands: [
-                    { type: 'feature.delete', version: 1, params: { id: featureId } },
+                    ...(hasExisting ? [{ type: 'feature.delete' as const, version: 1 as const, params: { id: featureId } }] : []),
                     subCmd,
                   ],
                 });
                 const settled = await waitForRebuild();
                 const again = useKernelStore.getState().features.find((item) => item.id === featureId);
                 if (settled.ok && again && again.status !== 'error') {
-                  const note = `${step.label}: applied ${lineEdges.length} of ${origEdges.length} edge(s); skipped ${origEdges.length - lineEdges.length} continuation edge(s) that could not solve at this radius.`;
+                  const note = `${step.label}: applied ${subset.length} of ${origEdges.length} edge(s); skipped ${origEdges.length - subset.length} continuation edge(s) that could not solve at this radius.`;
                   const nextSteps = withStep(get().steps, cursor, { status: 'warning', message: note });
                   set({ steps: nextSteps });
                   persistStepNotes(nextSteps);
@@ -1089,9 +1095,44 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
                   return;
                 }
               } catch {
-                // Fall through to unsupported / original failure.
+                // Try next subset or fall through to clamp / unsupported.
               }
             }
+          }
+        }
+        // A round or a chamfer bigger than the material beside it is clamped to the value
+        // the kernel itself reports as possible, and the row says it was clamped.
+        const room = /largest possible setback here: ([\d.]+)/i.exec(failure);
+        if (room && roundStep) {
+          const limit = `${Math.max(0.05, Number(room[1]) * 0.98).toFixed(3)} mm`;
+          try {
+            const current = useDocumentStore.getState().document;
+            const clampCommands = commandsFor(
+              step,
+              manifest,
+              makeLazyApplyContext(current),
+              { distance: limit },
+            );
+            const hasExisting = current.features.some((f) => f.id === featureId);
+            useDocumentStore.getState().dispatchTransaction({
+              label: `Import: ${step.label} clamped`,
+              commands: [
+                ...(hasExisting ? [{ type: 'feature.delete' as const, version: 1 as const, params: { id: featureId } }] : []),
+                ...clampCommands,
+              ],
+            });
+            const settled = await waitForRebuild();
+            const again = useKernelStore.getState().features.find((item) => item.id === featureId);
+            if (settled.ok && again && again.status !== 'error') {
+              const note = `${step.label}: ${limit} is the most the edges allow, so the step was clamped to it.`;
+              const nextSteps = withStep(get().steps, cursor, { status: 'warning', message: note });
+              set({ steps: nextSteps });
+              persistStepNotes(nextSteps);
+              get().addLog('warn', `${step.label} clamped to ${limit}`, note);
+              return;
+            }
+          } catch {
+            // Fall through to unsupported / original failure.
           }
         }
         // A round or chamfer the kernel will not take even at the setback it reports is
@@ -1375,12 +1416,14 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
         }
       }
     }
-    await get().startImport();
+    await get().startImport({ reuseActiveTab: true });
   },
 
   runAuto: async () => {
     if (get().busy || get().autoRunning) return;
+    const useFast = get().fastMode;
     set({ autoRunning: true, error: null });
+    if (useFast) setHeadlessWalkSkipTess(true);
     try {
       for (;;) {
         const state = get();
@@ -1396,9 +1439,12 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
         if (done.status === 'error') break;
         if (after.cursor === state.cursor) break;
         // Yield a frame between auto-run steps so the browser paints progress and stays responsive.
-        await sleep(16);
+        await sleep(useFast ? 0 : 16);
       }
     } finally {
+      if (useFast) {
+        setHeadlessWalkSkipTess(false);
+      }
       set({ autoRunning: false });
     }
   },

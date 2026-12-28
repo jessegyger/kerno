@@ -68,6 +68,8 @@ export interface WorkerRegenRequest {
   generation: number;
   preview?: boolean;
   skipTessellateIfCacheHit?: boolean;
+  /** Skip solid tessellation completely (Sketch Walker Fast Run intermediate steps). */
+  skipTessellate?: boolean;
   bypassCache?: boolean;
   fastTess?: boolean;
 }
@@ -551,6 +553,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           ...(staleStamp ? { checkpointStamp: staleStamp } : {}),
           preview: Boolean(data.preview),
           skipTessellateIfCacheHit: Boolean(data.skipTessellateIfCacheHit && !data.preview && !data.bypassCache),
+          skipTessellate: Boolean(data.skipTessellate && !data.preview && !data.bypassCache),
           bypassCache: Boolean(data.bypassCache),
           fastTess: Boolean(data.fastTess),
         },

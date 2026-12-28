@@ -7,6 +7,7 @@
  * (`fus_s3`, `fus_f7`). Undo one step and the cursor moves back with it.
  */
 import type { FusionManifest } from './manifest';
+import type { StepVerifyResult } from './stepVerify';
 
 const PREFIX = 'gcad.fusion.import.';
 const NOTES_PREFIX = 'gcad.fusion.notes.';
@@ -32,6 +33,8 @@ export interface SavedImport {
   skips: number[];
   /** Preserved warnings, unsupported reasons, and skip messages across reloads. */
   notes?: SavedStepNote[];
+  /** Preserved final 3D STEP verification summary across reloads. */
+  stepVerify?: StepVerifyResult | null;
   manifest: FusionManifest;
 }
 
@@ -97,9 +100,14 @@ export function loadImport(gcadDesignId: string | null): SavedImport | null {
     try {
       const notesRaw = store.getItem(`${NOTES_PREFIX}${gcadDesignId}`);
       if (notesRaw) {
-        const extra = JSON.parse(notesRaw) as { skips?: number[]; notes?: SavedStepNote[] };
+        const extra = JSON.parse(notesRaw) as {
+          skips?: number[];
+          notes?: SavedStepNote[];
+          stepVerify?: StepVerifyResult | null;
+        };
         if (Array.isArray(extra.skips)) saved.skips = extra.skips;
         if (Array.isArray(extra.notes)) saved.notes = extra.notes;
+        if (extra.stepVerify !== undefined) saved.stepVerify = extra.stepVerify;
       }
     } catch {
       // Ignore malformed sidecar notes; keep base record.
@@ -114,6 +122,7 @@ export function rememberSkips(
   gcadDesignId: string | null,
   skips: number[],
   notes?: SavedStepNote[],
+  stepVerify?: StepVerifyResult | null,
 ): void {
   const store = storage();
   if (!store || !gcadDesignId) return;
@@ -122,7 +131,11 @@ export function rememberSkips(
   try {
     store.setItem(
       `${NOTES_PREFIX}${gcadDesignId}`,
-      JSON.stringify({ skips, ...(notes !== undefined ? { notes } : {}) }),
+      JSON.stringify({
+        skips,
+        ...(notes !== undefined ? { notes } : {}),
+        ...(stepVerify !== undefined ? { stepVerify } : {}),
+      }),
     );
   } catch {
     // Ignore quota errors on sidecar notes.

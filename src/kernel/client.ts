@@ -69,6 +69,8 @@ export interface KernelClientState {
   displayRecipeHash: string | null;
   previewSolids: TessellatedSolid[] | null;
   previewError: string | null;
+  /** True while Sketch Walker Fast Run is executing intermediate steps (suppresses Viewport WebGL rebuilds). */
+  headlessWalkActive: boolean;
   previewBusy: boolean;
   /** Enter has committed. The preview mesh stays until that rebuild's solids arrive. */
   previewCommitHeld: boolean;
@@ -167,6 +169,10 @@ pendingRegenDoc = null;
 let pendingRegenGen = 0;
 let pendingRegenSkipTess = false;
 let pendingRegenFastTess = false;
+/** When enabled, Viewport skips intermediate Three.js/WebGL rebuilds during Sketch Walker Fast Run. */
+export function setHeadlessWalkSkipTess(active: boolean): void {
+  useKernelStore.setState({ headlessWalkActive: active });
+}
 let variableDragActive = false;
 let lastCompletedWasFastTess = false;
 let docSwitchWatchdog: ReturnType<typeof setTimeout> | null = null;
@@ -472,6 +478,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
   displayRecipeHash: null,
   previewSolids: null,
   previewError: null,
+  headlessWalkActive: false,
   previewBusy: false,
   previewCommitHeld: false,
   previewEditHeld: false,
@@ -532,6 +539,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       displayRecipeHash: recipeHash,
       previewSolids: null,
       previewError: null,
+  headlessWalkActive: false,
       commitError: null,
       previewCommitHeld: false,
       previewEditHeld: false,
@@ -552,6 +560,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       displayRecipeHash: null,
       previewSolids: null,
       previewError: null,
+  headlessWalkActive: false,
       commitError: null,
       previewCommitHeld: false,
       previewEditHeld: false,
@@ -757,6 +766,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         set({
           previewSolids: merged,
           previewError: null,
+  headlessWalkActive: false,
           previewBusy: previewWorkerBusy,
           previewEditHeld: false,
         });
@@ -892,6 +902,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
             status: 'error',
             previewSolids: null,
             previewError: null,
+  headlessWalkActive: false,
             previewCommitHeld: false,
             previewEditHeld: false,
             commitError: revert,
@@ -1420,6 +1431,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     set({
       previewSolids: held,
       previewError: null,
+  headlessWalkActive: false,
       previewBusy: false,
       previewEditHeld: true,
       previewCommitHeld: false,
@@ -1439,6 +1451,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     set({
       previewSolids: null,
       previewError: null,
+  headlessWalkActive: false,
       previewBusy: false,
       previewCommitHeld: false,
       previewEditHeld: false,

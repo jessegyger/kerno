@@ -1,0 +1,10 @@
+{
+  "soap-holder-full": {
+    "targetVolumeMm3": 89281.58,
+    "targetFaceCount": 129,
+    "minVolMatchPct": 99.87,
+    "maxFaceDiff": 39,
+    "maxErrors": 0,
+    "maxUnsupported": 0
+  }
+}

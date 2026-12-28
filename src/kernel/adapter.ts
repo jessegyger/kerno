@@ -5553,7 +5553,18 @@ export class SMLibKernelAdapter {
         previewFast: useFastForgePreview,
         isPreview,
         cutOp: (target, tool) => asPart(this.cutFlush(asShape(target), asShape(tool))),
+        fuseOp: (target, tool) => asPart(this.fuseSmooth(asShape(target), asShape(tool))),
       });
+      if (
+        !isPreview &&
+        radius > 1e-4 &&
+        (!options?.continuity || options.continuity === 'circular') &&
+        (!options?.filletType || options.filletType === 'constant') &&
+        selected.length > 1 &&
+        filleted.isValid({ strict: true })
+      ) {
+        filleted = applyConvexCornerRolloverCaps(this.smlib, prepared.work, filleted, selected, radius);
+      }
       filleted = restoreClosedShellVoids(filleted, prepared.voids, 'Fillet');
     } finally {
       if (isPreview) this.lastPreviewOpMs = performance.now() - previewT0;
@@ -15875,13 +15886,80 @@ function pullPlanarFaceByHalfspaces(
     }
     if (faceVerts.length < 3) return null;
 
-    const clipPlanes: Array<{ point: [number, number, number]; cutNormal: [number, number, number] }> = [];
+    const clipPlanes: Array<{ point: [number, number, number]; cutNormal: [number, number, number]; face?: Face }> = [];
     const clipCylinders: Array<{
       origin: [number, number, number];
       dir: [number, number, number];
       radius: number;
       outside: boolean;
     }> = [];
+    type ConcaveFilletExt = {
+      origin: [number, number, number];
+      dir: [number, number, number];
+      radius: number;
+      fA: Face;
+      fB: Face;
+      nA: [number, number, number];
+      nB: [number, number, number];
+    };
+    const concaveFillets: ConcaveFilletExt[] = [];
+
+    // Pre-detect concave fillet cylinders running into `face` (e.g. a floor-wall fillet
+    // whose end meets a slanted drain-slot wall being pushed/pulled outward).
+    if (distance > 0) {
+      for (const nb of neighbors) {
+        if (nb.isPlanar || nb.geomType !== 'cylinder') continue;
+        try {
+          const ax = nb.axis;
+          const rad = nb.radius;
+          if (!ax || !(rad > 1e-4)) continue;
+          const dLen = Math.hypot(ax.direction.x, ax.direction.y, ax.direction.z);
+          if (dLen <= 1e-8) continue;
+          const dx = ax.direction.x / dLen;
+          const dy = ax.direction.y / dLen;
+          const dz = ax.direction.z / dLen;
+          const dotAxis = Math.abs(dx * n.x + dy * n.y + dz * n.z);
+          if (dotAxis < 0.01) continue;
+          const fc = facePoint(nb);
+          const rx = fc.x - ax.origin.x;
+          const ry = fc.y - ax.origin.y;
+          const rz = fc.z - ax.origin.z;
+          const proj = rx * dx + ry * dy + rz * dz;
+          const radX = rx - dx * proj;
+          const radY = ry - dy * proj;
+          const radZ = rz - dz * proj;
+          const cn = nb.normalAt([fc.x, fc.y, fc.z]);
+          // Concave cylinder: outward solid normal points TOWARD the cylinder axis.
+          if (cn.x * radX + cn.y * radY + cn.z * radZ >= 0) continue;
+          const tangentPlanes = [...nb.neighbors()].filter((p) => {
+            if (!p.isPlanar || p.equals(face)) return false;
+            const pn = p.normalAt();
+            if (Math.abs(pn.x * dx + pn.y * dy + pn.z * dz) > 0.02) return false;
+            const pp = facePoint(p);
+            const distToAxis = (ax.origin.x - pp.x) * pn.x + (ax.origin.y - pp.y) * pn.y + (ax.origin.z - pp.z) * pn.z;
+            return Math.abs(distToAxis - rad) < 0.08;
+          });
+          if (tangentPlanes.length === 2) {
+            const pA = tangentPlanes[0]!;
+            const pB = tangentPlanes[1]!;
+            const nA = pA.normalAt();
+            const nB = pB.normalAt();
+            concaveFillets.push({
+              origin: [ax.origin.x, ax.origin.y, ax.origin.z],
+              dir: [dx, dy, dz],
+              radius: rad,
+              fA: pA,
+              fB: pB,
+              nA: [nA.x, nA.y, nA.z],
+              nB: [nB.x, nB.y, nB.z],
+            });
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
     const addClipPlane = (nb: Face, required: boolean): boolean => {
       if (!nb.isPlanar) {
         if (distance > 0 && required && nb.geomType === 'cylinder') {
@@ -15935,9 +16013,15 @@ function pullPlanarFaceByHalfspaces(
       const side = (orig.x - mp.x) * mn.x + (orig.y - mp.y) * mn.y + (orig.z - mp.z) * mn.z;
       if (Math.abs(side) < 1e-5) return true;
       const s = side > 0 ? 1 : -1;
+      const matchingConcaveFillet = concaveFillets.find((cf) => cf.fA.equals(nb) || cf.fB.equals(nb));
       for (const v of faceVerts) {
         const vs = ((v.x - mp.x) * mn.x + (v.y - mp.y) * mn.y + (v.z - mp.z) * mn.z) * s;
         if (vs < -0.05) {
+          // If `nb` is one of the two tangent planar faces of a concave fillet running into
+          // `face`, vertices on the fillet arc naturally extend up to `radius` past `nb`.
+          if (matchingConcaveFillet && vs >= -(matchingConcaveFillet.radius + 0.1)) {
+            continue;
+          }
           // On outward pulls (distance > 0), a small concave-corner blend/notch cap (e.g. from
           // an adjacent fillet ending on `face`) can be non-convex relative to `face` without
           // being an outer bounding wall; skip it so the outer planes/cylinders trim the wedge.
@@ -15960,6 +16044,7 @@ function pullPlanarFaceByHalfspaces(
       clipPlanes.push({
         point: [mp.x, mp.y, mp.z],
         cutNormal: cn,
+        face: nb,
       });
       return true;
     };
@@ -16023,6 +16108,31 @@ function pullPlanarFaceByHalfspaces(
       wedge = wedge.cut(halfCut);
       if (!wedge.isValid() || wedge.volume < 1e-9) return null;
     }
+    const keepLumpNearFace = (shape: SmlibPart): SmlibPart => {
+      const lumps = [...shape.solids()];
+      if (lumps.length <= 1) return shape;
+      const probe: [number, number, number] = [
+        orig.x + n.x * Math.min(Math.abs(distance) * 0.1, 0.5) * Math.sign(distance),
+        orig.y + n.y * Math.min(Math.abs(distance) * 0.1, 0.5) * Math.sign(distance),
+        orig.z + n.z * Math.min(Math.abs(distance) * 0.1, 0.5) * Math.sign(distance),
+      ];
+      let best = lumps[0]!;
+      let bestDist = Infinity;
+      for (const lump of lumps) {
+        if (lump.contains(probe, 1e-2)) return lump;
+        const lb = lump.bbox();
+        const dx = Math.max(lb.min.x - orig.x, 0, orig.x - lb.max.x);
+        const dy = Math.max(lb.min.y - orig.y, 0, orig.y - lb.max.y);
+        const dz = Math.max(lb.min.z - orig.z, 0, orig.z - lb.max.z);
+        const d = Math.hypot(dx, dy, dz);
+        if (d < bestDist) {
+          bestDist = d;
+          best = lump;
+        }
+      }
+      return best;
+    };
+
     for (const cc of clipCylinders) {
       const cylStart: [number, number, number] = [
         cc.origin[0] - cc.dir[0] * span,
@@ -16032,7 +16142,94 @@ function pullPlanarFaceByHalfspaces(
       const cylPlane = makePlane(cylStart, cc.dir);
       const cylSolid = smlib.Circle(cc.radius).on(cylPlane).extrude(span * 2);
       wedge = cc.outside ? wedge.cut(cylSolid) : wedge.intersect(cylSolid);
+      wedge = keepLumpNearFace(wedge);
       if (!wedge.isValid() || wedge.volume < 1e-9) return null;
+    }
+
+    // Extend any concave fillet cylinder that runs into `face` across the same [zMin, zMax]
+    // slab and outer clip bounds, and fuse it into `wedge` so the fillet moves seamlessly
+    // along with the pushed/pulled face instead of leaving a step.
+    for (const cf of concaveFillets) {
+      try {
+        const rad = cf.radius;
+        const sink = Math.min(0.05, rad * 0.1);
+        const axDot = (orig.x - cf.origin[0]) * cf.dir[0] + (orig.y - cf.origin[1]) * cf.dir[1] + (orig.z - cf.origin[2]) * cf.dir[2];
+        const cBall: [number, number, number] = [
+          cf.origin[0] + cf.dir[0] * axDot,
+          cf.origin[1] + cf.dir[1] * axDot,
+          cf.origin[2] + cf.dir[2] * axDot,
+        ];
+        const qA: [number, number, number] = [cBall[0] - cf.nA[0] * rad, cBall[1] - cf.nA[1] * rad, cBall[2] - cf.nA[2] * rad];
+        const qB: [number, number, number] = [cBall[0] - cf.nB[0] * rad, cBall[1] - cf.nB[1] * rad, cBall[2] - cf.nB[2] * rad];
+        const cosPhi = Math.max(-0.999, Math.min(0.999, cf.nA[0] * cf.nB[0] + cf.nA[1] * cf.nB[1] + cf.nA[2] * cf.nB[2]));
+        const sinHalf = Math.sin(Math.acos(cosPhi) * 0.5);
+        if (sinHalf < 1e-4) continue;
+        const bx = cf.nA[0] + cf.nB[0];
+        const by = cf.nA[1] + cf.nB[1];
+        const bz = cf.nA[2] + cf.nB[2];
+        const bLen = Math.hypot(bx, by, bz) || 1;
+        const bis: [number, number, number] = [bx / bLen, by / bLen, bz / bLen];
+        const arcMid: [number, number, number] = [cBall[0] - bis[0] * rad, cBall[1] - bis[1] * rad, cBall[2] - bis[2] * rad];
+        const cornerDist = rad / Math.cos(Math.acos(cosPhi) * 0.5);
+        const cornerPt: [number, number, number] = [
+          cBall[0] - bis[0] * cornerDist,
+          cBall[1] - bis[1] * cornerDist,
+          cBall[2] - bis[2] * cornerDist,
+        ];
+        const pCorner: [number, number, number] = [
+          cornerPt[0] - (cf.nA[0] + cf.nB[0]) * sink,
+          cornerPt[1] - (cf.nA[1] + cf.nB[1]) * sink,
+          cornerPt[2] - (cf.nA[2] + cf.nB[2]) * sink,
+        ];
+        const qAs: [number, number, number] = [qA[0] - cf.nA[0] * sink, qA[1] - cf.nA[1] * sink, qA[2] - cf.nA[2] * sink];
+        const qBs: [number, number, number] = [qB[0] - cf.nB[0] * sink, qB[1] - cf.nB[1] * sink, qB[2] - cf.nB[2] * sink];
+        const sh: [number, number, number] = [-cf.dir[0] * span, -cf.dir[1] * span, -cf.dir[2] * span];
+        const add3 = (a: [number, number, number], b: [number, number, number]): [number, number, number] => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+        const fWire = new smlib.Wire([
+          smlib.ThreePointArc(add3(qA, sh), add3(arcMid, sh), add3(qB, sh)),
+          smlib.Line(add3(qB, sh), add3(qBs, sh)),
+          smlib.Line(add3(qBs, sh), add3(pCorner, sh)),
+          smlib.Line(add3(pCorner, sh), add3(qAs, sh)),
+          smlib.Line(add3(qAs, sh), add3(qA, sh)),
+        ]);
+        let fPrism = fWire.toSketch().extrude(span * 2);
+        const fbb = fPrism.bbox();
+        if (
+          cBall[0] < fbb.min.x - 1 || cBall[0] > fbb.max.x + 1 ||
+          cBall[1] < fbb.min.y - 1 || cBall[1] > fbb.max.y + 1 ||
+          cBall[2] < fbb.min.z - 1 || cBall[2] > fbb.max.z + 1
+        ) {
+          fPrism = fWire.toSketch().extrude(-span * 2);
+        }
+        // Clip fPrism to the [zMin, zMax] slab along `face` normal `n`.
+        const backCut = smlib.Rectangle(span * 2, span * 2).on(
+          makePlane([orig.x + n.x * zMin, orig.y + n.y * zMin, orig.z + n.z * zMin], [-n.x, -n.y, -n.z]),
+        ).extrude(span * 2);
+        const frontCut = smlib.Rectangle(span * 2, span * 2).on(
+          makePlane([orig.x + n.x * zMax, orig.y + n.y * zMax, orig.z + n.z * zMax], [n.x, n.y, n.z]),
+        ).extrude(span * 2);
+        fPrism = fPrism.cut(backCut).cut(frontCut);
+        for (const cp of clipPlanes) {
+          if (cp.face && (cp.face.equals(cf.fA) || cp.face.equals(cf.fB))) continue;
+          const halfCut = smlib.Rectangle(span * 2, span * 2).on(makePlane(cp.point, cp.cutNormal)).extrude(span * 2);
+          fPrism = fPrism.cut(halfCut);
+        }
+        for (const cc of clipCylinders) {
+          const cylStart: [number, number, number] = [
+            cc.origin[0] - cc.dir[0] * span,
+            cc.origin[1] - cc.dir[1] * span,
+            cc.origin[2] - cc.dir[2] * span,
+          ];
+          const cylSolid = smlib.Circle(cc.radius).on(makePlane(cylStart, cc.dir)).extrude(span * 2);
+          fPrism = cc.outside ? fPrism.cut(cylSolid) : fPrism.intersect(cylSolid);
+          fPrism = keepLumpNearFace(fPrism);
+        }
+        if (fPrism.isValid() && fPrism.volume > 1e-6) {
+          wedge = wedge.fuse(fPrism);
+        }
+      } catch {
+        // ignore
+      }
     }
 
     const beforeSolids = [...part.solids()].length;
@@ -18755,13 +18952,14 @@ function localCapHullBox(
   // Collect perpendicular planar walls of `part` that touch `cap` (e.g. a housing wall
   // meeting a boss's concave fillet). We clamp padded hull points to these wall planes so
   // the hull never cuts into an adjacent wall, while padding all open-air edges outward by
-  // 1.0mm so curved outer rims are never grazed tangentially.
+  // 0.5mm so curved outer rims are never grazed tangentially.
   const wallConstraints: { a: [number, number]; nx: number; ny: number }[] = [];
   for (const item of cap) {
     for (const nb of item.neighbors()) {
       if (!nb.isPlanar || cap.some((kept) => kept.equals(nb))) continue;
       const wn = nb.normalAt();
       if (Math.abs(wn.x * normal.x + wn.y * normal.y + wn.z * normal.z) > 0.05) continue;
+      // Outward normal of the capBox toward the wall is `-wn` (pointing into the wall).
       const nx = -(wn.x * u.x + wn.y * u.y + wn.z * u.z);
       const ny = -(wn.x * v.x + wn.y * v.y + wn.z * v.z);
       const nLen = Math.hypot(nx, ny);
@@ -18805,8 +19003,10 @@ function localCapHullBox(
     const ey = b[1] - a[1];
     const len = Math.hypot(ex, ey);
     if (len < 1e-4) continue;
+    // Outward normal for CCW polygon is (ey, -ex) / len
     const nx = ey / len;
     const ny = -ex / len;
+    // Project outward offset so it never pushes any point toward or along a touching wall plane.
     let ox = nx * 1.0;
     let oy = ny * 1.0;
     for (const w of wallConstraints) {
@@ -19709,6 +19909,7 @@ function filletWithOverlapRetry(
     previewFast?: boolean;
     isPreview?: boolean;
     cutOp?: (target: SmlibPart, tool: SmlibPart) => SmlibPart;
+    fuseOp?: (target: SmlibPart, tool: SmlibPart) => SmlibPart;
   },
 ): SmlibPart {
   const filletType = options?.filletType ?? 'constant';
@@ -19830,9 +20031,60 @@ function filletWithOverlapRetry(
   ): SmlibPart => {
     const hasOpts = Object.keys(passOpts).length > 0;
     try {
-      return hasOpts
+      const res = hasOpts
         ? target.fillet(passEdges, passRadius as never, passOpts as never)
         : target.fillet(passEdges, passRadius as never);
+      // When native SMLib fillets concave straight edges that terminate at angled cutout walls,
+      // it can leave flat 90° end caps and overhanging shelves (adding far more than 1 face/edge).
+      // Replace with exact angled-wall-clipped concave prisms whenever it yields a strictly cleaner solid.
+      if (
+        !options?.isPreview &&
+        typeof passRadius === 'number' &&
+        passRadius > 1e-4 &&
+        (!options?.continuity || options.continuity === 'circular') &&
+        (!options?.filletType || options.filletType === 'constant') &&
+        passEdges.length > 0 &&
+        [...res.faces()].length > [...target.faces()].length + passEdges.length + 2
+      ) {
+        const cleaned = tryConcaveAngledEndFillet(smlib, target, passEdges, passRadius, options?.fuseOp);
+        if (cleaned && [...cleaned.faces()].length < [...res.faces()].length) {
+          return cleaned;
+        }
+      }
+      // If native SMLib silently returned a non-strict or truncated partial fillet on convex curved
+      // edges meeting a planar face (e.g. a concave-cylinder x plane arc where SMLib stops early),
+      // replace with the exact curved-plane arc/loft fillet.
+      const singleConvexCircle =
+        passEdges.length === 1 &&
+        passEdges[0]!.geomType === 'circle' &&
+        passEdges[0]!.convexity === 'convex';
+      const truncatedCircleFillet =
+        singleConvexCircle &&
+        typeof passRadius === 'number' &&
+        passRadius > 1e-4 &&
+        target.volume - res.volume < 0.6 * passEdges[0]!.length * passRadius * passRadius * (1 - Math.PI / 4);
+      if (
+        !options?.isPreview &&
+        typeof passRadius === 'number' &&
+        passRadius > 1e-4 &&
+        (!options?.continuity || options.continuity === 'circular') &&
+        (!options?.filletType || options.filletType === 'constant') &&
+        passEdges.length > 0 &&
+        ((!res.isValid({ strict: true }) && target.isValid({ strict: true })) || truncatedCircleFillet)
+      ) {
+        const arcClean =
+          tryConvexArcPlaneFillet(smlib, target, passEdges, passRadius, options?.cutOp) ??
+          tryConvexCurvedPlaneLoftFillet(smlib, target, passEdges, passRadius, options?.cutOp, true);
+        if (
+          arcClean &&
+          arcClean.isValid() &&
+          (arcClean.isValid({ strict: true }) ||
+            (passEdges.every((e) => e.convexity === 'convex') && arcClean.volume < res.volume - 1e-2))
+        ) {
+          return arcClean;
+        }
+      }
+      return res;
     } catch (passErr) {
       // SMLib's G3 blend corner solver hits a numerical convergence limit around r>=10mm at
       // fullness=1.0; retrying once with fullness=0.9 extends usable G3 radii cleanly.
@@ -19983,6 +20235,24 @@ function filletWithOverlapRetry(
     // same failing multi-edge kernel + Forge call a second time (doubling failure latency).
     const canPropagate = hasUnselectedTangentNeighbor(work, activeSelected);
     const inputStrict = work.isValid({ strict: true });
+    // When SMLib reports a severe geometric setback limit (< 25% of requested radius, e.g.
+    // two edges 0.10 mm apart at R=2.5 mm), try propagate:false once if applicable, then
+    // rethrow immediately instead of burning 1–2 minutes on futile reordering/component Forge retries.
+    const hardSetbackMatch = /largest possible setback here:\s*([\d.]+)/i.exec(msg);
+    const hardSetback = hardSetbackMatch ? Number(hardSetbackMatch[1]) : null;
+    if (isOverlap && hardSetback !== null && Number.isFinite(hardSetback) && hardSetback < radius * 0.25) {
+      if (canPropagate) {
+        try {
+          const nonProp = work.fillet(activeSelected, radiusArg as never, { propagate: false });
+          if (nonProp.isValid() && (!inputStrict || nonProp.check().length === 0) && !bboxOvershoots(work, nonProp)) {
+            return nonProp;
+          }
+        } catch {
+          // Fall through and rethrow immediately.
+        }
+      }
+      throw err;
+    }
     // SMLib's rolling-ball corner solver is sensitive to the input edge list ordering;
     // when arbitrary click/export order fails, retrying in the solid's topological edge
     // order (and reversed) often succeeds cleanly in a single simultaneous pass.
@@ -20412,6 +20682,436 @@ function tryConcaveCircularPocketRolloverFillet(
  * without leaving slivers — and subtract it from the solid.
  */
 /**
+ * When a multi-edge convex fillet stops at an open convex corner where one adjacent planar face
+ * continues past the edge endpoint (leaving an un-blended R x R square protruding at the corner),
+ * revolve the R quarter-round profile 90° around the corner normal to blend the corner smoothly.
+ */
+function applyConvexCornerRolloverCaps(
+  smlib: typeof import('@classcad/smlibwasm'),
+  before: SmlibPart,
+  after: SmlibPart,
+  selected: Edge[],
+  radius: number,
+): SmlibPart {
+  if (!(radius > 1e-4)) return after;
+  type V3 = [number, number, number];
+  const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+  const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const mul = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
+  const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a: V3, b: V3): V3 => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+  const norm = (a: V3): V3 => {
+    const l = Math.hypot(a[0], a[1], a[2]) || 1;
+    return [a[0] / l, a[1] / l, a[2] / l];
+  };
+  const toV3 = (v: { x: number; y: number; z: number }): V3 => [v.x, v.y, v.z];
+
+  let cur = after;
+  const rc = radius - Math.min(0.002, radius * 4e-4);
+  const pad = Math.max(1.0, radius * 0.2);
+  const k = Math.SQRT1_2;
+  const appliedCorners: V3[] = [];
+
+  for (const e of selected) {
+    if (e.geomType !== 'line' || e.convexity !== 'convex' || e.length < 1e-2) continue;
+    const fs = [...e.faces()];
+    if (fs.length !== 2 || !fs[0]!.isPlanar || !fs[1]!.isPlanar) continue;
+    const n0 = norm(toV3(fs[0]!.normalAt()));
+    const n1 = norm(toV3(fs[1]!.normalAt()));
+    if (Math.abs(dot(n0, n1)) > 0.05) continue;
+    const p0 = toV3(e.start);
+    const p1 = toV3(e.end);
+    const u = norm(sub(p1, p0));
+
+    for (const [ep, outDir] of [
+      [p0, mul(u, -1)] as const,
+      [p1, u] as const,
+    ]) {
+      if (appliedCorners.some((c) => Math.hypot(c[0] - ep[0], c[1] - ep[1], c[2] - ep[2]) < 0.2)) continue;
+      // Check if `ep` still exists as an un-rounded corner vertex on `cur`.
+      let hasCornerVert = false;
+      for (const ce of cur.edges()) {
+        const s = ce.start;
+        const en = ce.end;
+        if (
+          Math.hypot(s.x - ep[0], s.y - ep[1], s.z - ep[2]) < 0.05 ||
+          Math.hypot(en.x - ep[0], en.y - ep[1], en.z - ep[2]) < 0.05
+        ) {
+          hasCornerVert = true;
+          break;
+        }
+      }
+      if (!hasCornerVert) continue;
+
+      // Test both orientations (fA = top continuing face, fB = side face that ends at ep).
+      for (const [nA, nB] of [
+        [n0, n1] as const,
+        [n1, n0] as const,
+      ]) {
+        const inB = mul(nB, -1); // into the solid from fB
+        const inA = mul(nA, -1); // into the solid from fA
+        const probeSquare = add(ep, add(mul(outDir, radius * 0.2), add(mul(inB, radius * 0.2), mul(inA, radius * 0.1))));
+        const probeSquareFar = add(ep, add(mul(outDir, radius * 0.6), add(mul(inB, radius * 0.6), mul(inA, radius * 0.1))));
+        const probeAbove = add(ep, add(mul(outDir, radius * 0.5), add(mul(inB, radius * 0.5), mul(nA, radius * 0.1))));
+        const probeFilleted = add(ep, add(mul(outDir, -radius * 0.5), add(mul(inB, radius * 0.2), mul(inA, radius * 0.2))));
+        const probeAir = add(ep, add(mul(outDir, radius * 0.2), add(mul(nB, radius * 0.2), mul(inA, Math.min(0.05, radius * 0.02)))));
+        if (!cur.contains(probeSquare, 1e-3)) continue;
+        if (!cur.contains(probeSquareFar, 1e-3)) continue;
+        if (cur.contains(probeAbove, 1e-3)) continue;
+        if (cur.contains(probeFilleted, 1e-3)) continue;
+        if (cur.contains(probeAir, 1e-3)) continue;
+        // Also ensure the corner square was present in `before` and `fB` ended into open air past `ep`.
+        if (!before.contains(probeSquare, 1e-3)) continue;
+        if (before.contains(probeAir, 1e-3)) continue;
+
+        // Build 90° quarter-revolve of the R fillet profile around axis (ep, axisDir)
+        // sweeping from `inB` (at 0°) to `outDir` (at 90°).
+        const uDir = inB;
+        const pn = norm(cross(uDir, nA));
+        // Right-hand revolve around `axisDir = cross(inB, outDir)` maps `inB` -> `outDir`.
+        const axisDir = norm(cross(inB, outDir));
+        const pl = new smlib.Plane(ep, uDir, pn);
+        const wire = new smlib.Wire([
+          smlib.ThreePointArc([0, -rc, 0], [rc * (1 - k), -rc * (1 - k), 0], [rc, 0, 0]),
+          smlib.Line([rc, 0, 0], [rc, pad, 0]),
+          smlib.Line([rc, pad, 0], [0, pad, 0]),
+          smlib.Line([0, pad, 0], [0, -rc, 0]),
+        ]);
+        try {
+          const cap = wire.toSketch().on(pl).revolve(new smlib.Axis(ep, axisDir), 90);
+          const next = cur.cut(cap);
+          if (
+            next.isValid({ strict: true }) &&
+            [...next.solids()].length === [...cur.solids()].length &&
+            next.volume < cur.volume - 1e-3
+          ) {
+            cur = next;
+            appliedCorners.push(ep);
+            break;
+          }
+        } catch {
+          // leave corner untouched if cut fails
+        }
+      }
+    }
+  }
+  return cur;
+}
+
+/**
+ * Concave straight-edge fillet builder that clips each quarter-round prism flush with angled
+ * planar cutout walls at the edge's endpoints, preventing flat 90° end caps and overhanging
+ * floor shelves when concave floor-wall edges meet angled drain slots or pockets.
+ */
+function tryConcaveAngledEndFillet(
+  smlib: typeof import('@classcad/smlibwasm'),
+  work: SmlibPart,
+  selected: Edge[],
+  radius: number,
+  fuseOp?: (target: SmlibPart, tool: SmlibPart) => SmlibPart,
+): SmlibPart | null {
+  if (!(radius > 1e-4) || selected.length === 0) return null;
+  type V3 = [number, number, number];
+  const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+  const mul = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
+  const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a: V3, b: V3): V3 => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+  const norm = (a: V3): V3 => {
+    const l = Math.hypot(a[0], a[1], a[2]) || 1;
+    return [a[0] / l, a[1] / l, a[2] / l];
+  };
+  const toV3 = (v: { x: number; y: number; z: number }): V3 => [v.x, v.y, v.z];
+
+  // Require all selected edges to be straight concave lines between two planar faces,
+  // and require at least one endpoint to meet an angled (non-90°) planar cutout wall.
+  const allFaces = [...work.faces()];
+  const edgeSpecs: Array<{
+    e: Edge;
+    fA: Face;
+    fB: Face;
+    nA: V3;
+    nB: V3;
+    p0: V3;
+    p1: V3;
+    len: number;
+    u: V3;
+  }> = [];
+  let hasAngledCutoutWall = false;
+
+  type EndCyl = {
+    origin: V3;
+    dir: V3;
+    radius: number;
+    isConvex: boolean;
+    crescentLen: number;
+  };
+  type EndConcaveCap = {
+    cylOrigin: V3;
+    cylDir: V3;
+    cylRadius: number;
+    floorPt: V3;
+    floorN: V3;
+    wallN: V3;
+  };
+  type EndWall = {
+    clipN: V3;
+    isAngled: boolean;
+    isSolidWall: boolean;
+    cyl?: EndCyl;
+    concaveCap?: EndConcaveCap;
+  };
+
+  const findEndWall = (pt: V3, outDir: V3, fA: Face, fB: Face): EndWall => {
+    const idA = (fA as unknown as { _f?: unknown })._f ?? fA;
+    const idB = (fB as unknown as { _f?: unknown })._f ?? fB;
+    const cands = allFaces.filter((f) => {
+      if (!f.isPlanar) return false;
+      const fid = (f as unknown as { _f?: unknown })._f ?? f;
+      if (fid === idA || fid === idB) return false;
+      const bb = f.bbox();
+      if (
+        pt[0] < bb.min.x - 0.05 || pt[0] > bb.max.x + 0.05 ||
+        pt[1] < bb.min.y - 0.05 || pt[1] > bb.max.y + 0.05 ||
+        pt[2] < bb.min.z - 0.05 || pt[2] > bb.max.z + 0.05
+      ) {
+        return false;
+      }
+      const fn = norm(toV3(f.normalAt()));
+      const fo = toV3(f.center());
+      if (Math.abs(dot(sub(pt, fo), fn)) > 0.05) return false;
+      return Math.abs(dot(fn, outDir)) > 0.15;
+    });
+    const cutoutWall = cands.find((f) => dot(norm(toV3(f.normalAt())), outDir) > 0.15);
+    if (cutoutWall) {
+      const fn = norm(toV3(cutoutWall.normalAt()));
+      const d = dot(fn, outDir);
+      return { clipN: fn, isAngled: d > 0.15 && d < 0.985, isSolidWall: false };
+    }
+    const solidWall = cands.find((f) => dot(norm(toV3(f.normalAt())), outDir) < -0.15);
+    if (solidWall) {
+      const fn = mul(norm(toV3(solidWall.normalAt())), -1);
+      const d = dot(fn, outDir);
+      return { clipN: fn, isAngled: d > 0.15 && d < 0.985, isSolidWall: true };
+    }
+    // Check for a tangent/near-tangent cylindrical cutout face extending past `pt` along `outDir`
+    // (e.g. a floor-wall edge meeting a circular cutout tangent to the wall).
+    for (const f of allFaces) {
+      if (f.geomType !== 'cylinder') continue;
+      const fid = (f as unknown as { _f?: unknown })._f ?? f;
+      if (fid === idA || fid === idB) continue;
+      const bb = f.bbox();
+      if (
+        pt[0] < bb.min.x - 0.15 || pt[0] > bb.max.x + 0.15 ||
+        pt[1] < bb.min.y - 0.15 || pt[1] > bb.max.y + 0.15 ||
+        pt[2] < bb.min.z - 0.15 || pt[2] > bb.max.z + 0.15
+      ) {
+        continue;
+      }
+      const ax = f.axis;
+      const rad = f.radius;
+      if (!ax || !(rad > 1e-4)) continue;
+      const axDir = norm(toV3(ax.direction));
+      if (Math.abs(dot(axDir, outDir)) > 0.05) continue;
+      const axOrig = toV3(ax.origin);
+      const rel = sub(pt, axOrig);
+      const proj = dot(rel, axDir);
+      const radial = sub(rel, mul(axDir, proj));
+      const distToAxis = Math.hypot(radial[0], radial[1], radial[2]);
+      if (Math.abs(distToAxis - rad) > 0.2) continue;
+      const cn = norm(toV3(f.normalAt(pt)));
+      const isConvex = dot(cn, radial) > 0;
+      // Check for a concave fillet cylinder running along fA or fB and curving down into
+      // an end floor/cap plane facing `outDir` (e.g. a vertical concave fillet meeting a
+      // horizontal floor-wall fillet so it doesn't extrude a shelf above the floor).
+      if (!isConvex) {
+        const nAf = norm(toV3(fA.normalAt()));
+        const nBf = norm(toV3(fB.normalAt()));
+        const pAf = toV3(fA.center());
+        const pBf = toV3(fB.center());
+        const wallN =
+          Math.abs(dot(nAf, axDir)) < 0.05 && Math.abs(dot(sub(axOrig, pAf), nAf) - rad) < 0.1
+            ? nAf
+            : Math.abs(dot(nBf, axDir)) < 0.05 && Math.abs(dot(sub(axOrig, pBf), nBf) - rad) < 0.1
+              ? nBf
+              : null;
+        if (wallN) {
+          for (const nb of f.neighbors()) {
+            if (!nb.isPlanar) continue;
+            const nbid = (nb as unknown as { _f?: unknown })._f ?? nb;
+            if (nbid === idA || nbid === idB) continue;
+            const flN = norm(toV3(nb.normalAt()));
+            if (dot(flN, outDir) < 0.95) continue;
+            const flP = toV3(nb.center());
+            if (Math.abs(dot(sub(axOrig, flP), flN) - rad) < 0.1) {
+              return {
+                clipN: outDir,
+                isAngled: true,
+                isSolidWall: false,
+                concaveCap: {
+                  cylOrigin: axOrig,
+                  cylDir: axDir,
+                  cylRadius: rad,
+                  floorPt: flP,
+                  floorN: flN,
+                  wallN,
+                },
+              };
+            }
+          }
+        }
+      }
+      if (!(rad > radius)) continue;
+      const fc = toV3(f.center());
+      if (dot(sub(fc, pt), outDir) <= 0.1) continue;
+      const crescentLen = Math.sqrt(Math.max(0, 2 * rad * radius)) + radius * 2;
+      return {
+        clipN: outDir,
+        isAngled: true,
+        isSolidWall: false,
+        cyl: { origin: axOrig, dir: axDir, radius: rad, isConvex, crescentLen },
+      };
+    }
+    return { clipN: outDir, isAngled: false, isSolidWall: false };
+  };
+
+  for (const e of selected) {
+    if (e.geomType !== 'line' || e.convexity !== 'concave') return null;
+    const fs = [...e.faces()];
+    if (fs.length !== 2 || !fs[0]!.isPlanar || !fs[1]!.isPlanar) return null;
+    const fA = fs[0]!;
+    const fB = fs[1]!;
+    const nA = norm(toV3(fA.normalAt()));
+    const nB = norm(toV3(fB.normalAt()));
+    const p0 = toV3(e.start);
+    const p1 = toV3(e.end);
+    const len = e.length;
+    if (len < 1e-3) return null;
+    const u = norm(sub(p1, p0));
+    if (findEndWall(p0, mul(u, -1), fA, fB).isAngled || findEndWall(p1, u, fA, fB).isAngled) {
+      hasAngledCutoutWall = true;
+    }
+    edgeSpecs.push({ e, fA, fB, nA, nB, p0, p1, len, u });
+  }
+  if (!hasAngledCutoutWall) return null;
+
+  const beforeVol = work.volume;
+  const sink = Math.min(0.05, radius * 0.1);
+  const margin = radius * 3;
+  const clipHalf = Math.max(radius * 20, 40);
+  const clipWire = new smlib.Wire([
+    smlib.Line([-clipHalf, -clipHalf, 0], [clipHalf, -clipHalf, 0]),
+    smlib.Line([clipHalf, -clipHalf, 0], [clipHalf, clipHalf, 0]),
+    smlib.Line([clipHalf, clipHalf, 0], [-clipHalf, clipHalf, 0]),
+    smlib.Line([-clipHalf, clipHalf, 0], [-clipHalf, -clipHalf, 0]),
+  ]);
+
+  let cur = work;
+  for (const { fA, fB, nA, nB, p0, p1, len, u } of edgeSpecs) {
+    const end0 = findEndWall(p0, mul(u, -1), fA, fB);
+    const end1 = findEndWall(p1, u, fA, fB);
+    const edgeMargin = Math.max(margin, end0.cyl?.crescentLen ?? 0, end1.cyl?.crescentLen ?? 0);
+    const cosPhi = Math.max(-0.999, Math.min(0.999, dot(nA, nB)));
+    const halfPhi = Math.acos(cosPhi) * 0.5;
+    const tanHalf = Math.tan(halfPhi);
+    if (tanHalf < 1e-4) return null;
+    let tA = norm(cross(u, nA));
+    if (dot(tA, nB) < 0) tA = mul(tA, -1);
+    let tB = norm(cross(u, nB));
+    if (dot(tB, nA) < 0) tB = mul(tB, -1);
+    const setback = radius * tanHalf;
+    const qA = add(p0, mul(tA, setback));
+    const qB = add(p0, mul(tB, setback));
+    const cBall = add(qA, mul(nA, radius));
+    const bis = norm(add(nA, nB));
+    const arcMid = sub(cBall, mul(bis, radius));
+    const pCorner = sub(p0, mul(add(nA, nB), sink));
+    const qAs = sub(qA, mul(nA, sink));
+    const qBs = sub(qB, mul(nB, sink));
+
+    const startPt = sub(p0, mul(u, edgeMargin));
+    const shift = sub(startPt, p0);
+    const wire = new smlib.Wire([
+      smlib.ThreePointArc(add(qA, shift), add(arcMid, shift), add(qB, shift)),
+      smlib.Line(add(qB, shift), add(qBs, shift)),
+      smlib.Line(add(qBs, shift), add(pCorner, shift)),
+      smlib.Line(add(pCorner, shift), add(qAs, shift)),
+      smlib.Line(add(qAs, shift), add(qA, shift)),
+    ]);
+
+    try {
+      let prism = wire.toSketch().extrude(len + 2 * edgeMargin);
+      const pbb = prism.bbox();
+      const midEdge = mul(add(p0, p1), 0.5);
+      if (
+        midEdge[0] < pbb.min.x - 1 || midEdge[0] > pbb.max.x + 1 ||
+        midEdge[1] < pbb.min.y - 1 || midEdge[1] > pbb.max.y + 1 ||
+        midEdge[2] < pbb.min.z - 1 || midEdge[2] > pbb.max.z + 1
+      ) {
+        prism = wire.toSketch().extrude(-(len + 2 * edgeMargin));
+      }
+      for (const [endPt, outDir, endWall] of [
+        [p0, mul(u, -1), end0] as const,
+        [p1, u, end1] as const,
+      ]) {
+        const { clipN, cyl, concaveCap } = endWall;
+        const ref: V3 = Math.abs(clipN[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+        const cu = norm(cross(clipN, ref));
+        const cPl = new smlib.Plane(endPt, cu, clipN);
+        const halfSpace = clipWire.toSketch().on(cPl).extrude(clipHalf);
+        if (concaveCap) {
+          // Clip above `endPt`, inside the concave fillet cylinder, and above the floor
+          // plane beyond the cylinder axis so the fillet blends cleanly into the floor-wall
+          // fillet without protruding a shelf above the floor.
+          prism = prism.cut(halfSpace);
+          const ccRef: V3 = Math.abs(concaveCap.cylDir[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+          const ccU = norm(cross(concaveCap.cylDir, ccRef));
+          const ccStart = sub(concaveCap.cylOrigin, mul(concaveCap.cylDir, clipHalf));
+          const ccPl = new smlib.Plane(ccStart, ccU, concaveCap.cylDir);
+          const ccSolid = smlib.Circle(concaveCap.cylRadius).on(ccPl).extrude(clipHalf * 2);
+          prism = prism.cut(ccSolid);
+          const flRef: V3 = Math.abs(concaveCap.floorN[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+          const flU = norm(cross(concaveCap.floorN, flRef));
+          const floorHalf = clipWire.toSketch().on(new smlib.Plane(concaveCap.floorPt, flU, concaveCap.floorN)).extrude(clipHalf);
+          const wnRef: V3 = Math.abs(concaveCap.wallN[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+          const wnU = norm(cross(concaveCap.wallN, wnRef));
+          const pastAxisHalf = clipWire.toSketch().on(new smlib.Plane(concaveCap.cylOrigin, wnU, concaveCap.wallN)).extrude(clipHalf);
+          prism = prism.cut(floorHalf.intersect(pastAxisHalf));
+        } else if (cyl) {
+          const cylRef: V3 = Math.abs(cyl.dir[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+          const cylU = norm(cross(cyl.dir, cylRef));
+          const cylStart = sub(cyl.origin, mul(cyl.dir, clipHalf));
+          const cylPl = new smlib.Plane(cylStart, cylU, cyl.dir);
+          const cylSolid = smlib.Circle(cyl.radius).on(cylPl).extrude(clipHalf * 2);
+          const clipper = cyl.isConvex ? halfSpace.cut(cylSolid) : halfSpace.intersect(cylSolid);
+          prism = prism.cut(clipper);
+          if (!cyl.isConvex) {
+            const capPt = add(endPt, mul(outDir, cyl.crescentLen - radius));
+            const capPl = new smlib.Plane(capPt, cu, outDir);
+            prism = prism.cut(clipWire.toSketch().on(capPl).extrude(clipHalf));
+          }
+        } else {
+          prism = prism.cut(halfSpace);
+        }
+      }
+      cur = fuseOp ? fuseOp(cur, prism) : cur.fuse(prism);
+    } catch {
+      return null;
+    }
+  }
+  if (!cur.isValid() || cur.volume <= beforeVol + 1e-4) return null;
+  return cur;
+}
+
+/**
  * Lofted rolling-ball fillet fallback for convex curved edges (e.g. torus ∩ plane or bspline ∩ plane)
  * that lie on planar faces when native SMLib fails at corner/tangent transitions.
  * Groups edges sharing the same planar face, lofts a smooth non-rational spline rolling-ball cutter
@@ -20424,10 +21124,13 @@ function tryConvexCurvedPlaneLoftFillet(
   selected: Edge[],
   radius: number,
   cutOp?: (target: SmlibPart, tool: SmlibPart) => SmlibPart,
+  allowCircle = false,
 ): SmlibPart | null {
   if (!(radius > 1e-4) || selected.length === 0) return null;
-  const hasCurvedNonCircle = selected.some((e) => e.geomType === 'bspline' || e.geomType === 'ellipse');
-  if (!hasCurvedNonCircle) return null;
+  const hasCurved = selected.some(
+    (e) => e.geomType === 'bspline' || e.geomType === 'ellipse' || (allowCircle && e.geomType === 'circle'),
+  );
+  if (!hasCurved) return null;
 
   type V3 = [number, number, number];
   const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -20624,6 +21327,9 @@ function tryConvexArcPlaneFillet(
     bigR: number;
     angStart: number;
     angEnd: number;
+    isConcaveCyl: boolean;
+    pStart: [number, number, number];
+    pEnd: [number, number, number];
   };
   const twoPi = Math.PI * 2;
   const specs: ArcSpec[] = [];
@@ -20676,12 +21382,13 @@ function tryConvexArcPlaneFillet(
       nCylRaw.y / nCylLen,
       nCylRaw.z / nCylLen,
     ];
-    // Cylinder must be perpendicular to plane, convex (outward normal away from axis),
+    // Cylinder must be perpendicular to plane, either convex (radDot > 0.98) or concave (radDot < -0.98),
     // and lie on the -nPlane side of the plane face.
     if (Math.abs(nPlane[0] * nCyl[0] + nPlane[1] * nCyl[1] + nPlane[2] * nCyl[2]) > 1e-2) return null;
     const radDot =
       ((p1.x - center[0]) * nCyl[0] + (p1.y - center[1]) * nCyl[1] + (p1.z - center[2]) * nCyl[2]) / bigR;
-    if (radDot < 0.98) return null;
+    if (Math.abs(radDot) < 0.98) return null;
+    const isConcaveCyl = radDot < 0;
     const cylCenter = cylFace.center();
     const cylSide =
       (cylCenter.x - p1.x) * nPlane[0] +
@@ -20716,7 +21423,18 @@ function tryConvexArcPlaneFillet(
     const angEnd = dMid < dEnd ? a0 + dEnd : a1 + (twoPi - dEnd);
     if (!(angEnd - angStart > 1e-4) || angEnd - angStart >= twoPi - 1e-3) return null;
 
-    specs.push({ center, nPlane, b1, b2, bigR, angStart, angEnd });
+    specs.push({
+      center,
+      nPlane,
+      b1,
+      b2,
+      bigR,
+      angStart,
+      angEnd,
+      isConcaveCyl,
+      pStart: [p0.x, p0.y, p0.z],
+      pEnd: [p2.x, p2.y, p2.z],
+    });
   }
 
   const inputStrict = solid.isValid({ strict: true });
@@ -20735,8 +21453,9 @@ function tryConvexArcPlaneFillet(
     // its seam centered in the longest empty-air angular gap so all corners cut simultaneously
     // without radial end-cap collisions or extra seam splits.
     const first = specs[0]!;
-    const allCoaxial = specs.every(
+    const allCoaxial = !first.isConcaveCyl && specs.every(
       (s) =>
+        !s.isConcaveCyl &&
         Math.hypot(
           s.center[0] - first.center[0],
           s.center[1] - first.center[1],
@@ -20919,7 +21638,94 @@ function tryConvexArcPlaneFillet(
     }
 
     for (const sp of specs) {
-      const { center, nPlane, b1, b2, bigR, angStart, angEnd } = sp;
+      const { center, nPlane, b1, b2, bigR, angStart, angEnd, isConcaveCyl, pStart, pEnd } = sp;
+      if (isConcaveCyl) {
+        const sink = Math.min(0.002, radius * 5e-4);
+        const pad = Math.max(1.0, radius * 0.25);
+        const k = Math.SQRT1_2;
+        const extRad = (0.5 * Math.PI) / 180;
+        const rStart = angStart - extRad;
+        const rEnd = angEnd + extRad;
+        const sDeg = ((rEnd - rStart) * 180) / Math.PI;
+        if (!(sDeg > 0.01) || sDeg >= 359.9) return null;
+        const cs = Math.cos(rStart);
+        const ss = Math.sin(rStart);
+        const uDir: [number, number, number] = [
+          cs * b1[0] + ss * b2[0],
+          cs * b1[1] + ss * b2[1],
+          cs * b1[2] + ss * b2[2],
+        ];
+        const pn: [number, number, number] = [
+          uDir[1] * nPlane[2] - uDir[2] * nPlane[1],
+          uDir[2] * nPlane[0] - uDir[0] * nPlane[2],
+          uDir[0] * nPlane[1] - uDir[1] * nPlane[0],
+        ];
+        const revolvePlane = new smlib.Plane(center, uDir, pn);
+        const r0 = bigR - sink;
+        const r1 = bigR + radius;
+        const wire = new smlib.Wire([
+          smlib.ThreePointArc([r0, -radius, 0], [r1 - radius * k, -radius * (1 - k) + sink, 0], [r1, sink, 0]),
+          smlib.Line([r1, sink, 0], [r1, pad, 0]),
+          smlib.Line([r1, pad, 0], [r0 - pad, pad, 0]),
+          smlib.Line([r0 - pad, pad, 0], [r0 - pad, -radius, 0]),
+          smlib.Line([r0 - pad, -radius, 0], [r0, -radius, 0]),
+        ]);
+        let cutter = wire.toSketch().on(revolvePlane).revolve(new smlib.Axis(center, nPlane), sDeg);
+        // Clip the revolved cutter flush against any planar side walls at `pStart` / `pEnd`
+        // so the tilted radial end of the torus never carves a notch past the inner side wall.
+        const midPt: [number, number, number] = [
+          (pStart[0] + pEnd[0]) * 0.5,
+          (pStart[1] + pEnd[1]) * 0.5,
+          (pStart[2] + pEnd[2]) * 0.5,
+        ];
+        const clipHalf = Math.max(radius * 12, 30);
+        const clipRect = new smlib.Wire([
+          smlib.Line([-clipHalf, -clipHalf, 0], [clipHalf, -clipHalf, 0]),
+          smlib.Line([clipHalf, -clipHalf, 0], [clipHalf, clipHalf, 0]),
+          smlib.Line([clipHalf, clipHalf, 0], [-clipHalf, clipHalf, 0]),
+          smlib.Line([-clipHalf, clipHalf, 0], [-clipHalf, -clipHalf, 0]),
+        ]);
+        const curFaces = [...cur.faces()];
+        for (const ep of [pStart, pEnd]) {
+          const outDx = ep[0] - midPt[0];
+          const outDy = ep[1] - midPt[1];
+          const outDz = ep[2] - midPt[2];
+          const outLen = Math.hypot(outDx, outDy, outDz) || 1;
+          const ox = outDx / outLen, oy = outDy / outLen, oz = outDz / outLen;
+          const wall = curFaces.find((f) => {
+            if (!f.isPlanar) return false;
+            const fn = f.normalAt();
+            if (Math.abs(fn.x * nPlane[0] + fn.y * nPlane[1] + fn.z * nPlane[2]) > 0.1) return false;
+            if (Math.abs(fn.x * ox + fn.y * oy + fn.z * oz) < 0.7) return false;
+            const fc = f.center();
+            const pd = Math.abs((ep[0] - fc.x) * fn.x + (ep[1] - fc.y) * fn.y + (ep[2] - fc.z) * fn.z);
+            return pd < 0.1;
+          });
+          if (wall) {
+            const fn = wall.normalAt();
+            const sign = fn.x * ox + fn.y * oy + fn.z * oz > 0 ? 1 : -1;
+            const cn: [number, number, number] = [fn.x * sign, fn.y * sign, fn.z * sign];
+            const cref: [number, number, number] = Math.abs(cn[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+            const cuX = cn[1] * cref[2] - cn[2] * cref[1];
+            const cuY = cn[2] * cref[0] - cn[0] * cref[2];
+            const cuZ = cn[0] * cref[1] - cn[1] * cref[0];
+            const cuLen = Math.hypot(cuX, cuY, cuZ) || 1;
+            const cPl = new smlib.Plane(ep, [cuX / cuLen, cuY / cuLen, cuZ / cuLen], cn);
+            const wallClip = clipRect.toSketch().on(cPl).extrude(clipHalf);
+            try {
+              cutter = cutter.cut(wallClip);
+            } catch {
+              // keep unclipped if wall clip fails
+            }
+          }
+        }
+        const next = cur.cut(cutter);
+        if (!next.isValid() || [...next.solids()].length !== baseSolids || !(next.volume < cur.volume - 1e-4)) {
+          return null;
+        }
+        cur = next;
+        continue;
+      }
       const exitsToOpenAir = (ang: number): boolean => {
         const ca = Math.cos(ang);
         const sa = Math.sin(ang);

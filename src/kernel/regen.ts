@@ -77,6 +77,8 @@ export interface RegenOptions {
   forceCheckpoint?: boolean;
   preview?: boolean;
   skipTessellateIfCacheHit?: boolean;
+  /** Skip solid tessellation completely (used by Sketch Walker Fast Run for intermediate steps). */
+  skipTessellate?: boolean;
   bypassCache?: boolean;
   fastTess?: boolean;
   /**
@@ -566,7 +568,8 @@ export function regenerateDocument(
   const fullCacheHit =
     computedSteps === 0 && doc.features.length > 0 && hitIndex === doc.features.length - 1;
   const reusedCachedSolids =
-    Boolean(options?.skipTessellateIfCacheHit) && fullCacheHit && !previewFailed;
+    Boolean(options?.skipTessellate) ||
+    (Boolean(options?.skipTessellateIfCacheHit) && fullCacheHit && !previewFailed);
   const useFastDragTess =
     Boolean(options?.fastTess) ||
     (Boolean(options?.preview) &&

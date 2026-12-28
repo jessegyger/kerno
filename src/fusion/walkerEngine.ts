@@ -351,12 +351,15 @@ export class FusionWalkerSession {
         /fillet failed|could not build|would overlap|largest possible setback/i.test(report.statusMessage ?? '')
       ) {
         const origCmd = commands[0];
-        const origParams = origCmd.params as { edges?: Array<{ kind?: string; body?: string; name?: string }>; [k: string]: unknown };
+        const origParams = origCmd.params as {
+          edges?: Array<{ kind?: string; body?: string; name?: string; signature?: { geomType?: string; size?: number } }>;
+          [k: string]: unknown;
+        };
         const origEdges = Array.isArray(origParams.edges) ? origParams.edges : [];
         if (origEdges.length > 1) {
           const trySubset = (subset: typeof origEdges) => {
             if (subset.length === 0 || subset.length >= origEdges.length) return null;
-            const subCmd: Command = { ...origCmd, params: { ...origParams, edges: subset } };
+            const subCmd: Command = { ...origCmd, params: { ...origParams, edges: subset, tangentChain: false } };
             const subDoc = globalCommandRegistry.execute(prevDoc, subCmd);
             const subRegen = regenerateDocument(subDoc, this.adapter);
             const subReport = pickStepReport(subRegen);
@@ -381,13 +384,36 @@ export class FusionWalkerSession {
             }
             return true;
           };
+          const edgeLength = (ref: (typeof origEdges)[number]): number => {
+            if (typeof ref.signature?.size === 'number' && ref.signature.size > 0) return ref.signature.size;
+            const solid = solidsNow.find((s) => s.bodyId === ref.body);
+            const edge = solid?.edges.find((e) => e.edgeName === ref.name);
+            if (!edge || edge.points.length < 6) return 0;
+            const pts = edge.points;
+            return Math.hypot(
+              pts[pts.length - 3]! - pts[0]!,
+              pts[pts.length - 2]! - pts[1]!,
+              pts[pts.length - 1]! - pts[2]!,
+            );
+          };
           const lineEdges = origEdges.filter((ref) => {
             if (ref.kind !== 'topo' || !ref.body || !ref.name) return false;
+            if (ref.signature?.geomType === 'line') return true;
             const solid = solidsNow.find((s) => s.bodyId === ref.body);
             const edge = solid?.edges.find((e) => e.edgeName === ref.name);
             return Boolean(edge && !edge.isSmooth && isStraightPoints(edge.points));
           });
-          const win = trySubset(lineEdges);
+          const reqRadius = Number(String(origParams.radius ?? '0').replace(/[^0-9.-]/g, '')) || 0;
+          const nonBlendLineEdges = lineEdges.filter((ref) => !ref.name?.includes('/blend'));
+          const longLineEdges = reqRadius > 0 ? lineEdges.filter((ref) => edgeLength(ref) >= reqRadius * 2) : [];
+          const win =
+            trySubset(lineEdges) ??
+            (nonBlendLineEdges.length > 0 && nonBlendLineEdges.length < lineEdges.length
+              ? trySubset(nonBlendLineEdges)
+              : null) ??
+            (longLineEdges.length > 0 && longLineEdges.length < lineEdges.length
+              ? trySubset(longLineEdges)
+              : null);
           if (win) {
             nextDoc = win.subDoc;
             regen = win.subRegen;
