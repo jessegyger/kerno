@@ -284,7 +284,35 @@ export function FeatureMenu({
   ariaLabel?: string;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  const [renaming, setRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
   const [menuSize, setMenuSize] = useState<{ w: number; h: number } | null>(null);
+
+  useEffect(() => {
+    if (!renaming) return;
+    const input = renameInputRef.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+  }, [renaming]);
+
+  const commitFeatureRename = () => {
+    if (!feature) {
+      onClose();
+      return;
+    }
+    const trimmed = renameDraft.trim();
+    if (trimmed && trimmed !== feature.name && kernelAcceptsModelEdits()) {
+      useDocumentStore.getState().dispatch({
+        type: 'feature.rename',
+        version: 1,
+        params: { id: feature.id, name: trimmed },
+        meta: { source: 'ui', label: 'Rename Feature' },
+      });
+    }
+    onClose();
+  };
   const committedLoopPreviewRef = useRef(false);
   const previewEndRef = useRef<(() => void) | null>(null);
   const isLoopPreviewingRef = useRef(false);
@@ -723,18 +751,49 @@ export function FeatureMenu({
     );
   }
 
-  const featureSection: ReactNode[] = actions.map((action) => (
-    <MenuItem
-      key={`act-${action.id}`}
-      danger={action.danger}
-      onClick={() => {
-        if (feature) runFeatureAction(feature, action.id);
-        onClose();
-      }}
-    >
-      {action.label}
-    </MenuItem>
-  ));
+  const featureSection: ReactNode[] = [];
+  for (const action of actions) {
+    featureSection.push(
+      <MenuItem
+        key={`act-${action.id}`}
+        danger={action.danger}
+        onClick={() => {
+          if (feature) runFeatureAction(feature, action.id);
+          onClose();
+        }}
+      >
+        {action.label}
+      </MenuItem>,
+    );
+    if (action.id === 'edit' && feature) {
+      featureSection.push(
+        <MenuItem
+          key="act-rename"
+          onClick={() => {
+            setRenameDraft(feature.name);
+            setRenaming(true);
+          }}
+        >
+          <Pencil size={13} style={{ flex: 'none', opacity: 0.9 }} />
+          <span>Rename</span>
+        </MenuItem>,
+      );
+    }
+  }
+  if (feature && !actions.some((a) => a.id === 'edit')) {
+    featureSection.unshift(
+      <MenuItem
+        key="act-rename"
+        onClick={() => {
+          setRenameDraft(feature.name);
+          setRenaming(true);
+        }}
+      >
+        <Pencil size={13} style={{ flex: 'none', opacity: 0.9 }} />
+        <span>Rename</span>
+      </MenuItem>,
+    );
+  }
 
   const loopSelectionSection: ReactNode[] = [];
   if (loopSelectionActions && loopSelectionActions.length > 0) {
@@ -812,12 +871,70 @@ export function FeatureMenu({
         zIndex: Z_MENU,
       }}
     >
-      {sections.map((items, idx) => (
+      {renaming && feature ? (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            commitFeatureRename();
+          }}
+          style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '4px 6px', minWidth: 200 }}
+        >
+          <input
+            ref={renameInputRef}
+            type="text"
+            aria-label="Feature name"
+            value={renameDraft}
+            onChange={(e) => setRenameDraft(e.target.value)}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                onClose();
+              }
+            }}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              height: 26,
+              padding: '0 7px',
+              borderRadius: 5,
+              border: `1px solid ${cssVar('accent')}`,
+              background: cssVar('input-bg'),
+              color: cssVar('text'),
+              fontSize: 12,
+              outline: 'none',
+            }}
+          />
+          <button
+            type="submit"
+            title="Save name"
+            aria-label="Save name"
+            style={{
+              height: 26,
+              width: 26,
+              flex: 'none',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              borderRadius: 5,
+              border: `1px solid ${cssVar('accent')}`,
+              background: cssVar('accent'),
+              color: cssVar('accent-text'),
+              cursor: 'pointer',
+              padding: 0,
+            }}
+          >
+            <Check size={13} />
+          </button>
+        </form>
+      ) : (
+        sections.map((items, idx) => (
         <Fragment key={idx}>
           {idx > 0 && <div style={menuDividerStyle} />}
           {items}
         </Fragment>
-      ))}
+      ))
+      )}
     </div>
   );
 
