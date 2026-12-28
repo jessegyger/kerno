@@ -850,14 +850,15 @@ function restoreNames(before: Part, after: Part): Part {
     const bb = face.bbox();
     const normal = face.normalAt();
     const hits = named.filter((old) => !taken.has(old.name) && liesOn(face, bb, normal, old));
-    if (face.name) {
+    if (face.name && hits.length <= 1) {
       taken.add(face.name);
       for (const old of hits) taken.add(old.name);
       continue;
     }
     if (hits.length === 0) continue;
-    hits.sort((a, b) => b.area - a.area || a.name.localeCompare(b.name));
+    hits.sort((a, b) => (Math.abs(b.area - a.area) > 1e-4 ? b.area - a.area : a.name.localeCompare(b.name)));
     for (const old of hits) taken.add(old.name);
+    if (face.name === hits[0].name) continue;
     facesToName.push(face);
     namesToApply.push(hits[0].name);
   }

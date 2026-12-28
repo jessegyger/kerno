@@ -108,11 +108,23 @@ function applyDocDiffToDraft(
     nextRec: Record<string, T> | undefined,
     draftRec: Record<string, T> | undefined,
     assignTop: (v: Record<string, T> | undefined) => void,
+    preserveOrder = false,
   ) => {
     if (prevRec === nextRec) return;
     if (!prevRec || !nextRec || !draftRec) {
       assignTop(nextRec);
       return;
+    }
+    if (preserveOrder) {
+      const prevKeys = Object.keys(prevRec);
+      const nextKeys = Object.keys(nextRec);
+      const orderChanged =
+        prevKeys.length === nextKeys.length &&
+        prevKeys.some((key, index) => nextKeys[index] !== key);
+      if (orderChanged) {
+        assignTop(nextRec);
+        return;
+      }
     }
     for (const key of Object.keys(prevRec)) {
       if (!(key in nextRec)) delete draftRec[key];
@@ -125,9 +137,15 @@ function applyDocDiffToDraft(
   diffRecord(current.bodies, target.bodies, draft.bodies, (v) => {
     draft.bodies = v ?? {};
   });
-  diffRecord(current.parameters, target.parameters, draft.parameters, (v) => {
-    draft.parameters = v ?? {};
-  });
+  diffRecord(
+    current.parameters,
+    target.parameters,
+    draft.parameters,
+    (v) => {
+      draft.parameters = v ?? {};
+    },
+    true,
+  );
   diffRecord(current.metadata as unknown as Record<string, unknown>, target.metadata as unknown as Record<string, unknown>, draft.metadata as unknown as Record<string, unknown>, (v) => {
     if (v) draft.metadata = v as unknown as DocumentModel['metadata'];
   });

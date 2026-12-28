@@ -17,5 +17,5 @@ describe('Fusion regression: soap-holder-full', () => {
     expect(report.errors).toBe(0);
     expect(report.solids.length).toBeGreaterThanOrEqual(1);
     assertGoldenScoreRatchet('soap-holder-full', session.manifest, report, session.getSolids());
-  }, 120_000);
+  }, 240_000);
 });

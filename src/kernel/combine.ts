@@ -1,6 +1,6 @@
 import type { Face, Part } from '@classcad/smlibwasm';
 import { MEET_PLANE_MM } from '../solid/meet';
-import { mergeFocusBoxes, mergeSmoothSplits, type MergeFocusBox } from './mergeCoplanar';
+import { batchNameFacesOnPart, mergeFocusBoxes, mergeSmoothSplits, type MergeFocusBox } from './mergeCoplanar';
 
 export type CombineOperation = 'join' | 'cut' | 'intersect';
 
@@ -117,6 +117,83 @@ function bridgeTouchingFaces(
 }
 
 /**
+ * When SMLib `a.fuse(b)` merges two coplanar named faces (one from `a`, one from `b`),
+ * SMLib can pick either face's name depending on internal C++ face-table/heap order.
+ * Canonicalize any such merged coplanar face deterministically by (larger area, then
+ * lexicographic name) so warm-cached and cold rebuilds always produce identical NameTables.
+ */
+function canonicalizeFusedCoplanarNames(a: Part, b: Part, merged: Part): Part {
+  const boxA = fastPartBox(a);
+  const boxB = fastPartBox(b);
+  if (!boxesNear(boxA, boxB, 1e-2)) return merged;
+
+  type PlaneFaceInfo = {
+    name: string;
+    area: number;
+    nx: number;
+    ny: number;
+    nz: number;
+    d: number;
+    bb: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } };
+  };
+  const collectPlanar = (part: Part, otherBox: typeof boxA): PlaneFaceInfo[] => {
+    const out: PlaneFaceInfo[] = [];
+    for (const f of [...part.faces()]) {
+      if (!f.name || !f.isPlanar) continue;
+      const bb = f.bbox();
+      if (!boxesNear(bb, otherBox, 1e-2)) continue;
+      const n = f.normalAt();
+      const c = f.center();
+      out.push({
+        name: f.name,
+        area: f.area,
+        nx: n.x,
+        ny: n.y,
+        nz: n.z,
+        d: n.x * c.x + n.y * c.y + n.z * c.z,
+        bb,
+      });
+    }
+    return out;
+  };
+
+  const planarA = collectPlanar(a, boxB);
+  if (planarA.length === 0) return merged;
+  const planarB = collectPlanar(b, boxA);
+  if (planarB.length === 0) return merged;
+
+  const loserToWinner = new Map<string, string>();
+  for (const fa of planarA) {
+    for (const fb of planarB) {
+      if (fa.name === fb.name) continue;
+      if (fa.nx * fb.nx + fa.ny * fb.ny + fa.nz * fb.nz < 0.999) continue;
+      if (Math.abs(fa.d - fb.d) > 1e-3) continue;
+      if (!boxesNear(fa.bb, fb.bb, 1e-2)) continue;
+      const aWins =
+        Math.abs(fa.area - fb.area) > 1e-4 ? fa.area > fb.area : fa.name.localeCompare(fb.name) <= 0;
+      if (aWins) loserToWinner.set(fb.name, fa.name);
+      else loserToWinner.set(fa.name, fb.name);
+    }
+  }
+  if (loserToWinner.size === 0) return merged;
+
+  const mergedFaces = [...merged.faces()];
+  const existingNames = new Set(mergedFaces.map((f) => f.name).filter(Boolean));
+  const facesToRename: Face[] = [];
+  const nextNames: string[] = [];
+  for (const f of mergedFaces) {
+    if (!f.name) continue;
+    const winner = loserToWinner.get(f.name);
+    if (winner && !existingNames.has(winner)) {
+      facesToRename.push(f);
+      nextNames.push(winner);
+      existingNames.add(winner);
+    }
+  }
+  return facesToRename.length > 0 ? batchNameFacesOnPart(merged, facesToRename, nextNames) : merged;
+}
+
+/**
  * Fuse two solids, supporting intersecting bodies, flush zero-penetration
  * touching faces, and snapped hairline-gap touching faces.
  */
@@ -137,7 +214,8 @@ export function fuseTouchingParts(
       directUsable = false;
     }
     if (directUsable) {
-      return { part: skipMerge ? direct : mergeSmoothSplits(direct, partFocusBox(b)), connected: true };
+      const merged = skipMerge ? direct : mergeSmoothSplits(direct, partFocusBox(b));
+      return { part: canonicalizeFusedCoplanarNames(a, b, merged), connected: true };
     }
     const bridged = bridgeTouchingFaces(smlib, a, b, skipMerge);
     if (bridged) return { part: bridged, connected: true };

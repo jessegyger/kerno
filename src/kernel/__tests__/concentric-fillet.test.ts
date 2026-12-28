@@ -197,7 +197,7 @@ describe('Uniform-wall concentric fillets, thin-wall ordering & G2/G3 handling',
     // Tight bracketed max-radius search [loHintMm, hiHintMm] nails the exact Mitre limit on a 20mm cube (~5.78mm)
     const cube20 = adapter.createBox('cube20', 20, 20, 20);
     const all12 = [...cube20.nameTable.edges.keys()];
-    const bracketed = adapter.findMaxFilletRadius(cube20.shape, all12, 1200, {
+    const bracketed = adapter.findMaxFilletRadius(cube20.shape, all12, 10_000, {
       cornerFlavor: 'mitre',
       loHintMm: 4,
       hiHintMm: 14,

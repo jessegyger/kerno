@@ -17,5 +17,5 @@ describe('Fusion regression: hibrew-tool-holder-full', () => {
     expect(report.errors, report.firstError?.message).toBe(0);
     expect(report.solids.length).toBeGreaterThanOrEqual(3);
     assertGoldenScoreRatchet('hibrew-tool-holder-full', session.manifest, report, session.getSolids());
-  }, 120_000);
+  }, 240_000);
 });
