@@ -372,13 +372,13 @@ export function sanitizeViewCubePreference(incoming: ViewCubePreferenceSync | un
     if (typeof val !== 'number' || !Number.isFinite(val)) return undefined;
     return Math.round(Math.min(max, Math.max(min, val)));
   };
-  const size = clampNum(incoming.size, 36, 110);
+  const size = clampNum(incoming.size, 24, 240);
   if (size !== undefined) out.size = size;
   const right = clampNum(incoming.right, 24, 4000);
   if (right !== undefined) out.right = right;
   const top = clampNum(incoming.top, 24, 4000);
   if (top !== undefined) out.top = top;
-  const mobileSize = clampNum(incoming.mobileSize, 32, 80);
+  const mobileSize = clampNum(incoming.mobileSize, 24, 160);
   if (mobileSize !== undefined) out.mobileSize = mobileSize;
   const mobileRight = clampNum(incoming.mobileRight, 24, 2000);
   if (mobileRight !== undefined) out.mobileRight = mobileRight;

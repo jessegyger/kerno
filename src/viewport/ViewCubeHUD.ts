@@ -25,10 +25,12 @@ const CORNER_HOVER_OFFSET = 0.018;
 const EDGE_HOVER_WIDTH_SCALE = 1.45;
 const EDGE_HOVER_LENGTH_SCALE = 0.9;
 const EDGE_HOVER_OFFSET = 0.014;
-export const DEFAULT_VIEWCUBE_DESKTOP_SIZE = 68;
+export const DEFAULT_VIEWCUBE_DESKTOP_SIZE = 94;
 export const DEFAULT_VIEWCUBE_MOBILE_SIZE = 44;
-export const VIEWCUBE_MIN_SIZE = 36;
-export const VIEWCUBE_MAX_SIZE = 110;
+export const VIEWCUBE_MIN_SIZE = 24;
+export const VIEWCUBE_MAX_SIZE = 240;
+export const VIEWCUBE_MOBILE_MIN_SIZE = 24;
+export const VIEWCUBE_MOBILE_MAX_SIZE = 160;
 
 export const VIEWCUBE_EDGE_CHAMFERS: ReadonlyArray<{
   normal: readonly [number, number, number];
@@ -1019,8 +1021,8 @@ export class ViewCubeHUD {
       const cy = state.centerY ?? this.getCenterScreen().y;
       const dist = Math.hypot(e.clientX - cx, e.clientY - cy);
       const isMobile = chromeInsets(this.width).phone;
-      const minSize = isMobile ? 32 : VIEWCUBE_MIN_SIZE;
-      const maxSize = isMobile ? 80 : VIEWCUBE_MAX_SIZE;
+      const minSize = isMobile ? VIEWCUBE_MOBILE_MIN_SIZE : VIEWCUBE_MIN_SIZE;
+      const maxSize = isMobile ? VIEWCUBE_MOBILE_MAX_SIZE : VIEWCUBE_MAX_SIZE;
       const nextSize = Math.round(Math.min(maxSize, Math.max(minSize, dist / 0.76)));
       if (isMobile) {
         this.prefs = { ...this.prefs, mobileSize: nextSize };

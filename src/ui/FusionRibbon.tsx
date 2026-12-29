@@ -347,7 +347,7 @@ export function FusionRibbon() {
   const isDockedTop = pos.dockedTop === true && !dragCoords;
   const isLocked = pos.locked === true;
 
-  const { solidGroups, sketchGroups, allToolsById } = useMemo(() => {
+  const { solidGroups, sketchGroups, allToolsById, toolColorById } = useMemo(() => {
     const sections = sketchSections();
     const sketchTools = sections.find((s) => s.section === 'Draw' || s.section === 'Sketch')?.tools ?? [];
     const constraintTools = sections.find((s) => s.section === 'Constraints')?.tools ?? [];
@@ -360,6 +360,13 @@ export function FusionRibbon() {
 
     const allPool = [...sketchTools, ...constraintTools, ...solidTools, ...primitiveTools, ...rawConstruct];
     const byId = new Map(allPool.map((t) => [t.id, t]));
+    const colorById = new Map<string, string>();
+    for (const t of sketchTools) colorById.set(t.id, cssVar('palette-sketch'));
+    for (const t of constraintTools) colorById.set(t.id, cssVar('palette-constraints'));
+    for (const t of solidTools) colorById.set(t.id, cssVar('palette-solid'));
+    for (const t of primitiveTools) colorById.set(t.id, cssVar('palette-primitives'));
+    for (const t of constructPlanes) colorById.set(t.id, cssVar('palette-construction'));
+    for (const t of inspectTools) colorById.set(t.id, cssVar('palette-analysis'));
 
     const solidCreateAll = solidTools.filter((t) => SOLID_CREATE_ALL.has(t.id));
     const solidModifyAll = solidTools.filter((t) => !SOLID_CREATE_ALL.has(t.id));
@@ -483,7 +490,7 @@ export function FusionRibbon() {
         : []),
     ];
 
-    return { solidGroups: solid, sketchGroups: sketch, allToolsById: byId };
+    return { solidGroups: solid, sketchGroups: sketch, allToolsById: byId, toolColorById: colorById };
   }, [pinnedOverrides]);
 
   const currentGroups = tab === 'sketch' ? sketchGroups : solidGroups;
@@ -2290,7 +2297,7 @@ export function FusionRibbon() {
                 const tool = allToolsById.get(entry.toolId);
                 if (!tool) return null;
                 const group = groupsById.get(entry.groupId);
-                const color = group?.color ?? cssVar('palette-solid');
+                const color = toolColorById.get(tool.id) ?? group?.color ?? cssVar('palette-solid');
                 const active =
                   (drawing && tool.id === drawTool) ||
                   activeToolId === tool.id ||
@@ -2453,7 +2460,8 @@ export function FusionRibbon() {
             const isOpen = openDropdown?.groupId === group.id;
             const inlineGroupedMode = ribbonStyle.dropdownPlacement === 'inline' && ribbonStyle.inlineGrouped;
             const hideFooterDropdown = ribbonStyle.dropdownPlacement !== 'bottom';
-            const showDraggableDivider = !chrome.phone && (inlineGroupedMode || gIdx < displayGroups.length - 1);
+            const isLastGroup = gIdx === displayGroups.length - 1;
+            const showDraggableDivider = !chrome.phone;
             const isDraggingThisDivider = dividerDrag?.groupId === group.id;
             const dividerHot = isDraggingThisDivider || hoveredDividerGroupId === group.id;
             const slackPx = isDraggingThisDivider ? dividerDrag.slackPx : 0;
@@ -2572,6 +2580,7 @@ export function FusionRibbon() {
                       (drawing && tool.id === drawTool) ||
                       activeToolId === tool.id ||
                       constraintTool === tool.id;
+                    const toolColor = toolColorById.get(tool.id) ?? group.color;
                     const tooltip = tool.shortcut ? `${tool.label} (${tool.shortcut})` : tool.label;
                     const isDropBefore =
                       itemDrag?.dropTarget?.groupId === group.id && itemDrag.dropTarget.index === idx;
@@ -2612,7 +2621,7 @@ export function FusionRibbon() {
                           title={tooltip}
                           onPointerDown={(ev) =>
                             beginRibbonItemDrag(
-                              { kind: 'pinned', groupId: group.id, index: idx, tool, color: group.color },
+                              { kind: 'pinned', groupId: group.id, index: idx, tool, color: toolColor },
                               ev,
                             )
                           }
@@ -2663,7 +2672,7 @@ export function FusionRibbon() {
                               flexShrink: 0,
                               color: active
                                 ? cssVar('accent')
-                                : `color-mix(in srgb, ${group.color} 45%, ${cssVar('text-faint')})`,
+                                : `color-mix(in srgb, ${toolColor} 45%, ${cssVar('text-faint')})`,
                             }}
                           >
                             <span
@@ -2779,7 +2788,7 @@ export function FusionRibbon() {
                       borderRadius: 2,
                       background: !isLocked && dividerHot
                         ? cssVar('accent')
-                        : inlineGroupedMode
+                        : inlineGroupedMode || isLastGroup
                           ? 'transparent'
                           : cssVar('border'),
                       transition: 'width 100ms ease, background-color 100ms ease',

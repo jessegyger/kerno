@@ -175,10 +175,11 @@ describe('ViewCube corner and edge hit picking', () => {
     expect(mouseHit?.kind).toBe('edge');
     expect(mouseHit?.index).toBe(edgeIdx);
 
-    // 9px off the edge: outside desktop edge radius (~6.8px) but inside touch edge radius (~10.2px)
+    // 12.5% of cubeScale off the edge: outside desktop edge radius (10%) but inside touch edge radius (15%)
+    const touchOnlyOffset = scale * 0.125;
     const farMouse = pickViewCubeCornerOrEdge({
       hudX: edgeMid.x,
-      hudY: edgeMid.y - 9,
+      hudY: edgeMid.y - touchOnlyOffset,
       cubeCenterX: 0,
       cubeCenterY: 0,
       cubeScale: scale,
@@ -187,7 +188,7 @@ describe('ViewCube corner and edge hit picking', () => {
     });
     const farTouch = pickViewCubeCornerOrEdge({
       hudX: edgeMid.x,
-      hudY: edgeMid.y - 9,
+      hudY: edgeMid.y - touchOnlyOffset,
       cubeCenterX: 0,
       cubeCenterY: 0,
       cubeScale: scale,

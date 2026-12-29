@@ -783,7 +783,7 @@ export function SketchToolbar() {
           scrollPrevY = ev.clientY;
           return;
         }
-        if (isMenuCatalog) {
+        if (isMenuCatalog && !isMouse) {
           const intent = classifyMenuDragIntent(dx, dy, customizing);
           if (intent === 'pending') return;
           if (intent === 'scroll') {
@@ -798,7 +798,7 @@ export function SketchToolbar() {
             return;
           }
         } else {
-          const threshold = isShiftItem && !customizing ? 14 : customizing ? 6 : isMouse ? 10 : 8;
+          const threshold = isShiftItem && !customizing ? 14 : customizing ? 6 : isMenuCatalog ? 8 : isMouse ? 10 : 8;
           if (dist < threshold) return;
         }
         if (isShiftItem && !customizing && useTouchShiftStore.getState().crosshair) return;
