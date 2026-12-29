@@ -102,7 +102,7 @@ import { allBodiesCenter, bodyCenter, bodyOwnsSolid, highlightBody } from '../ui
 import { FeatureMenu, featureForFace } from '../ui/featureMenu';
 import { TOUCH_SHIFT_AIM_OFFSET_X, TOUCH_SHIFT_AIM_OFFSET_Y, isTouchShiftActive, useTouchShiftStore } from '../ui/touchShiftStore';
 import { raiseSurfaceAbove } from '../ui/windowFocus';
-import { injectBackfaceEdgeCull, injectEdgeDepthPull, injectSurfaceOverlayDepthPull, matchesFaceTarget, MODEL_EDGE_DEPTH_BIAS, modelEdgeStyle, solidFaceDepthBias, solidFaceStyle } from './faceStyle';
+import { injectBackfaceEdgeCull, injectEdgeDepthPull, injectOverhangHeatmapShader, matchesFaceTarget, MODEL_EDGE_DEPTH_BIAS, modelEdgeStyle, solidFaceDepthBias, solidFaceStyle } from './faceStyle';
 import { buildFaceNormalLookup, type EdgePolylineEntry, packEdgePolylinesWithFaceNormals } from './edgeFaceNormals';
 import { depthRangeChanged, fitOrthoDepthRange, visibleContentBounds } from './depthFit';
 import { bindShellGhost, closedShellGhostBody, SHELL_GHOST_NEAR_OPACITY, updateShellGhostDepth } from './shellGhost';
@@ -11797,7 +11797,19 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       clear();
       const hasPrintProfile = (document.printProfiles?.length ?? 0) > 0;
       const draftHasPreview = Boolean(draftActive && draftPreviewBodyIdRef.current && draftPreviewGroupRef.current.children.length > 0);
-      const holeHasDragMesh = Boolean(holeActive && holeDragReplaceBodyIdRef.current && holeDragMeshGroupRef.current.children.length > 0);
+      const holeHandoffJustFinished = Boolean(
+        holeHandoffActiveRef.current &&
+          !holePreviewDrag &&
+          previewSolids &&
+          previewSolids !== holeHandoffPreviewRef.current &&
+          previewSolids.length > 0,
+      );
+      const holeHasDragMesh = Boolean(
+        holeActive &&
+          !holeHandoffJustFinished &&
+          holeDragReplaceBodyIdRef.current &&
+          holeDragMeshGroupRef.current.children.length > 0,
+      );
       const extrudeJoinPreviewActive = Boolean(
         extrudeActive &&
           extrudeOperation === 'join' &&
@@ -11830,11 +11842,26 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         return;
       }
 
-      // Include live Draft, Hole, and Sketch Extrude Join fast drag meshes.
+      // Include live Draft, Hole, and Sketch Extrude Join fast drag meshes, and always use
+      // zoom-refined face meshes when present so overhang triangles match the rendered solid 1:1.
       let solidsForOverhang: {
         bodyId?: string;
         faces: readonly { positions: Float32Array; normals?: Float32Array; indices: Uint32Array }[];
-      }[] = displaySolids.slice();
+      }[] =
+        !previewSolids && refinedFaceDataRef.current.size > 0
+          ? displaySolids.map((s) => ({
+              ...s,
+              faces: s.faces.map((f) => {
+                const refFace =
+                  f.kernelFaceIndex !== undefined
+                    ? refinedFaceDataRef.current.get(`${s.bodyId}|${f.kernelFaceIndex}`)
+                    : undefined;
+                return refFace
+                  ? { ...f, positions: refFace.positions, normals: refFace.normals, indices: refFace.indices }
+                  : f;
+              }),
+            }))
+          : displaySolids.slice();
 
       const extractGroupFaces = (grp: THREE.Group, excludeRoots?: Set<THREE.Object3D>) => {
         const list: { positions: Float32Array; normals?: Float32Array; indices: Uint32Array }[] = [];
@@ -12114,20 +12141,24 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         for (const entry of result.byBody) {
           const geo = new THREE.BufferGeometry();
           geo.setAttribute('position', new THREE.BufferAttribute(entry.positions, 3));
-          geo.setAttribute('color', new THREE.BufferAttribute(entry.colors, 3));
+          geo.setAttribute('normal', new THREE.BufferAttribute(entry.normals, 3));
+          const uniforms = {
+            uOverhangUp: { value: new THREE.Vector3(entry.upAxis[0], entry.upAxis[1], entry.upAxis[2]).normalize() },
+            uOverhangThresholdDeg: { value: entry.thresholdDeg },
+            uOverhangCriticalDeg: { value: entry.criticalDeg },
+          };
           const mat = new THREE.MeshBasicMaterial({
-            vertexColors: true,
             transparent: true,
             opacity: overhangActive ? 0.72 : 0.65,
-            side: THREE.DoubleSide,
+            side: THREE.FrontSide,
             depthWrite: false,
             polygonOffset: true,
-            polygonOffsetFactor: -4,
-            polygonOffsetUnits: -8,
+            polygonOffsetFactor: 0,
+            polygonOffsetUnits: -4,
           });
-          mat.customProgramCacheKey = () => 'gcad-overhang-overlay';
+          mat.customProgramCacheKey = () => 'gcad-overhang-heatmap-v2';
           mat.onBeforeCompile = (shader) => {
-            injectSurfaceOverlayDepthPull(shader);
+            injectOverhangHeatmapShader(shader, uniforms);
           };
           const mesh = new THREE.Mesh(geo, mat);
           mesh.renderOrder = 25;
@@ -12156,6 +12187,8 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     draftFaces,
     draftPullPlane,
     holeActive,
+    holePreviewDrag,
+    zoomRefineTick,
     extrudeActive,
     extrudeOperation,
     extrudeFace,
@@ -13887,6 +13920,8 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         holeHandoffActiveRef.current = false;
         holeHandoffPreviewRef.current = undefined;
         clearDragMesh();
+        applyPullHideRef.current();
+        refreshOverhangOverlayRef.current();
       } else {
         // Still waiting for the ~20ms worker reply — keep showing our exact cut mesh (zero flash!).
         applyPullHideRef.current();
@@ -13895,11 +13930,13 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     }
 
     if (!holeActive || (!holePreviewDrag && !holeXray && holeOffsetMode !== 'offset') || !holePlacement) {
+      const hadDragMesh = holeDragReplaceBodyIdRef.current !== null || holeDragMeshGroupRef.current.children.length > 0;
       holeHandoffActiveRef.current = false;
       holeHandoffPreviewRef.current = undefined;
       clearDragMesh();
       syncHoleCutPreview(group, null);
       applyPullHideRef.current();
+      if (hadDragMesh) refreshOverhangOverlayRef.current();
       return;
     }
 

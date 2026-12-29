@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { injectSurfaceOverlayDepthPull, matchesFaceTarget, MODEL_EDGE_DEPTH_BIAS, solidFaceDepthBias } from './faceStyle';
+import { injectOverhangHeatmapShader, injectSurfaceOverlayDepthPull, matchesFaceTarget, MODEL_EDGE_DEPTH_BIAS, solidFaceDepthBias } from './faceStyle';
 
 describe('solidFaceDepthBias', () => {
   it('places selected, hovered, and default coplanar faces in distinct depth tiers behind edges and sketches', () => {
@@ -90,6 +90,38 @@ describe('injectSurfaceOverlayDepthPull', () => {
     expect(clipIdx).toBeGreaterThan(-1);
     expect(pullIdx).toBeGreaterThan(clipIdx);
     expect(shader.vertexShader).toContain('gl_Position = projectionMatrix * kernoPullMv;');
+  });
+});
+
+describe('injectOverhangHeatmapShader', () => {
+  it('evaluates per-pixel overhang angle after clipping_planes_fragment with smoothstep feather', () => {
+    const shader = {
+      vertexShader: [
+        '#include <common>',
+        '#include <begin_vertex>',
+        '#include <project_vertex>',
+        '#include <clipping_planes_vertex>',
+      ].join('\n'),
+      fragmentShader: [
+        '#include <common>',
+        'vec4 diffuseColor = vec4( diffuse, opacity );',
+        '#include <clipping_planes_fragment>',
+        '#include <opaque_fragment>',
+      ].join('\n'),
+      uniforms: {} as Record<string, { value: unknown }>,
+    };
+    injectOverhangHeatmapShader(shader, {
+      uOverhangUp: { value: [0, 0, 1] },
+      uOverhangThresholdDeg: { value: 45 },
+      uOverhangCriticalDeg: { value: 55 },
+    });
+    expect(shader.vertexShader).toContain('vOverhangWorldNormal = normalize( mat3( modelMatrix ) * normal );');
+    expect(shader.vertexShader).toContain('vec4 kernoPullMv = mvPosition;');
+    const fragClipIdx = shader.fragmentShader.indexOf('#include <clipping_planes_fragment>');
+    const smoothIdx = shader.fragmentShader.indexOf('smoothstep( uOverhangThresholdDeg');
+    expect(fragClipIdx).toBeGreaterThan(-1);
+    expect(smoothIdx).toBeGreaterThan(fragClipIdx);
+    expect(shader.uniforms.uOverhangThresholdDeg?.value).toBe(45);
   });
 });
 

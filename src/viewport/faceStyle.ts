@@ -191,16 +191,82 @@ export function injectSurfaceOverlayDepthPull(shader: { vertexShader: string }):
 			if ( kernoPersp ) {
 				float kernoLen = length( kernoPullMv.xyz );
 				if ( kernoPullMv.z < 0.0 && kernoLen > 0.0 ) {
-					float kernoDist = min( clamp( 0.00045 * - kernoPullMv.z, 0.02, 0.15 ), kernoLen * 0.5 );
+					float kernoDist = min( clamp( 0.0005 * - kernoPullMv.z, 0.025, 0.12 ), kernoLen * 0.5 );
 					kernoPullMv.xyz -= ( kernoPullMv.xyz / kernoLen ) * kernoDist;
 				}
 			} else {
-				float kernoDist = clamp( 0.001 / max( abs( projectionMatrix[ 1 ][ 1 ] ), 1e-6 ), 0.02, 0.15 );
+				float kernoDist = clamp( 0.001 / max( abs( projectionMatrix[ 1 ][ 1 ] ), 1e-6 ), 0.025, 0.12 );
 				kernoPullMv.z += kernoDist;
 			}
 			gl_Position = projectionMatrix * kernoPullMv;
 		}`,
   );
+}
+
+/**
+ * Injects per-pixel overhang heatmap shading into a `MeshBasicMaterial`, evaluating
+ * the exact smooth interpolated world normal at every fragment with a 1.2° anti-aliased
+ * feather so curved walls and teardrop roofs never break into diagonal triangle shards
+ * or vibrate near the overhang threshold, while preserving native section clipping planes.
+ */
+export function injectOverhangHeatmapShader(
+  shader: {
+    vertexShader: string;
+    fragmentShader: string;
+    uniforms: Record<string, { value: unknown }>;
+  },
+  uniforms: {
+    uOverhangUp: { value: unknown };
+    uOverhangThresholdDeg: { value: number };
+    uOverhangCriticalDeg: { value: number };
+  },
+): void {
+  shader.uniforms.uOverhangUp = uniforms.uOverhangUp;
+  shader.uniforms.uOverhangThresholdDeg = uniforms.uOverhangThresholdDeg;
+  shader.uniforms.uOverhangCriticalDeg = uniforms.uOverhangCriticalDeg;
+
+  shader.vertexShader = shader.vertexShader
+    .replace(
+      '#include <common>',
+      `#include <common>
+varying vec3 vOverhangWorldNormal;`,
+    )
+    .replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+	vOverhangWorldNormal = normalize( mat3( modelMatrix ) * normal );`,
+    );
+
+  injectSurfaceOverlayDepthPull(shader);
+
+  shader.fragmentShader = shader.fragmentShader
+    .replace(
+      '#include <common>',
+      `#include <common>
+varying vec3 vOverhangWorldNormal;
+uniform vec3 uOverhangUp;
+uniform float uOverhangThresholdDeg;
+uniform float uOverhangCriticalDeg;`,
+    )
+    .replace(
+      '#include <clipping_planes_fragment>',
+      `#include <clipping_planes_fragment>
+	{
+		float kernoNLen = length( vOverhangWorldNormal );
+		if ( kernoNLen < 1e-6 ) discard;
+		vec3 kernoN = vOverhangWorldNormal / kernoNLen;
+		float kernoDown = clamp( -dot( kernoN, uOverhangUp ), 0.0, 1.0 );
+		float kernoAngle = asin( kernoDown ) * 57.295779513;
+		float kernoFade = smoothstep( uOverhangThresholdDeg, uOverhangThresholdDeg + 1.2, kernoAngle );
+		if ( kernoFade <= 0.004 ) discard;
+		float kernoSpan = max( 1.0, uOverhangCriticalDeg - uOverhangThresholdDeg );
+		float kernoT = clamp( ( kernoAngle - uOverhangThresholdDeg ) / kernoSpan, 0.0, 1.0 );
+		vec3 kernoCol = kernoT <= 0.5
+			? mix( vec3( 0.98, 0.80, 0.08 ), vec3( 0.98, 0.45, 0.09 ), kernoT * 2.0 )
+			: mix( vec3( 0.98, 0.45, 0.09 ), vec3( 1.00, 0.12, 0.30 ), ( kernoT - 0.5 ) * 2.0 );
+		diffuseColor = vec4( kernoCol, opacity * kernoFade );
+	}`,
+    );
 }
 
 /**

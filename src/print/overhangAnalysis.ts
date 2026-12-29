@@ -16,8 +16,13 @@ export interface OverhangStats {
 
 export interface OverhangBodyBuffers {
   bodyId?: string;
+  /** Unclipped candidate triangles (with smooth vertex normals) for the per-pixel GPU overhang shader. */
   positions: Float32Array;
+  normals: Float32Array;
   colors: Float32Array;
+  upAxis: [number, number, number];
+  thresholdDeg: number;
+  criticalDeg: number;
 }
 
 export interface OverhangOverlayBuffers {
@@ -152,6 +157,134 @@ function overhangColorForAngle(
 }
 
 /**
+ * Computes interior-angle-weighted smooth vertex normals for a face mesh, welding
+ * coincident vertices by 3D position (with a 45° crease guard) so BOTH indexed B-Rep
+ * faces AND non-indexed Manifold drag meshes get silky-smooth, bias-free normals
+ * without hard color banding or diagonal front-vs-back tilt.
+ */
+function computeAngleWeightedFaceNormals(
+  pos: Float32Array,
+  idx: Uint32Array,
+): Float32Array {
+  const triCount = Math.floor(idx.length / 3);
+  const triN = new Float32Array(triCount * 3);
+  const triW = new Float32Array(triCount * 3);
+  const byPos = new Map<string, number[]>();
+  const vertKeys = new Array<string>(Math.floor(pos.length / 3));
+
+  const keyFor = (vi: number): string => {
+    let k = vertKeys[vi];
+    if (k === undefined) {
+      const i = vi * 3;
+      k = `${Math.round(pos[i]! * 1e3)},${Math.round(pos[i + 1]! * 1e3)},${Math.round(pos[i + 2]! * 1e3)}`;
+      vertKeys[vi] = k;
+    }
+    return k;
+  };
+
+  for (let t = 0; t < triCount; t += 1) {
+    const v0 = idx[t * 3]!;
+    const v1 = idx[t * 3 + 1]!;
+    const v2 = idx[t * 3 + 2]!;
+    const i0 = v0 * 3;
+    const i1 = v1 * 3;
+    const i2 = v2 * 3;
+    const ax = pos[i0]!, ay = pos[i0 + 1]!, az = pos[i0 + 2]!;
+    const bx = pos[i1]!, by = pos[i1 + 1]!, bz = pos[i1 + 2]!;
+    const cx = pos[i2]!, cy = pos[i2 + 1]!, cz = pos[i2 + 2]!;
+
+    const abx = bx - ax, aby = by - ay, abz = bz - az;
+    const acx = cx - ax, acy = cy - ay, acz = cz - az;
+    const bcx = cx - bx, bcy = cy - by, bcz = cz - bz;
+
+    const nx = aby * acz - abz * acy;
+    const ny = abz * acx - abx * acz;
+    const nz = abx * acy - aby * acx;
+    const twiceArea = Math.hypot(nx, ny, nz);
+    if (twiceArea < 1e-10) continue;
+    const fnx = nx / twiceArea;
+    const fny = ny / twiceArea;
+    const fnz = nz / twiceArea;
+
+    const lAB = Math.hypot(abx, aby, abz);
+    const lAC = Math.hypot(acx, acy, acz);
+    const lBC = Math.hypot(bcx, bcy, bcz);
+    if (lAB < 1e-10 || lAC < 1e-10 || lBC < 1e-10) continue;
+
+    const cos0 = Math.max(-1, Math.min(1, (abx * acx + aby * acy + abz * acz) / (lAB * lAC)));
+    const cos1 = Math.max(-1, Math.min(1, (-abx * bcx - aby * bcy - abz * bcz) / (lAB * lBC)));
+    const cos2 = Math.max(-1, Math.min(1, (acx * bcx + acy * bcy + acz * bcz) / (lAC * lBC)));
+
+    triN[t * 3] = fnx;
+    triN[t * 3 + 1] = fny;
+    triN[t * 3 + 2] = fnz;
+    triW[t * 3] = Math.acos(cos0);
+    triW[t * 3 + 1] = Math.acos(cos1);
+    triW[t * 3 + 2] = Math.acos(cos2);
+
+    // Register (triIndex * 3 + corner) at each welded 3D position
+    const corners = [v0, v1, v2];
+    for (let c = 0; c < 3; c += 1) {
+      const k = keyFor(corners[c]!);
+      let list = byPos.get(k);
+      if (!list) {
+        list = [];
+        byPos.set(k, list);
+      }
+      list.push(t * 3 + c);
+    }
+  }
+
+  // Crease threshold ~45° so smooth curved walls blend across non-indexed Manifold triangles
+  // while sharp 90° edges (box walls, flat caps) stay crisp.
+  const smoothCos = Math.cos((45 * Math.PI) / 180);
+  const norms = new Float32Array(pos.length);
+
+  for (let t = 0; t < triCount; t += 1) {
+    const fnx = triN[t * 3]!;
+    const fny = triN[t * 3 + 1]!;
+    const fnz = triN[t * 3 + 2]!;
+    if (fnx === 0 && fny === 0 && fnz === 0) continue;
+
+    for (let c = 0; c < 3; c += 1) {
+      const vi = idx[t * 3 + c]!;
+      const k = keyFor(vi);
+      const list = byPos.get(k);
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      if (list) {
+        for (let m = 0; m < list.length; m += 1) {
+          const entry = list[m]!;
+          const ot = Math.floor(entry / 3);
+          const onx = triN[ot * 3]!;
+          const ony = triN[ot * 3 + 1]!;
+          const onz = triN[ot * 3 + 2]!;
+          if (fnx * onx + fny * ony + fnz * onz >= smoothCos) {
+            const w = triW[entry]!;
+            sx += onx * w;
+            sy += ony * w;
+            sz += onz * w;
+          }
+        }
+      }
+      const len = Math.hypot(sx, sy, sz);
+      const outI = vi * 3;
+      if (len > 1e-8) {
+        norms[outI] = sx / len;
+        norms[outI + 1] = sy / len;
+        norms[outI + 2] = sz / len;
+      } else {
+        norms[outI] = fnx;
+        norms[outI + 1] = fny;
+        norms[outI + 2] = fnz;
+      }
+    }
+  }
+  return norms;
+}
+
+/**
  * Build smooth per-vertex-colored triangle buffers highlighting marginal (amber) and critical (crimson)
  * overhangs across all visible solid bodies (using smooth vertex normals when available so curved arches
  * and teardrops are 100% symmetric with zero flat-quad snapping bias).
@@ -177,6 +310,7 @@ export function computeOverhangOverlay(
     const bodyId = solid.bodyId;
     if (bodyId && doc.bodies[bodyId]?.visible === false) continue;
     const bodyPos: number[] = [];
+    const bodyNrm: number[] = [];
     const bodyCol: number[] = [];
 
     const up = bodyId ? bodyPrintUpAxis(doc.bodies[bodyId]) : ([0, 0, 1] as [number, number, number]);
@@ -213,10 +347,14 @@ export function computeOverhangOverlay(
 
     for (const face of solid.faces) {
       const pos = face.positions;
-      const nrm = face.normals && face.normals.length === pos.length ? face.normals : null;
       const idx = face.indices;
+      // Compute unbiased angle-weighted vertex normals from triangle geometry so diagonal
+      // quad splits on straight extrusions and fillets never tilt front vs back normals.
+      const nrm = computeAngleWeightedFaceNormals(pos, idx);
       const facePos: number[] = [];
       const faceCol: number[] = [];
+      const faceRawPos: number[] = [];
+      const faceRawNrm: number[] = [];
       let faceMarginalArea = 0;
       let faceCriticalArea = 0;
       let faceMaxAngle = 0;
@@ -261,21 +399,28 @@ export function computeOverhangOverlay(
         const twiceArea = Math.hypot(nx, ny, nz);
         if (twiceArea < 1e-8) continue;
 
-        const faceAngle = overhangAngleFromVerticalDeg(nx, ny, nz, up);
-        const vertAngle = (idx3: number): number => {
-          if (!nrm) return faceAngle;
+        const invLen = 1 / twiceArea;
+        const fnx = nx * invLen;
+        const fny = ny * invLen;
+        const fnz = nz * invLen;
+        const vertNormal = (idx3: number): [number, number, number] => {
+          if (!nrm) return [fnx, fny, fnz];
           const vnx = nrm[idx3]!;
           const vny = nrm[idx3 + 1]!;
           const vnz = nrm[idx3 + 2]!;
-          if (Math.hypot(vnx, vny, vnz) < 1e-6) return faceAngle;
-          return overhangAngleFromVerticalDeg(vnx, vny, vnz, up);
+          const len = Math.hypot(vnx, vny, vnz);
+          if (len < 1e-6) return [fnx, fny, fnz];
+          return [vnx / len, vny / len, vnz / len];
         };
-        const a0 = vertAngle(i0);
-        const a1 = vertAngle(i1);
-        const a2 = vertAngle(i2);
+        const n0 = vertNormal(i0);
+        const n1 = vertNormal(i1);
+        const n2 = vertNormal(i2);
+        const a0 = overhangAngleFromVerticalDeg(n0[0], n0[1], n0[2], up);
+        const a1 = overhangAngleFromVerticalDeg(n1[0], n1[1], n1[2], up);
+        const a2 = overhangAngleFromVerticalDeg(n2[0], n2[1], n2[2], up);
         const iso = thresholdDeg + 0.5;
         const vertMax = Math.max(a0, a1, a2);
-        if (vertMax < iso) continue;
+        if (vertMax < thresholdDeg - 1.5) continue;
 
         // Ignore triangles resting directly on the build plate (within 0.08 mm of minAlongUp).
         const h0 = ax * up[0] + ay * up[1] + az * up[2];
@@ -288,6 +433,13 @@ export function computeOverhangOverlay(
         ) {
           continue;
         }
+
+        // Preserve the unclipped original triangle + smooth vertex normals for the GPU
+        // per-pixel fragment shader so curved/teardrop walls never get jagged diagonal shards.
+        faceRawPos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+        faceRawNrm.push(n0[0], n0[1], n0[2], n1[0], n1[1], n1[2], n2[0], n2[1], n2[2]);
+
+        if (vertMax < iso) continue;
 
         const emitTri = (
           p0x: number, p0y: number, p0z: number, v0: number,
@@ -375,15 +527,22 @@ export function computeOverhangOverlay(
       for (let k = 0; k < facePos.length; k += 1) {
         outPos.push(facePos[k]!);
         outCol.push(faceCol[k]!);
-        bodyPos.push(facePos[k]!);
         bodyCol.push(faceCol[k]!);
+      }
+      for (let k = 0; k < faceRawPos.length; k += 1) {
+        bodyPos.push(faceRawPos[k]!);
+        bodyNrm.push(faceRawNrm[k]!);
       }
     }
     if (bodyPos.length > 0) {
       byBody.push({
         bodyId,
         positions: new Float32Array(bodyPos),
+        normals: new Float32Array(bodyNrm),
         colors: new Float32Array(bodyCol),
+        upAxis: [up[0], up[1], up[2]],
+        thresholdDeg,
+        criticalDeg,
       });
     }
   }

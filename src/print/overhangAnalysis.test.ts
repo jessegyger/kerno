@@ -76,4 +76,54 @@ describe('computeOverhangOverlay', () => {
     expect(res.positions.length).toBe(18);
     expect(res.stats.criticalAreaMm2).toBeCloseTo(100, 3);
   });
+
+  it('produces identical front and back overhang normals on diagonally-split straight extruded quads', () => {
+    // Two adjacent straight strips extruded along Y from -20 to +20 (like a fillet or teardrop roof):
+    // Strip 1 has slope 48° overhang, Strip 2 has slope 55° overhang, both split diagonally.
+    const rad48 = (48 * Math.PI) / 180;
+    const rad55 = (55 * Math.PI) / 180;
+    // Cross-section points in XZ (normal pointing downward-inward: (-cos, 0, -sin))
+    const p0: [number, number] = [0, 10];
+    const p1: [number, number] = [10 * Math.sin(rad48), 10 + 10 * Math.cos(rad48)];
+    const p2: [number, number] = [p1[0] + 10 * Math.sin(rad55), p1[1] + 10 * Math.cos(rad55)];
+    const positions = new Float32Array([
+      // Front (y = -20): verts 0, 1, 2
+      p0[0], -20, p0[1],
+      p1[0], -20, p1[1],
+      p2[0], -20, p2[1],
+      // Back (y = +20): verts 3, 4, 5
+      p0[0], 20, p0[1],
+      p1[0], 20, p1[1],
+      p2[0], 20, p2[1],
+    ]);
+    // Asymmetric diagonal split: vert 1 touches 3 tris, vert 4 touches 3 tris, vert 0 touches 2, vert 3 touches 1!
+    const indices = new Uint32Array([
+      0, 3, 1,
+      1, 3, 4,
+      1, 4, 2,
+      2, 4, 5,
+    ]);
+    const res = computeOverhangOverlay(
+      [{ bodyId: 'bodyA', faces: [makeFloorQuad(0), { positions, indices }] }],
+      doc,
+      45,
+    );
+    const body = res.byBody[0]!;
+    // Compare normal at front shared vertex (1: y=-20) vs back shared vertex (4: y=+20)
+    const findNormalAt = (x: number, y: number) => {
+      for (let i = 0; i + 2 < body.positions.length; i += 3) {
+        if (Math.abs(body.positions[i]! - x) < 1e-4 && Math.abs(body.positions[i + 1]! - y) < 1e-4) {
+          return [body.normals[i]!, body.normals[i + 1]!, body.normals[i + 2]!] as const;
+        }
+      }
+      return null;
+    };
+    const nFront = findNormalAt(p1[0], -20)!;
+    const nBack = findNormalAt(p1[0], 20)!;
+    expect(nFront).not.toBeNull();
+    expect(nBack).not.toBeNull();
+    expect(nFront[0]).toBeCloseTo(nBack[0], 5);
+    expect(nFront[1]).toBeCloseTo(nBack[1], 5);
+    expect(nFront[2]).toBeCloseTo(nBack[2], 5);
+  });
 });
