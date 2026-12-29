@@ -138,6 +138,12 @@ describe('AI chat placement', () => {
     expect(idle.line!.x).toBeLessThan(120);
     expect(working.timer!.y).toBeLessThan(button.y);
     expect(working.stop!.y).toBeLessThan(button.y);
+
+    // Even when bumped right to clear a tall browser, the reply preview stays to the RIGHT of the AI button
+    const bumpedButton: Box = { x: 240, y: button.y, w: button.w, h: button.h };
+    const bumped = placeAiClosed(bumpedButton, 1280, { reply: true, working: false });
+    expect(bumped.line).toBeTruthy();
+    expect(bumped.line!.x).toBe(bumpedButton.x + bumpedButton.w + 8);
     expect(working.stop!.w).toBe(28);
     expect(working.button.x + working.button.w).toBeLessThanOrEqual(1280 - 8);
   });

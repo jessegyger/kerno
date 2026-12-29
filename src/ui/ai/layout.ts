@@ -176,21 +176,22 @@ export function placeAiSparkle(timelineTop: number): Box {
 
 /**
  * One reply line beside the sparkle. The sparkle does not move.
- * When it sits in the corner, the line is immediately to its right, still in the lower left.
- * When there is room on the left, the line sits immediately to the left.
+ * Always sits immediately to the right of the AI button (even when bumped right
+ * to clear a tall Browser or drawer), only falling back to the left if there is
+ * no room on the right.
  */
 export function placeAiReplyLine(button: Box, width: number): { line: Box; button: Box } {
   const gap = 8;
   const h = 28;
   const y = button.y + Math.max(0, (button.h - h) / 2);
-  const leftRoom = button.x - GAP - gap;
-  if (leftRoom >= 48) {
-    const w = Math.min(180, leftRoom);
-    return { line: { x: button.x - gap - w, y, w, h }, button };
-  }
   const rightRoom = Math.max(0, width - GAP - (button.x + button.w + gap));
-  const w = Math.min(180, rightRoom);
-  return { line: { x: button.x + button.w + gap, y, w, h }, button };
+  if (rightRoom >= 48) {
+    const w = Math.min(180, rightRoom);
+    return { line: { x: button.x + button.w + gap, y, w, h }, button };
+  }
+  const leftRoom = Math.max(0, button.x - GAP - gap);
+  const w = Math.min(180, leftRoom);
+  return { line: { x: button.x - gap - w, y, w, h }, button };
 }
 
 /** Minutes and seconds for a response that is still running, such as 0:42. */
