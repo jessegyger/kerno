@@ -51,6 +51,8 @@ const ThreadSchema = z.object({
   fit: z.enum(THREAD_FITS).optional(),
   /** Optional custom radial clearance override (mm). */
   clearance: ExprInputSchema.optional(),
+  /** How mating clearance is distributed: split 50/50, keep shaft exact, or keep hole exact. */
+  clearanceBias: z.enum(['split', 'shaft', 'hole']).optional(),
   /** Optional custom radial tooth depth override (mm). */
   depth: ExprInputSchema.optional(),
   profile: z.enum(THREAD_PROFILES).optional(),
@@ -74,6 +76,8 @@ const ThreadSchema = z.object({
   mateFace: TopoFaceSchema.optional(),
   /** Optional multi-face selection (multiple bolts, holes, or mated pairs in one feature). */
   faces: z.array(TopoFaceSchema).optional(),
+  /** Optional solid body IDs to automatically cut & internally thread matching holes into from external shafts. */
+  cutIntoBodies: z.array(z.string()).optional(),
 });
 
 export type ThreadFaceRef = Extract<Ref, { kind: 'topo' }>;
@@ -124,6 +128,9 @@ globalCommandRegistry.register({
     if (params.clearance !== undefined) {
       featParams.clearance = toExpression(params.clearance, 'length');
     }
+    if (params.clearanceBias && params.clearanceBias !== 'split') {
+      featParams.clearanceBias = params.clearanceBias;
+    }
     if (params.depth !== undefined) {
       featParams.depth = toExpression(params.depth, 'length');
     }
@@ -132,6 +139,9 @@ globalCommandRegistry.register({
     }
     if (params.offset !== undefined) featParams.offset = toExpression(params.offset, 'length');
     if (params.mateBody) featParams.mateBody = params.mateBody;
+    if (params.cutIntoBodies && params.cutIntoBodies.length > 0) {
+      featParams.cutIntoBodies = [...new Set(params.cutIntoBodies.filter(Boolean))];
+    }
 
     const refs: Record<string, Ref | Ref[]> = { face };
     if (params.mateFace) {

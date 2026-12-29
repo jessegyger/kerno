@@ -190,6 +190,22 @@ function pointerDown(_event: ToolPointer, host: ToolGestureHost): boolean {
 function fallbackPointerDown(_event: ToolPointer, host: ToolGestureHost): boolean {
   const state = useThreadStore.getState();
   if (!state.active) return false;
+  if (state.pickingCutBody) {
+    const hits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
+    const hit = hits.find((h) => solidFaceUserData(h.object.userData)) ?? null;
+    if (!hit) {
+      if (state.error) useThreadStore.setState({ error: null });
+      return false;
+    }
+    const picked = faceFromHit(hit);
+    const bodyId = picked?.bodyId ?? (hit.object.userData as { bodyId?: string } | undefined)?.bodyId;
+    if (bodyId) {
+      state.toggleCutBody(bodyId);
+    }
+    state.setHoveredCutBodyId(null);
+    host.hoverFace?.(null);
+    return true;
+  }
   const hit = hitFace(host);
   if (!hit) {
     if (state.error) useThreadStore.setState({ error: null });
@@ -237,7 +253,7 @@ function pointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
         if (!event.shiftKey) {
           const hoverHit = firstPlanarHitAlongRay(host, state);
           const snapOff = snapOffsetFromPlanarHit(hoverHit, state, maxOff);
-          if (snapOff !== null) {
+          if (snapOff !== null && Math.abs(rawOff - snapOff) <= 1.5) {
             nextOff = snapOff;
             host.hoverFace?.(
               (hoverHit?.object.userData?.pickToken as string | undefined) ??
@@ -269,7 +285,7 @@ function pointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
         if (!event.shiftKey) {
           const hoverHit = firstPlanarHitAlongRay(host, state);
           const snapLen = snapLengthFromPlanarHit(hoverHit, state);
-          if (snapLen !== null) {
+          if (snapLen !== null && Math.abs(clamped - snapLen) <= 1.5) {
             nextLen = snapLen;
             host.hoverFace?.(
               (hoverHit?.object.userData?.pickToken as string | undefined) ??
@@ -297,6 +313,21 @@ function pointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
   if (arrow) {
     host.hoverFace?.(null);
     host.setCursor('grab');
+    return true;
+  }
+
+  if (state.pickingCutBody) {
+    const hits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
+    const hit = hits.find((h) => solidFaceUserData(h.object.userData)) ?? null;
+    const picked = hit ? faceFromHit(hit) : null;
+    const bodyId =
+      picked?.bodyId ?? (hit?.object.userData as { bodyId?: string } | undefined)?.bodyId;
+    const activeFaces = state.faces.length > 0 ? state.faces : state.face ? [state.face] : [];
+    const isOwnBody = !!bodyId && activeFaces.some((f) => f.bodyId === bodyId);
+    const eligible = !!bodyId && !isOwnBody;
+    state.setHoveredCutBodyId(eligible ? bodyId! : null);
+    host.hoverFace?.(null);
+    host.setCursor(eligible ? 'pointer' : hit ? 'not-allowed' : '');
     return true;
   }
 

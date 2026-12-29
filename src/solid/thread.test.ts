@@ -8,6 +8,8 @@ import '../core/commands/coreCommands';
 import '../kernel/features';
 import './threadTool';
 import { documentWithRealizedThreads } from './thread';
+import { combinePreviewDocument } from './combinePreview';
+import { resolveCutBodyHolePicks, threadViewportPreviewSpecs } from './threadSession';
 import { threadSizeSpec } from './threadPresets';
 
 function cylinderDoc(): DocumentModel {
@@ -519,5 +521,210 @@ describe('thread command, tool, deferred vs modeled, export realize', () => {
       const after = regen.solids.find((s) => s.bodyId === orig.bodyId)!;
       expect(Math.abs(after.volume - orig.volume)).toBeGreaterThan(1);
     }
+  });
+
+  it('threads an external shaft and cuts a matching internal threaded hole into a solid cube with no existing hole', () => {
+    const plane = {
+      kind: 'datum' as const,
+      datum: 'xy' as const,
+      origin: [0, 0, 0] as [number, number, number],
+      x: [1, 0, 0] as [number, number, number],
+      y: [0, 1, 0] as [number, number, number],
+      normal: [0, 0, 1] as [number, number, number],
+    };
+    let doc = createNewDocument();
+    // Solid 20x20x12 cube centered at XY=(0,0) with NO hole
+    doc = globalCommandRegistry.get('solid.box')!.execute(doc, {
+      id: 'cube',
+      length: '20 mm',
+      width: '20 mm',
+      height: '12 mm',
+      corner: [-10, -10, 0],
+      plane,
+      operation: 'new_body',
+    });
+    // Ø10 shaft passing through the cube
+    doc = globalCommandRegistry.get('solid.cylinder')!.execute(doc, {
+      id: 'shaft',
+      diameter: '10 mm',
+      height: '16 mm',
+      center: [0, 0, 0],
+      plane,
+      operation: 'new_body',
+    });
+
+    const probed = regenerateDocument(doc, adapter);
+    expect(probed.solids.length).toBe(2);
+    const cubeOrig = probed.solids.find((s) => s.faces.every((f) => f.geomType === 'plane'))!;
+    const shaftOrig = probed.solids.find((s) => s.bodyId !== cubeOrig.bodyId)!;
+    const shaftCylFace = shaftOrig.faces.find((f) => f.geomType === 'cylinder' && f.signature)!;
+    expect(cubeOrig).toBeTruthy();
+    expect(shaftCylFace).toBeTruthy();
+
+    const threadedDoc = globalCommandRegistry.get('solid.thread')!.execute(doc, {
+      id: 'feat_thread_into_cube',
+      series: 'print',
+      size: 'P10',
+      side: 'external',
+      profile: 'print',
+      fit: 'standard',
+      modeled: true,
+      fullLength: true,
+      body: shaftOrig.bodyId,
+      face: {
+        kind: 'topo',
+        body: shaftOrig.bodyId,
+        name: shaftCylFace.faceName,
+        signature: shaftCylFace.signature!,
+        policy: 'best',
+      },
+      cutIntoBodies: [cubeOrig.bodyId],
+    });
+
+    const regen = regenerateDocument(threadedDoc, adapter);
+    const report = regen.features.find((f) => f.id === 'feat_thread_into_cube');
+    expect(report?.status, report?.statusMessage).not.toBe('error');
+    expect(regen.solids.length).toBe(2);
+
+    const shaftAfter = regen.solids.find((s) => s.bodyId === shaftOrig.bodyId)!;
+    const cubeAfter = regen.solids.find((s) => s.bodyId === cubeOrig.bodyId)!;
+    // External shaft lost volume from thread grooves
+    expect(shaftAfter.volume).toBeLessThan(shaftOrig.volume - 10);
+    // Solid cube lost volume from the pilot bore + internal thread grooves (~pi * 4^2 * 12 ≈ 600+ mm^3)
+    expect(cubeAfter.volume).toBeLessThan(cubeOrig.volume - 400);
+    expect(cubeAfter.volume).toBeGreaterThan(cubeOrig.volume - 1400);
+
+    // Partial-length deferred thread into solid cube still bores pilot + smooth shank clearance hole
+    const partialDeferredDoc = globalCommandRegistry.get('solid.thread')!.execute(doc, {
+      id: 'feat_partial_deferred',
+      series: 'print',
+      size: 'P10',
+      side: 'external',
+      profile: 'print',
+      fit: 'loose',
+      clearanceBias: 'shaft',
+      modeled: false,
+      fullLength: false,
+      length: '6 mm',
+      body: shaftOrig.bodyId,
+      face: {
+        kind: 'topo',
+        body: shaftOrig.bodyId,
+        name: shaftCylFace.faceName,
+        signature: shaftCylFace.signature!,
+        policy: 'best',
+      },
+      cutIntoBodies: [cubeOrig.bodyId],
+    });
+    const partialRegen = regenerateDocument(partialDeferredDoc, adapter);
+    expect(partialRegen.features.find((f) => f.id === 'feat_partial_deferred')?.status).not.toBe('error');
+    const cubePartial = partialRegen.solids.find((s) => s.bodyId === cubeOrig.bodyId)!;
+    // Lower 6 mm root bore + upper 6 mm wider shank bore removes > 900 mm^3 cleanly with zero shaft overlap
+    expect(cubePartial.volume).toBeLessThan(cubeOrig.volume - 900);
+
+    // Live preview: combinePreviewDocument cuts the mating hole, resolveCutBodyHolePicks finds it,
+    // and threadViewportPreviewSpecs emits BOTH external shaft + internal hole preview specs!
+    const livePreviewDoc = combinePreviewDocument(doc, {
+      operation: 'cut',
+      targetBodies: [cubeOrig.bodyId],
+      toolBodies: [shaftOrig.bodyId],
+      keepTools: true,
+    });
+    const livePreviewRegen = regenerateDocument(livePreviewDoc, adapter);
+    const liveShaftPick = {
+      bodyId: shaftOrig.bodyId,
+      faceName: shaftCylFace.faceName,
+      origin: [0, 0, 8] as [number, number, number],
+      normal: [1, 0, 0] as [number, number, number],
+      ref: {
+        kind: 'topo' as const,
+        body: shaftOrig.bodyId,
+        name: shaftCylFace.faceName,
+        signature: shaftCylFace.signature!,
+        policy: 'best' as const,
+      },
+      radius: 5,
+      cylinder: {
+        origin: [0, 0, 0] as [number, number, number],
+        axis: [0, 0, 1] as [number, number, number],
+        radius: 5,
+        tMin: 0,
+        tMax: 16,
+      },
+      label: 'Ø10 external',
+      suggestedSide: 'external' as const,
+    };
+    const cutHolePicks = resolveCutBodyHolePicks(
+      [liveShaftPick],
+      'external',
+      [cubeOrig.bodyId],
+      livePreviewRegen.solids,
+    );
+    expect(cutHolePicks.length).toBe(1);
+    const liveSpecs = threadViewportPreviewSpecs({
+      face: liveShaftPick,
+      faces: [liveShaftPick, ...cutHolePicks],
+      series: 'print',
+      size: 'P10',
+      side: 'external',
+      hand: 'right',
+      fit: 'standard',
+      profile: 'print',
+      fullLength: true,
+      length: '16',
+      offset: '',
+    });
+    expect(liveSpecs.length).toBe(2);
+    expect(liveSpecs.some((s) => s.side === 'external' && s.bodyId === shaftOrig.bodyId)).toBe(true);
+    expect(liveSpecs.some((s) => s.side === 'internal' && s.bodyId === cubeOrig.bodyId)).toBe(true);
+
+    // Blind shaft entering cube from above (modeled: true) produces clean blind internal thread
+    let blindDoc = createNewDocument();
+    blindDoc = globalCommandRegistry.get('solid.box')!.execute(blindDoc, {
+      id: 'blind_cube',
+      length: '30 mm',
+      width: '30 mm',
+      height: '20 mm',
+      corner: [-15, -15, 0],
+      plane,
+      operation: 'new_body',
+    });
+    blindDoc = globalCommandRegistry.get('solid.cylinder')!.execute(blindDoc, {
+      id: 'blind_shaft',
+      diameter: '10 mm',
+      height: '20 mm',
+      center: [0, 0, 8],
+      plane: { ...plane, origin: [0, 0, 8] },
+      operation: 'new_body',
+    });
+    const blindProbed = regenerateDocument(blindDoc, adapter);
+    const blindCubeOrig = blindProbed.solids.find((s) => s.faces.every((f) => f.geomType === 'plane'))!;
+    const blindShaftOrig = blindProbed.solids.find((s) => s.bodyId !== blindCubeOrig.bodyId)!;
+    const blindShaftFace = blindShaftOrig.faces.find((f) => f.geomType === 'cylinder' && f.signature)!;
+    const blindThreaded = globalCommandRegistry.get('solid.thread')!.execute(blindDoc, {
+      id: 'feat_blind_thread',
+      series: 'print',
+      size: 'P10',
+      side: 'external',
+      profile: 'print',
+      fit: 'standard',
+      modeled: true,
+      fullLength: true,
+      body: blindShaftOrig.bodyId,
+      face: {
+        kind: 'topo',
+        body: blindShaftOrig.bodyId,
+        name: blindShaftFace.faceName,
+        signature: blindShaftFace.signature!,
+        policy: 'best',
+      },
+      cutIntoBodies: [blindCubeOrig.bodyId],
+    });
+    const blindRegen = regenerateDocument(blindThreaded, adapter);
+    expect(blindRegen.features.find((f) => f.id === 'feat_blind_thread')?.status).not.toBe('error');
+    const blindCubeAfter = blindRegen.solids.find((s) => s.bodyId === blindCubeOrig.bodyId)!;
+    // 12 mm blind engagement of Ø10 thread removes ~650-950 mm^3
+    expect(blindCubeAfter.volume).toBeLessThan(blindCubeOrig.volume - 500);
+    expect(blindCubeAfter.volume).toBeGreaterThan(blindCubeOrig.volume - 1200);
   });
 });

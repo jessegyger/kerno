@@ -99,8 +99,15 @@ registerFeatureEvaluator('solid.thread', (adapter, _doc, feature, bodies, ctx) =
   const onlyBodies = Array.isArray(feature.params._onlyBodies)
     ? new Set(feature.params._onlyBodies.filter((b): b is string => typeof b === 'string'))
     : null;
+  const cutIntoBodies: string[] = Array.isArray(feature.params.cutIntoBodies)
+    ? [...new Set(feature.params.cutIntoBodies.filter((b): b is string => typeof b === 'string' && b.length > 0))]
+    : [];
+  const clearanceBias: 'split' | 'shaft' | 'hole' =
+    feature.params.clearanceBias === 'shaft' || feature.params.clearanceBias === 'hole'
+      ? feature.params.clearanceBias
+      : 'split';
 
-  if (!modeled) {
+  if (!modeled && cutIntoBodies.length === 0) {
     return {
       kind: 'pass',
       status: 'ok',
@@ -186,6 +193,98 @@ registerFeatureEvaluator('solid.thread', (adapter, _doc, feature, bodies, ctx) =
     });
   }
 
+  // Mutable working copy of bodies so multiple threads on the same body (e.g. 4 holes on 1 plate) compose cleanly!
+  const next = bodies.slice();
+  const touchedSet = new Set<string>();
+  const getBodyIndex = (bodyId: string) => next.findIndex((b) => b.bodyId === bodyId);
+
+  // If `cutIntoBodies` is specified ("Thread into body"), first run a standard Combine Cut
+  // (cutting the external shaft body out of each target body, keeping the shaft). That gives
+  // each target body an exact coaxial mating hole — identical to Combine Cut + Pair Mating!
+  if (cutIntoBodies.length > 0) {
+    const shaftBodyIds = [
+      ...new Set(targets.filter((t) => t.side === 'external').map((t) => t.bodyId)),
+    ];
+    const shaftTools = shaftBodyIds
+      .map((id) => {
+        const idx = getBodyIndex(id);
+        return idx >= 0 ? { id, shape: next[idx].shape, clearance: 0 } : null;
+      })
+      .filter((item): item is { id: string; shape: (typeof next)[number]['shape']; clearance: number } => item !== null);
+
+    if (shaftTools.length > 0) {
+      for (const cutBodyId of cutIntoBodies) {
+        if (shaftBodyIds.includes(cutBodyId)) continue;
+        const cutIdx = getBodyIndex(cutBodyId);
+        if (cutIdx < 0) continue;
+        const surviving = adapter.combineBodies({
+          operation: 'cut',
+          targets: [{ id: cutBodyId, shape: next[cutIdx].shape }],
+          tools: shaftTools,
+        });
+        const cutOut = surviving.find((s) => s.id === cutBodyId);
+        if (cutOut) {
+          next[cutIdx] = {
+            bodyId: cutBodyId,
+            shape: cutOut.shape,
+            nameTable: adapter.index(cutOut.shape),
+          };
+          touchedSet.add(cutBodyId);
+        }
+      }
+    }
+
+    // Deferred mode (`modeled: false`): the target body now has the exact Combine-Cut mating hole,
+    // so the existing deferred mating-pair preview + Section Analysis + export pipeline handles the rest!
+    if (!modeled) {
+      return {
+        kind: 'solid',
+        bodies: next,
+        touched: [...touchedSet],
+        status: 'ok',
+        statusMessage: 'Deferred thread — helical geometry realized on export / print.',
+      };
+    }
+
+    // Modeled mode: locate the newly cut coaxial internal hole face(s) on each target body
+    // and add them to `targets` so the existing phase-locked mating-pair loop threads both!
+    const extTargets = targets.filter((t) => t.side === 'external');
+    for (const cutBodyId of cutIntoBodies) {
+      const cutIdx = getBodyIndex(cutBodyId);
+      if (cutIdx < 0) continue;
+      const cutBody = next[cutIdx];
+      for (const ext of extTargets) {
+        if (ext.bodyId === cutBodyId) continue;
+        for (const [faceName, entry] of cutBody.nameTable.faces.entries()) {
+          if (entry.signature.geomType !== 'cylinder') continue;
+          const holeCyl = adapter.cylinderFaceInfo(
+            cutBody.shape,
+            faceName,
+            entry.signature.centroid,
+          );
+          if (!holeCyl || !holeCyl.isInternal) continue;
+          if (!areCoaxialOverlapping(ext.cyl, holeCyl)) continue;
+          if (Math.abs(holeCyl.radius - ext.cyl.radius) > 0.5) continue;
+          targets.push({
+            idx: targets.length,
+            bodyId: cutBodyId,
+            ref: {
+              kind: 'topo',
+              body: cutBodyId,
+              name: faceName,
+              signature: entry.signature,
+              policy: 'best',
+            },
+            cyl: holeCyl,
+            resolvedStatus: 'ok',
+            side: 'internal',
+          });
+          break;
+        }
+      }
+    }
+  }
+
   // Pair coaxial opposite-side faces on different bodies into phase-locked mating pairs (shaft + hole).
   const paired = new Set<number>();
   const pairs: [ResolvedTarget, ResolvedTarget][] = [];
@@ -204,12 +303,6 @@ registerFeatureEvaluator('solid.thread', (adapter, _doc, feature, bodies, ctx) =
     }
   }
   const singles = targets.filter((t) => !paired.has(t.idx));
-
-  // Mutable working copy of bodies so multiple threads on the same body (e.g. 4 holes on 1 plate) compose cleanly!
-  const next = bodies.slice();
-  const touchedSet = new Set<string>();
-
-  const getBodyIndex = (bodyId: string) => next.findIndex((b) => b.bodyId === bodyId);
 
   // Execute all phase-locked mating pairs
   for (let pi = 0; pi < pairs.length; pi += 1) {
@@ -263,10 +356,13 @@ registerFeatureEvaluator('solid.thread', (adapter, _doc, feature, bodies, ctx) =
       'external',
       clearanceOverride !== null,
     );
-    const halfClear = effClear / 2;
-    const extTargetCrest = Math.max(0.2, cyl.radius - halfClear);
+    const extClear =
+      clearanceBias === 'shaft' ? 0 : clearanceBias === 'hole' ? effClear : effClear / 2;
+    const intClear =
+      clearanceBias === 'shaft' ? effClear : clearanceBias === 'hole' ? 0 : effClear / 2;
+    const extTargetCrest = Math.max(0.2, cyl.radius - extClear);
     const effDepth = Math.min(tooth.depth, Math.max(0.1, extTargetCrest * 0.65));
-    const intTargetCrest = Math.max(0.2, cyl.radius - effDepth + halfClear);
+    const intTargetCrest = Math.max(0.2, cyl.radius - effDepth + intClear);
 
     const extIdx = getBodyIndex(ext.bodyId);
     if (!onlyBodies || onlyBodies.has(ext.bodyId)) {
@@ -360,9 +456,7 @@ registerFeatureEvaluator('solid.thread', (adapter, _doc, feature, bodies, ctx) =
       clearanceOverride !== null,
     );
     const targetCrestRadius =
-      t.side === 'external'
-        ? Math.max(0.2, faceR - effClear)
-        : faceR + effClear;
+      t.side === 'external' ? Math.max(0.2, faceR - effClear) : faceR + effClear;
     const effectiveDepth =
       t.side === 'external'
         ? Math.min(tooth.depth, Math.max(0.1, targetCrestRadius * 0.65))

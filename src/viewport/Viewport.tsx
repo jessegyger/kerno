@@ -185,6 +185,7 @@ import {
 } from '../solid/coilSession';
 import {
   committedDeferredThreadSpecs,
+  resolveCutBodyHolePicks,
   threadLengthArrowGeometry,
   threadViewportPreviewSpecs,
   useThreadStore,
@@ -838,6 +839,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const threadHand = useThreadStore((s) => s.hand);
   const threadFit = useThreadStore((s) => s.fit);
   const threadClearance = useThreadStore((s) => s.clearance);
+  const threadClearanceBias = useThreadStore((s) => s.clearanceBias);
   const threadDepth = useThreadStore((s) => s.depth);
   const threadProfile = useThreadStore((s) => s.profile);
   const threadModeled = useThreadStore((s) => s.modeled);
@@ -849,6 +851,9 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const threadLeadOut = useThreadStore((s) => s.leadOut);
   const threadShankClearance = useThreadStore((s) => s.shankClearance);
   const threadPickingMate = useThreadStore((s) => s.pickingMate);
+  const threadCutIntoBodies = useThreadStore((s) => s.cutIntoBodies);
+  const threadPickingCutBody = useThreadStore((s) => s.pickingCutBody);
+  const threadHoveredCutBodyId = useThreadStore((s) => s.hoveredCutBodyId);
   const threadXray = useThreadStore((s) => s.xray);
   const pipeActive = usePipeStore((s) => s.active);
   const pipeStep = usePipeStore((s) => s.step);
@@ -5095,6 +5100,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         const isShellBodyHover =
           (shellActive && shellTarget === 'body' && shellHoveredBodyId === solid.bodyId) ||
           (scaleActive && scalePickStep === 'bodies' && scaleHoveredBodyId === solid.bodyId) ||
+          (threadActive && threadPickingCutBody && threadHoveredCutBodyId === solid.bodyId) ||
           (scaleActive &&
             scaleRefFace != null &&
             scaleRefFace.bodyId === solid.bodyId &&
@@ -5169,7 +5175,9 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
             bodyLit.faces.has(face.faceName));
         const moveBodyPicked =
           moveActive && moveTarget === 'body' && moveBodyIds.includes(solid.bodyId);
-        const bodyPicked = selectedBodySet.has(solid.bodyId) || moveBodyPicked;
+        const threadCutBodyPicked =
+          threadActive && threadCutIntoBodies.includes(solid.bodyId);
+        const bodyPicked = selectedBodySet.has(solid.bodyId) || moveBodyPicked || threadCutBodyPicked;
         const suppressFacePullSelection =
           extrudeActive &&
           extrudeFace != null &&
@@ -5390,7 +5398,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       });
     }
     applyPullHideRef.current();
-  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, extrudeActive, extrudeFace, extrudeDistance, document.bodies, document.printProfiles, document.faceAppearances, document.faceAppearanceAnchors, resolvedFaceAppsBySolid, document.appearanceAssignments, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAngleMaxHops, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, shellActive, shellTarget, shellBodyId, shellOpenings, shellHoveredBodyId, scaleActive, scaleBodies, scaleHoveredBodyId, scalePickStep, scaleRefFace, scaleHoveredFace, draftActive, draftFaces, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, splitBodyActive, splitBodyPick, splitBodyTargets, splitBodyTool, splitBodyHoveredBodyId, splitBodyHoveredFace, mirrorActive, mirrorPick, mirrorType, mirrorBodyIds, mirrorFaces, mirrorFeatureIds, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, mirrorHoveredFeatureId, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, patPathActive, patPathType, patPathBodyIds, patPathFaces, patPathHoveredBodyId, patPathHoveredFace, sectionActive, sectionHoveredFace, printOrientActive, printOrientHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
+  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, extrudeActive, extrudeFace, extrudeDistance, document.bodies, document.printProfiles, document.faceAppearances, document.faceAppearanceAnchors, resolvedFaceAppsBySolid, document.appearanceAssignments, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAngleMaxHops, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, shellActive, shellTarget, shellBodyId, shellOpenings, shellHoveredBodyId, scaleActive, scaleBodies, scaleHoveredBodyId, scalePickStep, scaleRefFace, scaleHoveredFace, draftActive, draftFaces, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, splitBodyActive, splitBodyPick, splitBodyTargets, splitBodyTool, splitBodyHoveredBodyId, splitBodyHoveredFace, mirrorActive, mirrorPick, mirrorType, mirrorBodyIds, mirrorFaces, mirrorFeatureIds, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, mirrorHoveredFeatureId, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, patPathActive, patPathType, patPathBodyIds, patPathFaces, patPathHoveredBodyId, patPathHoveredFace, sectionActive, sectionHoveredFace, printOrientActive, printOrientHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, threadActive, threadCutIntoBodies, threadPickingCutBody, threadHoveredCutBodyId, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
 
   /**
    * Faces picked on a solid, kept on screen through the body.
@@ -11453,6 +11461,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     threadHand,
     threadFit,
     threadClearance,
+    threadClearanceBias,
     threadDepth,
     threadProfile,
     threadFullLength,
@@ -13235,11 +13244,24 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       return;
     }
 
+    // If "Thread into body" is selected, resolve the Combine-Cut mating hole face(s) from
+    // `displaySolids` (which already contains the fast preview cut!) and feed them straight
+    // into the existing mating-pair preview & masking pipeline!
+    const cutHolePicks = resolveCutBodyHolePicks(
+      activeThreadFaces,
+      threadSide,
+      threadCutIntoBodies,
+      displaySolids,
+    );
+    const effectiveThreadFaces =
+      cutHolePicks.length > 0 ? [...activeThreadFaces, ...cutHolePicks] : activeThreadFaces;
+
     // Filter out any thread preview spec whose host body is currently hidden in the Browser!
     const allSpecs = threadViewportPreviewSpecs({
-      face: activeThreadFaces[0],
-      faces: activeThreadFaces,
+      face: effectiveThreadFaces[0],
+      faces: effectiveThreadFaces,
       mateFace: threadMateFace,
+      cutIntoBodies: cutHolePicks.length > 0 ? undefined : threadCutIntoBodies,
       series: threadSeries,
       size: threadSize,
       pitchOverride: threadPitchOverride,
@@ -13247,6 +13269,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       hand: threadHand,
       fit: threadFit,
       clearance: threadClearance,
+      clearanceBias: threadClearanceBias,
       depth: threadDepth,
       profile: threadProfile,
       fullLength: threadFullLength,
@@ -13267,7 +13290,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     // caps & silhouette lines don't cover the chamfered/shaved thread tips!).
     const nextHidden = new Set<string>();
     if (specs.length > 0) {
-      for (const tf of activeThreadFaces) {
+      for (const tf of effectiveThreadFaces) {
         if (!specs.some((sp) => sp.bodyId === tf.bodyId)) continue;
         nextHidden.add(`${tf.bodyId}|${tf.faceName}`);
         if (!tf.cylinder) continue;
@@ -13367,6 +13390,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     threadHand,
     threadFit,
     threadClearance,
+    threadClearanceBias,
     threadDepth,
     threadProfile,
     threadModeled,
@@ -13378,6 +13402,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     threadLeadOut,
     threadShankClearance,
     threadPickingMate,
+    threadCutIntoBodies,
     threadXray,
     activeClipPlanes,
     displaySolids,

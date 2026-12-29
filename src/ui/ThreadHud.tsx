@@ -18,6 +18,7 @@ import {
   threadLengthArrowGeometry,
   useThreadStore,
   type ExistingThreadOption,
+  type ThreadClearanceBias,
   type ThreadFacePick,
 } from '../solid/threadSession';
 import { useDocumentStore } from '../core/commands/store';
@@ -141,6 +142,7 @@ export function ThreadHud() {
   const hand = useThreadStore((s) => s.hand);
   const fit = useThreadStore((s) => s.fit);
   const clearance = useThreadStore((s) => s.clearance);
+  const clearanceBias = useThreadStore((s) => s.clearanceBias);
   const depth = useThreadStore((s) => s.depth);
   const profile = useThreadStore((s) => s.profile);
   const modeled = useThreadStore((s) => s.modeled);
@@ -156,6 +158,8 @@ export function ThreadHud() {
   const suggestedMate = useThreadStore((s) => s.suggestedMate);
   const suggestedMates = useThreadStore((s) => s.suggestedMates);
   const pickingMate = useThreadStore((s) => s.pickingMate);
+  const cutIntoBodies = useThreadStore((s) => s.cutIntoBodies);
+  const pickingCutBody = useThreadStore((s) => s.pickingCutBody);
   const xray = useThreadStore((s) => s.xray);
   const error = useThreadStore((s) => s.error);
   const previewError = useKernelStore((s) => (active ? s.previewError : null));
@@ -168,6 +172,7 @@ export function ThreadHud() {
   const setHand = useThreadStore((s) => s.setHand);
   const setFit = useThreadStore((s) => s.setFit);
   const setClearance = useThreadStore((s) => s.setClearance);
+  const setClearanceBias = useThreadStore((s) => s.setClearanceBias);
   const setDepth = useThreadStore((s) => s.setDepth);
   const setProfile = useThreadStore((s) => s.setProfile);
   const setModeled = useThreadStore((s) => s.setModeled);
@@ -179,6 +184,9 @@ export function ThreadHud() {
   const setShankClearance = useThreadStore((s) => s.setShankClearance);
   const clearFace = useThreadStore((s) => s.clearFace);
   const setPickingMate = useThreadStore((s) => s.setPickingMate);
+  const setPickingCutBody = useThreadStore((s) => s.setPickingCutBody);
+  const toggleCutBody = useThreadStore((s) => s.toggleCutBody);
+  const clearCutBodies = useThreadStore((s) => s.clearCutBodies);
   const setXray = useThreadStore((s) => s.setXray);
   const acceptAllSuggestedMates = useThreadStore((s) => s.acceptAllSuggestedMates);
   const matchExistingThread = useThreadStore((s) => s.matchExistingThread);
@@ -235,6 +243,7 @@ export function ThreadHud() {
         hand={hand}
         fit={fit}
         clearance={clearance}
+        clearanceBias={clearanceBias}
         printProfile={printProfile}
         depth={depth}
         profile={profile}
@@ -251,6 +260,9 @@ export function ThreadHud() {
         suggestedMate={suggestedMate}
         suggestedMates={suggestedMates}
         pickingMate={pickingMate}
+        cutIntoBodies={cutIntoBodies}
+        pickingCutBody={pickingCutBody}
+        bodyNames={Object.fromEntries(Object.entries(doc.bodies).map(([id, b]) => [id, b.name || id]))}
         xray={xray}
         commitProbing={commitProbing}
         existingThreads={existing}
@@ -263,6 +275,7 @@ export function ThreadHud() {
         setHand={setHand}
         setFit={setFit}
         setClearance={setClearance}
+        setClearanceBias={setClearanceBias}
         setDepth={setDepth}
         setProfile={setProfile}
         setModeled={setModeled}
@@ -274,6 +287,9 @@ export function ThreadHud() {
         setShankClearance={setShankClearance}
         clearFace={clearFace}
         setPickingMate={setPickingMate}
+        setPickingCutBody={setPickingCutBody}
+        toggleCutBody={toggleCutBody}
+        clearCutBodies={clearCutBodies}
         setXray={setXray}
         acceptAllSuggestedMates={acceptAllSuggestedMates}
         matchExistingThread={matchExistingThread}
@@ -290,6 +306,7 @@ function ThreadHudBody({
   hand,
   fit,
   clearance,
+  clearanceBias,
   printProfile,
   depth,
   profile,
@@ -306,6 +323,9 @@ function ThreadHudBody({
   suggestedMate,
   suggestedMates,
   pickingMate,
+  cutIntoBodies,
+  pickingCutBody,
+  bodyNames,
   xray,
   commitProbing,
   existingThreads,
@@ -318,6 +338,7 @@ function ThreadHudBody({
   setHand,
   setFit,
   setClearance,
+  setClearanceBias,
   setDepth,
   setProfile,
   setModeled,
@@ -329,6 +350,9 @@ function ThreadHudBody({
   setShankClearance,
   clearFace,
   setPickingMate,
+  setPickingCutBody,
+  toggleCutBody,
+  clearCutBodies,
   setXray,
   acceptAllSuggestedMates,
   matchExistingThread,
@@ -340,6 +364,7 @@ function ThreadHudBody({
   hand: ThreadHand;
   fit: ThreadFit;
   clearance: string;
+  clearanceBias: ThreadClearanceBias;
   printProfile: NonNullable<ReturnType<typeof resolveToolPrintContext>>['profile'] | null;
   depth: string;
   profile: ThreadProfile;
@@ -356,6 +381,9 @@ function ThreadHudBody({
   suggestedMate: ThreadFacePick | null;
   suggestedMates: readonly ThreadFacePick[];
   pickingMate: boolean;
+  cutIntoBodies: readonly string[];
+  pickingCutBody: boolean;
+  bodyNames: Record<string, string>;
   xray: boolean;
   commitProbing: boolean;
   existingThreads: ExistingThreadOption[];
@@ -368,6 +396,7 @@ function ThreadHudBody({
   setHand: (hand: ThreadHand) => void;
   setFit: (fit: ThreadFit) => void;
   setClearance: (clearance: string) => void;
+  setClearanceBias: (bias: ThreadClearanceBias) => void;
   setDepth: (depth: string) => void;
   setProfile: (profile: ThreadProfile) => void;
   setModeled: (modeled: boolean) => void;
@@ -379,6 +408,9 @@ function ThreadHudBody({
   setShankClearance: (shankClearance: boolean) => void;
   clearFace: () => void;
   setPickingMate: (picking: boolean) => void;
+  setPickingCutBody: (picking: boolean) => void;
+  toggleCutBody: (bodyId: string) => void;
+  clearCutBodies: () => void;
   setXray: (xray: boolean) => void;
   acceptAllSuggestedMates: () => void;
   matchExistingThread: (featureId: string) => void;
@@ -552,6 +584,88 @@ function ThreadHudBody({
         </button>
       )}
 
+      {activeFaces.length > 0 &&
+        (side === 'external' || activeFaces.some((f, idx) => (idx === 0 ? side : f.suggestedSide) === 'external')) && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <button
+              type="button"
+              aria-pressed={pickingCutBody}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setPickingCutBody(!pickingCutBody)}
+              title="Click a solid body in the viewport to bore and cut a matching internal thread into it"
+              style={{
+                ...adaptiveModeBtnStyle('solid', pickingCutBody, layout),
+                flex: '0 0 auto',
+                width: '100%',
+                fontSize: 11,
+                padding: '4px 8px',
+              }}
+            >
+              {pickingCutBody
+                ? 'Click a body…'
+                : cutIntoBodies.length > 0
+                  ? '+ Thread into another body'
+                  : '+ Thread into body'}
+            </button>
+            {cutIntoBodies.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4 }}>
+                {cutIntoBodies.map((bid) => (
+                  <span
+                    key={bid}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      fontSize: 10.5,
+                      padding: '2px 6px',
+                      borderRadius: 4,
+                      background: cssVar('chrome'),
+                      border: `1px solid ${cssVar('border')}`,
+                      color: cssVar('text'),
+                    }}
+                  >
+                    <span>{bodyNames[bid] || bid}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${bodyNames[bid] || bid}`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => toggleCutBody(bid)}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        color: cssVar('text-muted'),
+                        cursor: 'pointer',
+                        padding: 0,
+                        fontSize: 12,
+                        lineHeight: 1,
+                      }}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                {cutIntoBodies.length > 1 && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={clearCutBodies}
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      color: cssVar('text-muted'),
+                      cursor: 'pointer',
+                      fontSize: 10.5,
+                      padding: '2px 4px',
+                    }}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
       {!mateFace && existingThreads.length > 0 && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <span style={{ fontSize: 11, color: cssVar('text-faint'), whiteSpace: 'nowrap' }}>
@@ -659,52 +773,46 @@ function ThreadHudBody({
       <HudSection title="Clearance">
         <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
           <HudSegmented connected ariaLabel="Thread clearance preset">
-            {FITS.map((item) => (
-              <button
-                key={item.value}
-                type="button"
-                aria-pressed={!clearance.trim() && fit === item.value}
-                title={item.title}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setFit(item.value)}
-                style={{ ...adaptiveModeBtnStyle('solid', !clearance.trim() && fit === item.value, layout), height: 26, padding: '0 4px' }}
-              >
-                {item.label}
-              </button>
-            ))}
+            {FITS.map((item) => {
+              const hasMaterial = Boolean(printProfile && profileMaterials(printProfile).length > 0);
+              const materialMm =
+                hasMaterial && item.value === 'snug'
+                  ? printProfile!.material.clearanceSnugMm
+                  : hasMaterial && item.value === 'standard'
+                    ? printProfile!.material.clearanceStandardMm
+                    : hasMaterial && item.value === 'loose'
+                      ? printProfile!.material.clearanceLooseMm
+                      : null;
+              const isPressed =
+                materialMm != null
+                  ? customClear != null && Math.abs(customClear - materialMm) < 1e-4
+                  : !clearance.trim() && fit === item.value;
+              const tip =
+                materialMm != null
+                  ? `${printProfile!.material.name} ${item.label.toLowerCase()} clearance (${materialMm} mm)`
+                  : item.title;
+              return (
+                <button
+                  key={item.value}
+                  type="button"
+                  aria-pressed={isPressed}
+                  title={tip}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    if (materialMm != null) {
+                      setFit(item.value);
+                      setClearance(String(materialMm));
+                    } else {
+                      setFit(item.value);
+                    }
+                  }}
+                  style={{ ...adaptiveModeBtnStyle('solid', isPressed, layout), height: 26, padding: '0 4px' }}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
           </HudSegmented>
-          {printProfile && profileMaterials(printProfile).length > 0 && (
-            <div style={{ display: 'flex', gap: 4 }}>
-              {(
-                [
-                  ['Snug', printProfile.material.clearanceSnugMm],
-                  ['Std', printProfile.material.clearanceStandardMm],
-                  ['Loose', printProfile.material.clearanceLooseMm],
-                ] as const
-              ).map(([label, mm]) => {
-                const activeChip = customClear != null && Math.abs(customClear - mm) < 1e-4;
-                return (
-                  <button
-                    key={label}
-                    type="button"
-                    aria-pressed={activeChip}
-                    title={`${printProfile.material.name} ${label.toLowerCase()} clearance (${mm} mm)`}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => setClearance(String(mm))}
-                    style={{
-                      ...adaptiveModeBtnStyle('solid', activeChip, layout),
-                      flex: 1,
-                      fontSize: 9.5,
-                      padding: '3px 4px',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {label} {mm}
-                  </button>
-                );
-              })}
-            </div>
-          )}
           <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
             <span style={{ fontSize: 10.5, color: cssVar('text-faint'), paddingLeft: 4 }}>Gap</span>
             <VariableOfferInput
@@ -732,6 +840,34 @@ function ThreadHudBody({
               }}
             />
           </div>
+          {(matedPairCount > 0 || cutIntoBodies.length > 0) && (
+            <HudSegmented connected ariaLabel="Clearance target">
+              {(
+                [
+                  ['split', 'Split', 'Split clearance 50/50 between shaft and hole'],
+                  ['shaft', 'Keep Shaft', 'Keep shaft exact nominal size — hole absorbs full clearance'],
+                  ['hole', 'Keep Hole', 'Keep hole exact nominal size — shaft absorbs full clearance'],
+                ] as const
+              ).map(([value, label, tip]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={clearanceBias === value}
+                  title={tip}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setClearanceBias(value)}
+                  style={{
+                    ...adaptiveModeBtnStyle('solid', clearanceBias === value, layout),
+                    height: 24,
+                    fontSize: 10.5,
+                    padding: '0 4px',
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </HudSegmented>
+          )}
         </div>
       </HudSection>
 

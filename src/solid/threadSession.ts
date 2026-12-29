@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import '../core/commands/coreCommands';
 import { useDocumentStore } from '../core/commands/store';
+import { combinePreviewDocument } from './combinePreview';
 import {
   type ExpressionInput,
   asExprString,
@@ -77,11 +78,14 @@ export interface ExistingThreadOption {
   hand: ThreadHand;
   fit: ThreadFit;
   clearance?: string;
+  clearanceBias?: ThreadClearanceBias;
   depth?: string;
   profile: ThreadProfile;
   leadIn: boolean;
   leadOut: boolean;
 }
+
+export type ThreadClearanceBias = 'split' | 'shaft' | 'hole';
 
 interface ThreadSession {
   active: boolean;
@@ -95,6 +99,8 @@ interface ThreadSession {
   fit: ThreadFit;
   /** Optional custom radial clearance override (mm). Blank uses fit preset. */
   clearance: string;
+  /** How mating clearance is distributed: split 50/50, keep shaft exact, or keep hole exact. */
+  clearanceBias: ThreadClearanceBias;
   /** Optional custom radial tooth depth override (mm). Blank uses pitch + flank angle. */
   depth: string;
   profile: ThreadProfile;
@@ -120,6 +126,14 @@ interface ThreadSession {
   suggestedMates: ThreadFacePick[];
   /** When true, next viewport face click sets mateFace instead of primary face. */
   pickingMate: boolean;
+  /** Target body IDs to bore & phase-lock-thread directly from an external shaft. */
+  cutIntoBodies: string[];
+  /** Auto-detected overlapping solid body IDs that an external shaft intersects. */
+  suggestedCutBodies: string[];
+  /** When true, next viewport click picks a target body for `cutIntoBodies`. */
+  pickingCutBody: boolean;
+  /** Whole-body hover highlight while picking a target body for `cutIntoBodies`. */
+  hoveredCutBodyId: string | null;
   /** When true, make bodies translucent so hidden mating shafts/holes can be seen & picked. */
   xray: boolean;
   /** True while dragging the 3D length arrow or HUD slider (defers B-Rep regen). */
@@ -135,6 +149,11 @@ interface ThreadSession {
   removeFaceAt: (index: number) => void;
   clearFace: () => void;
   setPickingMate: (picking: boolean) => void;
+  setPickingCutBody: (picking: boolean) => void;
+  setHoveredCutBodyId: (bodyId: string | null) => void;
+  toggleCutBody: (bodyId: string) => void;
+  acceptSuggestedCutBodies: () => void;
+  clearCutBodies: () => void;
   setXray: (xray: boolean) => void;
   acceptSuggestedMate: () => void;
   acceptAllSuggestedMates: () => void;
@@ -147,6 +166,7 @@ interface ThreadSession {
   setHand: (hand: ThreadHand) => void;
   setFit: (fit: ThreadFit) => void;
   setClearance: (clearance: string) => void;
+  setClearanceBias: (bias: ThreadClearanceBias) => void;
   setDepth: (depth: string) => void;
   setProfile: (profile: ThreadProfile) => void;
   setModeled: (modeled: boolean) => void;
@@ -374,6 +394,84 @@ export function findAllSuggestedMates(
   return out;
 }
 
+/**
+ * Find other solid bodies whose bounding box overlaps a selected external shaft
+ * (for 1-click "Thread into body" when no mating hole exists yet).
+ */
+export function findSuggestedCutBodies(
+  selected: readonly ThreadFacePick[],
+  primarySide: ThreadSide,
+  alreadySelected: readonly string[],
+  suggestedMates: readonly ThreadFacePick[],
+): string[] {
+  const exclude = new Set<string>([
+    ...selected.map((f) => f.bodyId),
+    ...alreadySelected,
+    ...suggestedMates.map((m) => m.bodyId),
+  ]);
+  const externalCyls: ThreadCylinderFrame[] = [];
+  for (let i = 0; i < selected.length; i += 1) {
+    const s = i === 0 ? primarySide : selected[i].suggestedSide;
+    if (s === 'external' && selected[i].cylinder) {
+      externalCyls.push(selected[i].cylinder!);
+    }
+  }
+  if (externalCyls.length === 0) return [];
+
+  const solids = useKernelStore.getState().solids;
+  const out: string[] = [];
+  for (const solid of solids) {
+    if (!solid.bodyId || exclude.has(solid.bodyId)) continue;
+    // Compute solid AABB from its tessellated faces
+    let sMinX = Infinity, sMinY = Infinity, sMinZ = Infinity;
+    let sMaxX = -Infinity, sMaxY = -Infinity, sMaxZ = -Infinity;
+    for (const face of solid.faces) {
+      const pos = face.positions;
+      for (let k = 0; k + 2 < pos.length; k += 3) {
+        const x = pos[k], y = pos[k + 1], z = pos[k + 2];
+        if (x < sMinX) sMinX = x;
+        if (x > sMaxX) sMaxX = x;
+        if (y < sMinY) sMinY = y;
+        if (y > sMaxY) sMaxY = y;
+        if (z < sMinZ) sMinZ = z;
+        if (z > sMaxZ) sMaxZ = z;
+      }
+    }
+    if (!Number.isFinite(sMinX)) continue;
+    let overlaps = false;
+    for (const cyl of externalCyls) {
+      const p1: Vec3 = [
+        cyl.origin[0] + cyl.axis[0] * cyl.tMin,
+        cyl.origin[1] + cyl.axis[1] * cyl.tMin,
+        cyl.origin[2] + cyl.axis[2] * cyl.tMin,
+      ];
+      const p2: Vec3 = [
+        cyl.origin[0] + cyl.axis[0] * cyl.tMax,
+        cyl.origin[1] + cyl.axis[1] * cyl.tMax,
+        cyl.origin[2] + cyl.axis[2] * cyl.tMax,
+      ];
+      const r = cyl.radius;
+      const cMinX = Math.min(p1[0], p2[0]) - r;
+      const cMaxX = Math.max(p1[0], p2[0]) + r;
+      const cMinY = Math.min(p1[1], p2[1]) - r;
+      const cMaxY = Math.max(p1[1], p2[1]) + r;
+      const cMinZ = Math.min(p1[2], p2[2]) - r;
+      const cMaxZ = Math.max(p1[2], p2[2]) + r;
+      const eps = 0.05;
+      if (
+        cMaxX > sMinX + eps && cMinX < sMaxX - eps &&
+        cMaxY > sMinY + eps && cMinY < sMaxY - eps &&
+        cMaxZ > sMinZ + eps && cMinZ < sMaxZ - eps
+      ) {
+        overlaps = true;
+        break;
+      }
+    }
+    if (overlaps) out.push(solid.bodyId);
+  }
+  return out;
+}
+
 function areCoaxialFrames(a: ThreadCylinderFrame, b: ThreadCylinderFrame): boolean {
   const dot = a.axis[0] * b.axis[0] + a.axis[1] * b.axis[1] + a.axis[2] * b.axis[2];
   if (Math.abs(dot) < 0.995) return false;
@@ -530,6 +628,9 @@ function featureParams(state: ThreadSession): Record<string, unknown> {
   if (state.clearance.trim()) {
     params.clearance = toLengthExpression(state.clearance, ctx).expr;
   }
+  if (state.clearanceBias !== 'split') {
+    params.clearanceBias = state.clearanceBias;
+  }
   if (state.depth.trim()) {
     params.depth = toLengthExpression(state.depth, ctx).expr;
   }
@@ -541,6 +642,9 @@ function featureParams(state: ThreadSession): Record<string, unknown> {
   }
   if (state.mateFace) {
     params.mateBody = state.mateFace.bodyId;
+  }
+  if (state.cutIntoBodies.length > 0) {
+    params.cutIntoBodies = [...state.cutIntoBodies];
   }
   return params;
 }
@@ -653,6 +757,7 @@ export function threadViewportPreviewSpecs(state: {
   face: ThreadFacePick | null;
   faces?: readonly ThreadFacePick[];
   mateFace?: ThreadFacePick | null;
+  cutIntoBodies?: readonly string[];
   series: ThreadSeries;
   size: string;
   pitchOverride?: string;
@@ -660,6 +765,7 @@ export function threadViewportPreviewSpecs(state: {
   hand: ThreadHand;
   fit: ThreadFit;
   clearance?: string;
+  clearanceBias?: ThreadClearanceBias;
   depth?: string;
   profile: ThreadProfile;
   fullLength: boolean;
@@ -804,10 +910,12 @@ export function threadViewportPreviewSpecs(state: {
       'external',
       clearanceOverride !== null,
     );
-    const halfClear = effClear / 2;
-    const extCrest = Math.max(0.2, cyl.radius - halfClear);
+    const bias = state.clearanceBias ?? 'split';
+    const extClear = bias === 'shaft' ? 0 : bias === 'hole' ? effClear : effClear / 2;
+    const intClear = bias === 'shaft' ? effClear : bias === 'hole' ? 0 : effClear / 2;
+    const extCrest = Math.max(0.2, cyl.radius - extClear);
     const effDepth = Math.min(tooth.depth, Math.max(0.1, extCrest * 0.65));
-    const intCrest = Math.max(0.2, cyl.radius - effDepth + halfClear);
+    const intCrest = Math.max(0.2, cyl.radius - effDepth + intClear);
     const effTooth = { ...tooth, depth: effDepth };
 
     const proj = (t: number) => {
@@ -913,9 +1021,15 @@ export function threadViewportPreviewSpecs(state: {
       side,
       clearanceOverride !== null,
     );
+    const hasCutMate =
+      side === 'external' &&
+      Boolean(state.cutIntoBodies && state.cutIntoBodies.some((bid) => bid !== pick.bodyId));
+    const bias = state.clearanceBias ?? 'split';
+    const extClear =
+      bias === 'shaft' ? 0 : bias === 'hole' ? effectiveClearance : effectiveClearance / 2;
     const targetCrest =
       side === 'external'
-        ? Math.max(0.2, cyl.radius - effectiveClearance)
+        ? Math.max(0.2, cyl.radius - (hasCutMate ? extClear : effectiveClearance))
         : cyl.radius + effectiveClearance;
     const effectiveDepth =
       side === 'external'
@@ -946,7 +1060,7 @@ export function threadViewportPreviewSpecs(state: {
       runoutEnd: !flags.openEnd,
       capInnerRadiusStart: flags.capInnerRadiusStart,
       capInnerRadiusEnd: flags.capInnerRadiusEnd,
-      shankClearance,
+      shankClearance: shankClearance || (hasCutMate && bias === 'hole'),
     });
   }
 
@@ -1014,6 +1128,56 @@ function copiedBodyMap(
     });
   }
   return result;
+}
+
+/**
+ * Resolve newly Combine-Cut coaxial internal hole face(s) on `cutIntoBodies` targets from
+ * `solids` (used by both live preview with `previewSolids` and committed deferred threads).
+ */
+export function resolveCutBodyHolePicks(
+  selected: readonly ThreadFacePick[],
+  primarySide: ThreadSide,
+  cutIntoBodies: readonly string[],
+  solids: readonly { bodyId: string; faces: TessellatedFaceMesh[] }[],
+): ThreadFacePick[] {
+  if (cutIntoBodies.length === 0) return [];
+  const extSelected = selected.filter(
+    (rf, idx) => (idx === 0 ? primarySide : rf.suggestedSide) === 'external' && rf.cylinder,
+  );
+  if (extSelected.length === 0) return [];
+  const seenKeys = new Set(selected.map((rf) => `${rf.bodyId}|${rf.faceName}`));
+  const out: ThreadFacePick[] = [];
+  for (const cutBodyId of cutIntoBodies) {
+    const solid = solids.find((s) => s.bodyId === cutBodyId);
+    if (!solid) continue;
+    for (const ext of extSelected) {
+      if (ext.bodyId === cutBodyId || !ext.cylinder) continue;
+      for (const mesh of solid.faces) {
+        if (mesh.geomType !== 'cylinder') continue;
+        const mc = cylinderFrameFromMesh(mesh);
+        if (!mc || !isConcaveHoleFace(mesh)) continue;
+        if (!areCoaxialFrames(ext.cylinder, mc)) continue;
+        if (Math.abs(mc.radius - ext.cylinder.radius) > 0.5) continue;
+        const key = `${cutBodyId}|${mesh.faceName}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        const centroid = mesh.signature?.centroid ?? mc.origin;
+        out.push({
+          bodyId: cutBodyId,
+          faceName: mesh.faceName,
+          origin: [centroid[0], centroid[1], centroid[2]],
+          normal: [0, 0, 1],
+          ref: topoFaceRef(cutBodyId, mesh.faceName, mesh.signature ?? signatureFromOrigin(centroid)),
+          radius: mc.radius,
+          cylinder: mc,
+          label: humanFaceLabel('internal', mc.radius),
+          suggestedSide: 'internal',
+        });
+        break;
+      }
+    }
+  }
+  return out;
 }
 
 /** Build `ThreadPreviewSpec`s for a committed deferred (`modeled: false`) `solid.thread` feature. */
@@ -1115,6 +1279,15 @@ export function committedDeferredThreadSpecs(
   }
   if (resolvedFaces.length === 0) return { specs: [], maskedFaces: [] };
 
+  // For `cutIntoBodies` ("Thread into body"), the feature already Combine-Cut the shaft out of
+  // each target body — resolve the newly cut coaxial internal hole face on each target body and
+  // append it to `resolvedFaces` so it goes through the EXACT same mating-pair preview & masking!
+  const cutIntoBodies: string[] = Array.isArray(feature.params.cutIntoBodies)
+    ? feature.params.cutIntoBodies.filter((b): b is string => typeof b === 'string' && b.length > 0)
+    : [];
+  if (cutIntoBodies.length > 0) {
+    resolvedFaces.push(...resolveCutBodyHolePicks(resolvedFaces, side, cutIntoBodies, solids));
+  }
   const specs = threadViewportPreviewSpecs({
     face: resolvedFaces[0],
     faces: resolvedFaces,
@@ -1129,6 +1302,10 @@ export function committedDeferredThreadSpecs(
     hand: feature.params.hand === 'left' ? 'left' : 'right',
     fit: (feature.params.fit as ThreadFit | undefined) ?? defaultThreadFit(series),
     clearance: asExprString((feature.params.clearance as ExpressionInput | undefined) ?? ''),
+    clearanceBias:
+      feature.params.clearanceBias === 'shaft' || feature.params.clearanceBias === 'hole'
+        ? feature.params.clearanceBias
+        : 'split',
     depth: asExprString((feature.params.depth as ExpressionInput | undefined) ?? ''),
     profile: (feature.params.profile as ThreadProfile | undefined) ?? defaultThreadProfile(series),
     fullLength: feature.params.fullLength !== false,
@@ -1227,6 +1404,8 @@ export function threadLengthArrowGeometry(state: {
   return { origin, dir, distance, maxDistance, offsetMm, totalHeight: height };
 }
 
+let lastCutPreviewKey: string | null = null;
+
 export const useThreadStore = create<ThreadSession>((set, get) => ({
   active: false,
   editingId: null,
@@ -1237,6 +1416,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
   hand: 'right',
   fit: defaultThreadFit('print'),
   clearance: '',
+  clearanceBias: 'split',
   depth: '',
   profile: defaultThreadProfile('print'),
   modeled: false,
@@ -1254,6 +1434,10 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
   suggestedMate: null,
   suggestedMates: [],
   pickingMate: false,
+  cutIntoBodies: [],
+  suggestedCutBodies: [],
+  pickingCutBody: false,
+  hoveredCutBodyId: null,
   xray: false,
   draggingLength: false,
   editWaitGen: null,
@@ -1273,6 +1457,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
     let flipEnd = false;
     let suggestedMate: ThreadFacePick | null = null;
     let suggestedMates: ThreadFacePick[] = [];
+    let suggestedCutBodies: string[] = [];
     if (picked) {
       face = pickFromFace(picked);
       if (!face) {
@@ -1292,6 +1477,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
         }
         suggestedMates = findAllSuggestedMates([face], side);
         suggestedMate = suggestedMates[0] ?? null;
+        suggestedCutBodies = findSuggestedCutBodies([face], side, [], suggestedMates);
       }
     }
     set({
@@ -1304,6 +1490,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       hand: 'right',
       fit: defaultThreadFit(series),
       clearance: '',
+      clearanceBias: 'split',
       depth: '',
       profile: defaultThreadProfile(series),
       modeled: false,
@@ -1321,6 +1508,10 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       suggestedMate,
       suggestedMates,
       pickingMate: false,
+      cutIntoBodies: [],
+      suggestedCutBodies,
+      pickingCutBody: false,
+      hoveredCutBodyId: null,
       xray: false,
       draggingLength: false,
       editWaitGen: null,
@@ -1406,8 +1597,14 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
     });
     const face = faces[0] ?? null;
     const mateFace = faces.length === 2 ? faces[1] : null;
+    const cutIntoBodies: string[] = Array.isArray(feature.params.cutIntoBodies)
+      ? feature.params.cutIntoBodies.filter((b): b is string => typeof b === 'string' && b.length > 0)
+      : [];
     const suggestedMates = isModeled ? [] : findAllSuggestedMates(faces, side);
     const suggestedMate = suggestedMates[0] ?? null;
+    const suggestedCutBodies = isModeled
+      ? []
+      : findSuggestedCutBodies(faces, side, cutIntoBodies, suggestedMates);
     set({
       active: true,
       editingId: feature.id,
@@ -1428,6 +1625,10 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
           ? feature.params.fit
           : defaultThreadFit(series),
       clearance: asExprString((feature.params.clearance as ExpressionInput | undefined) ?? ''),
+      clearanceBias:
+        feature.params.clearanceBias === 'shaft' || feature.params.clearanceBias === 'hole'
+          ? feature.params.clearanceBias
+          : 'split',
       depth: asExprString((feature.params.depth as ExpressionInput | undefined) ?? ''),
       profile:
         feature.params.profile === 'print' ||
@@ -1453,6 +1654,10 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       suggestedMate,
       suggestedMates,
       pickingMate: false,
+      cutIntoBodies,
+      suggestedCutBodies,
+      pickingCutBody: false,
+      hoveredCutBodyId: null,
       xray: false,
       draggingLength: false,
       editWaitGen: waitGen,
@@ -1465,6 +1670,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
 
   close: () => {
     const editing = get().editingId;
+    lastCutPreviewKey = null;
     deactivateTool('thread');
     if (editing) resumeFeatureTip();
     if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
@@ -1478,6 +1684,10 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       suggestedMate: null,
       suggestedMates: [],
       pickingMate: false,
+      cutIntoBodies: [],
+      suggestedCutBodies: [],
+      pickingCutBody: false,
+      hoveredCutBodyId: null,
       xray: false,
       draggingLength: false,
       editWaitGen: null,
@@ -1518,6 +1728,9 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
           ? nextFaces[1]
           : null;
       const suggestedMates = findAllSuggestedMates(nextFaces, state.side);
+      const owned = new Set(nextFaces.map((f) => f.bodyId));
+      const cutIntoBodies = state.cutIntoBodies.filter((bid) => !owned.has(bid));
+      const suggestedCutBodies = findSuggestedCutBodies(nextFaces, state.side, cutIntoBodies, suggestedMates);
       set({
         face: nextFaces[0],
         faces: nextFaces,
@@ -1525,6 +1738,9 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
         suggestedMate: suggestedMates[0] ?? null,
         suggestedMates,
         pickingMate: false,
+        cutIntoBodies,
+        suggestedCutBodies,
+        pickingCutBody: false,
         error: null,
       });
       get().syncPreview();
@@ -1545,6 +1761,8 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       if (shoulderMin && !shoulderMax) flipEnd = true;
     }
     const suggestedMates = findAllSuggestedMates([labeled], side);
+    const cutIntoBodies = state.cutIntoBodies.filter((bid) => bid !== labeled.bodyId);
+    const suggestedCutBodies = findSuggestedCutBodies([labeled], side, cutIntoBodies, suggestedMates);
     set({
       face: labeled,
       faces: [labeled],
@@ -1552,6 +1770,9 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       suggestedMate: suggestedMates[0] ?? null,
       suggestedMates,
       pickingMate: false,
+      cutIntoBodies,
+      suggestedCutBodies,
+      pickingCutBody: false,
       size,
       side,
       length,
@@ -1569,6 +1790,8 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
     const nextPrimary = nextFaces[0] ?? null;
     const nextSide = nextPrimary ? (index === 0 ? nextPrimary.suggestedSide : state.side) : state.side;
     const suggestedMates = findAllSuggestedMates(nextFaces, nextSide);
+    const cutIntoBodies = nextFaces.length === 0 ? [] : state.cutIntoBodies;
+    const suggestedCutBodies = findSuggestedCutBodies(nextFaces, nextSide, cutIntoBodies, suggestedMates);
     set({
       face: nextPrimary,
       faces: nextFaces,
@@ -1577,6 +1800,9 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       suggestedMate: suggestedMates[0] ?? null,
       suggestedMates,
       pickingMate: false,
+      cutIntoBodies,
+      suggestedCutBodies,
+      pickingCutBody: false,
       error: null,
       sideLocked: nextFaces.length === 0 ? false : state.sideLocked,
     });
@@ -1591,13 +1817,90 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       suggestedMate: null,
       suggestedMates: [],
       pickingMate: false,
+      cutIntoBodies: [],
+      suggestedCutBodies: [],
+      pickingCutBody: false,
       error: null,
       sideLocked: false,
     });
     get().syncPreview();
   },
 
-  setPickingMate: (picking) => set({ pickingMate: picking, error: null }),
+  setPickingMate: (picking) =>
+    set({ pickingMate: picking, pickingCutBody: false, hoveredCutBodyId: null, error: null }),
+
+  setPickingCutBody: (picking) =>
+    set({ pickingCutBody: picking, pickingMate: false, hoveredCutBodyId: null, error: null }),
+
+  setHoveredCutBodyId: (bodyId) => {
+    if (get().hoveredCutBodyId !== bodyId) set({ hoveredCutBodyId: bodyId });
+  },
+
+  toggleCutBody: (bodyId) => {
+    const state = get();
+    const activeFaces = state.faces.length > 0 ? state.faces : state.face ? [state.face] : [];
+    if (activeFaces.some((f) => f.bodyId === bodyId)) {
+      set({ error: 'Pick a different body to thread into.' });
+      return;
+    }
+    const exists = state.cutIntoBodies.includes(bodyId);
+    const nextCut = exists
+      ? state.cutIntoBodies.filter((id) => id !== bodyId)
+      : [...state.cutIntoBodies, bodyId];
+    const suggestedCutBodies = findSuggestedCutBodies(
+      activeFaces,
+      state.side,
+      nextCut,
+      state.suggestedMates,
+    );
+    set({
+      cutIntoBodies: nextCut,
+      suggestedCutBodies,
+      pickingCutBody: false,
+      hoveredCutBodyId: null,
+      error: null,
+    });
+    get().syncPreview();
+  },
+
+  acceptSuggestedCutBodies: () => {
+    const state = get();
+    if (state.suggestedCutBodies.length === 0) return;
+    const activeFaces = state.faces.length > 0 ? state.faces : state.face ? [state.face] : [];
+    const nextCut = [...new Set([...state.cutIntoBodies, ...state.suggestedCutBodies])];
+    const suggestedCutBodies = findSuggestedCutBodies(
+      activeFaces,
+      state.side,
+      nextCut,
+      state.suggestedMates,
+    );
+    set({
+      cutIntoBodies: nextCut,
+      suggestedCutBodies,
+      pickingCutBody: false,
+      modeled: true,
+      error: null,
+    });
+    get().syncPreview();
+  },
+
+  clearCutBodies: () => {
+    const state = get();
+    const activeFaces = state.faces.length > 0 ? state.faces : state.face ? [state.face] : [];
+    const suggestedCutBodies = findSuggestedCutBodies(
+      activeFaces,
+      state.side,
+      [],
+      state.suggestedMates,
+    );
+    set({
+      cutIntoBodies: [],
+      suggestedCutBodies,
+      pickingCutBody: false,
+      error: null,
+    });
+    get().syncPreview();
+  },
 
   setXray: (xray) => set({ xray }),
 
@@ -1629,6 +1932,12 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       const nextPrimary = nextFaces[0] ?? null;
       const nextMate = nextFaces.length === 2 ? nextFaces[1] : null;
       const suggestedMates = findAllSuggestedMates(nextFaces, state.side);
+      const suggestedCutBodies = findSuggestedCutBodies(
+        nextFaces,
+        state.side,
+        state.cutIntoBodies,
+        suggestedMates,
+      );
       const nextLength =
         state.fullLength && nextPrimary?.cylinder
           ? formatSketchMm(nextPrimary.cylinder.tMax - nextPrimary.cylinder.tMin)
@@ -1639,6 +1948,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
         mateFace: nextMate,
         suggestedMate: suggestedMates[0] ?? null,
         suggestedMates,
+        suggestedCutBodies,
         length: nextLength,
         editWaitGen: null,
       });
@@ -1775,6 +2085,11 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
     get().syncPreview();
   },
 
+  setClearanceBias: (clearanceBias) => {
+    set({ clearanceBias, error: null });
+    get().syncPreview();
+  },
+
   setDepth: (depth) => {
     set({ depth, error: null });
     get().syncPreview();
@@ -1867,6 +2182,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       hand: 'right',
       fit: defaultThreadFit(series),
       clearance: '',
+      clearanceBias: 'split',
       profile: defaultThreadProfile(series),
       fullLength: true,
       length,
@@ -1881,10 +2197,40 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
   },
 
   syncPreview: () => {
-    // Interactive preview is driven at 60 FPS (<5 ms) by the exact helical-coordinate
-    // mesh in `Viewport.tsx` (which masks the original cylinder face). Never stall the UI
-    // with a 4–5 second B-Rep helical boolean on every click or slider tweak — the real
-    // B-Rep helix runs cleanly once on OK (when `modeled: true`) or on export.
+    // Interactive thread teeth are driven at 60 FPS (<5 ms) by the exact helical-coordinate
+    // mesh in `Viewport.tsx`. When `cutIntoBodies` is selected ("Thread into body"), run ONE
+    // fast (~15 ms) Combine Cut (`keepTools: true`) preview so `displaySolids` immediately has
+    // the real mating hole cut out of the target body — giving a 100% clean live preview &
+    // Section Analysis with zero uncut-body lines while keeping length/pitch/clearance at 60 FPS!
+    const state = get();
+    if (state.active && state.face && state.cutIntoBodies.length > 0) {
+      const doc = useDocumentStore.getState().document;
+      const allFaces = state.faces.length > 0 ? state.faces : [state.face];
+      const toolBodies = [
+        ...new Set(
+          allFaces
+            .filter((f, idx) => (idx === 0 ? state.side : f.suggestedSide) === 'external')
+            .map((f) => f.bodyId),
+        ),
+      ];
+      const targetBodies = state.cutIntoBodies.filter((id) => !toolBodies.includes(id));
+      if (toolBodies.length > 0 && targetBodies.length > 0) {
+        const cutKey = `${state.editingId ?? ''}|${toolBodies.join(',')}|${targetBodies.join(',')}|${doc.features.length}|${doc.rollbackIndex ?? ''}`;
+        if (cutKey !== lastCutPreviewKey) {
+          lastCutPreviewKey = cutKey;
+          useKernelStore.getState().regeneratePreview(
+            combinePreviewDocument(doc, {
+              operation: 'cut',
+              targetBodies,
+              toolBodies,
+              keepTools: true,
+            }),
+          );
+        }
+        return;
+      }
+    }
+    lastCutPreviewKey = null;
     if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
   },
 
@@ -1955,14 +2301,19 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       ? { face, ...(mateFace ? { mateFace } : {}), faces: extraFaces }
       : { face };
     const pairCount = countMatedPairs(allFaces);
+    const cutCount = state.cutIntoBodies.length;
     const label =
-      pairCount > 1
-        ? `Mating Threads (${pairCount} pairs)`
-        : pairCount === 1
-          ? 'Mating Thread'
-          : allFaces.length > 1
-            ? `Threads (${allFaces.length})`
-            : 'Thread';
+      cutCount > 1
+        ? `Thread into ${cutCount} Bodies`
+        : cutCount === 1
+          ? 'Thread into Body'
+          : pairCount > 1
+            ? `Mating Threads (${pairCount} pairs)`
+            : pairCount === 1
+              ? 'Mating Thread'
+              : allFaces.length > 1
+                ? `Threads (${allFaces.length})`
+                : 'Thread';
     const cmd = editingId
       ? {
           type: 'feature.update' as const,
@@ -1987,6 +2338,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
         };
 
     runAcceptedCommand(cmd, () => {
+      lastCutPreviewKey = null;
       useKernelStore.getState().holdPreview();
       deactivateTool('thread');
       set({
@@ -1998,6 +2350,10 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
         suggestedMate: null,
         suggestedMates: [],
         pickingMate: false,
+        cutIntoBodies: [],
+        suggestedCutBodies: [],
+        pickingCutBody: false,
+        hoveredCutBodyId: null,
         draggingLength: false,
         error: null,
         sideLocked: false,
@@ -2016,6 +2372,8 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
           mateFace: state.mateFace,
           suggestedMate: state.suggestedMate,
           suggestedMates: state.suggestedMates,
+          cutIntoBodies: state.cutIntoBodies,
+          suggestedCutBodies: state.suggestedCutBodies,
           series: state.series,
           size: state.size,
           pitchOverride: state.pitchOverride,
@@ -2023,6 +2381,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
           hand: state.hand,
           fit: state.fit,
           clearance: state.clearance,
+          clearanceBias: state.clearanceBias,
           depth: state.depth,
           profile: state.profile,
           modeled: state.modeled,
