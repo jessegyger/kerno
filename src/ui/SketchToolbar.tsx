@@ -1449,9 +1449,9 @@ export function SketchToolbar() {
                                     width: barButtonSize,
                                     height: barButtonSize,
                                     padding: 0,
-                                    color: '#22c55e',
-                                    background: 'rgba(34, 197, 94, 0.16)',
-                                    border: '1px solid rgba(34, 197, 94, 0.55)',
+                                    color: '#ffffff',
+                                    background: '#16a34a',
+                                    border: '1px solid #22c55e',
                                     display: 'inline-flex',
                                     alignItems: 'center',
                                     justifyContent: 'center',
@@ -1459,6 +1459,9 @@ export function SketchToolbar() {
                                 : {
                                     ...finishBtn,
                                     height: barButtonSize,
+                                    color: '#ffffff',
+                                    background: '#16a34a',
+                                    border: '1px solid #22c55e',
                                     display: 'inline-flex',
                                     alignItems: 'center',
                                     gap: 4,
@@ -1909,14 +1912,20 @@ export function SketchToolbar() {
                     width: buttonSize,
                     height: buttonSize,
                     padding: 0,
-                    color: '#22c55e',
-                    background: 'rgba(34, 197, 94, 0.16)',
-                    border: '1px solid rgba(34, 197, 94, 0.55)',
+                    color: '#ffffff',
+                    background: '#16a34a',
+                    border: '1px solid #22c55e',
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                   }
-                : { ...finishBtn, height: buttonSize }
+                : {
+                    ...finishBtn,
+                    height: buttonSize,
+                    color: '#ffffff',
+                    background: '#16a34a',
+                    border: '1px solid #22c55e',
+                  }
             }
           >
             {chrome.phone ? <Check size={Math.max(15, iconSize)} strokeWidth={2.8} /> : 'Finish Sketch'}

@@ -34,6 +34,69 @@ export type ToolbarDockEdge = 'top' | 'bottom' | 'left' | 'right' | 'float';
 export type ToolbarOrientation = 'horizontal' | 'vertical';
 export type WorkflowPreset = 'minimal' | 'fusion';
 
+export type FusionDropdownPlacement = 'bottom' | 'inline' | 'topbar';
+
+export interface FusionRibbonStyle {
+  /** Show tool text labels under icons on desktop/tablet (default true). */
+  showLabels: boolean;
+  /** Tool label font size in px (default 10, range 6..24). */
+  labelSize: number;
+  /** Gap between tool icons in px (default 2, range 0..32). */
+  iconSpacing: number;
+  /** Ribbon background opacity percent (default 100, range 0..100). */
+  opacity: number;
+  /** Where category dropdowns (Sketch, Create, Shapes, etc.) appear: below groups, inline with tools, or compact in the top bar. */
+  dropdownPlacement: FusionDropdownPlacement;
+  /** When dropdownPlacement is 'inline', keep tools grouped with invisible-until-hovered drag-to-expand handles (default false = free-form). */
+  inlineGrouped: boolean;
+  /** When dropdownPlacement is 'topbar', show category names next to the icons (default false). */
+  topbarShowLabels: boolean;
+  /** When dropdownPlacement is 'topbar', allow dragging each dropdown freely anywhere along the top bar (default false = centered row). */
+  topbarFreeMove: boolean;
+}
+
+export const DEFAULT_FUSION_RIBBON_STYLE: FusionRibbonStyle = {
+  showLabels: true,
+  labelSize: 10,
+  iconSpacing: 2,
+  opacity: 100,
+  dropdownPlacement: 'bottom',
+  inlineGrouped: false,
+  topbarShowLabels: false,
+  topbarFreeMove: false,
+};
+
+export function sanitizeFusionRibbonStyle(raw: unknown): FusionRibbonStyle {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_FUSION_RIBBON_STYLE };
+  const obj = raw as Record<string, unknown>;
+  const showLabels = typeof obj.showLabels === 'boolean' ? obj.showLabels : DEFAULT_FUSION_RIBBON_STYLE.showLabels;
+  const labelSize =
+    typeof obj.labelSize === 'number' && Number.isFinite(obj.labelSize)
+      ? Math.round(Math.min(24, Math.max(6, obj.labelSize)))
+      : DEFAULT_FUSION_RIBBON_STYLE.labelSize;
+  const iconSpacing =
+    typeof obj.iconSpacing === 'number' && Number.isFinite(obj.iconSpacing)
+      ? Math.round(Math.min(32, Math.max(0, obj.iconSpacing)))
+      : DEFAULT_FUSION_RIBBON_STYLE.iconSpacing;
+  const opacity =
+    typeof obj.opacity === 'number' && Number.isFinite(obj.opacity)
+      ? Math.round(Math.min(100, Math.max(0, obj.opacity)))
+      : DEFAULT_FUSION_RIBBON_STYLE.opacity;
+  const dropdownPlacement: FusionDropdownPlacement =
+    obj.dropdownPlacement === 'inline' || obj.dropdownPlacement === 'topbar' || obj.dropdownPlacement === 'bottom'
+      ? obj.dropdownPlacement
+      : obj.inlineDropdowns === true
+        ? 'inline'
+        : DEFAULT_FUSION_RIBBON_STYLE.dropdownPlacement;
+  const inlineGrouped =
+    typeof obj.inlineGrouped === 'boolean' ? obj.inlineGrouped : DEFAULT_FUSION_RIBBON_STYLE.inlineGrouped;
+  const topbarShowLabels =
+    typeof obj.topbarShowLabels === 'boolean' ? obj.topbarShowLabels : DEFAULT_FUSION_RIBBON_STYLE.topbarShowLabels;
+  const topbarFreeMove =
+    typeof obj.topbarFreeMove === 'boolean' ? obj.topbarFreeMove : DEFAULT_FUSION_RIBBON_STYLE.topbarFreeMove;
+  return { showLabels, labelSize, iconSpacing, opacity, dropdownPlacement, inlineGrouped, topbarShowLabels, topbarFreeMove };
+}
+
 export interface ToolbarInstance {
   id: string;
   items: ToolbarItem[];
@@ -53,6 +116,8 @@ export interface WorkspaceProfilePayload {
   toolbars: ToolbarInstance[];
   /** Custom keybinding overrides (commandId -> single shortcut string or list of bindings). */
   keybindings: KeybindingMap;
+  /** Fusion 360 Ribbon visual customization (labels, text size, icon spacing, opacity). */
+  fusionRibbonStyle?: FusionRibbonStyle;
   /** Saved per-tool HUD window positions and corner-resized dimensions. */
   toolHudLayout?: ToolHudLayoutSnapshot;
 }
@@ -89,8 +154,8 @@ export interface SnappedToolbarResult {
   snapGuide: SnapGuide | null;
 }
 
-export const MIN_TOOLBAR_BUTTON_SIZE = 20;
-export const MAX_TOOLBAR_BUTTON_SIZE = 80;
+export const MIN_TOOLBAR_BUTTON_SIZE = 16;
+export const MAX_TOOLBAR_BUTTON_SIZE = 140;
 export const DEFAULT_TOOLBAR_BUTTON_SIZE = 38;
 export const DEFAULT_PHONE_TOOLBAR_BUTTON_SIZE = 32;
 
@@ -147,6 +212,7 @@ export function defaultWorkspaceProfile(): WorkspaceProfilePayload {
     workflowPreset: 'minimal',
     toolbars: [defaultMainToolbar()],
     keybindings: {},
+    fusionRibbonStyle: { ...DEFAULT_FUSION_RIBBON_STYLE },
   };
 }
 
@@ -237,6 +303,7 @@ export function sanitizeWorkspaceProfile(raw: unknown): WorkspaceProfilePayload 
   }
 
   const toolHudLayout = sanitizeToolHudLayout(obj.toolHudLayout);
+  const fusionRibbonStyle = sanitizeFusionRibbonStyle(obj.fusionRibbonStyle);
 
   return {
     version: 1,
@@ -245,6 +312,7 @@ export function sanitizeWorkspaceProfile(raw: unknown): WorkspaceProfilePayload 
     workflowPreset: obj.workflowPreset === 'fusion' ? 'fusion' : 'minimal',
     toolbars,
     keybindings,
+    fusionRibbonStyle,
     ...(toolHudLayout ? { toolHudLayout } : {}),
   };
 }
@@ -541,6 +609,7 @@ interface ToolbarStoreState {
   toolbars: ToolbarInstance[];
   buttonSize: number;
   workflowPreset: WorkflowPreset;
+  fusionRibbonStyle: FusionRibbonStyle;
   keybindings: KeybindingMap;
   customizing: boolean;
   /** Profile fetched from cloud; never auto-applied until the user clicks Apply. */
@@ -553,6 +622,8 @@ interface ToolbarStoreState {
   setButtonSize: (size: number) => void;
   setToolbarButtonSize: (toolbarId: string, size: number | null) => void;
   setWorkflowPreset: (preset: WorkflowPreset) => void;
+  setFusionRibbonStyle: (patch: Partial<FusionRibbonStyle>) => void;
+  resetFusionRibbonStyle: () => void;
   setKeybinding: (toolId: string, shortcut: string) => void;
   setKeybindings: (actionId: string, bindings: readonly string[]) => void;
   addKeybinding: (actionId: string, binding: string, currentBindings?: readonly string[]) => void;
@@ -585,13 +656,16 @@ interface ToolbarStoreState {
   markCurrentSavedToCloud: () => WorkspaceProfilePayload;
 }
 
-function persistLocal(state: Pick<ToolbarStoreState, 'toolbars' | 'buttonSize' | 'workflowPreset' | 'keybindings'>) {
+function persistLocal(
+  state: Pick<ToolbarStoreState, 'toolbars' | 'buttonSize' | 'workflowPreset' | 'keybindings' | 'fusionRibbonStyle'>,
+) {
   saveProfileToStorage(STORAGE_KEY, {
     version: 1,
     buttonSize: state.buttonSize,
     workflowPreset: state.workflowPreset,
     toolbars: state.toolbars,
     keybindings: state.keybindings,
+    fusionRibbonStyle: state.fusionRibbonStyle,
   });
 }
 
@@ -637,6 +711,7 @@ export const useToolbarStore = create<ToolbarStoreState>((set, get) => ({
   toolbars: initialLocal.toolbars,
   buttonSize: initialLocal.buttonSize,
   workflowPreset: initialLocal.workflowPreset,
+  fusionRibbonStyle: sanitizeFusionRibbonStyle(initialLocal.fusionRibbonStyle),
   keybindings: initialLocal.keybindings,
   customizing: false,
   cloudProfile: initialCloudSaved,
@@ -644,6 +719,18 @@ export const useToolbarStore = create<ToolbarStoreState>((set, get) => ({
 
   setCustomizing: (customizing) => set({ customizing }),
   toggleCustomizing: () => set((s) => ({ customizing: !s.customizing })),
+
+  setFusionRibbonStyle: (patch) => {
+    const next = sanitizeFusionRibbonStyle({ ...get().fusionRibbonStyle, ...patch });
+    set({ fusionRibbonStyle: next });
+    persistLocal({ ...get(), fusionRibbonStyle: next });
+  },
+
+  resetFusionRibbonStyle: () => {
+    const next = { ...DEFAULT_FUSION_RIBBON_STYLE };
+    set({ fusionRibbonStyle: next });
+    persistLocal({ ...get(), fusionRibbonStyle: next });
+  },
 
   setButtonSize: (size) => {
     const buttonSize = clampButtonSize(size);
@@ -961,6 +1048,7 @@ export const useToolbarStore = create<ToolbarStoreState>((set, get) => ({
       workflowPreset: s.workflowPreset,
       toolbars: s.toolbars.map((b) => ({ ...b, items: [...b.items] })),
       keybindings: { ...s.keybindings },
+      fusionRibbonStyle: { ...s.fusionRibbonStyle },
       toolHudLayout: exportToolHudLayout(),
     };
   },
@@ -970,16 +1058,18 @@ export const useToolbarStore = create<ToolbarStoreState>((set, get) => ({
     if (!sanitized) {
       return { ok: false, error: 'Invalid layout file. Expected a Kerno workspace layout JSON.' };
     }
+    const fusionRibbonStyle = sanitizeFusionRibbonStyle(sanitized.fusionRibbonStyle);
     set({
       toolbars: sanitized.toolbars,
       buttonSize: sanitized.buttonSize,
       workflowPreset: sanitized.workflowPreset,
       keybindings: sanitized.keybindings,
+      fusionRibbonStyle,
     });
     if (sanitized.toolHudLayout) {
       applyToolHudLayout(sanitized.toolHudLayout);
     }
-    persistLocal(sanitized);
+    persistLocal({ ...sanitized, fusionRibbonStyle });
     return { ok: true };
   },
 
@@ -991,16 +1081,18 @@ export const useToolbarStore = create<ToolbarStoreState>((set, get) => ({
   applyCloudProfile: () => {
     const profile = get().cloudProfile;
     if (!profile) return false;
+    const fusionRibbonStyle = sanitizeFusionRibbonStyle(profile.fusionRibbonStyle);
     set({
       toolbars: profile.toolbars.map((b) => ({ ...b, items: [...b.items] })),
       buttonSize: profile.buttonSize,
       workflowPreset: profile.workflowPreset,
       keybindings: { ...profile.keybindings },
+      fusionRibbonStyle,
     });
     if (profile.toolHudLayout) {
       applyToolHudLayout(profile.toolHudLayout);
     }
-    persistLocal(profile);
+    persistLocal({ ...profile, fusionRibbonStyle });
     return true;
   },
 

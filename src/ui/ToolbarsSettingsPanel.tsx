@@ -14,10 +14,13 @@ import { useSettingsStore } from './settingsStore';
 export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
   const buttonSize = useToolbarStore((s) => s.buttonSize);
   const workflowPreset = useToolbarStore((s) => s.workflowPreset);
+  const fusionRibbonStyle = useToolbarStore((s) => s.fusionRibbonStyle);
   const toolbars = useToolbarStore((s) => s.toolbars);
   const cloudProfile = useToolbarStore((s) => s.cloudProfile);
   const setButtonSize = useToolbarStore((s) => s.setButtonSize);
   const setWorkflowPreset = useToolbarStore((s) => s.setWorkflowPreset);
+  const setFusionRibbonStyle = useToolbarStore((s) => s.setFusionRibbonStyle);
+  const resetFusionRibbonStyle = useToolbarStore((s) => s.resetFusionRibbonStyle);
   const setCustomizing = useToolbarStore((s) => s.setCustomizing);
   const resetToolbars = useToolbarStore((s) => s.resetToolbars);
   const exportWorkspaceProfile = useToolbarStore((s) => s.exportWorkspaceProfile);
@@ -229,6 +232,222 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
               </button>
             );
           })}
+        </div>
+      </section>
+
+      {/* Fusion 360 Ribbon Appearance */}
+      <section style={cardStyle}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div>
+            <div style={cardTitleStyle}>Fusion Ribbon Appearance</div>
+            <div style={cardSubStyle}>
+              Customize tool labels, text size, icon spacing, and background opacity (also available via right-click on the Fusion ribbon).
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              resetFusionRibbonStyle();
+              setStatusMessage({ kind: 'ok', text: 'Fusion Ribbon appearance reset to default.' });
+            }}
+            style={secondaryBtnStyle}
+          >
+            <RotateCcw size={13} />
+            <span>Reset</span>
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 12 }}>
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              fontSize: 12.5,
+              color: cssVar('text'),
+              cursor: 'pointer',
+            }}
+          >
+            <span style={{ fontWeight: 500 }}>Show text labels under icons</span>
+            <input
+              type="checkbox"
+              checked={fusionRibbonStyle.showLabels}
+              onChange={(e) => setFusionRibbonStyle({ showLabels: e.target.checked })}
+              style={{ accentColor: cssVar('accent'), cursor: 'pointer' }}
+            />
+          </label>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 500, color: cssVar('text') }}>Category dropdowns</div>
+            <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}>
+              {([
+                ['bottom', 'Below groups'],
+                ['inline', 'Inline with tools'],
+                ['topbar', 'Top bar (compact)'],
+              ] as const).map(([id, label]) => {
+                const active = fusionRibbonStyle.dropdownPlacement === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setFusionRibbonStyle({ dropdownPlacement: id })}
+                    style={{
+                      ...secondaryBtnStyle,
+                      height: 28,
+                      padding: '0 10px',
+                      fontSize: 11.5,
+                      color: active ? cssVar('accent') : cssVar('text-muted'),
+                      borderColor: active ? cssVar('accent-border') : cssVar('border'),
+                      background: active ? cssVar('accent-soft') : 'transparent',
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {fusionRibbonStyle.dropdownPlacement === 'inline' ? (
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                paddingLeft: 14,
+                fontSize: 12,
+                color: cssVar('text-muted'),
+                cursor: 'pointer',
+              }}
+            >
+              <span>Group tools by section (drag group edge to expand)</span>
+              <input
+                type="checkbox"
+                checked={fusionRibbonStyle.inlineGrouped}
+                onChange={(e) => setFusionRibbonStyle({ inlineGrouped: e.target.checked })}
+                style={{ accentColor: cssVar('accent'), cursor: 'pointer' }}
+              />
+            </label>
+          ) : null}
+
+          {fusionRibbonStyle.dropdownPlacement === 'topbar' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingLeft: 14 }}>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  fontSize: 12,
+                  color: cssVar('text-muted'),
+                  cursor: 'pointer',
+                }}
+              >
+                <span>Show category names in top bar</span>
+                <input
+                  type="checkbox"
+                  checked={fusionRibbonStyle.topbarShowLabels}
+                  onChange={(e) => setFusionRibbonStyle({ topbarShowLabels: e.target.checked })}
+                  style={{ accentColor: cssVar('accent'), cursor: 'pointer' }}
+                />
+              </label>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  fontSize: 12,
+                  color: cssVar('text-muted'),
+                  cursor: 'pointer',
+                }}
+              >
+                <span>Free-move dropdowns across top bar</span>
+                <input
+                  type="checkbox"
+                  checked={fusionRibbonStyle.topbarFreeMove}
+                  onChange={(e) => setFusionRibbonStyle({ topbarFreeMove: e.target.checked })}
+                  style={{ accentColor: cssVar('accent'), cursor: 'pointer' }}
+                />
+              </label>
+            </div>
+          ) : null}
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12.5 }}>
+              <span style={{ color: cssVar('text'), fontWeight: 500 }}>Icon size</span>
+              <span style={{ color: cssVar('text-muted'), fontFamily: 'ui-monospace, monospace', fontSize: 12 }}>
+                {buttonSize} px
+              </span>
+            </div>
+            <input
+              type="range"
+              aria-label="Fusion Ribbon icon size"
+              min={MIN_TOOLBAR_BUTTON_SIZE}
+              max={MAX_TOOLBAR_BUTTON_SIZE}
+              step={1}
+              value={buttonSize}
+              onChange={(e) => setButtonSize(Number(e.target.value))}
+              style={{ width: '100%', accentColor: cssVar('accent') }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, opacity: fusionRibbonStyle.showLabels ? 1 : 0.45 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12.5 }}>
+              <span style={{ color: cssVar('text'), fontWeight: 500 }}>Text size</span>
+              <span style={{ color: cssVar('text-muted'), fontFamily: 'ui-monospace, monospace', fontSize: 12 }}>
+                {fusionRibbonStyle.labelSize} px
+              </span>
+            </div>
+            <input
+              type="range"
+              aria-label="Fusion Ribbon text size"
+              min={6}
+              max={24}
+              step={1}
+              disabled={!fusionRibbonStyle.showLabels}
+              value={fusionRibbonStyle.labelSize}
+              onChange={(e) => setFusionRibbonStyle({ labelSize: Number(e.target.value) })}
+              style={{ width: '100%', accentColor: cssVar('accent') }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12.5 }}>
+              <span style={{ color: cssVar('text'), fontWeight: 500 }}>Icon spacing</span>
+              <span style={{ color: cssVar('text-muted'), fontFamily: 'ui-monospace, monospace', fontSize: 12 }}>
+                {fusionRibbonStyle.iconSpacing} px
+              </span>
+            </div>
+            <input
+              type="range"
+              aria-label="Fusion Ribbon icon spacing"
+              min={0}
+              max={32}
+              step={1}
+              value={fusionRibbonStyle.iconSpacing}
+              onChange={(e) => setFusionRibbonStyle({ iconSpacing: Number(e.target.value) })}
+              style={{ width: '100%', accentColor: cssVar('accent') }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12.5 }}>
+              <span style={{ color: cssVar('text'), fontWeight: 500 }}>Background opacity</span>
+              <span style={{ color: cssVar('text-muted'), fontFamily: 'ui-monospace, monospace', fontSize: 12 }}>
+                {fusionRibbonStyle.opacity}%
+              </span>
+            </div>
+            <input
+              type="range"
+              aria-label="Fusion Ribbon background opacity"
+              min={0}
+              max={100}
+              step={5}
+              value={fusionRibbonStyle.opacity}
+              onChange={(e) => setFusionRibbonStyle({ opacity: Number(e.target.value) })}
+              style={{ width: '100%', accentColor: cssVar('accent') }}
+            />
+          </div>
         </div>
       </section>
 

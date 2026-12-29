@@ -5,15 +5,18 @@ import {
   Eye,
   FilePlus2,
   FolderUp,
-  PackagePlus,
   GripVertical,
   Lock,
+  PackagePlus,
   PanelTop,
   Pin,
   RotateCcw,
+  Ruler,
   Save,
+  SlidersHorizontal,
   Trash2,
   Unlock,
+  X,
 } from 'lucide-react';
 import { useAssetStore } from '../session/assetStore';
 import { useDesignStore } from '../session/designStore';
@@ -25,7 +28,15 @@ import { useToolCoordinator } from '../session/toolCoordinator';
 import { usePrintStore } from '../print/printStore';
 import { usePrintProfileStore } from '../session/printProfileStore';
 import { useVariablesWindow } from './variablesStore';
-import { FxMark } from './marks';
+import {
+  ConstraintsMark,
+  ConstructionMark,
+  FxMark,
+  PrimitivesMark,
+  SketchMark,
+  SolidMark,
+  ToolsMark,
+} from './marks';
 import { AssetsIcon, FusionLibraryIcon, PrintIcon, PrintProfilesIcon } from './menuChromeIcons';
 import { MenuItem, menuDividerStyle, menuItemStyle, menuPanelStyle } from './Menu';
 import { useSettingsStore } from './settingsStore';
@@ -40,7 +51,7 @@ import {
   useChromeInsets,
   useDesignBarBounds,
 } from './chromeLayout';
-import { useToolbarStore } from './toolbarStore';
+import { MAX_TOOLBAR_BUTTON_SIZE, MIN_TOOLBAR_BUTTON_SIZE, useToolbarStore } from './toolbarStore';
 import { useTouchKeysStore } from './touchKeysStore';
 import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 
@@ -78,9 +89,32 @@ interface ContextMenuState {
   items: { label: string; icon?: ReactNode; danger?: boolean; disabled?: boolean; onClick: () => void }[];
 }
 
+type InlineRibbonItem =
+  | { kind: 'dropdown'; groupId: string }
+  | { kind: 'tool'; toolId: string; groupId: string };
+
 type RibbonDragSource =
   | { kind: 'pinned'; groupId: string; index: number; tool: SketchToolDef; color: string }
-  | { kind: 'catalog'; groupId: string; tool: SketchToolDef; color: string };
+  | { kind: 'catalog'; groupId: string; tool: SketchToolDef; color: string }
+  | {
+      kind: 'inline';
+      tab: RibbonTab;
+      index: number;
+      item: InlineRibbonItem;
+      label: string;
+      icon: ReactNode;
+      color: string;
+      tool?: SketchToolDef;
+    }
+  | {
+      kind: 'topbar-dd';
+      tab: RibbonTab;
+      index: number;
+      groupId: string;
+      label: string;
+      icon: ReactNode;
+      color: string;
+    };
 
 interface RibbonItemDrag {
   source: RibbonDragSource;
@@ -92,6 +126,9 @@ interface RibbonItemDrag {
 
 export const RIBBON_POS_KEY = 'gcad:fusionRibbonPos:v2';
 const RIBBON_PINNED_KEY = 'gcad:fusionRibbonPinned:v1';
+const RIBBON_INLINE_ORDER_KEY = 'gcad:fusionRibbonInlineOrder:v1';
+const RIBBON_TOPBAR_ORDER_KEY = 'gcad:fusionRibbonTopDropdownOrder:v1';
+const RIBBON_TOPBAR_POS_KEY = 'gcad:fusionRibbonTopDropdownPos:v1';
 
 const SOLID_CREATE_PRIMARY = ['extrude', 'revolve', 'sweep', 'loft', 'hole'];
 const SOLID_CREATE_ALL = new Set(['extrude', 'revolve', 'sweep', 'loft', 'pipe', 'coil', 'hole', 'thread', 'mirror', 'mirror3d', 'patternRect3d', 'patternCirc3d', 'patternPath3d', 'text', 'solidText']);
@@ -198,6 +235,138 @@ function savePinnedOverrides(overrides: Record<string, string[]>): void {
   }
 }
 
+function loadInlineOrder(): Partial<Record<RibbonTab, InlineRibbonItem[]>> {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(RIBBON_INLINE_ORDER_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const clean: Partial<Record<RibbonTab, InlineRibbonItem[]>> = {};
+    for (const tabKey of ['solid', 'sketch'] as const) {
+      const arr = (parsed as Record<string, unknown>)[tabKey];
+      if (!Array.isArray(arr)) continue;
+      const items: InlineRibbonItem[] = [];
+      for (const entry of arr) {
+        if (!entry || typeof entry !== 'object') continue;
+        const e = entry as Record<string, unknown>;
+        if (e.kind === 'dropdown' && typeof e.groupId === 'string' && e.groupId.trim()) {
+          items.push({ kind: 'dropdown', groupId: e.groupId });
+        } else if (
+          e.kind === 'tool' &&
+          typeof e.toolId === 'string' &&
+          e.toolId.trim() &&
+          typeof e.groupId === 'string' &&
+          e.groupId.trim()
+        ) {
+          items.push({ kind: 'tool', toolId: e.toolId, groupId: e.groupId });
+        }
+      }
+      if (items.length > 0) clean[tabKey] = items;
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function saveInlineOrder(order: Partial<Record<RibbonTab, InlineRibbonItem[]>>): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    if (Object.keys(order).length === 0) window.localStorage.removeItem(RIBBON_INLINE_ORDER_KEY);
+    else window.localStorage.setItem(RIBBON_INLINE_ORDER_KEY, JSON.stringify(order));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadTopbarDropdownOrder(): Partial<Record<RibbonTab, string[]>> {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(RIBBON_TOPBAR_ORDER_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const clean: Partial<Record<RibbonTab, string[]>> = {};
+    for (const tabKey of ['solid', 'sketch'] as const) {
+      const arr = (parsed as Record<string, unknown>)[tabKey];
+      if (!Array.isArray(arr)) continue;
+      const ids = arr.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+      if (ids.length > 0) clean[tabKey] = ids;
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function saveTopbarDropdownOrder(order: Partial<Record<RibbonTab, string[]>>): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    if (Object.keys(order).length === 0) window.localStorage.removeItem(RIBBON_TOPBAR_ORDER_KEY);
+    else window.localStorage.setItem(RIBBON_TOPBAR_ORDER_KEY, JSON.stringify(order));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadTopbarDropdownPos(): Record<string, number> {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(RIBBON_TOPBAR_POS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const clean: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        clean[k] = Math.max(0, Math.min(1, v));
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function saveTopbarDropdownPos(positions: Record<string, number>): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    if (Object.keys(positions).length === 0) window.localStorage.removeItem(RIBBON_TOPBAR_POS_KEY);
+    else window.localStorage.setItem(RIBBON_TOPBAR_POS_KEY, JSON.stringify(positions));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function titleCaseGroup(title: string): string {
+  return title.charAt(0).toUpperCase() + title.slice(1).toLowerCase();
+}
+
+function categoryDropdownIcon(groupId: string, size = 18): ReactNode {
+  switch (groupId) {
+    case 'solid-sketch':
+    case 'sketch-create':
+      return <SketchMark size={size} />;
+    case 'solid-create':
+      return <SolidMark size={size} />;
+    case 'solid-primitives':
+      return <PrimitivesMark size={size} />;
+    case 'solid-modify':
+    case 'sketch-modify':
+      return <ToolsMark size={size} />;
+    case 'solid-construct':
+      return <ConstructionMark size={size} />;
+    case 'solid-inspect':
+    case 'sketch-inspect':
+      return <Ruler size={size} />;
+    case 'sketch-constraints':
+      return <ConstraintsMark size={size} />;
+    default:
+      return <SolidMark size={size} />;
+  }
+}
+
 function pickByOrder(pool: SketchToolDef[], ids: string[]): SketchToolDef[] {
   const byId = new Map(pool.map((t) => [t.id, t]));
   const picked: SketchToolDef[] = [];
@@ -215,6 +384,10 @@ function pickByOrder(pool: SketchToolDef[], ids: string[]): SketchToolDef[] {
  */
 export function FusionRibbon() {
   const buttonSize = useToolbarStore((s) => s.buttonSize);
+  const setButtonSize = useToolbarStore((s) => s.setButtonSize);
+  const ribbonStyle = useToolbarStore((s) => s.fusionRibbonStyle);
+  const setRibbonStyle = useToolbarStore((s) => s.setFusionRibbonStyle);
+  const resetRibbonStyle = useToolbarStore((s) => s.resetFusionRibbonStyle);
   const chrome = useChromeInsets();
   const openSettings = useSettingsStore((s) => s.openSettings);
   const mode = useSketchStore((s) => s.mode);
@@ -231,6 +404,7 @@ export function FusionRibbon() {
   const [tab, setTab] = useState<RibbonTab>('solid');
   const [openDropdown, setOpenDropdown] = useState<OpenDropdownState | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [stylePopover, setStylePopover] = useState<{ x: number; y: number } | null>(null);
 
   // The ribbon shares the toolbar's focus surface: clicking it lifts the ribbon and its
   // open dropdown above any floating window.
@@ -244,6 +418,10 @@ export function FusionRibbon() {
   const [hoveredItemId, setHoveredItemId] = useState<string | null>(null);
   const [pos, setPos] = useState<RibbonPos>(() => loadRibbonPos());
   const [pinnedOverrides, setPinnedOverrides] = useState<Record<string, string[]>>(() => loadPinnedOverrides());
+  const [inlineOrder, setInlineOrder] = useState<Partial<Record<RibbonTab, InlineRibbonItem[]>>>(() => loadInlineOrder());
+  const [topbarOrder, setTopbarOrder] = useState<Partial<Record<RibbonTab, string[]>>>(() => loadTopbarDropdownOrder());
+  const [topbarPos, setTopbarPos] = useState<Record<string, number>>(() => loadTopbarDropdownPos());
+  const [autoTopbarFrac, setAutoTopbarFrac] = useState<Record<string, number>>({});
   const [dragCoords, setDragCoords] = useState<{ left: number; top: number } | null>(null);
   const [resizeState, setResizeState] = useState<{ left: number; width: number } | null>(null);
   const [dividerDrag, setDividerDrag] = useState<{ groupId: string; slackPx: number } | null>(null);
@@ -257,9 +435,11 @@ export function FusionRibbon() {
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const toolsRowRef = useRef<HTMLDivElement>(null);
+  const topbarTrackRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const [overflowTrim, setOverflowTrim] = useState(0);
   const contextMenuRef = useRef<HTMLDivElement>(null);
+  const stylePopoverRef = useRef<HTMLDivElement>(null);
   const suppressClickUntilRef = useRef<number>(0);
   const suppressContextUntilRef = useRef<number>(0);
   const isBarDraggingRef = useRef<boolean>(false);
@@ -298,17 +478,19 @@ export function FusionRibbon() {
   }, [inSketch]);
 
   useEffect(() => {
-    if (!openDropdown && !contextMenu) return;
+    if (!openDropdown && !contextMenu && !stylePopover) return;
     const onPointer = (e: PointerEvent) => {
       const target = e.target as Node;
       if (contextMenu && !contextMenuRef.current?.contains(target)) setContextMenu(null);
+      if (stylePopover && !stylePopoverRef.current?.contains(target)) setStylePopover(null);
       if (openDropdown && !wrapRef.current?.contains(target) && !dropdownRef.current?.contains(target)) {
         setOpenDropdown(null);
       }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (contextMenu) setContextMenu(null);
+        if (stylePopover) setStylePopover(null);
+        else if (contextMenu) setContextMenu(null);
         else setOpenDropdown(null);
       }
     };
@@ -318,7 +500,7 @@ export function FusionRibbon() {
       window.removeEventListener('pointerdown', onPointer, true);
       window.removeEventListener('keydown', onKey);
     };
-  }, [openDropdown, contextMenu]);
+  }, [openDropdown, contextMenu, stylePopover]);
 
   const isDockedTop = !chrome.phone && pos.dockedTop === true && !dragCoords;
   const isLocked = pos.locked === true;
@@ -463,6 +645,129 @@ export function FusionRibbon() {
   }, [pinnedOverrides]);
 
   const currentGroups = tab === 'sketch' ? sketchGroups : solidGroups;
+  const groupsById = useMemo(
+    () => new Map([...solidGroups, ...sketchGroups].map((g) => [g.id, g])),
+    [solidGroups, sketchGroups],
+  );
+
+  const inlineItems: InlineRibbonItem[] = useMemo(() => {
+    const validGroupIds = new Set(currentGroups.map((g) => g.id));
+    const saved = inlineOrder[tab];
+    if (!saved || saved.length === 0) {
+      const defaults: InlineRibbonItem[] = [];
+      for (const g of currentGroups) {
+        defaults.push({ kind: 'dropdown', groupId: g.id });
+        for (const t of g.pinned) {
+          defaults.push({ kind: 'tool', toolId: t.id, groupId: g.id });
+        }
+      }
+      return defaults;
+    }
+    const result: InlineRibbonItem[] = [];
+    const seenDropdowns = new Set<string>();
+    const seenTools = new Set<string>();
+    for (const item of saved) {
+      if (item.kind === 'dropdown') {
+        if (validGroupIds.has(item.groupId) && !seenDropdowns.has(item.groupId)) {
+          seenDropdowns.add(item.groupId);
+          result.push(item);
+        }
+      } else if (allToolsById.has(item.toolId) && !seenTools.has(item.toolId)) {
+        seenTools.add(item.toolId);
+        result.push(item);
+      }
+    }
+    for (const g of currentGroups) {
+      if (!seenDropdowns.has(g.id)) {
+        result.push({ kind: 'dropdown', groupId: g.id });
+      }
+    }
+    return result;
+  }, [inlineOrder, tab, currentGroups, allToolsById]);
+
+  const updateInlineTabItems = (
+    targetTab: RibbonTab,
+    updater: (list: InlineRibbonItem[]) => InlineRibbonItem[],
+  ) => {
+    if (isLocked) return;
+    setInlineOrder((prev) => {
+      const base = prev[targetTab] && prev[targetTab]!.length > 0 ? [...prev[targetTab]!] : [...inlineItems];
+      const nextList = updater(base);
+      const next = { ...prev, [targetTab]: nextList };
+      saveInlineOrder(next);
+      return next;
+    });
+  };
+
+  const moveInlineItem = (targetTab: RibbonTab, fromIndex: number, toIndex: number) => {
+    updateInlineTabItems(targetTab, (list) => {
+      if (fromIndex < 0 || fromIndex >= list.length) return list;
+      const [moved] = list.splice(fromIndex, 1);
+      const adj = toIndex > fromIndex ? toIndex - 1 : toIndex;
+      const clamped = Math.max(0, Math.min(list.length, adj));
+      list.splice(clamped, 0, moved);
+      return list;
+    });
+  };
+
+  const insertInlineTool = (targetTab: RibbonTab, toolId: string, groupId: string, toIndex?: number) => {
+    updateInlineTabItems(targetTab, (list) => {
+      const filtered = list.filter((it) => !(it.kind === 'tool' && it.toolId === toolId));
+      const at = toIndex === undefined ? filtered.length : Math.max(0, Math.min(filtered.length, toIndex));
+      filtered.splice(at, 0, { kind: 'tool', toolId, groupId });
+      return filtered;
+    });
+  };
+
+  const removeInlineToolAt = (targetTab: RibbonTab, index: number) => {
+    updateInlineTabItems(targetTab, (list) => {
+      if (index < 0 || index >= list.length) return list;
+      if (list[index]?.kind !== 'tool') return list;
+      list.splice(index, 1);
+      return list;
+    });
+  };
+
+  const removeInlineToolById = (targetTab: RibbonTab, toolId: string) => {
+    updateInlineTabItems(targetTab, (list) => list.filter((it) => !(it.kind === 'tool' && it.toolId === toolId)));
+  };
+
+  const topbarDropdownGroups: RibbonGroupDef[] = useMemo(() => {
+    const saved = topbarOrder[tab];
+    if (!saved || saved.length === 0) return currentGroups;
+    const byId = new Map(currentGroups.map((g) => [g.id, g]));
+    const ordered: RibbonGroupDef[] = [];
+    const seen = new Set<string>();
+    for (const id of saved) {
+      const g = byId.get(id);
+      if (g && !seen.has(id)) {
+        seen.add(id);
+        ordered.push(g);
+      }
+    }
+    for (const g of currentGroups) {
+      if (!seen.has(g.id)) ordered.push(g);
+    }
+    return ordered;
+  }, [topbarOrder, tab, currentGroups]);
+
+  const moveTopbarDropdown = (targetTab: RibbonTab, fromIndex: number, toIndex: number) => {
+    if (isLocked) return;
+    setTopbarOrder((prev) => {
+      const base =
+        prev[targetTab] && prev[targetTab]!.length > 0
+          ? [...prev[targetTab]!]
+          : topbarDropdownGroups.map((g) => g.id);
+      if (fromIndex < 0 || fromIndex >= base.length) return prev;
+      const [moved] = base.splice(fromIndex, 1);
+      const adj = toIndex > fromIndex ? toIndex - 1 : toIndex;
+      const clamped = Math.max(0, Math.min(base.length, adj));
+      base.splice(clamped, 0, moved);
+      const next = { ...prev, [targetTab]: base };
+      saveTopbarDropdownOrder(next);
+      return next;
+    });
+  };
 
   const updateGroupPins = (updater: (current: Record<string, string[]>) => Record<string, string[]>) => {
     setPinnedOverrides((prev) => {
@@ -525,6 +830,12 @@ export function FusionRibbon() {
     if (isLocked) return;
     setPinnedOverrides({});
     savePinnedOverrides({});
+    setInlineOrder({});
+    saveInlineOrder({});
+    setTopbarOrder({});
+    saveTopbarDropdownOrder({});
+    setTopbarPos({});
+    saveTopbarDropdownPos({});
     const resetPos: RibbonPos = { dock: 'top', x: 0, y: 0, centered: true, width: null, dockedTop: false, locked: false };
     setPos(resetPos);
     saveRibbonPos(resetPos);
@@ -542,11 +853,56 @@ export function FusionRibbon() {
     setContextMenu(null);
   };
 
-  const buildToolbarContextMenuItems = (): ContextMenuState['items'] => [
+  const openStylePopoverAt = (anchorX?: number) => {
+    const popW = 252;
+    const popH = 260;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const rect = wrapRef.current?.getBoundingClientRect();
+    const px = Math.min(vw - popW - 10, Math.max(10, (anchorX ?? (rect ? rect.left + 12 : left)) - popW / 2));
+    const belowY = (rect ? rect.bottom : top + ribbonSize.height) + 10;
+    const aboveY = (rect ? rect.top : top) - popH - 10;
+    const py = belowY + popH <= vh - 10 ? belowY : Math.max(10, aboveY);
+    setStylePopover({ x: Math.round(px), y: Math.round(py) });
+  };
+
+  const beginStylePopoverDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    if ((event.target as HTMLElement).closest('button')) return;
+    if (!stylePopover) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const originX = stylePopover.x;
+    const originY = stylePopover.y;
+    const popW = stylePopoverRef.current?.offsetWidth ?? 252;
+    const popH = stylePopoverRef.current?.offsetHeight ?? 260;
+    const onMove = (ev: PointerEvent) => {
+      const nx = Math.min(window.innerWidth - popW - 8, Math.max(8, originX + (ev.clientX - startX)));
+      const ny = Math.min(window.innerHeight - popH - 8, Math.max(8, originY + (ev.clientY - startY)));
+      setStylePopover({ x: Math.round(nx), y: Math.round(ny) });
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const buildToolbarContextMenuItems = (at?: { x: number; y: number }): ContextMenuState['items'] => [
     {
       label: isLocked ? 'Unlock Toolbar' : 'Lock Toolbar',
       icon: isLocked ? <Unlock size={14} /> : <Lock size={14} />,
       onClick: toggleLocked,
+    },
+    {
+      label: 'Ribbon Appearance…',
+      icon: <SlidersHorizontal size={14} />,
+      onClick: () => openStylePopoverAt(at?.x),
     },
     ...(!chrome.phone
       ? [
@@ -675,8 +1031,14 @@ export function FusionRibbon() {
 
   // Top sits right at chrome.toolbarTop (12px on desktop — up where it belongs!)
   const scale = chrome.phone ? 0.85 : buttonSize / 38;
-  const btnMinW = chrome.phone ? 30 : Math.round(48 * scale);
-  const btnH = chrome.phone ? 28 : Math.round(42 * scale);
+  const showToolLabels = !chrome.phone && ribbonStyle.showLabels;
+  const itemGap = chrome.phone ? 1 : ribbonStyle.iconSpacing;
+  const btnPadX = chrome.phone ? 3 : Math.max(2, Math.min(8, Math.round(2 + itemGap * 0.25)));
+  const iconSizePx = Math.max(12, Math.round(18 * scale));
+  const btnMinW = chrome.phone ? 30 : Math.max(20, iconSizePx + btnPadX * 2);
+  const btnH = chrome.phone
+    ? 28
+    : Math.round(iconSizePx + (showToolLabels ? ribbonStyle.labelSize * 1.15 + 11 : 8));
   const finishPanelWidth = inSketch && !chrome.phone ? Math.round(160 * scale) : 0;
 
   const designBarBounds = useDesignBarBounds();
@@ -696,7 +1058,7 @@ export function FusionRibbon() {
   // When widened beyond its auto-fit width, progressively pop in more tools from each group's catalog
   const { displayGroups, autoAddedCount } = useMemo(() => {
     if (effectiveWidth === null) return { displayGroups: currentGroups, autoAddedCount: 0 };
-    const slotW = btnMinW + 3;
+    const slotW = btnMinW + itemGap + 2;
     const baseNaturalW =
       currentGroups.reduce((sum, g) => sum + g.pinned.length * slotW + 15, 0) + 6;
     let extraSlots = Math.max(0, Math.floor((effectiveWidth - baseNaturalW) / slotW) - overflowTrim);
@@ -727,7 +1089,7 @@ export function FusionRibbon() {
       displayGroups: lists.map(({ extras: _extras, ...rest }) => rest),
       autoAddedCount: added,
     };
-  }, [currentGroups, effectiveWidth, btnMinW, overflowTrim]);
+  }, [currentGroups, effectiveWidth, btnMinW, itemGap, overflowTrim]);
 
   useLayoutEffect(() => {
     setOverflowTrim(0);
@@ -740,6 +1102,105 @@ export function FusionRibbon() {
       setOverflowTrim((t) => t + 1);
     }
   }, [displayGroups, effectiveWidth, autoAddedCount]);
+
+  // Auto-align free-movable top-bar dropdowns directly over their section centers until manually dragged
+  useLayoutEffect(() => {
+    if (ribbonStyle.dropdownPlacement !== 'topbar' || !ribbonStyle.topbarFreeMove) return;
+    const track = topbarTrackRef.current;
+    const wrap = wrapRef.current;
+    if (!track || !wrap) return;
+    const trackRect = track.getBoundingClientRect();
+    if (trackRect.width <= 20) return;
+    const next: Record<string, number> = {};
+    const groupNodes = Array.from(wrap.querySelectorAll<HTMLElement>('[data-ribbon-group]'));
+    for (const gNode of groupNodes) {
+      const id = gNode.dataset.ribbonGroup;
+      if (!id) continue;
+      const gRect = gNode.getBoundingClientRect();
+      const center = gRect.left + gRect.width / 2 - trackRect.left;
+      next[id] = Math.max(0.02, Math.min(0.98, center / trackRect.width));
+    }
+    setAutoTopbarFrac((prev) => {
+      const keys = Object.keys(next);
+      if (keys.length === Object.keys(prev).length && keys.every((k) => Math.abs((prev[k] ?? -1) - next[k]) < 0.005)) {
+        return prev;
+      }
+      return next;
+    });
+  }, [
+    ribbonStyle.dropdownPlacement,
+    ribbonStyle.topbarFreeMove,
+    ribbonStyle.topbarShowLabels,
+    ribbonStyle.iconSpacing,
+    ribbonStyle.showLabels,
+    tab,
+    buttonSize,
+    ribbonSize.width,
+    pinnedOverrides,
+    isDockedTop,
+  ]);
+
+  const beginTopbarFreeDrag = (groupId: string, event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (isLocked) return;
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    const track = topbarTrackRef.current;
+    if (!track) return;
+    const trackRect = track.getBoundingClientRect();
+    if (trackRect.width <= 20) return;
+    const btnEl = event.currentTarget;
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const btnW = btnEl.offsetWidth || 32;
+    const usableW = Math.max(1, trackRect.width - btnW);
+    const startFrac = topbarPos[groupId] ?? autoTopbarFrac[groupId] ?? 0.5;
+    let started = false;
+    let latestFrac = startFrac;
+
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      const dx = ev.clientX - startX;
+      if (!started && Math.abs(dx) < 4) return;
+      if (!started) {
+        started = true;
+        suppressClickUntilRef.current = performance.now() + 400;
+        suppressContextUntilRef.current = performance.now() + 800;
+        setOpenDropdown(null);
+        setContextMenu(null);
+        try {
+          btnEl.setPointerCapture(pointerId);
+        } catch {
+          // ignore
+        }
+      }
+      const nextPx = Math.max(0, Math.min(usableW, startFrac * usableW + dx));
+      latestFrac = nextPx / usableW;
+      setTopbarPos((prev) => ({ ...prev, [groupId]: latestFrac }));
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      try {
+        if (btnEl.hasPointerCapture(pointerId)) btnEl.releasePointerCapture(pointerId);
+      } catch {
+        // ignore
+      }
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (started) {
+        suppressClickUntilRef.current = performance.now() + 300;
+        setTopbarPos((prev) => {
+          const next = { ...prev, [groupId]: latestFrac };
+          saveTopbarDropdownPos(next);
+          return next;
+        });
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
 
   const idealTopLeft =
     pos.centered && pos.dock !== 'float'
@@ -982,11 +1443,44 @@ export function FusionRibbon() {
   };
 
   // Hit-test which ribbon group (or TouchKeysBar) & slot index the pointer is over during item drag
-  const computeRibbonDropTarget = (x: number, y: number): { groupId: string; index: number } | null => {
+  const computeRibbonDropTarget = (
+    x: number,
+    y: number,
+    sourceKind?: RibbonDragSource['kind'],
+  ): { groupId: string; index: number } | null => {
     const el = wrapRef.current;
     if (el) {
       const wrapRect = el.getBoundingClientRect();
       if (x >= wrapRect.left - 12 && x <= wrapRect.right + 12 && y >= wrapRect.top - 12 && y <= wrapRect.bottom + 12) {
+        if (sourceKind === 'topbar-dd') {
+          const topRow = el.querySelector<HTMLElement>('[data-ribbon-topbar-dd-row]');
+          if (topRow) {
+            const btnNodes = Array.from(topRow.querySelectorAll<HTMLElement>('[data-ribbon-topbar-dd-idx]'));
+            let index = btnNodes.length;
+            for (let i = 0; i < btnNodes.length; i += 1) {
+              const r = btnNodes[i].getBoundingClientRect();
+              if (x < r.left + r.width / 2) {
+                index = i;
+                break;
+              }
+            }
+            return { groupId: '__topbar__', index };
+          }
+          return null;
+        }
+        const inlineRow = el.querySelector<HTMLElement>('[data-ribbon-inline-row]');
+        if (inlineRow) {
+          const btnNodes = Array.from(inlineRow.querySelectorAll<HTMLElement>('[data-ribbon-inline-idx]'));
+          let index = btnNodes.length;
+          for (let i = 0; i < btnNodes.length; i += 1) {
+            const r = btnNodes[i].getBoundingClientRect();
+            if (x < r.left + r.width / 2) {
+              index = i;
+              break;
+            }
+          }
+          return { groupId: '__inline__', index };
+        }
         const groupNodes = Array.from(el.querySelectorAll<HTMLElement>('[data-ribbon-group]'));
         for (const gNode of groupNodes) {
           const gRect = gNode.getBoundingClientRect();
@@ -1077,7 +1571,7 @@ export function FusionRibbon() {
         // ignore
       }
       if (source.kind === 'catalog') setOpenDropdown(null);
-      currentDrop = computeRibbonDropTarget(x, y);
+      currentDrop = computeRibbonDropTarget(x, y, source.kind);
       scheduleSettle(currentDrop, x, y);
     };
 
@@ -1102,7 +1596,7 @@ export function FusionRibbon() {
         return;
       }
       suppressContextUntilRef.current = performance.now() + 800;
-      currentDrop = computeRibbonDropTarget(ev.clientX, ev.clientY);
+      currentDrop = computeRibbonDropTarget(ev.clientX, ev.clientY, source.kind);
       scheduleSettle(currentDrop, ev.clientX, ev.clientY);
     };
 
@@ -1126,13 +1620,31 @@ export function FusionRibbon() {
       setItemDrag(null);
       if (!dropReady) return;
 
-      if (currentDrop?.groupId === 'touch-keys') {
-        useTouchKeysStore.getState().insertItem({ kind: 'tool', toolId: source.tool.id }, currentDrop.index);
+      if (source.kind === 'topbar-dd') {
+        if (currentDrop?.groupId === '__topbar__') {
+          moveTopbarDropdown(source.tab, source.index, currentDrop.index);
+        }
         return;
       }
 
-      if (source.kind === 'catalog') {
-        if (currentDrop) {
+      if (currentDrop?.groupId === 'touch-keys') {
+        const dragTool = source.kind === 'inline' ? source.tool : source.tool;
+        if (dragTool) {
+          useTouchKeysStore.getState().insertItem({ kind: 'tool', toolId: dragTool.id }, currentDrop.index);
+        }
+        return;
+      }
+
+      if (source.kind === 'inline') {
+        if (currentDrop?.groupId === '__inline__') {
+          moveInlineItem(source.tab, source.index, currentDrop.index);
+        } else if (!currentDrop && source.item.kind === 'tool') {
+          removeInlineToolAt(source.tab, source.index);
+        }
+      } else if (source.kind === 'catalog') {
+        if (currentDrop?.groupId === '__inline__') {
+          insertInlineTool(tab, source.tool.id, source.groupId, currentDrop.index);
+        } else if (currentDrop) {
           pinToolInGroup(currentDrop.groupId, source.tool.id, currentDrop.index);
         }
       } else if (source.kind === 'pinned') {
@@ -1213,7 +1725,7 @@ export function FusionRibbon() {
           e.preventDefault();
           e.stopPropagation();
           if (isContextSuppressed()) return;
-          openContextMenuAt(e.clientX, e.clientY, buildToolbarContextMenuItems());
+          openContextMenuAt(e.clientX, e.clientY, buildToolbarContextMenuItems({ x: e.clientX, y: e.clientY }));
         }}
         style={{
           position: 'fixed',
@@ -1241,7 +1753,14 @@ export function FusionRibbon() {
                 borderRight: 'none',
               }
             : {}),
-          background: cssVar('chrome'),
+          background:
+            ribbonStyle.opacity === 0
+              ? 'transparent'
+              : ribbonStyle.opacity < 100
+                ? `color-mix(in srgb, ${cssVar('chrome')} ${ribbonStyle.opacity}%, transparent)`
+                : cssVar('chrome'),
+          backdropFilter: ribbonStyle.opacity > 0 && ribbonStyle.opacity < 100 ? 'blur(8px)' : undefined,
+          WebkitBackdropFilter: ribbonStyle.opacity > 0 && ribbonStyle.opacity < 100 ? 'blur(8px)' : undefined,
           boxShadow: dragCoords ? '0 10px 28px rgba(0,0,0,0.35)' : cssVar('shadow'),
           userSelect: 'none',
           fontFamily: 'system-ui, -apple-system, sans-serif',
@@ -1309,7 +1828,7 @@ export function FusionRibbon() {
             e.preventDefault();
             e.stopPropagation();
             if (isContextSuppressed()) return;
-            openContextMenuAt(e.clientX, e.clientY, buildToolbarContextMenuItems());
+            openContextMenuAt(e.clientX, e.clientY, buildToolbarContextMenuItems({ x: e.clientX, y: e.clientY }));
           }}
           style={{
             display: 'flex',
@@ -1375,11 +1894,221 @@ export function FusionRibbon() {
             );
           })}
 
-          {/* Open draggable middle spacer */}
-          <div
-            style={{ flex: 1, minWidth: chrome.phone ? 4 : 28, height: 22 }}
-            title={isLocked ? 'Toolbar is locked (right-click to unlock)' : 'Drag to move ribbon'}
-          />
+          {/* Open draggable middle spacer + optional compact Top Bar category dropdowns */}
+          {ribbonStyle.dropdownPlacement === 'topbar' && ribbonStyle.topbarFreeMove ? (
+            <div
+              ref={topbarTrackRef}
+              data-ribbon-topbar-free-track="true"
+              style={{
+                position: 'relative',
+                flex: 1,
+                minWidth: chrome.phone ? 24 : 80,
+                height: 22,
+                margin: '0 6px',
+              }}
+              title={isLocked ? 'Toolbar is locked (right-click to unlock)' : 'Drag empty space to move ribbon'}
+            >
+              {topbarDropdownGroups.map((group, idx) => {
+                const isOpen = openDropdown?.groupId === group.id;
+                const label = titleCaseGroup(group.title);
+                const tinyIcon = categoryDropdownIcon(group.id, 13);
+                const fallbackFrac =
+                  topbarDropdownGroups.length <= 1 ? 0.5 : idx / (topbarDropdownGroups.length - 1);
+                const frac = topbarPos[group.id] ?? autoTopbarFrac[group.id] ?? fallbackFrac;
+                return (
+                  <button
+                    key={`topbar-free:${group.id}`}
+                    type="button"
+                    aria-expanded={isOpen}
+                    aria-label={`${group.title} menu`}
+                    title={`${label} tools menu${isLocked ? '' : ' (drag left/right to position)'}`}
+                    onPointerDown={(ev) => beginTopbarFreeDrag(group.id, ev)}
+                    onClick={(e) => {
+                      if (performance.now() < suppressClickUntilRef.current) return;
+                      toggleGroupDropdown(group.id, e.currentTarget);
+                    }}
+                    style={{
+                      position: 'absolute',
+                      left: `${(frac * 100).toFixed(2)}%`,
+                      top: 1,
+                      transform: `translateX(-${(frac * 100).toFixed(2)}%)`,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: ribbonStyle.topbarShowLabels ? 3 : 2,
+                      height: 20,
+                      padding: ribbonStyle.topbarShowLabels ? '0 6px' : '0 5px',
+                      borderRadius: 5,
+                      cursor: isLocked ? 'pointer' : 'grab',
+                      touchAction: 'none',
+                      whiteSpace: 'nowrap',
+                      border: `1px solid ${
+                        isOpen
+                          ? cssVar('accent-border')
+                          : `color-mix(in srgb, ${group.color} 30%, transparent)`
+                      }`,
+                      background: isOpen
+                        ? cssVar('accent-soft')
+                        : `color-mix(in srgb, ${group.color} 10%, transparent)`,
+                      color: isOpen ? cssVar('accent') : group.color,
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center' }}>{tinyIcon}</span>
+                    {ribbonStyle.topbarShowLabels ? (
+                      <span
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: 600,
+                          lineHeight: 1,
+                          color: isOpen ? cssVar('accent') : cssVar('text-muted'),
+                        }}
+                      >
+                        {label}
+                      </span>
+                    ) : null}
+                    <span aria-hidden="true" style={{ fontSize: 8, lineHeight: 1, opacity: 0.85 }}>
+                      ▾
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <>
+              <div
+                style={{ flex: 1, minWidth: chrome.phone ? 4 : 18, height: 22 }}
+                title={isLocked ? 'Toolbar is locked (right-click to unlock)' : 'Drag to move ribbon'}
+              />
+
+              {ribbonStyle.dropdownPlacement === 'topbar' ? (
+                <>
+                  <div
+                    data-ribbon-topbar-dd-row="true"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 2,
+                      padding: '0 2px',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {topbarDropdownGroups.map((group, idx) => {
+                      const isOpen = openDropdown?.groupId === group.id;
+                      const label = titleCaseGroup(group.title);
+                      const tinyIcon = categoryDropdownIcon(group.id, 13);
+                      const isDropBefore =
+                        itemDrag?.dropTarget?.groupId === '__topbar__' && itemDrag.dropTarget.index === idx;
+                      return (
+                        <div
+                          key={`topbar-dd:${group.id}`}
+                          data-ribbon-topbar-dd-idx={idx}
+                          style={{ display: 'inline-flex', alignItems: 'center' }}
+                        >
+                          {isDropBefore ? (
+                            <div
+                              aria-hidden="true"
+                              style={{
+                                width: itemDrag.dropReady ? 8 : 3,
+                                height: 16,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                transition: 'width 120ms ease',
+                              }}
+                            >
+                              <div style={{ width: 2, height: 14, borderRadius: 2, background: cssVar('accent') }} />
+                            </div>
+                          ) : null}
+                          <button
+                            type="button"
+                            aria-expanded={isOpen}
+                            aria-label={`${group.title} menu`}
+                            title={`${label} tools menu${isLocked ? '' : ' (drag to reorder)'}`}
+                            onPointerDown={(ev) =>
+                              beginRibbonItemDrag(
+                                {
+                                  kind: 'topbar-dd',
+                                  tab,
+                                  index: idx,
+                                  groupId: group.id,
+                                  label: `${label} ▾`,
+                                  icon: tinyIcon,
+                                  color: group.color,
+                                },
+                                ev,
+                              )
+                            }
+                            onClick={(e) => {
+                              if (performance.now() < suppressClickUntilRef.current) return;
+                              toggleGroupDropdown(group.id, e.currentTarget);
+                            }}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: ribbonStyle.topbarShowLabels ? 3 : 2,
+                              height: 20,
+                              padding: ribbonStyle.topbarShowLabels ? '0 6px' : '0 5px',
+                              borderRadius: 5,
+                              cursor: 'pointer',
+                              touchAction: 'none',
+                              whiteSpace: 'nowrap',
+                              border: `1px solid ${
+                                isOpen
+                                  ? cssVar('accent-border')
+                                  : `color-mix(in srgb, ${group.color} 30%, transparent)`
+                              }`,
+                              background: isOpen
+                                ? cssVar('accent-soft')
+                                : `color-mix(in srgb, ${group.color} 10%, transparent)`,
+                              color: isOpen ? cssVar('accent') : group.color,
+                            }}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center' }}>{tinyIcon}</span>
+                            {ribbonStyle.topbarShowLabels ? (
+                              <span
+                                style={{
+                                  fontSize: 10.5,
+                                  fontWeight: 600,
+                                  lineHeight: 1,
+                                  color: isOpen ? cssVar('accent') : cssVar('text-muted'),
+                                }}
+                              >
+                                {label}
+                              </span>
+                            ) : null}
+                            <span aria-hidden="true" style={{ fontSize: 8, lineHeight: 1, opacity: 0.85 }}>
+                              ▾
+                            </span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                    {itemDrag?.dropTarget?.groupId === '__topbar__' &&
+                    itemDrag.dropTarget.index >= topbarDropdownGroups.length ? (
+                      <div
+                        aria-hidden="true"
+                        style={{
+                          width: itemDrag.dropReady ? 8 : 3,
+                          height: 16,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          transition: 'width 120ms ease',
+                        }}
+                      >
+                        <div style={{ width: 2, height: 14, borderRadius: 2, background: cssVar('accent') }} />
+                      </div>
+                    ) : null}
+                  </div>
+                  <div
+                    style={{ flex: 1, minWidth: chrome.phone ? 4 : 18, height: 22 }}
+                    title={isLocked ? 'Toolbar is locked (right-click to unlock)' : 'Drag to move ribbon'}
+                  />
+                </>
+              ) : null}
+            </>
+          )}
 
           {chrome.phone && inSketch ? (
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, marginRight: 2 }}>
@@ -1559,12 +2288,341 @@ export function FusionRibbon() {
               scrollbarWidth: 'thin',
             }}
           >
-          {displayGroups.map((group, gIdx) => {
+          {ribbonStyle.dropdownPlacement === 'inline' && !ribbonStyle.inlineGrouped ? (
+            <div
+              data-ribbon-inline-row="true"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: itemGap,
+                padding: '0 4px',
+                minHeight: btnH,
+                flexShrink: 0,
+              }}
+            >
+              {inlineItems.map((entry, idx) => {
+                const isDropBefore =
+                  itemDrag?.dropTarget?.groupId === '__inline__' && itemDrag.dropTarget.index === idx;
+
+                if (entry.kind === 'dropdown') {
+                  const group = groupsById.get(entry.groupId);
+                  if (!group) return null;
+                  const isOpen = openDropdown?.groupId === group.id;
+                  const groupIcon = categoryDropdownIcon(group.id);
+                  const label = titleCaseGroup(group.title);
+                  return (
+                    <div
+                      key={`inline-dd:${group.id}`}
+                      data-ribbon-inline-idx={idx}
+                      style={{ display: 'inline-flex', alignItems: 'center' }}
+                    >
+                      {isDropBefore ? (
+                        <div
+                          aria-hidden="true"
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            width: itemDrag.dropReady ? 14 : 4,
+                            height: btnH - 6,
+                            transition: 'width 140ms ease, opacity 140ms ease',
+                            opacity: itemDrag.dropReady ? 1 : 0.45,
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: 3,
+                              height: btnH - 8,
+                              borderRadius: 2,
+                              background: cssVar('accent'),
+                              boxShadow: itemDrag.dropReady ? `0 0 8px ${cssVar('accent')}` : undefined,
+                            }}
+                          />
+                        </div>
+                      ) : null}
+                      <button
+                        type="button"
+                        aria-expanded={isOpen}
+                        aria-label={`${group.title} menu`}
+                        title={`${label} tools menu (drag to move)`}
+                        onPointerDown={(ev) =>
+                          beginRibbonItemDrag(
+                            {
+                              kind: 'inline',
+                              tab,
+                              index: idx,
+                              item: entry,
+                              label: `${label} ▾`,
+                              icon: groupIcon,
+                              color: group.color,
+                            },
+                            ev,
+                          )
+                        }
+                        onClick={(e) => {
+                          if (performance.now() < suppressClickUntilRef.current) return;
+                          toggleGroupDropdown(group.id, e.currentTarget);
+                        }}
+                        onContextMenu={(ev) => {
+                          ev.preventDefault();
+                          ev.stopPropagation();
+                          if (isContextSuppressed()) return;
+                          openContextMenuAt(ev.clientX, ev.clientY, buildToolbarContextMenuItems({ x: ev.clientX, y: ev.clientY }));
+                        }}
+                        style={{
+                          display: 'inline-flex',
+                          flexDirection: 'column',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: chrome.phone ? 0 : 4,
+                          minWidth: btnMinW,
+                          height: btnH,
+                          padding: chrome.phone ? '2px 4px' : `3px ${Math.max(4, btnPadX)}px`,
+                          borderRadius: 7,
+                          cursor: 'pointer',
+                          touchAction: 'none',
+                          border: `1px solid ${
+                            isOpen
+                              ? cssVar('accent-border')
+                              : `color-mix(in srgb, ${group.color} 34%, ${cssVar('border')})`
+                          }`,
+                          background: isOpen
+                            ? cssVar('accent-soft')
+                            : `color-mix(in srgb, ${group.color} 10%, transparent)`,
+                          color: isOpen ? cssVar('accent') : cssVar('text'),
+                        }}
+                      >
+                        <span
+                          style={{
+                            position: 'relative',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 2,
+                            height: chrome.phone ? 16 : iconSizePx,
+                            flexShrink: 0,
+                            color: isOpen ? cssVar('accent') : group.color,
+                          }}
+                        >
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              width: chrome.phone ? 16 : iconSizePx,
+                              height: chrome.phone ? 16 : iconSizePx,
+                            }}
+                          >
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                transform: Math.abs(scale - 1) > 0.05 ? `scale(${scale.toFixed(2)})` : undefined,
+                              }}
+                            >
+                              {groupIcon}
+                            </span>
+                          </span>
+                          <span
+                            aria-hidden="true"
+                            style={{
+                              fontSize: Math.max(8, Math.round(9 * Math.min(1.4, scale))),
+                              lineHeight: 1,
+                              opacity: 0.85,
+                            }}
+                          >
+                            ▾
+                          </span>
+                        </span>
+                        {showToolLabels ? (
+                          <span
+                            style={{
+                              fontSize: ribbonStyle.labelSize,
+                              fontWeight: 600,
+                              lineHeight: 1.1,
+                              whiteSpace: 'nowrap',
+                              color: isOpen ? cssVar('accent') : cssVar('text-muted'),
+                            }}
+                          >
+                            {label}
+                          </span>
+                        ) : null}
+                      </button>
+                    </div>
+                  );
+                }
+
+                const tool = allToolsById.get(entry.toolId);
+                if (!tool) return null;
+                const group = groupsById.get(entry.groupId);
+                const color = group?.color ?? cssVar('palette-solid');
+                const active =
+                  (drawing && tool.id === drawTool) ||
+                  activeToolId === tool.id ||
+                  constraintTool === tool.id;
+                const tooltip = tool.shortcut ? `${tool.label} (${tool.shortcut})` : tool.label;
+                return (
+                  <div
+                    key={`inline-tool:${tool.id}`}
+                    data-ribbon-inline-idx={idx}
+                    style={{ display: 'inline-flex', alignItems: 'center' }}
+                  >
+                    {isDropBefore ? (
+                      <div
+                        aria-hidden="true"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          width: itemDrag.dropReady ? 14 : 4,
+                          height: btnH - 6,
+                          transition: 'width 140ms ease, opacity 140ms ease',
+                          opacity: itemDrag.dropReady ? 1 : 0.45,
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: 3,
+                            height: btnH - 8,
+                            borderRadius: 2,
+                            background: cssVar('accent'),
+                            boxShadow: itemDrag.dropReady ? `0 0 8px ${cssVar('accent')}` : undefined,
+                          }}
+                        />
+                      </div>
+                    ) : null}
+                    <button
+                      type="button"
+                      aria-label={tool.label}
+                      aria-pressed={active}
+                      title={tooltip}
+                      onPointerDown={(ev) =>
+                        beginRibbonItemDrag(
+                          {
+                            kind: 'inline',
+                            tab,
+                            index: idx,
+                            item: entry,
+                            label: tool.label,
+                            icon: tool.icon,
+                            color,
+                            tool,
+                          },
+                          ev,
+                        )
+                      }
+                      onClick={() => {
+                        if (performance.now() < suppressClickUntilRef.current) return;
+                        setOpenDropdown(null);
+                        tool.start();
+                      }}
+                      onContextMenu={(ev) => {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        if (isContextSuppressed()) return;
+                        openContextMenuAt(ev.clientX, ev.clientY, [
+                          {
+                            label: `Remove "${tool.label}" from Ribbon`,
+                            icon: <Trash2 size={14} />,
+                            danger: true,
+                            disabled: isLocked,
+                            onClick: () => removeInlineToolAt(tab, idx),
+                          },
+                          ...buildToolbarContextMenuItems({ x: ev.clientX, y: ev.clientY }),
+                        ]);
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: chrome.phone ? 0 : 4,
+                        minWidth: btnMinW,
+                        height: btnH,
+                        padding: chrome.phone ? '2px 3px' : `3px ${btnPadX}px`,
+                        borderRadius: 7,
+                        cursor: 'pointer',
+                        touchAction: 'none',
+                        border: `1px solid ${active ? cssVar('accent-border') : 'transparent'}`,
+                        background: active ? cssVar('accent-soft') : 'transparent',
+                        color: active ? cssVar('accent') : cssVar('text'),
+                      }}
+                    >
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          width: chrome.phone ? 16 : iconSizePx,
+                          height: chrome.phone ? 16 : iconSizePx,
+                          flexShrink: 0,
+                          color: active
+                            ? cssVar('accent')
+                            : `color-mix(in srgb, ${color} 45%, ${cssVar('text-faint')})`,
+                        }}
+                      >
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            transform: Math.abs(scale - 1) > 0.05 ? `scale(${scale.toFixed(2)})` : undefined,
+                          }}
+                        >
+                          {tool.icon}
+                        </span>
+                      </span>
+                      {showToolLabels ? (
+                        <span
+                          style={{
+                            fontSize: ribbonStyle.labelSize,
+                            fontWeight: 500,
+                            lineHeight: 1.1,
+                            whiteSpace: 'nowrap',
+                            color: active ? cssVar('accent') : cssVar('text-muted'),
+                          }}
+                        >
+                          {shortLabel(tool.label)}
+                        </span>
+                      ) : null}
+                    </button>
+                  </div>
+                );
+              })}
+
+              {itemDrag?.dropTarget?.groupId === '__inline__' && itemDrag.dropTarget.index >= inlineItems.length ? (
+                <div
+                  aria-hidden="true"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    width: itemDrag.dropReady ? 14 : 4,
+                    height: btnH - 6,
+                    transition: 'width 140ms ease, opacity 140ms ease',
+                    opacity: itemDrag.dropReady ? 1 : 0.45,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 3,
+                      height: btnH - 8,
+                      borderRadius: 2,
+                      background: cssVar('accent'),
+                      boxShadow: itemDrag.dropReady ? `0 0 8px ${cssVar('accent')}` : undefined,
+                    }}
+                  />
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            displayGroups.map((group, gIdx) => {
             const isOpen = openDropdown?.groupId === group.id;
-            const showDraggableDivider = !chrome.phone && gIdx < displayGroups.length - 1;
+            const inlineGroupedMode = ribbonStyle.dropdownPlacement === 'inline' && ribbonStyle.inlineGrouped;
+            const hideFooterDropdown = ribbonStyle.dropdownPlacement !== 'bottom';
+            const showDraggableDivider = !chrome.phone && (inlineGroupedMode || gIdx < displayGroups.length - 1);
             const isDraggingThisDivider = dividerDrag?.groupId === group.id;
             const dividerHot = isDraggingThisDivider || hoveredDividerGroupId === group.id;
             const slackPx = isDraggingThisDivider ? dividerDrag.slackPx : 0;
+            const groupIcon = inlineGroupedMode ? categoryDropdownIcon(group.id) : null;
+            const groupLabel = titleCaseGroup(group.title);
             return (
               <Fragment key={group.id}>
               <div
@@ -1574,11 +2632,105 @@ export function FusionRibbon() {
                   flexDirection: 'column',
                   alignItems: 'center',
                   padding: `0 ${Math.max(0, 3 + slackPx)}px 0 3px`,
-                  borderRight: chrome.phone && gIdx < displayGroups.length - 1 ? `1px solid ${cssVar('border')}` : 'none',
+                  borderRight:
+                    !inlineGroupedMode && chrome.phone && gIdx < displayGroups.length - 1
+                      ? `1px solid ${cssVar('border')}`
+                      : 'none',
                   flexShrink: 0,
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 1, minHeight: btnH }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: itemGap, minHeight: btnH }}>
+                  {inlineGroupedMode ? (
+                    <button
+                      type="button"
+                      aria-expanded={isOpen}
+                      aria-label={`${group.title} menu`}
+                      title={`${groupLabel} tools menu`}
+                      onClick={(e) => toggleGroupDropdown(group.id, e.currentTarget)}
+                      onContextMenu={(ev) => {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        if (isContextSuppressed()) return;
+                        openContextMenuAt(ev.clientX, ev.clientY, buildToolbarContextMenuItems({ x: ev.clientX, y: ev.clientY }));
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: chrome.phone ? 0 : 4,
+                        minWidth: btnMinW,
+                        height: btnH,
+                        padding: chrome.phone ? '2px 4px' : `3px ${Math.max(4, btnPadX)}px`,
+                        borderRadius: 7,
+                        cursor: 'pointer',
+                        touchAction: 'none',
+                        border: `1px solid ${
+                          isOpen
+                            ? cssVar('accent-border')
+                            : `color-mix(in srgb, ${group.color} 34%, ${cssVar('border')})`
+                        }`,
+                        background: isOpen
+                          ? cssVar('accent-soft')
+                          : `color-mix(in srgb, ${group.color} 10%, transparent)`,
+                        color: isOpen ? cssVar('accent') : cssVar('text'),
+                      }}
+                    >
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 2,
+                          height: chrome.phone ? 16 : iconSizePx,
+                          flexShrink: 0,
+                          color: isOpen ? cssVar('accent') : group.color,
+                        }}
+                      >
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            width: chrome.phone ? 16 : iconSizePx,
+                            height: chrome.phone ? 16 : iconSizePx,
+                          }}
+                        >
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              transform: Math.abs(scale - 1) > 0.05 ? `scale(${scale.toFixed(2)})` : undefined,
+                            }}
+                          >
+                            {groupIcon}
+                          </span>
+                        </span>
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            fontSize: Math.max(8, Math.round(9 * Math.min(1.4, scale))),
+                            lineHeight: 1,
+                            opacity: 0.85,
+                          }}
+                        >
+                          ▾
+                        </span>
+                      </span>
+                      {showToolLabels ? (
+                        <span
+                          style={{
+                            fontSize: ribbonStyle.labelSize,
+                            fontWeight: 600,
+                            lineHeight: 1.1,
+                            whiteSpace: 'nowrap',
+                            color: isOpen ? cssVar('accent') : cssVar('text-muted'),
+                          }}
+                        >
+                          {groupLabel}
+                        </span>
+                      ) : null}
+                    </button>
+                  ) : null}
                   {group.pinned.map((tool: SketchToolDef, idx: number) => {
                     const active =
                       (drawing && tool.id === drawTool) ||
@@ -1645,7 +2797,7 @@ export function FusionRibbon() {
                                 disabled: isLocked,
                                 onClick: () => unpinToolInGroup(group.id, tool.id),
                               },
-                              ...buildToolbarContextMenuItems(),
+                              ...buildToolbarContextMenuItems({ x: ev.clientX, y: ev.clientY }),
                             ]);
                           }}
                           style={{
@@ -1653,10 +2805,10 @@ export function FusionRibbon() {
                             flexDirection: 'column',
                             alignItems: 'center',
                             justifyContent: 'center',
-                            gap: chrome.phone ? 0 : 3,
+                            gap: chrome.phone ? 0 : 4,
                             minWidth: btnMinW,
                             height: btnH,
-                            padding: chrome.phone ? '2px 3px' : '3px 5px',
+                            padding: chrome.phone ? '2px 3px' : `3px ${btnPadX}px`,
                             borderRadius: 7,
                             cursor: 'pointer',
                             touchAction: 'none',
@@ -1668,18 +2820,29 @@ export function FusionRibbon() {
                           <span
                             style={{
                               display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              width: chrome.phone ? 16 : iconSizePx,
+                              height: chrome.phone ? 16 : iconSizePx,
+                              flexShrink: 0,
                               color: active
                                 ? cssVar('accent')
                                 : `color-mix(in srgb, ${group.color} 45%, ${cssVar('text-faint')})`,
-                              transform: Math.abs(scale - 1) > 0.05 ? `scale(${scale.toFixed(2)})` : undefined,
                             }}
                           >
-                            {tool.icon}
-                          </span>
-                          {!chrome.phone ? (
                             <span
                               style={{
-                                fontSize: Math.max(9.5, Math.round(10 * scale)),
+                                display: 'inline-flex',
+                                transform: Math.abs(scale - 1) > 0.05 ? `scale(${scale.toFixed(2)})` : undefined,
+                              }}
+                            >
+                              {tool.icon}
+                            </span>
+                          </span>
+                          {showToolLabels ? (
+                            <span
+                              style={{
+                                fontSize: ribbonStyle.labelSize,
                                 fontWeight: 500,
                                 lineHeight: 1.1,
                                 whiteSpace: 'nowrap',
@@ -1720,29 +2883,31 @@ export function FusionRibbon() {
                   ) : null}
                 </div>
 
-                {/* Clickable group dropdown footer */}
-                <button
-                  type="button"
-                  aria-expanded={isOpen}
-                  aria-label={`${group.title} menu`}
-                  onClick={(e) => toggleGroupDropdown(group.id, e.currentTarget)}
-                  style={{
-                    marginTop: chrome.phone ? 1 : 2,
-                    padding: chrome.phone ? '0 4px' : '1px 6px',
-                    borderRadius: 4,
-                    border: 'none',
-                    background: isOpen ? cssVar('accent-soft') : 'transparent',
-                    color: isOpen ? cssVar('accent') : cssVar('text-faint'),
-                    fontSize: chrome.phone ? 8.5 : 9,
-                    fontWeight: 700,
-                    letterSpacing: '0.07em',
-                    lineHeight: 1.3,
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {group.title} ▾
-                </button>
+                {/* Clickable group dropdown footer (only shown when placement === 'bottom') */}
+                {!hideFooterDropdown ? (
+                  <button
+                    type="button"
+                    aria-expanded={isOpen}
+                    aria-label={`${group.title} menu`}
+                    onClick={(e) => toggleGroupDropdown(group.id, e.currentTarget)}
+                    style={{
+                      marginTop: chrome.phone ? 1 : 2,
+                      padding: chrome.phone ? '0 4px' : '1px 6px',
+                      borderRadius: 4,
+                      border: 'none',
+                      background: isOpen ? cssVar('accent-soft') : 'transparent',
+                      color: isOpen ? cssVar('accent') : cssVar('text-faint'),
+                      fontSize: chrome.phone ? 8.5 : 9,
+                      fontWeight: 700,
+                      letterSpacing: '0.07em',
+                      lineHeight: 1.3,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {group.title} ▾
+                  </button>
+                ) : null}
               </div>
               {showDraggableDivider ? (
                 <div
@@ -1761,7 +2926,7 @@ export function FusionRibbon() {
                     isLocked ? undefined : () => setHoveredDividerGroupId((cur) => (cur === group.id ? null : cur))
                   }
                   style={{
-                    width: 9,
+                    width: inlineGroupedMode ? 7 : 9,
                     flexShrink: 0,
                     display: 'flex',
                     alignItems: 'center',
@@ -1776,7 +2941,11 @@ export function FusionRibbon() {
                       width: !isLocked && dividerHot ? 3 : 1,
                       height: !isLocked && dividerHot ? '76%' : '86%',
                       borderRadius: 2,
-                      background: !isLocked && dividerHot ? cssVar('accent') : cssVar('border'),
+                      background: !isLocked && dividerHot
+                        ? cssVar('accent')
+                        : inlineGroupedMode
+                          ? 'transparent'
+                          : cssVar('border'),
                       transition: 'width 100ms ease, background-color 100ms ease',
                     }}
                   />
@@ -1784,7 +2953,8 @@ export function FusionRibbon() {
               ) : null}
               </Fragment>
             );
-          })}
+          })
+          )}
           </div>
 
           {inSketch && !chrome.phone ? (
@@ -1881,7 +3051,10 @@ export function FusionRibbon() {
               (drawing && tool.id === drawTool) ||
               activeToolId === tool.id ||
               constraintTool === tool.id;
-            const isPinned = openGroupDef.pinned.some((p) => p.id === tool.id);
+            const isPinned =
+              ribbonStyle.dropdownPlacement === 'inline' && !ribbonStyle.inlineGrouped
+                ? inlineItems.some((it) => it.kind === 'tool' && it.toolId === tool.id)
+                : openGroupDef.pinned.some((p) => p.id === tool.id);
             return (
               <button
                 key={tool.id}
@@ -1911,13 +3084,19 @@ export function FusionRibbon() {
                           icon: <Trash2 size={14} />,
                           danger: true,
                           disabled: isLocked,
-                          onClick: () => unpinToolInGroup(openGroupDef.id, tool.id),
+                          onClick: () =>
+                            ribbonStyle.dropdownPlacement === 'inline' && !ribbonStyle.inlineGrouped
+                              ? removeInlineToolById(tab, tool.id)
+                              : unpinToolInGroup(openGroupDef.id, tool.id),
                         }
                       : {
                           label: `Pin to ${openGroupDef.title} Ribbon`,
                           icon: <Pin size={14} />,
                           disabled: isLocked,
-                          onClick: () => pinToolInGroup(openGroupDef.id, tool.id),
+                          onClick: () =>
+                            ribbonStyle.dropdownPlacement === 'inline' && !ribbonStyle.inlineGrouped
+                              ? insertInlineTool(tab, tool.id, openGroupDef.id)
+                              : pinToolInGroup(openGroupDef.id, tool.id),
                         },
                     ...(isLocked
                       ? [
@@ -2048,9 +3227,15 @@ export function FusionRibbon() {
           }}
         >
           <span style={{ display: 'inline-flex', color: itemDrag.source.color }}>
-            {allToolsById.get(itemDrag.source.tool.id)?.icon ?? itemDrag.source.tool.icon}
+            {itemDrag.source.kind === 'inline' || itemDrag.source.kind === 'topbar-dd'
+              ? itemDrag.source.icon
+              : allToolsById.get(itemDrag.source.tool.id)?.icon ?? itemDrag.source.tool.icon}
           </span>
-          <span>{itemDrag.source.tool.label}</span>
+          <span>
+            {itemDrag.source.kind === 'inline' || itemDrag.source.kind === 'topbar-dd'
+              ? itemDrag.source.label
+              : itemDrag.source.tool.label}
+          </span>
           <span
             style={{
               fontSize: 10.5,
@@ -2061,11 +3246,283 @@ export function FusionRibbon() {
             {itemDrag.dropReady
               ? itemDrag.dropTarget
                 ? 'Release to place'
-                : itemDrag.source.kind === 'pinned'
+                : itemDrag.source.kind === 'pinned' ||
+                    (itemDrag.source.kind === 'inline' && itemDrag.source.item.kind === 'tool')
                   ? 'Release to remove'
                   : 'Cancel'
               : 'Hold…'}
           </span>
+        </div>
+      ) : null}
+
+      {/* Quick Ribbon Appearance Floating Window (opens below ribbon, draggable anywhere) */}
+      {stylePopover ? (
+        <div
+          ref={stylePopoverRef}
+          role="dialog"
+          aria-label="Fusion Ribbon Appearance"
+          onPointerDownCapture={raiseRibbon}
+          style={{
+            ...menuPanelStyle,
+            position: 'fixed',
+            left: stylePopover.x,
+            top: stylePopover.y,
+            width: 252,
+            padding: 0,
+            gap: 0,
+            overflow: 'hidden',
+            zIndex: surfaceZ + 1,
+          }}
+        >
+          <div
+            onPointerDown={beginStylePopoverDrag}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+              padding: '7px 8px 7px 6px',
+              borderBottom: `1px solid ${cssVar('border')}`,
+              cursor: 'grab',
+              touchAction: 'none',
+            }}
+          >
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <GripVertical size={13} style={{ color: cssVar('text-faint') }} />
+              <span style={{ fontSize: 12, fontWeight: 700, color: cssVar('text') }}>Ribbon Appearance</span>
+            </div>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <button
+                type="button"
+                onClick={resetRibbonStyle}
+                title="Reset ribbon appearance"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '2px 6px',
+                  borderRadius: 5,
+                  border: `1px solid ${cssVar('border')}`,
+                  background: 'transparent',
+                  color: cssVar('text-muted'),
+                  fontSize: 11,
+                  cursor: 'pointer',
+                }}
+              >
+                <RotateCcw size={11} />
+                <span>Reset</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Close Ribbon Appearance"
+                title="Close"
+                onClick={() => setStylePopover(null)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: 22,
+                  height: 22,
+                  padding: 0,
+                  borderRadius: 5,
+                  border: 'none',
+                  background: 'transparent',
+                  color: cssVar('text-muted'),
+                  cursor: 'pointer',
+                }}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 12 }}>
+
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              fontSize: 12,
+              color: cssVar('text'),
+              cursor: 'pointer',
+            }}
+          >
+            <span>Show text labels</span>
+            <input
+              type="checkbox"
+              checked={ribbonStyle.showLabels}
+              onChange={(e) => setRibbonStyle({ showLabels: e.target.checked })}
+              style={{ accentColor: cssVar('accent'), cursor: 'pointer' }}
+            />
+          </label>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+            <span style={{ fontSize: 11.5, color: cssVar('text-muted') }}>Category dropdowns</span>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
+              {([
+                ['bottom', 'Below'],
+                ['inline', 'Inline'],
+                ['topbar', 'Top bar'],
+              ] as const).map(([id, label]) => {
+                const active = ribbonStyle.dropdownPlacement === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setRibbonStyle({ dropdownPlacement: id })}
+                    style={{
+                      height: 24,
+                      padding: '0 4px',
+                      borderRadius: 6,
+                      fontSize: 11,
+                      fontWeight: active ? 600 : 500,
+                      cursor: 'pointer',
+                      border: `1px solid ${active ? cssVar('accent-border') : cssVar('border')}`,
+                      background: active ? cssVar('accent-soft') : 'transparent',
+                      color: active ? cssVar('accent') : cssVar('text-muted'),
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {ribbonStyle.dropdownPlacement === 'inline' ? (
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                paddingLeft: 8,
+                fontSize: 11.5,
+                color: cssVar('text-muted'),
+                cursor: 'pointer',
+              }}
+            >
+              <span>Group tools (drag edge to expand)</span>
+              <input
+                type="checkbox"
+                checked={ribbonStyle.inlineGrouped}
+                onChange={(e) => setRibbonStyle({ inlineGrouped: e.target.checked })}
+                style={{ accentColor: cssVar('accent'), cursor: 'pointer' }}
+              />
+            </label>
+          ) : null}
+
+          {ribbonStyle.dropdownPlacement === 'topbar' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 8 }}>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  fontSize: 11.5,
+                  color: cssVar('text-muted'),
+                  cursor: 'pointer',
+                }}
+              >
+                <span>Show category names</span>
+                <input
+                  type="checkbox"
+                  checked={ribbonStyle.topbarShowLabels}
+                  onChange={(e) => setRibbonStyle({ topbarShowLabels: e.target.checked })}
+                  style={{ accentColor: cssVar('accent'), cursor: 'pointer' }}
+                />
+              </label>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  fontSize: 11.5,
+                  color: cssVar('text-muted'),
+                  cursor: 'pointer',
+                }}
+              >
+                <span>Free-move across top bar</span>
+                <input
+                  type="checkbox"
+                  checked={ribbonStyle.topbarFreeMove}
+                  onChange={(e) => setRibbonStyle({ topbarFreeMove: e.target.checked })}
+                  style={{ accentColor: cssVar('accent'), cursor: 'pointer' }}
+                />
+              </label>
+            </div>
+          ) : null}
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
+              <span style={{ color: cssVar('text-muted') }}>Icon size</span>
+              <span style={{ fontFamily: 'ui-monospace, monospace', color: cssVar('text') }}>{buttonSize} px</span>
+            </div>
+            <input
+              type="range"
+              aria-label="Ribbon icon size"
+              min={MIN_TOOLBAR_BUTTON_SIZE}
+              max={MAX_TOOLBAR_BUTTON_SIZE}
+              step={1}
+              value={buttonSize}
+              onChange={(e) => setButtonSize(Number(e.target.value))}
+              style={{ width: '100%', accentColor: cssVar('accent'), cursor: 'pointer' }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, opacity: ribbonStyle.showLabels ? 1 : 0.45 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
+              <span style={{ color: cssVar('text-muted') }}>Text size</span>
+              <span style={{ fontFamily: 'ui-monospace, monospace', color: cssVar('text') }}>{ribbonStyle.labelSize} px</span>
+            </div>
+            <input
+              type="range"
+              aria-label="Ribbon text size"
+              min={6}
+              max={24}
+              step={1}
+              disabled={!ribbonStyle.showLabels}
+              value={ribbonStyle.labelSize}
+              onChange={(e) => setRibbonStyle({ labelSize: Number(e.target.value) })}
+              style={{ width: '100%', accentColor: cssVar('accent'), cursor: ribbonStyle.showLabels ? 'pointer' : 'not-allowed' }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
+              <span style={{ color: cssVar('text-muted') }}>Icon spacing</span>
+              <span style={{ fontFamily: 'ui-monospace, monospace', color: cssVar('text') }}>{ribbonStyle.iconSpacing} px</span>
+            </div>
+            <input
+              type="range"
+              aria-label="Ribbon icon spacing"
+              min={0}
+              max={32}
+              step={1}
+              value={ribbonStyle.iconSpacing}
+              onChange={(e) => setRibbonStyle({ iconSpacing: Number(e.target.value) })}
+              style={{ width: '100%', accentColor: cssVar('accent'), cursor: 'pointer' }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
+              <span style={{ color: cssVar('text-muted') }}>Background opacity</span>
+              <span style={{ fontFamily: 'ui-monospace, monospace', color: cssVar('text') }}>{ribbonStyle.opacity}%</span>
+            </div>
+            <input
+              type="range"
+              aria-label="Ribbon background opacity"
+              min={0}
+              max={100}
+              step={5}
+              value={ribbonStyle.opacity}
+              onChange={(e) => setRibbonStyle({ opacity: Number(e.target.value) })}
+              style={{ width: '100%', accentColor: cssVar('accent'), cursor: 'pointer' }}
+            />
+          </div>
+          </div>
         </div>
       ) : null}
 
