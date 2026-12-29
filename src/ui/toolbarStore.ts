@@ -6,6 +6,12 @@ import {
   type ToolHudLayoutSnapshot,
 } from './toolDockStore';
 import {
+  applyFusionRibbonLayout,
+  exportFusionRibbonLayout,
+  sanitizeFusionRibbonLayout,
+  type FusionRibbonLayoutSnapshot,
+} from './fusionRibbonLayout';
+import {
   avoidDesignBarTopOverlap,
   TIMELINE_HEIGHT_PX,
   type ChromeInsets,
@@ -118,6 +124,8 @@ export interface WorkspaceProfilePayload {
   keybindings: KeybindingMap;
   /** Fusion 360 Ribbon visual customization (labels, text size, icon spacing, opacity). */
   fusionRibbonStyle?: FusionRibbonStyle;
+  /** Fusion 360 Ribbon layout snapshot (position, docked/locked, pinned tools, inline & top-bar order/positions). */
+  fusionRibbonLayout?: FusionRibbonLayoutSnapshot;
   /** Saved per-tool HUD window positions and corner-resized dimensions. */
   toolHudLayout?: ToolHudLayoutSnapshot;
 }
@@ -304,6 +312,7 @@ export function sanitizeWorkspaceProfile(raw: unknown): WorkspaceProfilePayload 
 
   const toolHudLayout = sanitizeToolHudLayout(obj.toolHudLayout);
   const fusionRibbonStyle = sanitizeFusionRibbonStyle(obj.fusionRibbonStyle);
+  const fusionRibbonLayout = sanitizeFusionRibbonLayout(obj.fusionRibbonLayout);
 
   return {
     version: 1,
@@ -313,6 +322,7 @@ export function sanitizeWorkspaceProfile(raw: unknown): WorkspaceProfilePayload 
     toolbars,
     keybindings,
     fusionRibbonStyle,
+    ...(fusionRibbonLayout ? { fusionRibbonLayout } : {}),
     ...(toolHudLayout ? { toolHudLayout } : {}),
   };
 }
@@ -1049,6 +1059,7 @@ export const useToolbarStore = create<ToolbarStoreState>((set, get) => ({
       toolbars: s.toolbars.map((b) => ({ ...b, items: [...b.items] })),
       keybindings: { ...s.keybindings },
       fusionRibbonStyle: { ...s.fusionRibbonStyle },
+      fusionRibbonLayout: exportFusionRibbonLayout(),
       toolHudLayout: exportToolHudLayout(),
     };
   },
@@ -1066,6 +1077,9 @@ export const useToolbarStore = create<ToolbarStoreState>((set, get) => ({
       keybindings: sanitized.keybindings,
       fusionRibbonStyle,
     });
+    if (sanitized.fusionRibbonLayout) {
+      applyFusionRibbonLayout(sanitized.fusionRibbonLayout);
+    }
     if (sanitized.toolHudLayout) {
       applyToolHudLayout(sanitized.toolHudLayout);
     }
@@ -1089,6 +1103,9 @@ export const useToolbarStore = create<ToolbarStoreState>((set, get) => ({
       keybindings: { ...profile.keybindings },
       fusionRibbonStyle,
     });
+    if (profile.fusionRibbonLayout) {
+      applyFusionRibbonLayout(profile.fusionRibbonLayout);
+    }
     if (profile.toolHudLayout) {
       applyToolHudLayout(profile.toolHudLayout);
     }

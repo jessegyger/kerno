@@ -18,6 +18,7 @@ import {
   ASSETS_ARCHIVE_PREFIX,
   ASSETS_MANIFEST_FILE,
   LIBRARY_MANIFEST_FILE,
+  SETTINGS_ARCHIVE_FILE,
   THUMBS_ARCHIVE_PREFIX,
   type AssetArchiveEntry,
   type LibraryArchiveAssetReader,
@@ -282,6 +283,7 @@ export async function syncLibraryToLocalFolder(
   readDesignJsonFn: (id: string) => Promise<string | null>,
   assets?: LibraryArchiveAssetReader | null,
   readDesignThumbnailBytes?: ((id: string) => Promise<Uint8Array | null>) | null,
+  readSettingsJson?: (() => Record<string, unknown> | null) | null,
 ): Promise<LocalFolderSyncResult> {
   const folders = index.folders ?? [];
   const usedPaths = new Set<string>();
@@ -473,6 +475,17 @@ export async function syncLibraryToLocalFolder(
   };
   await writeFileAtPath(root, LIBRARY_MANIFEST_FILE, JSON.stringify(manifest, null, 2));
 
+  if (readSettingsJson) {
+    try {
+      const settingsObj = readSettingsJson();
+      if (settingsObj && typeof settingsObj === 'object') {
+        await writeFileAtPath(root, SETTINGS_ARCHIVE_FILE, JSON.stringify(settingsObj, null, 2));
+      }
+    } catch {
+      // Non-fatal: keep design/asset sync intact
+    }
+  }
+
   return {
     designCount,
     folderCount: manifest.folders.length,
@@ -589,8 +602,21 @@ export async function readLibraryFromLocalFolder(
 
   await walk(root, []);
 
+  const settingsText = await readTextAtPath(root, SETTINGS_ARCHIVE_FILE);
+  let settings: Record<string, unknown> | null = null;
+  if (settingsText) {
+    try {
+      const parsed = JSON.parse(settingsText) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        settings = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // ignore malformed settings
+    }
+  }
+
   const folderPaths = Array.from(folderPathMap.values()).sort(
     (a, b) => a.length - b.length || a.join('/').localeCompare(b.join('/')),
   );
-  return { folderPaths, designs, assets, skipped };
+  return { folderPaths, designs, assets, ...(settings ? { settings } : {}), skipped };
 }

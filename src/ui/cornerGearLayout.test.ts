@@ -8,24 +8,33 @@ import {
 } from './cornerGearLayout';
 
 describe('cornerGearLayout', () => {
-  it('spaces N items with equal angular deltas (formula)', () => {
+  it('places N items on the exact circle with equal vertical spacing between horizontal pills', () => {
     for (const n of [2, 3, 4, 5, 8]) {
+      const pts = Array.from({ length: n }, (_, i) => menuItemOffset(i, n, 186));
+      expect(pts[0].deg).toBeCloseTo(ARC_START_DEG, 8);
+      expect(pts[n - 1].deg).toBeCloseTo(ARC_END_DEG, 8);
+      const expectedDy = (pts[n - 1].dy - pts[0].dy) / (n - 1);
+      for (let i = 0; i < n; i++) {
+        expect(Math.hypot(pts[i].dx, pts[i].dy)).toBeCloseTo(186, 6);
+        if (i < n - 1) {
+          expect(pts[i + 1].dy - pts[i].dy).toBeCloseTo(expectedDy, 6);
+        }
+      }
       const deltas = menuItemAngleDeltas(n);
       expect(deltas.length).toBe(n - 1);
-      const step = (ARC_END_DEG - ARC_START_DEG) / (n - 1);
-      for (const d of deltas) {
-        expect(d).toBeCloseTo(step, 10);
-      }
-      expect(menuItemAngleDeg(0, n)).toBeCloseTo(ARC_START_DEG, 10);
-      expect(menuItemAngleDeg(n - 1, n)).toBeCloseTo(ARC_END_DEG, 10);
+      for (const d of deltas) expect(d).toBeGreaterThan(0);
     }
   });
 
-  it('centers a single item on the arc', () => {
-    expect(menuItemAngleDeg(0, 1)).toBeCloseTo((ARC_START_DEG + ARC_END_DEG) / 2, 10);
+  it('centers a single item vertically on the arc', () => {
+    const mid = menuItemOffset(0, 1, 186);
+    const start = menuItemOffset(0, 2, 186);
+    const end = menuItemOffset(1, 2, 186);
+    expect(mid.dy).toBeCloseTo((start.dy + end.dy) / 2, 6);
+    expect(Math.hypot(mid.dx, mid.dy)).toBeCloseTo(186, 6);
   });
 
-  it('keeps 4-item offsets on-screen with non-overlapping chips (desktop & narrow)', () => {
+  it('keeps 4-item offsets on-screen with uniform non-overlapping pill gaps (desktop & narrow)', () => {
     const chipHalfW = 66;
     const chipHalfH = 18;
     const configs = [
@@ -43,20 +52,13 @@ describe('cornerGearLayout', () => {
         expect(fromTop - chipHalfH).toBeGreaterThanOrEqual(2);
         expect(fromTop + chipHalfH).toBeLessThanOrEqual(maxBottom);
       }
-      // Adjacent chips must not overlap vertically
-      for (let i = 0; i < pts.length - 1; i++) {
-        expect(pts[i + 1].dy - pts[i].dy).toBeGreaterThan(chipHalfH * 2);
-      }
-      // Equal chords (same R + equal Δθ)
-      const d01 = Math.hypot(pts[0].dx - pts[1].dx, pts[0].dy - pts[1].dy);
-      const d12 = Math.hypot(pts[1].dx - pts[2].dx, pts[1].dy - pts[2].dy);
-      const d23 = Math.hypot(pts[2].dx - pts[3].dx, pts[2].dy - pts[3].dy);
-      expect(d01).toBeCloseTo(d12, 6);
-      expect(d12).toBeCloseTo(d23, 6);
+      // Every adjacent pair has identical vertical spacing (> pill height)
+      const dy01 = pts[1].dy - pts[0].dy;
+      const dy12 = pts[2].dy - pts[1].dy;
+      const dy23 = pts[3].dy - pts[2].dy;
+      expect(dy01).toBeGreaterThan(chipHalfH * 2);
+      expect(dy01).toBeCloseTo(dy12, 6);
+      expect(dy12).toBeCloseTo(dy23, 6);
     }
-    expect(menuItemAngleDeg(0, 4)).toBeCloseTo(175, 10);
-    expect(menuItemAngleDeg(1, 4)).toBeCloseTo(200, 10);
-    expect(menuItemAngleDeg(2, 4)).toBeCloseTo(225, 10);
-    expect(menuItemAngleDeg(3, 4)).toBeCloseTo(250, 10);
   });
 });

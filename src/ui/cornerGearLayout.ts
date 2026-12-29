@@ -1,21 +1,20 @@
 /**
- * Foolproof radial menu layout for N items on a single arc.
+ * Radial menu layout for N horizontal pill chips revolving around a circle of radius R.
+ *
+ * Because chips are wide horizontal pills (132×36 px), equal angular Δθ produces
+ * uneven visual/vertical gaps (cramped at the bottom near 250°, huge gap near 225°).
+ * Instead, we space chip centers at equal vertical steps `dy` from `sin(arcStart)*R`
+ * to `sin(arcEnd)*R` and project each onto the exact circle `dx = sqrt(R² - dy²)`:
+ * every chip sits strictly on the circle of radius R AND every adjacent pair has
+ * the exact same vertical breathing room.
  *
  * Angles are math degrees: 0 = east, CCW, +y up.
  * For a top-right hub, chips sit on the visible SW wedge.
- *
- *   angle(i) = arcStart + i * (arcEnd - arcStart) / (N - 1)   when N > 1
- *   angle(0) = (arcStart + arcEnd) / 2                         when N === 1
- *
- * Current arc (desktop): 175° → 250° at R=186px
- *   N=4 angles: 175°, 200°, 225°, 250°  (Δθ = 25° equal)
- * Chosen so equal Δθ also yields clear, non-overlapping chip gaps on-screen
- * for desktop and narrow screens (pills stay fully visible).
  */
 
-/** Just below horizontal-left through the SSW wedge (stays on-screen). */
-export const ARC_START_DEG = 175;
-export const ARC_END_DEG = 250;
+/** Start just above horizontal-left and sweep smoothly down the SW arc. */
+export const ARC_START_DEG = 177.5;
+export const ARC_END_DEG = 238;
 
 /** Radius from hub center to chip center (px). */
 export const ARC_RADIUS_PX = 186;
@@ -27,11 +26,14 @@ export function menuItemAngleDeg(
   arcStartDeg: number = ARC_START_DEG,
   arcEndDeg: number = ARC_END_DEG,
 ): number {
-  if (count <= 1) return (arcStartDeg + arcEndDeg) / 2;
-  return arcStartDeg + (index * (arcEndDeg - arcStartDeg)) / (count - 1);
+  const sinStart = -Math.sin((arcStartDeg * Math.PI) / 180);
+  const sinEnd = -Math.sin((arcEndDeg * Math.PI) / 180);
+  const t = count <= 1 ? 0.5 : index / (count - 1);
+  const sinVal = Math.max(-1, Math.min(1, sinStart + t * (sinEnd - sinStart)));
+  return 180 + (Math.asin(sinVal) * 180) / Math.PI;
 }
 
-/** Adjacent delta-angles — all equal when layout is correct. */
+/** Adjacent delta-angles along the arc. */
 export function menuItemAngleDeltas(
   count: number,
   arcStartDeg: number = ARC_START_DEG,
@@ -50,6 +52,8 @@ export function menuItemAngleDeltas(
 
 /**
  * Offset from hub center: +dx = left (CSS `right`), +dy = down (CSS `top`).
+ * Every chip center lies strictly on the circle of radius `radiusPx`, with
+ * identical vertical spacing between all adjacent chips.
  */
 export function menuItemOffset(
   index: number,

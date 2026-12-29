@@ -1,6 +1,13 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FusionRibbon, loadRibbonPos, RIBBON_POS_KEY } from './FusionRibbon';
+import {
+  exportFusionRibbonLayout,
+  RIBBON_INLINE_ORDER_KEY,
+  RIBBON_PINNED_KEY,
+  RIBBON_TOPBAR_ORDER_KEY,
+  RIBBON_TOPBAR_POS_KEY,
+} from './fusionRibbonLayout';
 import { DEFAULT_FUSION_RIBBON_STYLE, sanitizeFusionRibbonStyle, useToolbarStore } from './toolbarStore';
 
 function installMockWindow(initialStorage: Record<string, string> = {}) {
@@ -138,5 +145,30 @@ describe('FusionRibbon lock option', () => {
     });
     useToolbarStore.getState().resetFusionRibbonStyle();
     expect(useToolbarStore.getState().fusionRibbonStyle).toEqual(DEFAULT_FUSION_RIBBON_STYLE);
+  });
+
+  it('round-trips full Fusion Ribbon layout through workspace JSON export/import and opt-in cloud profile', () => {
+    installMockWindow({
+      [RIBBON_POS_KEY]: JSON.stringify({ dock: 'top', x: 12, y: 8, centered: false, width: 620, dockedTop: true, locked: true }),
+      [RIBBON_PINNED_KEY]: JSON.stringify({ 'solid-create': ['extrude', 'loft'] }),
+      [RIBBON_INLINE_ORDER_KEY]: JSON.stringify({ solid: [{ kind: 'dropdown', groupId: 'solid-create' }, { kind: 'tool', toolId: 'extrude', groupId: 'solid-create' }] }),
+      [RIBBON_TOPBAR_ORDER_KEY]: JSON.stringify({ solid: ['solid-modify', 'solid-create'] }),
+      [RIBBON_TOPBAR_POS_KEY]: JSON.stringify({ 'solid-create': 0.25, 'solid-modify': 0.75 }),
+    });
+
+    const exported = useToolbarStore.getState().exportWorkspaceProfile();
+    expect(exported.fusionRibbonLayout).toEqual({
+      pos: { dock: 'top', x: 12, y: 8, centered: false, width: 620, dockedTop: true, locked: true },
+      pinned: { 'solid-create': ['extrude', 'loft'] },
+      inlineOrder: { solid: [{ kind: 'dropdown', groupId: 'solid-create' }, { kind: 'tool', toolId: 'extrude', groupId: 'solid-create' }] },
+      topbarOrder: { solid: ['solid-modify', 'solid-create'] },
+      topbarPos: { 'solid-create': 0.25, 'solid-modify': 0.75 },
+    });
+
+    // Clear storage and restore via importWorkspaceProfile
+    installMockWindow();
+    const res = useToolbarStore.getState().importWorkspaceProfile(exported);
+    expect(res.ok).toBe(true);
+    expect(exportFusionRibbonLayout()).toEqual(exported.fusionRibbonLayout);
   });
 });

@@ -2221,7 +2221,7 @@ export function readBackupPreferences(): Record<string, unknown> {
     drawerWidth: design.drawerWidth,
     gridSnap: useSketchStore.getState().gridSnap,
     ...(safeAi ? { ai: safeAi } : {}),
-    workspace: readWorkspaceSyncSlice(),
+    workspace: useToolbarStore.getState().exportWorkspaceProfile(),
     savedAppearanceColors: useAppearanceStore.getState().savedColors,
     viewCube: settings.viewCube,
   };

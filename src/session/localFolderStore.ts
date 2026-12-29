@@ -35,7 +35,7 @@ import {
   syncLibraryToLocalFolder,
 } from '../core/io/localFolderSync';
 import { importAssetFromArchive, useAssetStore } from './assetStore';
-import { useDesignStore } from './designStore';
+import { applyBackupPreferences, readBackupPreferences, useDesignStore } from './designStore';
 
 export type LocalFolderStatus =
   | 'unlinked'
@@ -227,6 +227,9 @@ async function runTwoWaySync(
         const res = await importAssetFromArchive(asset);
         if (!res.skippedDuplicate) restoredAssets += 1;
       }
+      if (parsed.settings) {
+        applyBackupPreferences(parsed.settings);
+      }
     } finally {
       suppressAutoMirror = false;
     }
@@ -260,6 +263,7 @@ async function runTwoWaySync(
       const blob = await readDesignThumbnail(id);
       return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
     },
+    readBackupPreferences,
   );
 
   return {

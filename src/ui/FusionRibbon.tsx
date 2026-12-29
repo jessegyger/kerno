@@ -52,23 +52,27 @@ import {
   useDesignBarBounds,
 } from './chromeLayout';
 import { MAX_TOOLBAR_BUTTON_SIZE, MIN_TOOLBAR_BUTTON_SIZE, useToolbarStore } from './toolbarStore';
+import {
+  FUSION_RIBBON_LAYOUT_EVENT,
+  loadInlineOrder,
+  loadPinnedOverrides,
+  loadRibbonPos,
+  loadTopbarDropdownOrder,
+  loadTopbarDropdownPos,
+  RIBBON_POS_KEY,
+  saveInlineOrder,
+  savePinnedOverrides,
+  saveRibbonPos,
+  saveTopbarDropdownOrder,
+  saveTopbarDropdownPos,
+  type InlineRibbonItem,
+  type RibbonPos,
+  type RibbonTab,
+} from './fusionRibbonLayout';
 import { useTouchKeysStore } from './touchKeysStore';
 import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 
-type RibbonTab = 'solid' | 'sketch';
-
-interface RibbonPos {
-  dock: 'top' | 'bottom' | 'float';
-  x: number;
-  y: number;
-  centered: boolean;
-  /** Optional user-resized width in pixels; null auto-fits content. */
-  width: number | null;
-  /** Fixed full-width top ribbon spanning edge-to-edge under the design bar. */
-  dockedTop?: boolean;
-  /** When true, prevents moving, resizing, reordering, pinning/unpinning, docking, or resetting the ribbon. */
-  locked?: boolean;
-}
+export { loadRibbonPos, RIBBON_POS_KEY };
 
 interface RibbonGroupDef {
   id: string;
@@ -88,10 +92,6 @@ interface ContextMenuState {
   y: number;
   items: { label: string; icon?: ReactNode; danger?: boolean; disabled?: boolean; onClick: () => void }[];
 }
-
-type InlineRibbonItem =
-  | { kind: 'dropdown'; groupId: string }
-  | { kind: 'tool'; toolId: string; groupId: string };
 
 type RibbonDragSource =
   | { kind: 'pinned'; groupId: string; index: number; tool: SketchToolDef; color: string }
@@ -123,12 +123,6 @@ interface RibbonItemDrag {
   dropTarget: { groupId: string; index: number } | null;
   dropReady: boolean;
 }
-
-export const RIBBON_POS_KEY = 'gcad:fusionRibbonPos:v2';
-const RIBBON_PINNED_KEY = 'gcad:fusionRibbonPinned:v1';
-const RIBBON_INLINE_ORDER_KEY = 'gcad:fusionRibbonInlineOrder:v1';
-const RIBBON_TOPBAR_ORDER_KEY = 'gcad:fusionRibbonTopDropdownOrder:v1';
-const RIBBON_TOPBAR_POS_KEY = 'gcad:fusionRibbonTopDropdownPos:v1';
 
 const SOLID_CREATE_PRIMARY = ['extrude', 'revolve', 'sweep', 'loft', 'hole'];
 const SOLID_CREATE_ALL = new Set(['extrude', 'revolve', 'sweep', 'loft', 'pipe', 'coil', 'hole', 'thread', 'mirror', 'mirror3d', 'patternRect3d', 'patternCirc3d', 'patternPath3d', 'text', 'solidText']);
@@ -173,170 +167,6 @@ function shortLabel(label: string): string {
     'Perpendicular': 'Perp',
   };
   return map[label] ?? label;
-}
-
-export function loadRibbonPos(): RibbonPos {
-  const def: RibbonPos = { dock: 'top', x: 0, y: 0, centered: true, width: null, dockedTop: false, locked: false };
-  if (typeof window === 'undefined' || !window.localStorage) return def;
-  try {
-    const raw = window.localStorage.getItem(RIBBON_POS_KEY);
-    if (!raw) return def;
-    const parsed = JSON.parse(raw) as Partial<RibbonPos>;
-    const dock = parsed.dock === 'bottom' || parsed.dock === 'float' ? parsed.dock : 'top';
-    return {
-      dock,
-      x: typeof parsed.x === 'number' && Number.isFinite(parsed.x) ? parsed.x : 0,
-      y: typeof parsed.y === 'number' && Number.isFinite(parsed.y) ? parsed.y : 0,
-      centered: parsed.centered !== false && dock !== 'float',
-      width: typeof parsed.width === 'number' && parsed.width >= 320 ? Math.round(parsed.width) : null,
-      dockedTop: parsed.dockedTop === true,
-      locked: parsed.locked === true,
-    };
-  } catch {
-    return def;
-  }
-}
-
-function saveRibbonPos(pos: RibbonPos): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
-  try {
-    window.localStorage.setItem(RIBBON_POS_KEY, JSON.stringify(pos));
-  } catch {
-    // Ignore storage errors
-  }
-}
-
-function loadPinnedOverrides(): Record<string, string[]> {
-  if (typeof window === 'undefined' || !window.localStorage) return {};
-  try {
-    const raw = window.localStorage.getItem(RIBBON_PINNED_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return {};
-    const clean: Record<string, string[]> = {};
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (Array.isArray(v)) {
-        clean[k] = v.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
-      }
-    }
-    return clean;
-  } catch {
-    return {};
-  }
-}
-
-function savePinnedOverrides(overrides: Record<string, string[]>): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
-  try {
-    if (Object.keys(overrides).length === 0) window.localStorage.removeItem(RIBBON_PINNED_KEY);
-    else window.localStorage.setItem(RIBBON_PINNED_KEY, JSON.stringify(overrides));
-  } catch {
-    // Ignore storage errors
-  }
-}
-
-function loadInlineOrder(): Partial<Record<RibbonTab, InlineRibbonItem[]>> {
-  if (typeof window === 'undefined' || !window.localStorage) return {};
-  try {
-    const raw = window.localStorage.getItem(RIBBON_INLINE_ORDER_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return {};
-    const clean: Partial<Record<RibbonTab, InlineRibbonItem[]>> = {};
-    for (const tabKey of ['solid', 'sketch'] as const) {
-      const arr = (parsed as Record<string, unknown>)[tabKey];
-      if (!Array.isArray(arr)) continue;
-      const items: InlineRibbonItem[] = [];
-      for (const entry of arr) {
-        if (!entry || typeof entry !== 'object') continue;
-        const e = entry as Record<string, unknown>;
-        if (e.kind === 'dropdown' && typeof e.groupId === 'string' && e.groupId.trim()) {
-          items.push({ kind: 'dropdown', groupId: e.groupId });
-        } else if (
-          e.kind === 'tool' &&
-          typeof e.toolId === 'string' &&
-          e.toolId.trim() &&
-          typeof e.groupId === 'string' &&
-          e.groupId.trim()
-        ) {
-          items.push({ kind: 'tool', toolId: e.toolId, groupId: e.groupId });
-        }
-      }
-      if (items.length > 0) clean[tabKey] = items;
-    }
-    return clean;
-  } catch {
-    return {};
-  }
-}
-
-function saveInlineOrder(order: Partial<Record<RibbonTab, InlineRibbonItem[]>>): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
-  try {
-    if (Object.keys(order).length === 0) window.localStorage.removeItem(RIBBON_INLINE_ORDER_KEY);
-    else window.localStorage.setItem(RIBBON_INLINE_ORDER_KEY, JSON.stringify(order));
-  } catch {
-    // Ignore storage errors
-  }
-}
-
-function loadTopbarDropdownOrder(): Partial<Record<RibbonTab, string[]>> {
-  if (typeof window === 'undefined' || !window.localStorage) return {};
-  try {
-    const raw = window.localStorage.getItem(RIBBON_TOPBAR_ORDER_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return {};
-    const clean: Partial<Record<RibbonTab, string[]>> = {};
-    for (const tabKey of ['solid', 'sketch'] as const) {
-      const arr = (parsed as Record<string, unknown>)[tabKey];
-      if (!Array.isArray(arr)) continue;
-      const ids = arr.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
-      if (ids.length > 0) clean[tabKey] = ids;
-    }
-    return clean;
-  } catch {
-    return {};
-  }
-}
-
-function saveTopbarDropdownOrder(order: Partial<Record<RibbonTab, string[]>>): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
-  try {
-    if (Object.keys(order).length === 0) window.localStorage.removeItem(RIBBON_TOPBAR_ORDER_KEY);
-    else window.localStorage.setItem(RIBBON_TOPBAR_ORDER_KEY, JSON.stringify(order));
-  } catch {
-    // Ignore storage errors
-  }
-}
-
-function loadTopbarDropdownPos(): Record<string, number> {
-  if (typeof window === 'undefined' || !window.localStorage) return {};
-  try {
-    const raw = window.localStorage.getItem(RIBBON_TOPBAR_POS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return {};
-    const clean: Record<string, number> = {};
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof v === 'number' && Number.isFinite(v)) {
-        clean[k] = Math.max(0, Math.min(1, v));
-      }
-    }
-    return clean;
-  } catch {
-    return {};
-  }
-}
-
-function saveTopbarDropdownPos(positions: Record<string, number>): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
-  try {
-    if (Object.keys(positions).length === 0) window.localStorage.removeItem(RIBBON_TOPBAR_POS_KEY);
-    else window.localStorage.setItem(RIBBON_TOPBAR_POS_KEY, JSON.stringify(positions));
-  } catch {
-    // Ignore storage errors
-  }
 }
 
 function titleCaseGroup(title: string): string {
@@ -453,6 +283,18 @@ export function FusionRibbon() {
   }, []);
 
   useEffect(() => {
+    const reloadFromStorage = () => {
+      setPos(loadRibbonPos());
+      setPinnedOverrides(loadPinnedOverrides());
+      setInlineOrder(loadInlineOrder());
+      setTopbarOrder(loadTopbarDropdownOrder());
+      setTopbarPos(loadTopbarDropdownPos());
+    };
+    window.addEventListener(FUSION_RIBBON_LAYOUT_EVENT, reloadFromStorage);
+    return () => window.removeEventListener(FUSION_RIBBON_LAYOUT_EVENT, reloadFromStorage);
+  }, []);
+
+  useEffect(() => {
     const el = wrapRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const measure = () => {
@@ -502,7 +344,7 @@ export function FusionRibbon() {
     };
   }, [openDropdown, contextMenu, stylePopover]);
 
-  const isDockedTop = !chrome.phone && pos.dockedTop === true && !dragCoords;
+  const isDockedTop = pos.dockedTop === true && !dragCoords;
   const isLocked = pos.locked === true;
 
   const { solidGroups, sketchGroups, allToolsById } = useMemo(() => {
@@ -904,16 +746,12 @@ export function FusionRibbon() {
       icon: <SlidersHorizontal size={14} />,
       onClick: () => openStylePopoverAt(at?.x),
     },
-    ...(!chrome.phone
-      ? [
-          {
-            label: pos.dockedTop ? 'Undock to Floating Ribbon' : 'Dock Full-Width at Top',
-            icon: <PanelTop size={14} />,
-            disabled: isLocked,
-            onClick: toggleDockedTop,
-          },
-        ]
-      : []),
+    {
+      label: pos.dockedTop ? 'Undock to Floating Ribbon' : 'Dock Full-Width at Top',
+      icon: <PanelTop size={14} />,
+      disabled: isLocked,
+      onClick: toggleDockedTop,
+    },
     {
       label: 'Reset Ribbon Layout & Tools',
       icon: <RotateCcw size={14} />,
@@ -2227,38 +2065,36 @@ export function FusionRibbon() {
             {isLocked ? <Lock size={12} /> : <Unlock size={12} />}
           </button>
 
-          {!chrome.phone ? (
-            <button
-              type="button"
-              disabled={isLocked}
-              aria-label={pos.dockedTop ? 'Undock ribbon to floating' : 'Dock ribbon full-width at top'}
-              aria-pressed={pos.dockedTop === true}
-              title={
-                isLocked
-                  ? 'Unlock toolbar to change dock mode'
-                  : pos.dockedTop
-                    ? 'Undock to floating ribbon'
-                    : 'Dock full-width at top'
-              }
-              onClick={toggleDockedTop}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: 22,
-                height: 22,
-                padding: 0,
-                border: 'none',
-                borderRadius: 5,
-                background: pos.dockedTop ? cssVar('accent-soft') : 'transparent',
-                color: isLocked ? cssVar('text-disabled') : pos.dockedTop ? cssVar('accent') : cssVar('text-muted'),
-                cursor: isLocked ? 'not-allowed' : 'pointer',
-                opacity: isLocked ? 0.55 : 1,
-              }}
-            >
-              <PanelTop size={12} />
-            </button>
-          ) : null}
+          <button
+            type="button"
+            disabled={isLocked}
+            aria-label={pos.dockedTop ? 'Undock ribbon to floating' : 'Dock ribbon full-width at top'}
+            aria-pressed={pos.dockedTop === true}
+            title={
+              isLocked
+                ? 'Unlock toolbar to change dock mode'
+                : pos.dockedTop
+                  ? 'Undock to floating ribbon'
+                  : 'Dock full-width at top'
+            }
+            onClick={toggleDockedTop}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 22,
+              height: 22,
+              padding: 0,
+              border: 'none',
+              borderRadius: 5,
+              background: pos.dockedTop ? cssVar('accent-soft') : 'transparent',
+              color: isLocked ? cssVar('text-disabled') : pos.dockedTop ? cssVar('accent') : cssVar('text-muted'),
+              cursor: isLocked ? 'not-allowed' : 'pointer',
+              opacity: isLocked ? 0.55 : 1,
+            }}
+          >
+            <PanelTop size={12} />
+          </button>
         </div>
 
         {/* Curated Ribbon Groups Row + Pinned non-scrolling FINISH SKETCH */}
