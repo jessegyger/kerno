@@ -15,10 +15,12 @@ import {
 } from './ToolHudShell';
 import { hudCancelBtnStyle } from './hudStyles';
 import { cssVar } from './theme';
+import { useT } from '../i18n';
 
 type MeasureHudResult = ReturnType<typeof useMeasureStore.getState>['result'];
 
 export function MeasureHud() {
+  const t = useT();
   const active = useMeasureStore((s) => s.active);
   const selections = useMeasureStore((s) => s.selections);
   const result = useMeasureStore((s) => s.result);
@@ -41,13 +43,13 @@ export function MeasureHud() {
       as="div"
       category="analysis"
       toolId="measure"
-      title="Measure"
+      title={t('hudB.measure.title')}
       dataTestId="measure-hud"
       hideNumpad
       verticalWidth={304}
       onReset={selections.length > 0 ? clearSelections : undefined}
       onClose={close}
-      closeLabel="Close Measure"
+      closeLabel={t('hudB.measure.close')}
     >
       <MeasureHudBody
         selections={selections}
@@ -76,6 +78,7 @@ function MeasureHudBody({
   clearSelections: () => void;
   copyValue: (value: string, label: string) => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const sel1 = selections[0] ?? null;
@@ -85,7 +88,7 @@ function MeasureHudBody({
 
   return (
     <>
-      <HudSteps ariaLabel="Measure selection step">
+      <HudSteps ariaLabel={t('hudB.measure.stepsAria')}>
         <span
           data-step-state={sel1 ? 'done' : 'active'}
           style={hudStepSegmentStateStyle('analysis', step1Active, Boolean(sel1), false, isVertical)}
@@ -95,7 +98,7 @@ function MeasureHudBody({
             onMouseDown={(e) => e.preventDefault()}
             onClick={sel1 ? () => removeSelection(0) : undefined}
             style={hudStepHitStateBtnStyle('analysis', step1Active, Boolean(sel1))}
-            title={sel1 ? `${sel1.label} (click to clear)` : 'Pick 1st face, edge, curve, or point'}
+            title={sel1 ? t('hudB.measure.clickToClear', { label: sel1.label }) : t('hudB.measure.pick1stTip')}
           >
             <HudStepBadge step={1} active={step1Active} done={Boolean(sel1)} category="analysis" />
             {sel1 ? (
@@ -110,13 +113,13 @@ function MeasureHudBody({
                 }}
               />
             ) : null}
-            <span style={hudStepTextStyle}>{sel1 ? sel1.label : 'Entity 1'}</span>
+            <span style={hudStepTextStyle}>{sel1 ? sel1.label : t('hudB.measure.entity1')}</span>
           </button>
           {sel1 ? (
             <button
               type="button"
-              aria-label="Remove first selection"
-              title="Remove first selection"
+              aria-label={t('hudB.measure.removeFirst')}
+              title={t('hudB.measure.removeFirst')}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => removeSelection(0)}
               style={slotRemoveBtn}
@@ -135,7 +138,7 @@ function MeasureHudBody({
             onMouseDown={(e) => e.preventDefault()}
             onClick={sel2 ? () => removeSelection(1) : undefined}
             style={hudStepHitStateBtnStyle('analysis', step2Active, Boolean(sel2))}
-            title={sel2 ? `${sel2.label} (click to clear)` : 'Pick 2nd entity to measure distance or angle'}
+            title={sel2 ? t('hudB.measure.clickToClear', { label: sel2.label }) : t('hudB.measure.pick2ndTip')}
           >
             <HudStepBadge step={2} active={step2Active} done={Boolean(sel2)} category="analysis" />
             {sel2 ? (
@@ -150,13 +153,13 @@ function MeasureHudBody({
                 }}
               />
             ) : null}
-            <span style={hudStepTextStyle}>{sel2 ? sel2.label : 'Entity 2'}</span>
+            <span style={hudStepTextStyle}>{sel2 ? sel2.label : t('hudB.measure.entity2')}</span>
           </button>
           {sel2 ? (
             <button
               type="button"
-              aria-label="Remove second selection"
-              title="Remove second selection"
+              aria-label={t('hudB.measure.removeSecond')}
+              title={t('hudB.measure.removeSecond')}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => removeSelection(1)}
               style={slotRemoveBtn}
@@ -176,7 +179,7 @@ function MeasureHudBody({
               color: cssVar('text-muted'),
             }}
           >
-            Pick face, edge, curve, or point
+            {t('hudB.measure.pickPrompt')}
           </span>
         </HudStatusPill>
       ) : null}
@@ -231,7 +234,7 @@ function MeasureHudBody({
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => copyValue(m.copyValue, m.label)}
-                title={`Tap to copy ${m.label}`}
+                title={t('hudB.measure.tapToCopy', { label: m.label })}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -273,9 +276,9 @@ function MeasureHudBody({
             onMouseDown={(e) => e.preventDefault()}
             onClick={clearSelections}
             style={hudCancelBtnStyle}
-            title="Clear selections"
+            title={t('hudB.measure.clearSelections')}
           >
-            Clear
+            {t('hudB.sketchPatternPath.clear')}
           </button>
         </HudActions>
       ) : null}

@@ -23,14 +23,11 @@ import {
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
-
-const DRAFT_TYPE_TABS = [
-  { id: 'fixedPlane', label: 'Fixed Plane', title: 'Draft faces relative to a pull plane' },
-  { id: 'partingLine', label: 'Parting Line', title: 'Draft faces split along a parting tool or fixed edges' },
-] as const;
+import { useT } from '../i18n';
 
 /** Fusion 360-style Draft tool HUD (Fixed Plane + Parting Line). */
 export function DraftHud() {
+  const t = useT();
   const active = useDraftStore((s) => s.active);
   const draftType = useDraftStore((s) => s.draftType);
   const pickStep = useDraftStore((s) => s.pickStep);
@@ -88,22 +85,27 @@ export function DraftHud() {
 
   if (!active) return null;
 
+  const draftTypeTabs = [
+    { id: 'fixedPlane', label: t('hud.draft.tabFixedPlane'), title: t('hud.draft.tabFixedPlaneTitle') },
+    { id: 'partingLine', label: t('hud.draft.tabPartingLine'), title: t('hud.draft.tabPartingLineTitle') },
+  ] as const;
+
   return (
     <ToolHudShell
       category="solid"
       toolId="draft"
-      title="Draft"
+      title={t('hud.draft.title')}
       phoneHeaderSlot={
         <HudTabs
-          ariaLabel="Draft type"
+          ariaLabel={t('hud.draft.typeAria')}
           activeId={draftType}
           onChange={(id) => setDraftType(id as 'fixedPlane' | 'partingLine')}
-          tabs={DRAFT_TYPE_TABS}
+          tabs={draftTypeTabs}
         />
       }
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel draft"
+      closeLabel={t('hud.draft.cancel')}
       error={shown}
     >
       <DraftHudBody
@@ -167,6 +169,7 @@ function DraftStepPill({
   title?: string;
   isVertical: boolean;
 }) {
+  const t = useT();
   const showMissing = required && !done;
   return (
     <div style={isVertical ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
@@ -190,8 +193,8 @@ function DraftStepPill({
           {done && onClear ? (
             <button
               type="button"
-              aria-label={`Clear ${clearLabel}`}
-              title={`Clear ${clearLabel}`}
+              aria-label={t('hud.draft.clearItem', { label: clearLabel })}
+              title={t('hud.draft.clearItem', { label: clearLabel })}
               onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => {
                 e.preventDefault();
@@ -243,6 +246,7 @@ function DraftHudBody(props: {
   setAngle: (v: string, src: 'type' | 'drag') => void;
   setAngle2: (v: string, src: 'type' | 'drag') => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
@@ -269,16 +273,21 @@ function DraftHudBody(props: {
   const hasParting = draftType === 'fixedPlane' || Boolean(partingLabel) || fixedEdgesCount > 0;
   const canCommit = Boolean(pullLabel) && hasParting && facesCount > 0;
   const commitTitle = canCommit
-    ? 'Apply draft (Enter)'
+    ? t('hud.draft.applyEnter')
     : !pullLabel
-      ? 'Select a pull direction plane or face first'
+      ? t('hud.draft.selectPullFirst')
       : !hasParting
-        ? 'Select a parting tool or fixed edges first'
-        : 'Select at least one face to draft first';
+        ? t('hud.draft.selectPartingFirst')
+        : t('hud.draft.selectFacesFirst');
+
+  const draftTypeTabs = [
+    { id: 'fixedPlane', label: t('hud.draft.tabFixedPlane'), title: t('hud.draft.tabFixedPlaneTitle') },
+    { id: 'partingLine', label: t('hud.draft.tabPartingLine'), title: t('hud.draft.tabPartingLineTitle') },
+  ] as const;
 
   const stepsContent =
     draftType === 'fixedPlane' ? (
-      <HudSteps ariaLabel="Draft selection step">
+      <HudSteps ariaLabel={t('hud.draft.selectionStepAria')}>
         <span
           data-step-state={pullLabel ? 'done' : pickStep === 'pull' ? 'active' : 'missing'}
           style={hudStepSegmentStateStyle('solid', pickStep === 'pull', !!pullLabel, false, isVertical)}
@@ -289,16 +298,16 @@ function DraftHudBody(props: {
             onClick={() => props.setPickStep('pull')}
             aria-pressed={pickStep === 'pull'}
             aria-required={!pullLabel ? true : undefined}
-            title="Required — Step 1: Select pull direction plane or face"
+            title={t('hud.draft.step1Req')}
             style={hudStepHitStateBtnStyle('solid', pickStep === 'pull', !!pullLabel)}
           >
             <HudStepBadge step={1} active={pickStep === 'pull'} done={!!pullLabel} />
-            <span style={hudStepTextStyle}>{pullLabel ?? 'Pull plane'}</span>
+            <span style={hudStepTextStyle}>{pullLabel ?? t('hud.draft.pullPlane')}</span>
           </button>
           {pullLabel && (
             <button
               type="button"
-              aria-label="Clear Pull Direction"
+              aria-label={t('hud.draft.clearItem', { label: t('hud.draft.pullDirection') })}
               onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => {
                 e.preventDefault();
@@ -322,18 +331,18 @@ function DraftHudBody(props: {
             onClick={() => props.setPickStep('faces')}
             aria-pressed={pickStep === 'faces'}
             aria-required={facesCount === 0 ? true : undefined}
-            title="Required — Step 2: Select faces to draft"
+            title={t('hud.draft.step2ReqFaces')}
             style={hudStepHitStateBtnStyle('solid', pickStep === 'faces', facesCount > 0)}
           >
             <HudStepBadge step={2} active={pickStep === 'faces'} done={facesCount > 0} />
             <span style={hudStepTextStyle}>
-              {facesCount === 0 ? 'Select faces' : `Faces (${facesCount})`}
+              {facesCount === 0 ? t('hud.common.selectFaces') : t('hud.common.facesCount', { count: facesCount })}
             </span>
           </button>
           {facesCount > 0 && (
             <button
               type="button"
-              aria-label="Clear Faces"
+              aria-label={t('hud.draft.clearItem', { label: t('hud.common.faces') })}
               onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => {
                 e.preventDefault();
@@ -351,36 +360,36 @@ function DraftHudBody(props: {
       <div style={{ display: 'flex', flexDirection: isVertical ? 'column' : 'row', gap: 5, width: isVertical ? '100%' : 'auto', flexWrap: 'wrap' }}>
         <DraftStepPill
           step={1}
-          text={pullLabel ?? 'Pull plane'}
+          text={pullLabel ?? t('hud.draft.pullPlane')}
           active={pickStep === 'pull'}
           done={!!pullLabel}
           required
-          clearLabel="Pull Direction"
-          title="Required — Step 1: Select pull direction plane or face"
+          clearLabel={t('hud.draft.pullDirection')}
+          title={t('hud.draft.step1Req')}
           onSelect={() => props.setPickStep('pull')}
           onClear={props.clearPull}
           isVertical={isVertical}
         />
         <DraftStepPill
           step={2}
-          text={partingLabel ?? 'Parting tool'}
+          text={partingLabel ?? t('hud.draft.partingTool')}
           active={pickStep === 'partingTool'}
           done={!!partingLabel}
           required={fixedEdgesCount === 0}
-          clearLabel="Parting Tool"
-          title="Step 2: Select a parting plane or face (or pick fixed edges below)"
+          clearLabel={t('hud.draft.partingToolCap')}
+          title={t('hud.draft.step2Parting')}
           onSelect={() => props.setPickStep('partingTool')}
           onClear={props.clearParting}
           isVertical={isVertical}
         />
         <DraftStepPill
           step={3}
-          text={facesCount === 0 ? 'Select faces' : `Faces (${facesCount})`}
+          text={facesCount === 0 ? t('hud.common.selectFaces') : t('hud.common.facesCount', { count: facesCount })}
           active={pickStep === 'faces'}
           done={facesCount > 0}
           required
-          clearLabel="Faces"
-          title="Required — Step 3: Select faces to draft"
+          clearLabel={t('hud.common.faces')}
+          title={t('hud.draft.step3ReqFaces')}
           onSelect={() => props.setPickStep('faces')}
           onClear={props.clearFaces}
           isVertical={isVertical}
@@ -389,14 +398,14 @@ function DraftHudBody(props: {
           step={4}
           text={
             fixedEdgesCount === 0
-              ? 'Fixed edges (opt.)'
-              : `Edges (${fixedEdgesCount})`
+              ? t('hud.draft.fixedEdgesOpt')
+              : t('hud.draft.edgesCount', { count: fixedEdgesCount })
           }
           active={pickStep === 'fixedEdges'}
           done={fixedEdgesCount > 0}
           required={false}
-          clearLabel="Fixed Edges"
-          title="Optional — Step 4: Pick fixed edges"
+          clearLabel={t('hud.draft.fixedEdges')}
+          title={t('hud.draft.step4OptEdges')}
           onSelect={() => props.setPickStep('fixedEdges')}
           onClear={props.clearFixedEdges}
           isVertical={isVertical}
@@ -408,10 +417,10 @@ function DraftHudBody(props: {
     <>
       {!isPhoneHorizontal && (
         <HudTabs
-          ariaLabel="Draft type"
+          ariaLabel={t('hud.draft.typeAria')}
           activeId={draftType}
           onChange={(id) => props.setDraftType(id as 'fixedPlane' | 'partingLine')}
-          tabs={DRAFT_TYPE_TABS}
+          tabs={draftTypeTabs}
         />
       )}
 
@@ -423,9 +432,9 @@ function DraftHudBody(props: {
         stepsContent
       )}
 
-      <HudSection title={draftType === 'fixedPlane' ? 'Angle' : 'Parting'} divided={isVertical}>
+      <HudSection title={draftType === 'fixedPlane' ? t('hud.common.angle') : t('hud.draft.parting')} divided={isVertical}>
         {draftType === 'fixedPlane' ? (
-          <HudSegmented connected ariaLabel="Angle mode">
+          <HudSegmented connected ariaLabel={t('hud.draft.angleModeAria')}>
             <button
               type="button"
               aria-pressed={angleMode === 'relative'}
@@ -433,7 +442,7 @@ function DraftHudBody(props: {
               onClick={() => props.setAngleMode('relative')}
               style={adaptiveModeBtnStyle('solid', angleMode === 'relative', layout, { height: 26 })}
             >
-              Relative
+              {t('hud.draft.relative')}
             </button>
             <button
               type="button"
@@ -442,11 +451,11 @@ function DraftHudBody(props: {
               onClick={() => props.setAngleMode('absolute')}
               style={adaptiveModeBtnStyle('solid', angleMode === 'absolute', layout, { height: 26 })}
             >
-              Absolute
+              {t('hud.draft.absolute')}
             </button>
           </HudSegmented>
         ) : (
-          <HudSegmented connected ariaLabel="Parting line type">
+          <HudSegmented connected ariaLabel={t('hud.draft.partingLineTypeAria')}>
             <button
               type="button"
               aria-pressed={partingLineType === 'move'}
@@ -454,7 +463,7 @@ function DraftHudBody(props: {
               onClick={() => props.setPartingLineType('move')}
               style={adaptiveModeBtnStyle('solid', partingLineType === 'move', layout, { height: 26 })}
             >
-              Move
+              {t('hud.draft.move')}
             </button>
             <button
               type="button"
@@ -463,12 +472,12 @@ function DraftHudBody(props: {
               onClick={() => props.setPartingLineType('fixed')}
               style={adaptiveModeBtnStyle('solid', partingLineType === 'fixed', layout, { height: 26 })}
             >
-              Fixed
+              {t('hud.draft.fixed')}
             </button>
           </HudSegmented>
         )}
 
-        <HudSegmented connected ariaLabel="Draft sides">
+        <HudSegmented connected ariaLabel={t('hud.draft.sidesAria')}>
           <button
             type="button"
             aria-pressed={direction === 'oneSide'}
@@ -476,7 +485,7 @@ function DraftHudBody(props: {
             onClick={() => props.setDirection('oneSide')}
             style={adaptiveModeBtnStyle('solid', direction === 'oneSide', layout, { height: 26, fontSize: 11.5, padding: '0 7px' })}
           >
-            One Side
+            {t('hud.common.oneSideWord')}
           </button>
           <button
             type="button"
@@ -485,7 +494,7 @@ function DraftHudBody(props: {
             onClick={() => props.setDirection('twoSides')}
             style={adaptiveModeBtnStyle('solid', direction === 'twoSides', layout, { height: 26, fontSize: 11.5, padding: '0 7px' })}
           >
-            Two Sides
+            {t('hud.common.twoSidesWord')}
           </button>
           <button
             type="button"
@@ -494,7 +503,7 @@ function DraftHudBody(props: {
             onClick={() => props.setDirection('symmetric')}
             style={adaptiveModeBtnStyle('solid', direction === 'symmetric', layout, { height: 26, fontSize: 11.5, padding: '0 7px' })}
           >
-            Symmetric
+            {t('hud.common.symmetric')}
           </button>
         </HudSegmented>
 
@@ -508,13 +517,13 @@ function DraftHudBody(props: {
             width: isVertical || isPhoneHorizontal ? '100%' : 'auto',
           }}
         >
-          <HudField label={direction === 'twoSides' ? 'Angle 1' : 'Angle'}>
+          <HudField label={direction === 'twoSides' ? t('hud.common.angle1') : t('hud.common.angle')}>
             <label style={adaptiveFieldBoxStyle('solid', hot1, layout)}>
               <VariableOfferInput
                 ref={angleRef}
                 value={angle.replace(/\s*deg$/i, '')}
                 placeholder="5"
-                aria-label="Draft angle in degrees"
+                aria-label={t('hud.draft.angleAria')}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -539,27 +548,27 @@ function DraftHudBody(props: {
               flexShrink: 0,
               whiteSpace: 'nowrap',
             }}
-            title="Flip Pull Direction"
+            title={t('hud.draft.flipPullTitle')}
           >
-            ⇅ Flip
+            {t('hud.draft.flipBtn')}
           </button>
 
           <HudCheckbox
             checked={tangentChain}
             onChange={props.setTangentChain}
-            label="Tangent Chain"
-            title="Automatically select tangent-connected faces"
+            label={t('hud.common.tangentChain')}
+            title={t('hud.draft.tangentChainTitle')}
           />
         </div>
 
         {direction === 'twoSides' ? (
-          <HudField label="Angle 2">
+          <HudField label={t('hud.common.angle2')}>
             <label style={adaptiveFieldBoxStyle('solid', hot2, layout)}>
               <VariableOfferInput
                 ref={angle2Ref}
                 value={angle2.replace(/\s*deg$/i, '')}
                 placeholder="5"
-                aria-label="Draft side 2 angle in degrees"
+                aria-label={t('hud.draft.angle2Aria')}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -581,7 +590,7 @@ function DraftHudBody(props: {
           style={{ ...hudCommitBtnStyle('solid', !canCommit), height: 26, padding: '0 11px' }}
           title={commitTitle}
         >
-          OK
+          {t('common.ok')}
         </button>
       </HudActions>
     </>

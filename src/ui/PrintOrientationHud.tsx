@@ -4,8 +4,10 @@ import { usePrintOrientationStore } from '../print/printOrientationSession';
 import { HudActions, HudStatusPill, ToolHudShell, useHudLayout } from './ToolHudShell';
 import { hudCommitBtnStyle, hudModeBtnStyle } from './hudStyles';
 import { cssVar } from './theme';
+import { useT } from '../i18n';
 
 export function PrintOrientationHud() {
+  const t = useT();
   const active = usePrintOrientationStore((s) => s.active);
   const targetBodyId = usePrintOrientationStore((s) => s.targetBodyId);
   const showOrigin = usePrintOrientationStore((s) => s.showOrigin);
@@ -23,10 +25,10 @@ export function PrintOrientationHud() {
     <ToolHudShell
       category="solid"
       toolId="printOrientation"
-      title="Print Orientation"
+      title={t('hudB.printOrient.title')}
       onSubmit={close}
       onClose={close}
-      closeLabel="Close Print Orientation"
+      closeLabel={t('hudB.printOrient.close')}
     >
       <PrintOrientationHudBody
         targetBodyId={targetBodyId}
@@ -60,16 +62,17 @@ function PrintOrientationHudBody({
   onReset: () => void;
   onDone: () => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const statusText = showOrigin
     ? targetBodyName
-      ? `${targetBodyName} · Click a flat face or Origin plane (XY / XZ / YZ)`
-      : 'Click a flat face or Origin plane (XY / XZ / YZ)'
+      ? t('hudB.printOrient.statusOriginBody', { body: targetBodyName })
+      : t('hudB.printOrient.statusOrigin')
     : targetBodyName
       ? hasCustomOrientation
-        ? `${targetBodyName} · Custom bottom face (click another face to change)`
-        : `${targetBodyName} · World Bottom (-Z) — click a flat face to set`
-      : 'Click any flat face to sit on the build plate';
+        ? t('hudB.printOrient.statusCustomBody', { body: targetBodyName })
+        : t('hudB.printOrient.statusDefaultBody', { body: targetBodyName })
+      : t('hudB.printOrient.statusDefault');
 
   return (
     <>
@@ -97,10 +100,10 @@ function PrintOrientationHudBody({
             alignItems: 'center',
             gap: 5,
           }}
-          title="Show Origin planes (XY / XZ / YZ) to orient parts with no flat bottom face"
+          title={t('hudB.printOrient.originTip')}
         >
           <Compass size={12} />
-          <span>Origin</span>
+          <span>{t('hudB.cplane.origin')}</span>
         </button>
         {targetBodyId && hasCustomOrientation ? (
           <button
@@ -112,14 +115,14 @@ function PrintOrientationHudBody({
               alignItems: 'center',
               gap: 5,
             }}
-            title="Reset back to World Bottom (-Z)"
+            title={t('hudB.printOrient.resetTip')}
           >
             <RotateCcw size={12} />
-            <span>Reset</span>
+            <span>{t('common.reset')}</span>
           </button>
         ) : null}
         <button type="button" onClick={onDone} style={hudCommitBtnStyle('solid')}>
-          Done
+          {t('common.done')}
         </button>
       </HudActions>
     </>

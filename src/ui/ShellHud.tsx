@@ -27,14 +27,11 @@ import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
 import { LengthUnitLabel, useDisplayLengthUnit } from './UnitLabel';
-
-const SHELL_TARGET_TABS = [
-  { id: 'face', label: 'Face', title: 'Open selected faces and hollow inward' },
-  { id: 'body', label: 'Body', title: 'Create a closed hollow shell' },
-] as const;
+import { useT } from '../i18n';
 
 /** Shell uses the unified draggable ToolHudShell layout. */
 export function ShellHud() {
+  const t = useT();
   const active = useShellStore((s) => s.active);
   const thickness = useShellStore((s) => s.thickness);
   const thicknessTyped = useShellStore((s) => s.thicknessTyped);
@@ -86,22 +83,27 @@ export function ShellHud() {
 
   if (!active) return null;
 
+  const targetTabs = [
+    { id: 'face', label: t('hud.common.face'), title: t('hud.shell.tabFaceTitle') },
+    { id: 'body', label: t('hud.common.body'), title: t('hud.shell.tabBodyTitle') },
+  ] as const;
+
   return (
     <ToolHudShell
       category="solid"
       toolId="shell"
-      title="Shell"
+      title={t('hud.shell.title')}
       phoneHeaderSlot={
         <HudTabs
-          ariaLabel="Shell target"
+          ariaLabel={t('hud.shell.targetAria')}
           activeId={target}
           onChange={(id) => setTarget(id as 'face' | 'body')}
-          tabs={SHELL_TARGET_TABS}
+          tabs={targetTabs}
         />
       }
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel shell"
+      closeLabel={t('hud.shell.cancel')}
       error={shown}
     >
       <ShellHudBody
@@ -165,6 +167,7 @@ function ShellHudBody({
   setThickness: (value: string, source: 'type' | 'drag') => void;
   clearOpenings: () => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
@@ -201,16 +204,18 @@ function ShellHudBody({
   const stepText =
     target === 'body'
       ? hasBody
-        ? 'Closed shell'
-        : 'Select body'
+        ? t('hud.shell.closedShell')
+        : t('hud.shell.selectBody')
       : openingsCount === 0
-        ? 'Click faces to open'
-        : `${openingsCount} open face${openingsCount === 1 ? '' : 's'}`;
+        ? t('hud.shell.clickFacesToOpen')
+        : openingsCount === 1
+          ? t('hud.shell.openFaceOne', { count: openingsCount })
+          : t('hud.shell.openFaceMany', { count: openingsCount });
   const canCommit = target === 'face' ? openingsCount > 0 && hasBody : hasBody;
 
   const selectionRow = (
     <div style={isVertical ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
-      <HudSteps ariaLabel="Shell selection step">
+      <HudSteps ariaLabel={t('hud.shell.selectionStepAria')}>
         <span
           data-step-state={stepDone ? 'done' : 'active'}
           style={hudStepSegmentStateStyle('solid', !stepDone, stepDone, false, isVertical)}
@@ -224,11 +229,13 @@ function ShellHudBody({
             title={
               target === 'body'
                 ? hasBody
-                  ? 'Body selected for closed hollow shell'
-                  : 'Required — Click a solid body to shell'
+                  ? t('hud.shell.bodySelectedTitle')
+                  : t('hud.shell.bodyReqTitle')
                 : openingsCount > 0
-                  ? `${openingsCount} opening face${openingsCount === 1 ? '' : 's'} selected`
-                  : 'Required — Click faces to open'
+                  ? openingsCount === 1
+                    ? t('hud.shell.openingSelectedOne', { count: openingsCount })
+                    : t('hud.shell.openingSelectedMany', { count: openingsCount })
+                  : t('hud.shell.openingReqTitle')
             }
           >
             <HudStepBadge step={1} active={!stepDone} done={stepDone} />
@@ -237,8 +244,8 @@ function ShellHudBody({
           {target === 'face' && openingsCount > 0 ? (
             <button
               type="button"
-              aria-label="Clear opening faces"
-              title="Clear opening faces"
+              aria-label={t('hud.shell.clearOpenings')}
+              title={t('hud.shell.clearOpenings')}
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 event.preventDefault();
@@ -256,19 +263,24 @@ function ShellHudBody({
   );
 
   const commitTitle = canCommit
-    ? 'Apply shell (Enter)'
+    ? t('hud.shell.applyEnter')
     : target === 'face' && openingsCount === 0
-      ? 'Select at least one face to open first'
-      : 'Select a solid body first';
+      ? t('hud.shell.selectOpenFaceFirst')
+      : t('hud.shell.selectBodyFirst');
+
+  const targetTabs = [
+    { id: 'face', label: t('hud.common.face'), title: t('hud.shell.tabFaceTitle') },
+    { id: 'body', label: t('hud.common.body'), title: t('hud.shell.tabBodyTitle') },
+  ] as const;
 
   return (
     <>
       {!isPhoneHorizontal && (
         <HudTabs
-          ariaLabel="Shell target"
+          ariaLabel={t('hud.shell.targetAria')}
           activeId={target}
           onChange={(id) => setTarget(id as 'face' | 'body')}
-          tabs={SHELL_TARGET_TABS}
+          tabs={targetTabs}
         />
       )}
 
@@ -280,14 +292,14 @@ function ShellHudBody({
         selectionRow
       )}
 
-      <HudSection title="Thickness" divided={isVertical}>
-        <HudField label="Thickness" hideLabelInHorizontal>
+      <HudSection title={t('hud.shell.thickness')} divided={isVertical}>
+        <HudField label={t('hud.shell.thickness')} hideLabelInHorizontal>
           <label style={adaptiveFieldBoxStyle('solid', hot, layout)}>
             <VariableOfferInput
               ref={thicknessRef}
               value={thickness.replace(/mm$/i, '')}
               placeholder="2"
-              aria-label="Shell thickness in millimeters"
+              aria-label={t('hud.shell.thicknessAria')}
               inputMode="decimal"
               autoComplete="off"
               spellCheck={false}
@@ -301,18 +313,18 @@ function ShellHudBody({
         </HudField>
 
         {lineWidthMm !== null ? (
-          <HudField label="Walls" hideLabelInHorizontal>
+          <HudField label={t('hud.shell.walls')} hideLabelInHorizontal>
             <HudPair>
               <label
                 style={{ ...adaptiveFieldBoxStyle('solid', wallsHot, layout), gap: 2, paddingRight: 3 }}
-                title={`Wall count at ${lineWidthMm} mm extrusion line width — type a count to set thickness`}
+                title={t('hud.shell.wallsTitle', { lineWidth: lineWidthMm })}
               >
                 <input
                   type="text"
                   inputMode="decimal"
                   value={displayWalls}
                   placeholder="3"
-                  aria-label="Shell thickness in print walls"
+                  aria-label={t('hud.shell.wallsAria')}
                   autoComplete="off"
                   spellCheck={false}
                   onFocus={(e) => {
@@ -345,14 +357,14 @@ function ShellHudBody({
                   }}
                   style={adaptiveInputStyle(layout, 40, displayWalls)}
                 />
-                <span style={hudUnitStyle} title={`${lineWidthMm} mm per wall`}>
+                <span style={hudUnitStyle} title={t('hud.shell.perWallTitle', { lineWidth: lineWidthMm })}>
                   W
                 </span>
                 <span style={wallStepperColStyle}>
                   <button
                     type="button"
                     tabIndex={-1}
-                    aria-label="Increase walls by 1"
+                    aria-label={t('hud.shell.incWallsAria')}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => stepWalls(1)}
                     style={wallStepperBtnStyle}
@@ -362,7 +374,7 @@ function ShellHudBody({
                   <button
                     type="button"
                     tabIndex={-1}
-                    aria-label="Decrease walls by 1"
+                    aria-label={t('hud.shell.decWallsAria')}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => stepWalls(-1)}
                     style={wallStepperBtnStyle}
@@ -381,9 +393,9 @@ function ShellHudBody({
                   height: isVertical ? 30 : 26,
                   flexShrink: 0,
                 }}
-                title={`Snap drag to ${lineWidthMm} mm walls`}
+                title={t('hud.shell.snapWallsTitle', { lineWidth: lineWidthMm })}
               >
-                Snap
+                {t('hud.common.snap')}
               </button>
             </HudPair>
           </HudField>
@@ -397,7 +409,7 @@ function ShellHudBody({
           style={{ ...hudCommitBtnStyle('solid', !canCommit), height: 26, padding: '0 11px' }}
           title={commitTitle}
         >
-          OK
+          {t('common.ok')}
         </button>
       </HudActions>
     </>

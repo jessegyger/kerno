@@ -6,6 +6,7 @@ import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Po
 import { ChevronDown, ChevronUp, GripVertical, Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { registerPaletteAction } from './paletteActions';
 import { useDocumentStore } from '../core/commands/store';
+import { t as i18nT, useT } from '../i18n';
 import type { Parameter, UnitKind } from '../core/document/types';
 import { asExprString } from '../core/expressions/parameters';
 import {
@@ -36,9 +37,9 @@ const UNITS: UnitKind[] = ['length', 'angle', 'count', 'scalar', 'boolean'];
 
 function unitShortLabel(unit: UnitKind, displayLengthUnit: string): string {
   if (unit === 'length') return displayLengthUnit;
-  if (unit === 'angle') return 'deg';
-  if (unit === 'count') return 'count';
-  if (unit === 'boolean') return 'bool';
+  if (unit === 'angle') return i18nT('ws.vars.unitDeg');
+  if (unit === 'count') return i18nT('ws.vars.unitCount');
+  if (unit === 'boolean') return i18nT('ws.vars.unitBool');
   return '—';
 }
 
@@ -62,6 +63,7 @@ registerPaletteAction({
 const ROW_GRID = '22px minmax(105px, 1fr) 62px minmax(185px, 1.95fr) minmax(72px, 0.7fr) minmax(86px, 0.95fr) 26px';
 
 export function VariablesWindow() {
+  const t = useT();
   const open = useVariablesWindow((s) => s.open);
   const focusNonce = useVariablesWindow((s) => s.focusNonce);
   const close = useVariablesWindow((s) => s.close);
@@ -398,7 +400,7 @@ export function VariablesWindow() {
   return (
     <ToolHudShell
       category="analysis"
-      title={`Variables (${shown.length})`}
+      title={t('ws.vars.title', { count: shown.length })}
       toolId="variables"
       icon={<VariablesFxIcon />}
       as="div"
@@ -408,8 +410,8 @@ export function VariablesWindow() {
       minHeight={220}
       variant="panel"
       onClose={close}
-      closeLabel="Close variables"
-      closeTitle="Close"
+      closeLabel={t('ws.vars.closeLabel')}
+      closeTitle={t('common.close')}
       error={error}
       dataTestId="variables-window"
     >
@@ -458,7 +460,7 @@ export function VariablesWindow() {
       `}</style>
       <div
         role="dialog"
-        aria-label="Variables"
+        aria-label={t('ws.vars.ariaLabel')}
         onPointerDown={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
           if (event.key !== 'Escape') return;
@@ -486,14 +488,14 @@ export function VariablesWindow() {
           }}
         >
           <span style={{ fontSize: 11, color: cssVar('text-muted') }}>
-            Supports math: <code style={{ fontSize: 10.5 }}>if(cond; a; b)</code>, <code style={{ fontSize: 10.5 }}>min/max</code>, <code style={{ fontSize: 10.5 }}>and/or</code>, units
+            {t('ws.vars.hintPrefix')} <code style={{ fontSize: 10.5 }}>if(cond; a; b)</code>, <code style={{ fontSize: 10.5 }}>min/max</code>, <code style={{ fontSize: 10.5 }}>and/or</code>, {t('ws.vars.hintSuffix')}
           </span>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
             <button
               type="button"
-              aria-label="Toggle all sliders"
+              aria-label={t('ws.vars.toggleAllSlidersAria')}
               aria-pressed={allSlidersOpen}
-              title={allSlidersOpen ? 'Hide all numeric sliders' : 'Show sliders for all numeric variables'}
+              title={allSlidersOpen ? t('ws.vars.hideAllSlidersTitle') : t('ws.vars.showAllSlidersTitle')}
               onMouseDown={(event) => event.preventDefault()}
               onClick={toggleAllSliders}
               style={{
@@ -512,12 +514,12 @@ export function VariablesWindow() {
               }}
             >
               <SlidersHorizontal size={11} />
-              Sliders
+              {t('ws.vars.sliders')}
             </button>
             <button
               type="button"
-              aria-label="Apply variables"
-              title="Apply pending changes"
+              aria-label={t('ws.vars.applyAria')}
+              title={t('ws.vars.applyTitle')}
               onMouseDown={(event) => event.preventDefault()}
               onClick={applyAllChanges}
               style={{
@@ -533,12 +535,12 @@ export function VariablesWindow() {
                 cursor: 'pointer',
               }}
             >
-              Apply
+              {t('common.apply')}
             </button>
             <button
               type="button"
-              aria-label="OK"
-              title="Apply changes and close"
+              aria-label={t('common.ok')}
+              title={t('ws.vars.okTitle')}
               onMouseDown={(event) => event.preventDefault()}
               onClick={confirmAndClose}
               style={{
@@ -553,7 +555,7 @@ export function VariablesWindow() {
                 cursor: 'pointer',
               }}
             >
-              OK
+              {t('common.ok')}
             </button>
           </div>
         </div>
@@ -576,17 +578,17 @@ export function VariablesWindow() {
           }}
         >
           <span />
-          <span>Name</span>
-          <span>Unit</span>
-          <span>Expression</span>
-          <span style={{ textAlign: 'right' }}>Value</span>
-          <span>Comments</span>
+          <span>{t('ws.vars.colName')}</span>
+          <span>{t('ws.vars.colUnit')}</span>
+          <span>{t('ws.vars.colExpression')}</span>
+          <span style={{ textAlign: 'right' }}>{t('ws.vars.colValue')}</span>
+          <span>{t('ws.vars.colComments')}</span>
           <span />
         </div>
 
         <div ref={listRef} className="gcad-chrome-scroll" style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '4px 8px' }}>
           {shown.length === 0 ? (
-            <p style={{ margin: '10px 4px', fontSize: 12, color: cssVar('text-muted') }}>No variables yet.</p>
+            <p style={{ margin: '10px 4px', fontSize: 12, color: cssVar('text-muted') }}>{t('ws.vars.empty')}</p>
           ) : (
             shown.map((param) => {
               const value = variableValueLabel(param, ctx, units);
@@ -627,15 +629,15 @@ export function VariablesWindow() {
                 >
                   <button
                     type="button"
-                    aria-label={`Reorder ${param.name}`}
-                    title="Drag to reorder"
+                    aria-label={t('ws.vars.reorderAria', { name: param.name })}
+                    title={t('ws.vars.dragToReorder')}
                     onPointerDown={(event) => onGripPointerDown(event, param.id)}
                     style={{ ...iconBtn, cursor: 'grab' }}
                   >
                     <GripVertical size={13} />
                   </button>
                   <input
-                    aria-label={`Name of ${param.name}`}
+                    aria-label={t('ws.vars.nameOfAria', { name: param.name })}
                     data-dirty={nameDirty ? 'true' : undefined}
                     value={name}
                     onChange={(event) =>
@@ -653,7 +655,7 @@ export function VariablesWindow() {
                     style={nameDirty ? dirtyFieldStyle : fieldStyle}
                   />
                   <select
-                    aria-label={`Unit of ${param.name}`}
+                    aria-label={t('ws.vars.unitOfAria', { name: param.name })}
                     value={param.unitKind}
                     onChange={(event) => commitUnit(param, event.target.value as UnitKind)}
                     style={selectStyle}
@@ -667,7 +669,7 @@ export function VariablesWindow() {
                   <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
                       <VariableOfferInput
-                        aria-label={`Expression of ${param.name}`}
+                        aria-label={t('ws.vars.exprOfAria', { name: param.name })}
                         data-dirty={exprDirty ? 'true' : undefined}
                         title={expr}
                         value={expr}
@@ -690,7 +692,7 @@ export function VariablesWindow() {
                           <div style={{ display: 'flex', flexDirection: 'column', height: 25, flexShrink: 0 }}>
                             <button
                               type="button"
-                              aria-label={`Increase ${param.name}`}
+                              aria-label={t('ws.vars.increaseAria', { name: param.name })}
                               title={`+${stepSize}`}
                               onMouseDown={(event) => event.preventDefault()}
                               onClick={() => stepParam(param, 1)}
@@ -700,7 +702,7 @@ export function VariablesWindow() {
                             </button>
                             <button
                               type="button"
-                              aria-label={`Decrease ${param.name}`}
+                              aria-label={t('ws.vars.decreaseAria', { name: param.name })}
                               title={`-${stepSize}`}
                               onMouseDown={(event) => event.preventDefault()}
                               onClick={() => stepParam(param, -1)}
@@ -711,9 +713,9 @@ export function VariablesWindow() {
                           </div>
                           <button
                             type="button"
-                            aria-label={`Toggle slider for ${param.name}`}
+                            aria-label={t('ws.vars.toggleSliderAria', { name: param.name })}
                             aria-pressed={sliderOpen}
-                            title={sliderOpen ? 'Hide slider' : 'Show slider'}
+                            title={sliderOpen ? t('ws.vars.hideSlider') : t('ws.vars.showSlider')}
                             onMouseDown={(event) => event.preventDefault()}
                             onClick={() => toggleRowSlider(param.id, sliderOpen)}
                             style={sliderOpen ? sliderToggleActiveBtn : sliderToggleBtn}
@@ -727,7 +729,7 @@ export function VariablesWindow() {
                       <input
                         type="range"
                         className="kerno-var-slider"
-                        aria-label={`Slider for ${param.name}`}
+                        aria-label={t('ws.vars.sliderAria', { name: param.name })}
                         title={`${sliderRange.min} … ${sliderRange.max}`}
                         min={sliderRange.min}
                         max={sliderRange.max}
@@ -745,7 +747,7 @@ export function VariablesWindow() {
                     )}
                   </div>
                   <span
-                    aria-label={`Value of ${param.name}`}
+                    aria-label={t('ws.vars.valueOfAria', { name: param.name })}
                     title={value.error ?? value.label}
                     style={{
                       display: 'flex',
@@ -762,10 +764,10 @@ export function VariablesWindow() {
                       color: value.error ? cssVar('danger') : cssVar('text-muted'),
                     }}
                   >
-                    {value.error ? 'Error' : value.label}
+                    {value.error ? t('common.error') : value.label}
                   </span>
                   <input
-                    aria-label={`Comment for ${param.name}`}
+                    aria-label={t('ws.vars.commentForAria', { name: param.name })}
                     data-dirty={commentDirty ? 'true' : undefined}
                     placeholder="—"
                     value={comment}
@@ -789,8 +791,8 @@ export function VariablesWindow() {
                   />
                   <button
                     type="button"
-                    aria-label={`Delete ${param.name}`}
-                    title="Delete"
+                    aria-label={t('ws.vars.deleteAria', { name: param.name })}
+                    title={t('common.delete')}
                     onClick={() =>
                       dispatch({
                         type: 'param.delete',
@@ -827,13 +829,13 @@ export function VariablesWindow() {
           <span />
           <input
             ref={addNameRef}
-            aria-label="New variable name"
-            placeholder="name"
+            aria-label={t('ws.vars.newNameAria')}
+            placeholder={t('ws.vars.newNamePlaceholder')}
             value={addName}
             onChange={(event) => setAddName(event.target.value)}
             style={addName.trim() ? dirtyFieldStyle : fieldStyle}
           />
-          <select aria-label="New variable unit" value={addUnit} onChange={(event) => setAddUnit(event.target.value as UnitKind)} style={selectStyle}>
+          <select aria-label={t('ws.vars.newUnitAria')} value={addUnit} onChange={(event) => setAddUnit(event.target.value as UnitKind)} style={selectStyle}>
             {UNITS.map((unit) => (
               <option key={unit} value={unit}>
                 {unitShortLabel(unit, displayUnit)}
@@ -841,21 +843,21 @@ export function VariablesWindow() {
             ))}
           </select>
           <VariableOfferInput
-            aria-label="New variable expression"
+            aria-label={t('ws.vars.newExprAria')}
             placeholder="10 mm"
             value={addExpr}
             onChange={(event) => setAddExpr(event.target.value)}
             style={addExpr.trim() ? dirtyFieldStyle : fieldStyle}
           />
-          <span style={{ fontSize: 11, color: cssVar('text-disabled'), textAlign: 'right', padding: '0 4px' }}>auto</span>
+          <span style={{ fontSize: 11, color: cssVar('text-disabled'), textAlign: 'right', padding: '0 4px' }}>{t('ws.vars.autoValue')}</span>
           <input
-            aria-label="New variable comment"
-            placeholder="comment"
+            aria-label={t('ws.vars.newCommentAria')}
+            placeholder={t('ws.vars.newCommentPlaceholder')}
             value={addComment}
             onChange={(event) => setAddComment(event.target.value)}
             style={fieldStyle}
           />
-          <button type="submit" aria-label="Add variable" title="Add variable" style={iconBtn}>
+          <button type="submit" aria-label={t('ws.vars.addVariable')} title={t('ws.vars.addVariable')} style={iconBtn}>
             <Plus size={14} />
           </button>
         </form>

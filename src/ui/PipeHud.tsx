@@ -24,28 +24,30 @@ import {
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
 import { LengthUnitLabel } from './UnitLabel';
+import { t as translate, useT, type I18nKey } from '../i18n';
 
-const OPERATIONS: { value: PrimitiveOperation; label: string }[] = [
-  { value: 'new_body', label: 'New' },
-  { value: 'join', label: 'Join' },
-  { value: 'cut', label: 'Cut' },
-  { value: 'intersect', label: 'Intersect' },
+const OPERATIONS: { value: PrimitiveOperation; labelKey: I18nKey }[] = [
+  { value: 'new_body', labelKey: 'hud.common.new' },
+  { value: 'join', labelKey: 'hud.common.join' },
+  { value: 'cut', labelKey: 'hud.common.cut' },
+  { value: 'intersect', labelKey: 'hud.common.intersect' },
 ];
 
-const SECTIONS: { value: PipeSection; label: string }[] = [
-  { value: 'circular', label: 'Round' },
-  { value: 'square', label: 'Square' },
-  { value: 'triangular', label: 'Tri' },
+const SECTIONS: { value: PipeSection; labelKey: I18nKey }[] = [
+  { value: 'circular', labelKey: 'hud.common.round' },
+  { value: 'square', labelKey: 'hud.common.square' },
+  { value: 'triangular', labelKey: 'hud.common.tri' },
 ];
 
 function pathLabel(path: PipePathSpec | null): string {
-  if (!path) return 'Select path';
-  if (path.kind === 'edge') return 'Solid Edge';
+  if (!path) return translate('hud.common.selectPath');
+  if (path.kind === 'edge') return translate('hud.common.solidEdge');
   const count = path.itemIds?.length ?? path.segments.length;
-  return count > 1 ? `Sketch Chain (${count})` : 'Sketch Curve';
+  return count > 1 ? translate('hud.common.sketchChain', { count }) : translate('hud.common.sketchCurve');
 }
 
 export function PipeHud() {
+  const t = useT();
   const active = usePipeStore((s) => s.active);
   const editingId = usePipeStore((s) => s.editingId);
   const step = usePipeStore((s) => s.step);
@@ -97,10 +99,10 @@ export function PipeHud() {
     <ToolHudShell
       category="primitives"
       toolId="pipe"
-      title={editingId ? 'Edit Pipe' : 'Pipe'}
+      title={editingId ? t('hud.pipe.titleEdit') : t('hud.pipe.title')}
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel pipe"
+      closeLabel={t('hud.pipe.cancel')}
       error={error}
     >
       <PipeHudBody
@@ -177,6 +179,7 @@ function PipeHudBody({
   setWallThickness,
   setOperation,
 }: PipeHudBodyProps) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
@@ -191,7 +194,7 @@ function PipeHudBody({
     (!hollow || (wallVal !== null && wallVal * 2 < secVal * 0.96));
 
   const stepsControl = (
-    <HudSteps ariaLabel="Pipe selection step">
+    <HudSteps ariaLabel={t('hud.pipe.selectionStepAria')}>
       <span
         data-step-state={hasPath ? 'done' : 'active'}
         style={hudStepSegmentStateStyle('primitives', pathActive, hasPath, false, isVertical)}
@@ -204,8 +207,8 @@ function PipeHudBody({
           aria-required={!hasPath ? true : undefined}
           title={
             hasPath
-              ? 'Path selected — click to pick a different sketch curve or solid edge'
-              : 'Required — Click a sketch curve or solid edge for the pipe path'
+              ? t('hud.pipe.pathDoneTip')
+              : t('hud.pipe.pathReqTip')
           }
           style={hudStepHitStateBtnStyle('primitives', pathActive, hasPath)}
         >
@@ -215,8 +218,8 @@ function PipeHudBody({
         {hasPath ? (
           <button
             type="button"
-            aria-label="Clear path"
-            title="Clear selected path"
+            aria-label={t('hud.common.clearPath')}
+            title={t('hud.common.clearSelectedPath')}
             onMouseDown={(e) => e.preventDefault()}
             onClick={repickPath}
             style={clearBtnStyle}
@@ -240,12 +243,12 @@ function PipeHudBody({
 
       {step === 'size' ? (
         <>
-          <HudSection title="Section">
-            <HudField label="Size">
+          <HudSection title={t('hud.common.section')}>
+            <HudField label={t('hud.common.size')}>
               <label style={adaptiveFieldBoxStyle('primitives', hotField === 'section', layout)}>
                 <VariableOfferInput
                   ref={sectionRef}
-                  aria-label="Pipe section size"
+                  aria-label={t('hud.pipe.sectionSizeAria')}
                   inputMode="decimal"
                   autoComplete="off"
                   spellCheck={false}
@@ -260,12 +263,12 @@ function PipeHudBody({
               </label>
             </HudField>
 
-            <HudField label="Distance">
+            <HudField label={t('hud.common.distance')}>
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                 <label style={adaptiveFieldBoxStyle('primitives', hotField === 'length', layout)}>
                   <input
                     ref={lengthRef}
-                    aria-label="Pipe distance ratio (0 to 1)"
+                    aria-label={t('hud.pipe.distRatioAria')}
                     inputMode="decimal"
                     autoComplete="off"
                     spellCheck={false}
@@ -288,14 +291,14 @@ function PipeHudBody({
                     padding: '0 9px',
                     flex: '0 0 auto',
                   }}
-                  title="Reverse start end of pipe"
+                  title={t('hud.pipe.flipTitle')}
                 >
-                  Flip
+                  {t('hud.common.flip')}
                 </button>
               </div>
             </HudField>
 
-            <HudSegmented connected ariaLabel="Pipe section shape">
+            <HudSegmented connected ariaLabel={t('hud.pipe.sectionShapeAria')}>
               {SECTIONS.map((opt) => (
                 <button
                   key={opt.value}
@@ -310,7 +313,7 @@ function PipeHudBody({
                     fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
                   }}
                 >
-                  {opt.label}
+                  {t(opt.labelKey)}
                 </button>
               ))}
             </HudSegmented>
@@ -318,15 +321,15 @@ function PipeHudBody({
             <HudCheckbox
               checked={hollow}
               onChange={setHollow}
-              label="Hollow tube"
-              title="Make the pipe hollow with the specified wall thickness"
+              label={t('hud.pipe.hollowTube')}
+              title={t('hud.pipe.hollowTubeTitle')}
             />
 
             {hollow ? (
-              <HudField label="Wall">
+              <HudField label={t('hud.common.wall')}>
                 <label style={adaptiveFieldBoxStyle('primitives', hotField === 'wall', layout)}>
                   <VariableOfferInput
-                    aria-label="Pipe wall thickness"
+                    aria-label={t('hud.pipe.wallAria')}
                     inputMode="decimal"
                     autoComplete="off"
                     spellCheck={false}
@@ -343,8 +346,8 @@ function PipeHudBody({
             ) : null}
           </HudSection>
 
-          <HudSection title="Operation">
-            <HudSegmented connected ariaLabel="Pipe operation">
+          <HudSection title={t('hud.common.operation')}>
+            <HudSegmented connected ariaLabel={t('hud.pipe.opAria')}>
               {OPERATIONS.map((opt) => (
                 <button
                   key={opt.value}
@@ -359,7 +362,7 @@ function PipeHudBody({
                     fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
                   }}
                 >
-                  {opt.label}
+                  {t(opt.labelKey)}
                 </button>
               ))}
             </HudSegmented>
@@ -374,13 +377,13 @@ function PipeHudBody({
           style={hudCommitBtnStyle('primitives', !canCommit)}
           title={
             !hasPath
-              ? 'Select a path first'
+              ? t('hud.pipe.selectPathFirst')
               : !canCommit
-                ? 'Enter a valid section size and wall thickness'
-                : 'Create pipe (Enter)'
+                ? t('hud.pipe.invalidSize')
+                : t('hud.pipe.createEnter')
           }
         >
-          OK
+          {t('common.ok')}
         </button>
       </HudActions>
     </>

@@ -13,6 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useT } from '../i18n';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
 import { isDirectoryLinkSupported, isLocalDiskLibraryAvailable } from '../fusion/fusionLibraryStorage';
 import { FusionBridgeSetupSection } from './FusionBridgeSetupPage';
@@ -33,6 +34,7 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
   cloudAvailable,
   onOpenCloudPanel,
 }) => {
+  const t = useT();
   const {
     bridgeUrl,
     token,
@@ -98,9 +100,9 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
           <div style={cardHeaderStyle}>
             <HardDrive size={16} style={{ color: cssVar('accent') }} />
             <div>
-              <div style={cardTitleStyle}>Local Library Folder</div>
+              <div style={cardTitleStyle}>{t('paf.fusionSettings.localFolderTitle')}</div>
               <div style={cardSubStyle}>
-                One folder on your hard drive — read directly by both Kerno and Kerno Bridge with zero duplicate copies.
+                {t('paf.fusionSettings.localFolderSub')}
               </div>
             </div>
           </div>
@@ -124,7 +126,7 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
                 onClick={() => void changeBridgeLibraryDir(manualDir.trim())}
                 style={primaryBtnStyle}
               >
-                Save Path
+                {t('paf.fusionSettings.savePath')}
               </button>
             )}
             <button
@@ -142,17 +144,18 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
               style={{ ...primaryBtnStyle, opacity: pickingFolder ? 0.6 : 1 }}
             >
               <FolderOpen size={14} />
-              {pickingFolder ? 'Waiting for folder picker…' : 'Choose Folder…'}
+              {pickingFolder ? t('paf.fusionSettings.waitingPicker') : t('paf.fusionSettings.chooseFolder')}
             </button>
             <button type="button" onClick={() => void openLibraryFolder()} style={secondaryBtnStyle}>
               <ExternalLink size={14} />
-              Open in Explorer
+              {t('paf.fusionSettings.openInExplorer')}
             </button>
           </div>
 
           {!localDiskAvailable && !connected && canLinkFolder && linkedFolderActive && linkedFolderName && (
             <div style={{ fontSize: 12, color: cssVar('text-muted') }}>
-              Active browser folder: <strong style={{ color: cssVar('text') }}>{linkedFolderName}</strong>
+              {t('paf.fusionSettings.activeBrowserFolder')}
+              <strong style={{ color: cssVar('text') }}>{linkedFolderName}</strong>
             </div>
           )}
         </section>
@@ -163,7 +166,7 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
             <Plug size={16} style={{ color: connected ? '#22c55e' : '#ef4444' }} />
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ ...cardTitleStyle, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span>Fusion 360 Bridge</span>
+                <span>{t('paf.fusionSettings.bridgeTitle')}</span>
                 <span
                   style={{
                     display: 'inline-flex',
@@ -186,7 +189,7 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
                       background: connected ? '#22c55e' : '#ef4444',
                     }}
                   />
-                  {connected ? 'Connected' : 'Not Connected'}
+                  {connected ? t('paf.fusionSettings.connected') : t('paf.fusionSettings.notConnected')}
                 </span>
                 {connected && bridgeBuild && (
                   <span style={{ fontSize: 11, fontWeight: 400, color: cssVar('text-muted') }}>
@@ -195,7 +198,7 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
                 )}
               </div>
               <div style={cardSubStyle}>
-                Local add-in running inside Fusion 360 on 127.0.0.1. Click Connect when you want Kerno to reach it (mycad.space asks the browser for device access only then). No token needed.
+                {t('paf.fusionSettings.bridgeSub')}
               </div>
             </div>
           </div>
@@ -212,7 +215,7 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
               type="password"
               value={token}
               onChange={(e) => setToken(e.target.value)}
-              placeholder="Optional token (third-party origins only)"
+              placeholder={t('paf.fusionSettings.tokenPlaceholder')}
               style={{ ...inputStyle, flex: '1 1 200px' }}
             />
             <button
@@ -222,7 +225,11 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
               style={primaryBtnStyle}
             >
               <Plug size={14} />
-              {connecting ? 'Connecting…' : connected ? 'Reconnect' : 'Connect'}
+              {connecting
+                ? t('paf.fusionSettings.connecting')
+                : connected
+                  ? t('paf.fusionSettings.reconnect')
+                  : t('paf.fusionSettings.connect')}
             </button>
           </div>
         </section>
@@ -232,9 +239,9 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
           <div style={cardHeaderStyle}>
             <Download size={16} style={{ color: cssVar('accent') }} />
             <div>
-              <div style={cardTitleStyle}>Library Maintenance</div>
+              <div style={cardTitleStyle}>{t('paf.fusionSettings.maintenanceTitle')}</div>
               <div style={cardSubStyle}>
-                Thumbnails, backups, and browser cache controls.
+                {t('paf.fusionSettings.maintenanceSub')}
               </div>
             </div>
           </div>
@@ -248,8 +255,11 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
             >
               <Camera size={14} />
               {thumbBatchProgress
-                ? `Rendering ${thumbBatchProgress.done}/${thumbBatchProgress.total}`
-                : 'Render Missing Thumbnails'}
+                ? t('paf.fusionSettings.renderingThumbs', {
+                    done: thumbBatchProgress.done,
+                    total: thumbBatchProgress.total,
+                  })
+                : t('paf.fusionSettings.renderMissingThumbs')}
             </button>
 
             <button
@@ -259,14 +269,14 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
               style={secondaryBtnStyle}
             >
               <Download size={14} />
-              Export Library Backup…
+              {t('paf.fusionSettings.exportBackup')}
             </button>
 
             {cloudAvailable && (
               <>
                 <button type="button" onClick={onOpenCloudPanel} style={secondaryBtnStyle}>
                   <Cloud size={14} />
-                  Cloud Vault & Sync…
+                  {t('paf.fusionSettings.cloudVault')}
                 </button>
                 <button
                   type="button"
@@ -281,14 +291,16 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
                     opacity: cloudDesignCount === 0 || wipingCloud ? 0.5 : 1,
                     cursor: cloudDesignCount === 0 || wipingCloud ? 'default' : 'pointer',
                   }}
-                  title="Wipes only your Fusion Library in the cloud. Regular saved Kerno designs and your local folder are untouched."
+                  title={t('paf.fusionSettings.clearCloudTitle')}
                 >
                   {wipingCloud ? (
                     <Loader2 size={14} style={{ animation: 'gcad-spin 1s linear infinite' }} />
                   ) : (
                     <Trash2 size={14} />
                   )}
-                  {wipingCloud ? 'Clearing Cloud Library…' : `Clear Cloud Fusion Library (${cloudDesignCount})`}
+                  {wipingCloud
+                    ? t('paf.fusionSettings.clearingCloud')
+                    : t('paf.fusionSettings.clearCloudCount', { count: cloudDesignCount })}
                 </button>
               </>
             )}
@@ -297,10 +309,10 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
               type="button"
               onClick={() => void clearBrowserLibraryCache()}
               style={secondaryBtnStyle}
-              title="Clears only Chrome's hidden OPFS cache — never deletes files from your real folder on disk"
+              title={t('paf.fusionSettings.clearCacheTitle')}
             >
               <Trash2 size={14} />
-              Clear Browser Cache
+              {t('paf.fusionSettings.clearCache')}
             </button>
           </div>
 
@@ -320,7 +332,7 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
             >
               <Loader2 size={14} style={{ animation: 'gcad-spin 1s linear infinite', color: cssVar('accent'), flex: 'none' }} />
               <span>
-                Clearing your Fusion 360 Library from mycad.space Cloud… This can take a minute for large libraries.
+                {t('paf.fusionSettings.wipingBanner')}
               </span>
             </div>
           )}
@@ -346,7 +358,7 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
               </span>
               <button
                 type="button"
-                aria-label="Dismiss"
+                aria-label={t('paf.fusionSettings.dismiss')}
                 onClick={() => setWipeDoneMsg(null)}
                 style={{
                   border: 'none',
@@ -373,7 +385,7 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Clear Cloud Fusion Library"
+          aria-label={t('paf.fusionSettings.confirmWipeAria')}
           onClick={() => !wipingCloud && setConfirmWipeOpen(false)}
           style={{
             position: 'fixed',
@@ -405,11 +417,11 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <AlertTriangle size={18} style={{ color: cssVar('danger'), flex: 'none' }} />
               <div style={{ fontSize: 14, fontWeight: 600, flex: 1 }}>
-                Clear Cloud Fusion Library?
+                {t('paf.fusionSettings.confirmWipeTitle')}
               </div>
               <button
                 type="button"
-                aria-label="Cancel"
+                aria-label={t('common.cancel')}
                 onClick={() => setConfirmWipeOpen(false)}
                 style={{
                   border: 'none',
@@ -425,9 +437,13 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
             </div>
 
             <div style={{ fontSize: 12.5, lineHeight: 1.5, color: cssVar('text-muted') }}>
-              This will remove all <strong style={{ color: cssVar('text') }}>{cloudDesignCount}</strong> Fusion 360 Library
-              design{cloudDesignCount === 1 ? '' : 's'} from <strong style={{ color: cssVar('text') }}>mycad.space Cloud</strong> so
-              you can re-sync cleanly.
+              {t('paf.fusionSettings.confirmWipeBodyBefore')}
+              <strong style={{ color: cssVar('text') }}>{cloudDesignCount}</strong>
+              {cloudDesignCount === 1
+                ? t('paf.fusionSettings.confirmWipeBodyMidOne')
+                : t('paf.fusionSettings.confirmWipeBodyMidMany')}
+              <strong style={{ color: cssVar('text') }}>mycad.space Cloud</strong>
+              {t('paf.fusionSettings.confirmWipeBodyAfter')}
             </div>
             <div
               style={{
@@ -440,7 +456,9 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
                 color: cssVar('text-muted'),
               }}
             >
-              Your regular saved Kerno cloud designs and your local library folder on disk are <strong>not</strong> touched.
+              {t('paf.fusionSettings.confirmWipeSafeBefore')}
+              <strong>{t('paf.fusionSettings.confirmWipeSafeNot')}</strong>
+              {t('paf.fusionSettings.confirmWipeSafeAfter')}
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
@@ -449,7 +467,7 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
                 onClick={() => setConfirmWipeOpen(false)}
                 style={secondaryBtnStyle}
               >
-                Cancel
+                {t('common.cancel')}
               </button>
               <button
                 type="button"
@@ -463,7 +481,9 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
                       const err = useFusionLibraryStore.getState().errorMessage;
                       if (!err) {
                         setWipeDoneMsg(
-                          `Cleared ${countBefore} Fusion Library design${countBefore === 1 ? '' : 's'} from Cloud. Your saved Kerno designs and local folder are untouched.`,
+                          countBefore === 1
+                            ? t('paf.fusionSettings.wipedOne')
+                            : t('paf.fusionSettings.wipedMany', { count: countBefore }),
                         );
                       }
                     })
@@ -478,7 +498,7 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
                 }}
               >
                 <Trash2 size={13} />
-                Clear Cloud Library
+                {t('paf.fusionSettings.clearCloudBtn')}
               </button>
             </div>
           </div>

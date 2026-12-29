@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { t as i18nT, useT } from '../i18n';
 import { type KernelClientState, useKernelStore } from '../kernel/client';
 import { cssVar } from './theme';
 import { BUSY_BOTTOM } from './chromeLayout';
@@ -13,29 +14,30 @@ export function kernelBusyLabel(
 ): string | null {
   if (status === 'ready' || status === 'error' || status === 'idle') {
     if (hydratedFromCache && status !== 'error') {
-      if (detail === 'kernel') return 'Loading kernel…';
-      if (detail === 'Restoring') return 'Restoring…';
-      if (detail === 'Rebuilding') return 'Updating model…';
-      return 'Preparing kernel…';
+      if (detail === 'kernel') return i18nT('ws.busy.loadingKernel');
+      if (detail === 'Restoring') return i18nT('ws.busy.restoring');
+      if (detail === 'Rebuilding') return i18nT('ws.busy.updatingModel');
+      return i18nT('ws.busy.preparingKernel');
     }
     if (status === 'ready' && previewBusy) {
-      return 'Updating preview…';
+      return i18nT('ws.busy.updatingPreview');
     }
     return null;
   }
-  if (status === 'loading_worker' || detail === 'kernel') return 'Loading kernel…';
-  if (detail === 'Restoring') return 'Restoring…';
-  if (detail === 'Rebuilding') return 'Updating model…';
+  if (status === 'loading_worker' || detail === 'kernel') return i18nT('ws.busy.loadingKernel');
+  if (detail === 'Restoring') return i18nT('ws.busy.restoring');
+  if (detail === 'Rebuilding') return i18nT('ws.busy.updatingModel');
   if (hydratedFromCache) {
-    if (detail) return 'Updating model…';
-    return 'Preparing kernel…';
+    if (detail) return i18nT('ws.busy.updatingModel');
+    return i18nT('ws.busy.preparingKernel');
   }
-  if (status === 'loading_model') return 'Loading model…';
-  if (status === 'regenerating') return 'Updating model…';
+  if (status === 'loading_model') return i18nT('ws.busy.loadingModel');
+  if (status === 'regenerating') return i18nT('ws.busy.updatingModel');
   return null;
 }
 
 export const KernelBusyIndicator: React.FC = () => {
+  const t = useT();
   const status = useKernelStore((s) => s.status);
   const hydratedFromCache = useKernelStore((s) => s.hydratedFromCache);
   const previewBusy = useKernelStore((s) => s.previewBusy);
@@ -143,9 +145,9 @@ export const KernelBusyIndicator: React.FC = () => {
                 fontSize: 9.5,
                 fontWeight: 600,
               }}
-              title={isPreviewOnly ? 'Stop slow preview calculation' : 'Stop slow model rebuild without locking up your designs'}
+              title={isPreviewOnly ? t('ws.busy.stopPreviewTitle') : t('ws.busy.stopRegenTitle')}
             >
-              Stop
+              {t('ws.busy.stop')}
             </button>
           )}
         </span>

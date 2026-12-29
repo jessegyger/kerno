@@ -25,11 +25,13 @@ import { designById, validateDesignName } from '../core/io/designLibrary';
 import { CLOUD_SYNC_BUILD_ENABLED } from '../cloud/plans';
 import { useCloudStore } from '../cloud/cloudStore';
 import { useDesignStore } from '../session/designStore';
+import { useT } from '../i18n';
 import { cssVar, cssVarName } from './theme';
 import { publishDesignBarBounds, useChromeInsets } from './chromeLayout';
 import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 
 export function DesignBar() {
+  const t = useT();
   const drawerOpen = useDesignStore((s) => s.drawerOpen);
   const drawerWidth = useDesignStore((s) => s.drawerWidth);
   const toggleDrawer = useDesignStore((s) => s.toggleDrawer);
@@ -85,9 +87,9 @@ export function DesignBar() {
       <button
         type="button"
         className="gcad-design-lib"
-        aria-label={drawerOpen ? 'Close designs' : 'Designs'}
+        aria-label={drawerOpen ? t('common.close') : t('designBar.designs')}
         aria-pressed={drawerOpen}
-        title={drawerOpen ? 'Close designs' : 'Designs'}
+        title={drawerOpen ? t('common.close') : t('designBar.designs')}
         onClick={() => toggleDrawer()}
         onPointerDownCapture={raiseDesignBar}
         style={{
@@ -140,6 +142,7 @@ export function DesignBar() {
 }
 
 function DesignTabStrip({ phone }: { phone: boolean }) {
+  const t = useT();
   const activeDocName = useDocumentStore((s) => s.document.name);
   const index = useDesignStore((s) => s.index);
   const activeId = useDesignStore((s) => s.activeId);
@@ -556,8 +559,8 @@ function DesignTabStrip({ phone }: { phone: boolean }) {
       <button
         type="button"
         className="gcad-tab-icon-btn"
-        aria-label="New design tab"
-        title="New design"
+        aria-label={t('designBar.newDesignTab')}
+        title={t('designBar.newDesign')}
         onClick={() => void newDesign()}
       >
         <Plus size={13} strokeWidth={2} aria-hidden="true" />

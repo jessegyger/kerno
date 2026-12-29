@@ -47,6 +47,7 @@ import {
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudAccent, hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
 import { LengthUnitLabel, useDisplayLengthUnit } from './UnitLabel';
+import { useT } from '../i18n';
 
 /**
  * Extrude HUD bar.
@@ -54,6 +55,7 @@ import { LengthUnitLabel, useDisplayLengthUnit } from './UnitLabel';
  * The distance is signed: negative goes opposite the plane normal.
  */
 export function ExtrudeHud() {
+  const t = useT();
   const active = useExtrudeStore((s) => s.active);
   const distance = useExtrudeStore((s) => s.distance);
   const distanceTyped = useExtrudeStore((s) => s.distanceTyped);
@@ -322,35 +324,35 @@ export function ExtrudeHud() {
   const showPullTabs = !editingId && (isFacePull || isPushPullMode || (selected === 0 && !face));
   const modeTabs = canBranchFromEdit ? (
     <HudTabs
-      ariaLabel="Edit existing extrude or create new feature on face"
+      ariaLabel={t('hud.extrude.branchTabsAria')}
       activeId="edit"
       onChange={(id) => {
         if (id === 'push-pull') branchFromEdit('push-pull');
         else if (id === 'extrude') branchFromEdit('extrude');
       }}
       tabs={[
-        { id: 'edit', label: 'Edit Extrude', title: 'Edit the existing Extrude distance, taper, and direction' },
-        { id: 'push-pull', label: 'New Offset', title: 'Create a new tip-level Push / Pull (Offset Face) on this face' },
-        { id: 'extrude', label: 'New Extrude', title: 'Create a new Extrude (Join / Cut / New body) straight off this face' },
+        { id: 'edit', label: t('hud.extrude.tabEdit'), title: t('hud.extrude.tabEditTitle') },
+        { id: 'push-pull', label: t('hud.extrude.tabNewOffset'), title: t('hud.extrude.tabNewOffsetTitle') },
+        { id: 'extrude', label: t('hud.extrude.tabNewExtrude'), title: t('hud.extrude.tabNewExtrudeTitle') },
       ]}
     />
   ) : showPullTabs ? (
     <HudTabs
-      ariaLabel="Push / Pull or Extrude"
+      ariaLabel={t('hud.extrude.pullTabsAria')}
       activeId={pullMode}
       onChange={(id) => setPullMode(id as FacePullMode)}
       tabs={[
-        { id: 'push-pull', label: 'Push / Pull', title: 'Offset face along adjacent slanted or curved walls' },
+        { id: 'push-pull', label: t('hud.extrude.pushPull'), title: t('hud.extrude.pushPullTitle') },
         ...(hasOpposingWallPair || pullMode === 'slide'
           ? [
               {
                 id: 'slide',
-                label: 'Move Wall',
-                title: 'Move both faces of a thin wall together while keeping wall thickness constant',
+                label: t('hud.extrude.moveWall'),
+                title: t('hud.extrude.moveWallTitle'),
               } as const,
             ]
           : []),
-        { id: 'extrude', label: 'Extrude', title: 'Extrude straight along the face normal' },
+        { id: 'extrude', label: t('hud.extrude.title'), title: t('hud.extrude.extrudeTabTitle') },
       ]}
     />
   ) : null;
@@ -359,11 +361,11 @@ export function ExtrudeHud() {
     <ToolHudShell
       category="solid"
       toolId="extrude"
-      title={isPushPullMode ? (pullMode === 'slide' ? 'Move Wall' : 'Push / Pull') : 'Extrude'}
+      title={isPushPullMode ? (pullMode === 'slide' ? t('hud.extrude.moveWall') : t('hud.extrude.pushPull')) : t('hud.extrude.title')}
       phoneHeaderSlot={modeTabs}
       onSubmit={commit}
       onClose={close}
-      closeLabel={isPushPullMode ? 'Cancel push / pull' : 'Cancel extrude'}
+      closeLabel={isPushPullMode ? t('hud.extrude.cancelPushPull') : t('hud.extrude.cancelExtrude')}
       error={error}
     >
       <ExtrudeHudBody
@@ -553,6 +555,7 @@ function ExtrudeHudBody({
   hasBody: boolean;
   disabled: boolean;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
@@ -585,28 +588,30 @@ function ExtrudeHudBody({
   };
   const opChoices = isPushPullMode
     ? ([
-        ['join', 'Join'],
-        ['cut', 'Cut'],
+        ['join', t('hud.common.join')],
+        ['cut', t('hud.common.cut')],
       ] as const)
     : ([
-        ['join', 'Join'],
-        ['cut', 'Cut'],
-        ['new', 'New body'],
+        ['join', t('hud.common.join')],
+        ['cut', t('hud.common.cut')],
+        ['new', t('hud.common.newBodyLower')],
       ] as const);
 
   const selectionDone = !disabled;
   const selectionLabel = disabled
     ? isPushPullMode
-      ? 'Select face'
-      : 'Select profile or face'
+      ? t('hud.extrude.selectFace')
+      : t('hud.extrude.selectProfileOrFace')
     : selectedCount > 0
-      ? `${selectedCount} profile${selectedCount === 1 ? '' : 's'}`
+      ? selectedCount === 1
+        ? t('hud.extrude.profileOne', { count: selectedCount })
+        : t('hud.extrude.profileMany', { count: selectedCount })
       : faceCount > 1
-        ? `${faceCount} faces`
-        : 'Face';
+        ? t('hud.extrude.facesMany', { count: faceCount })
+        : t('hud.common.face');
   const selectionRow = (
     <div style={isVertical ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
-      <HudSteps ariaLabel="Extrude selection step">
+      <HudSteps ariaLabel={t('hud.extrude.selectionStepAria')}>
         <span
           data-step-state={selectionDone ? 'done' : 'active'}
           style={hudStepSegmentStateStyle('solid', !selectionDone, selectionDone, false, isVertical)}
@@ -620,9 +625,9 @@ function ExtrudeHudBody({
             title={
               selectionDone
                 ? isPushPullMode
-                  ? 'Face selected — drag arrow or enter offset distance'
-                  : 'Profile or face selected — click more to add'
-                : 'Required — Select a sketch profile or solid face'
+                  ? t('hud.extrude.stepDonePushPull')
+                  : t('hud.extrude.stepDoneExtrude')
+                : t('hud.extrude.stepReq')
             }
           >
             <HudStepBadge step={1} active={!selectionDone} done={selectionDone} />
@@ -640,35 +645,35 @@ function ExtrudeHudBody({
       {selectionRow}
 
       {isPushPullMode && pullMode === 'push-pull' && !isEditing ? (
-        <HudSection title="Offset Type" divided={false}>
-          <HudSegmented connected ariaLabel="Push / Pull offset type">
+        <HudSection title={t('hud.extrude.offsetType')} divided={false}>
+          <HudSegmented connected ariaLabel={t('hud.extrude.offsetTypeAria')}>
             {([
               [
                 'auto',
-                'Auto',
+                t('common.auto'),
                 hasSketchBinding
                   ? !bindingAtTip
-                    ? 'Automatic: downstream features exist — creating new offset'
+                    ? t('hud.extrude.autoTipDownstream')
                     : isCapBinding
-                      ? 'Automatic: updates the existing Extrude distance'
+                      ? t('hud.extrude.autoTipCap')
                       : sketchFreeToMove
-                        ? 'Automatic: follows sketch constraints'
-                        : 'Automatic: locked in sketch — creating new offset'
-                  : 'Automatic: creating new offset',
+                        ? t('hud.extrude.autoTipConstrained')
+                        : t('hud.extrude.autoTipLocked')
+                  : t('hud.extrude.autoTipNew'),
               ],
               [
                 'constrained',
-                'Constrained',
+                t('hud.extrude.constrained'),
                 hasSketchBinding
                   ? isCapBinding
-                    ? 'Modify the existing Extrude distance directly'
-                    : 'Drive the originating sketch directly (obeys constraints and updates dimensions)'
-                  : 'Face is not linked to a sketch or extrude',
+                    ? t('hud.extrude.constrainedTipCap')
+                    : t('hud.extrude.constrainedTipSketch')
+                  : t('hud.extrude.constrainedTipUnlinked'),
               ],
               [
                 'new-offset',
-                'New Offset',
-                'Create a new tip-level Offset Face without changing the sketch',
+                t('hud.extrude.tabNewOffset'),
+                t('hud.extrude.newOffsetTip'),
               ],
             ] as const).map(([id, label, tip]) => {
               const isExplicit = offsetType === id;
@@ -708,14 +713,14 @@ function ExtrudeHudBody({
           </HudSegmented>
         </HudSection>
       ) : null}
-      <HudField label="Distance" hideLabelInHorizontal>
+      <HudField label={t('hud.common.distance')} hideLabelInHorizontal>
         <HudPair>
           <label style={adaptiveFieldBoxStyle('solid', distanceHot, layout)}>
             <VariableOfferInput
               ref={distanceRef}
               value={distance}
               placeholder="0"
-              aria-label="Extrude distance in millimeters"
+              aria-label={t('hud.extrude.distanceAria')}
               inputMode="decimal"
               autoComplete="off"
               spellCheck={false}
@@ -731,19 +736,21 @@ function ExtrudeHudBody({
             onClick={flip}
             onMouseDown={(e) => e.preventDefault()}
             style={{ ...hudModeBtnStyle('solid', false), height: isVertical ? 30 : 26, padding: '0 9px' }}
-            title="Flip direction"
+            title={t('hud.common.flipDirection')}
           >
-            Flip
+            {t('hud.common.flip')}
           </button>
           {layout === 'horizontal' && maxSuggestion ? (
             <button
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={onSnapMax}
-              title={`Face pinches to zero at ${maxSuggestion.label} — click to snap`}
+              title={t('hud.extrude.pinchTip', { label: maxSuggestion.label })}
               style={maxSuggestionPillStyle(maxSuggestion.atMax)}
             >
-              {maxSuggestion.atMax ? `At max ${maxSuggestion.label}` : `Max ${maxSuggestion.label}`}
+              {maxSuggestion.atMax
+                ? t('hud.extrude.atMax', { label: maxSuggestion.label })
+                : t('hud.extrude.max', { label: maxSuggestion.label })}
             </button>
           ) : null}
         </HudPair>
@@ -761,27 +768,29 @@ function ExtrudeHudBody({
             type="button"
             onMouseDown={(e) => e.preventDefault()}
             onClick={onSnapMax}
-            title={`Face pinches to zero at ${maxSuggestion.label} — click to snap`}
+            title={t('hud.extrude.pinchTip', { label: maxSuggestion.label })}
             style={maxSuggestionPillStyle(maxSuggestion.atMax)}
           >
-            {maxSuggestion.atMax ? `At max · ${maxSuggestion.label}` : `Max · ${maxSuggestion.label}`}
+            {maxSuggestion.atMax
+              ? t('hud.extrude.atMaxDot', { label: maxSuggestion.label })
+              : t('hud.extrude.maxDot', { label: maxSuggestion.label })}
           </button>
         </div>
       ) : null}
 
       {layerHeightMm !== null ? (
-        <HudField label="Layers" hideLabelInHorizontal>
+        <HudField label={t('hud.extrude.layers')} hideLabelInHorizontal>
           <HudPair>
             <label
               style={{ ...adaptiveFieldBoxStyle('solid', layersHot, layout), gap: 2, paddingRight: 3 }}
-              title={`Layer count at ${layerHeightMm} mm layer height — type a count to set distance`}
+              title={t('hud.extrude.layersTitle', { layerHeight: layerHeightMm })}
             >
               <input
                 type="text"
                 inputMode="decimal"
                 value={displayLayers}
                 placeholder="0"
-                aria-label="Extrude height in print layers"
+                aria-label={t('hud.extrude.layersAria')}
                 autoComplete="off"
                 spellCheck={false}
                 onFocus={(e) => {
@@ -814,14 +823,14 @@ function ExtrudeHudBody({
                 }}
                 style={adaptiveInputStyle(layout, 42, displayLayers)}
               />
-              <span style={unitStyle} title={`${layerHeightMm} mm per layer`}>
+              <span style={unitStyle} title={t('hud.extrude.perLayerTitle', { layerHeight: layerHeightMm })}>
                 L
               </span>
               <span style={stepperColStyle}>
                 <button
                   type="button"
                   tabIndex={-1}
-                  aria-label="Increase layers by 1"
+                  aria-label={t('hud.extrude.incLayersAria')}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => stepLayers(1)}
                   style={stepperBtnStyle}
@@ -831,7 +840,7 @@ function ExtrudeHudBody({
                 <button
                   type="button"
                   tabIndex={-1}
-                  aria-label="Decrease layers by 1"
+                  aria-label={t('hud.extrude.decLayersAria')}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => stepLayers(-1)}
                   style={stepperBtnStyle}
@@ -846,9 +855,9 @@ function ExtrudeHudBody({
               onMouseDown={(e) => e.preventDefault()}
               onClick={onToggleLayerSnap}
               style={{ ...hudModeBtnStyle('solid', layerSnap), height: isVertical ? 30 : 26, padding: '0 9px' }}
-              title={`Snap drag to ${layerHeightMm} mm layer height`}
+              title={t('hud.extrude.snapLayersTitle', { layerHeight: layerHeightMm })}
             >
-              Snap
+              {t('hud.common.snap')}
             </button>
           </HudPair>
         </HudField>
@@ -860,7 +869,7 @@ function ExtrudeHudBody({
           ? Math.max(-45, Math.min(45, Math.round(parsedTaper)))
           : 0;
         return (
-          <HudField label="Taper" hideLabelInHorizontal>
+          <HudField label={t('hud.common.taper')} hideLabelInHorizontal>
             <div
               style={{
                 display: 'flex',
@@ -874,7 +883,7 @@ function ExtrudeHudBody({
                 <VariableOfferInput
                   value={taper}
                   placeholder="0"
-                  aria-label="Extrude taper angle in degrees"
+                  aria-label={t('hud.extrude.taperAria')}
                   inputMode="decimal"
                   autoComplete="off"
                   spellCheck={false}
@@ -887,14 +896,14 @@ function ExtrudeHudBody({
               </label>
               <input
                 type="range"
-                aria-label="Extrude taper slider"
+                aria-label={t('hud.extrude.taperSliderAria')}
                 min={-45}
                 max={45}
                 step={1}
                 value={sliderTaper}
                 onChange={(event) => setTaper(event.target.value)}
                 onDoubleClick={() => setTaper('0')}
-                title="Drag to preview taper live · Double-click to reset to 0°"
+                title={t('hud.extrude.taperSliderTitle')}
                 style={{
                   width: layout === 'vertical' ? '100%' : 72,
                   margin: 0,
@@ -915,12 +924,12 @@ function ExtrudeHudBody({
           : 0;
         return (
           <>
-            <HudField label="Dist 2" hideLabelInHorizontal>
+            <HudField label={t('hud.common.dist2')} hideLabelInHorizontal>
               <label style={adaptiveFieldBoxStyle('solid', distance2Hot, layout)}>
                 <VariableOfferInput
                   ref={distance2Ref}
                   value={distance2}
-                  aria-label="Opposite side extrude distance in millimeters"
+                  aria-label={t('hud.extrude.dist2Aria')}
                   inputMode="decimal"
                   autoComplete="off"
                   spellCheck={false}
@@ -932,7 +941,7 @@ function ExtrudeHudBody({
                 <LengthUnitLabel style={unitStyle} />
               </label>
             </HudField>
-            <HudField label="Taper 2" hideLabelInHorizontal>
+            <HudField label={t('hud.extrude.taper2')} hideLabelInHorizontal>
               <div
                 style={{
                   display: 'flex',
@@ -946,7 +955,7 @@ function ExtrudeHudBody({
                   <VariableOfferInput
                     value={taper2}
                     placeholder="0"
-                    aria-label="Opposite side extrude taper angle in degrees"
+                    aria-label={t('hud.extrude.taper2Aria')}
                     inputMode="decimal"
                     autoComplete="off"
                     spellCheck={false}
@@ -959,14 +968,14 @@ function ExtrudeHudBody({
                 </label>
                 <input
                   type="range"
-                  aria-label="Opposite side extrude taper slider"
+                  aria-label={t('hud.extrude.taper2SliderAria')}
                   min={-45}
                   max={45}
                   step={1}
                   value={sliderTaper2}
                   onChange={(event) => setTaper2(event.target.value)}
                   onDoubleClick={() => setTaper2('0')}
-                  title="Drag to preview opposite taper live · Double-click to reset to 0°"
+                  title={t('hud.extrude.taper2SliderTitle')}
                   style={{
                     width: layout === 'vertical' ? '100%' : 72,
                     margin: 0,
@@ -981,8 +990,8 @@ function ExtrudeHudBody({
         );
       })() : null}
 
-      <HudSection title="Operation" divided={false}>
-        <HudSegmented connected ariaLabel="Extrude mode">
+      <HudSection title={t('hud.common.operation')} divided={false}>
+        <HudSegmented connected ariaLabel={t('hud.extrude.modeAria')}>
           {opChoices.map(([id, label]) => {
             const isDisabled = id === 'cut' && !hasBody;
             return (
@@ -1010,12 +1019,12 @@ function ExtrudeHudBody({
       </HudSection>
 
       {!isFacePull && !isPushPullMode ? (
-        <HudSection title="Direction" divided={false}>
-          <HudSegmented connected ariaLabel="Extrude direction">
+        <HudSection title={t('hud.common.direction')} divided={false}>
+          <HudSegmented connected ariaLabel={t('hud.extrude.dirAria')}>
             {([
-              ['one', '1 Side'],
-              ['symmetric', 'Symmetric'],
-              ['two', '2 Sides'],
+              ['one', t('hud.common.oneSide')],
+              ['symmetric', t('hud.common.symmetric')],
+              ['two', t('hud.common.twoSides')],
             ] as const).map(([id, label]) => (
               <button
                 key={id}
@@ -1036,8 +1045,8 @@ function ExtrudeHudBody({
         <HudCheckbox
           checked={meshMode}
           onChange={setMeshMode}
-          label="Mesh mode"
-          title="Keep this extrude as a fast watertight mesh instead of SMLib B-Rep (switchable anytime)"
+          label={t('hud.extrude.meshMode')}
+          title={t('hud.extrude.meshModeTitle')}
         />
       ) : null}
 
@@ -1046,7 +1055,7 @@ function ExtrudeHudBody({
       {overhangWarn ? (
         <div
           role="status"
-          title={`Extrude creates a ${overhangWarn.maxDeg}° overhang (printer limit ${overhangWarn.limitDeg}°)`}
+          title={t('hud.extrude.overhangTitle', { maxDeg: overhangWarn.maxDeg, limitDeg: overhangWarn.limitDeg })}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -1062,7 +1071,7 @@ function ExtrudeHudBody({
         >
           <AlertTriangle size={12} style={{ flexShrink: 0 }} />
           <span>
-            {overhangWarn.maxDeg}° overhang (limit {overhangWarn.limitDeg}°)
+            {t('hud.extrude.overhangText', { maxDeg: overhangWarn.maxDeg, limitDeg: overhangWarn.limitDeg })}
           </span>
         </div>
       ) : null}
@@ -1075,9 +1084,9 @@ function ExtrudeHudBody({
             ...(disabled ? { opacity: 0.5, cursor: 'not-allowed' } : {}),
           }}
           disabled={disabled}
-          title={disabled ? 'Select a profile or face first' : 'Apply (Enter)'}
+          title={disabled ? t('hud.extrude.selectFirst') : t('hud.common.applyEnter')}
         >
-          OK
+          {t('common.ok')}
         </button>
       </HudActions>
     </>

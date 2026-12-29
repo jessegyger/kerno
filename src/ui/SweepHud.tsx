@@ -20,15 +20,17 @@ import {
   useHudLayout,
   useIsPhoneHorizontal,
 } from './ToolHudShell';
+import { useT, type I18nKey } from '../i18n';
 
-const OPERATIONS: { value: PrimitiveOperation; label: string }[] = [
-  { value: 'new_body', label: 'New' },
-  { value: 'join', label: 'Join' },
-  { value: 'cut', label: 'Cut' },
-  { value: 'intersect', label: 'Intersect' },
+const OPERATIONS: { value: PrimitiveOperation; labelKey: I18nKey }[] = [
+  { value: 'new_body', labelKey: 'hud.common.new' },
+  { value: 'join', labelKey: 'hud.common.join' },
+  { value: 'cut', labelKey: 'hud.common.cut' },
+  { value: 'intersect', labelKey: 'hud.common.intersect' },
 ];
 
 export function SweepHud() {
+  const t = useT();
   const active = useSweepStore((s) => s.active);
   const editingId = useSweepStore((s) => s.editingId);
   const pick = useSweepStore((s) => s.pick);
@@ -63,10 +65,10 @@ export function SweepHud() {
     <ToolHudShell
       category="solid"
       toolId="sweep"
-      title={editingId ? 'Edit Sweep' : 'Sweep'}
+      title={editingId ? t('hud.sweep.titleEdit') : t('hud.sweep.title')}
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel sweep"
+      closeLabel={t('hud.sweep.cancel')}
       error={error}
     >
       <SweepHudBody
@@ -135,6 +137,7 @@ function SweepHudBody({
   setTaperAngle: (v: string) => void;
   setOperation: (op: PrimitiveOperation) => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
@@ -143,17 +146,17 @@ function SweepHudBody({
   const canCommit = hasProfile && hasPath;
 
   const pathLabel = !path
-    ? 'Select path'
+    ? t('hud.common.selectPath')
     : path.kind === 'edge'
       ? (path.edgeNames?.length ?? 1) > 1
-        ? `Edge Chain (${path.edgeNames!.length})`
-        : 'Solid Edge'
+        ? t('hud.sweep.edgeChain', { count: path.edgeNames!.length })
+        : t('hud.common.solidEdge')
       : (path.itemIds?.length ?? 1) > 1
-        ? `Sketch Chain (${path.itemIds!.length})`
-        : 'Sketch Path';
+        ? t('hud.common.sketchChain', { count: path.itemIds!.length })
+        : t('hud.sweep.sketchPath');
 
   const stepsControl = (
-    <HudSteps ariaLabel="Sweep selection step">
+    <HudSteps ariaLabel={t('hud.sweep.selectionStepAria')}>
       <span
         data-step-state={hasProfile ? 'done' : pick === 'profile' ? 'active' : 'missing'}
         style={hudStepSegmentStateStyle('solid', pick === 'profile', hasProfile, false, isVertical)}
@@ -167,18 +170,18 @@ function SweepHudBody({
           style={hudStepHitStateBtnStyle('solid', pick === 'profile', hasProfile)}
           title={
             hasProfile
-              ? 'Step 1 complete — click to pick a different profile'
-              : 'Required — Step 1: Click a closed sketch region or planar face'
+              ? t('hud.sweep.step1Done')
+              : t('hud.sweep.step1Req')
           }
         >
           <HudStepBadge step={1} active={pick === 'profile'} done={hasProfile} />
-          <span style={hudStepTextStyle}>{profile ? (profile.label ?? 'Profile (1)') : 'Select profile'}</span>
+          <span style={hudStepTextStyle}>{profile ? (profile.label ?? t('hud.sweep.profileOne')) : t('hud.common.selectProfile')}</span>
         </button>
         {hasProfile ? (
           <button
             type="button"
-            aria-label="Clear profile"
-            title="Clear selected profile"
+            aria-label={t('hud.sweep.clearProfileAria')}
+            title={t('hud.sweep.clearProfileTitle')}
             onMouseDown={(e) => e.preventDefault()}
             onClick={clearProfile}
             style={clearBtnStyle}
@@ -201,8 +204,8 @@ function SweepHudBody({
           style={hudStepHitStateBtnStyle('solid', pick === 'path', hasPath)}
           title={
             hasPath
-              ? 'Step 2 complete — click to pick a different path'
-              : 'Required — Step 2: Click a sketch curve or solid edge'
+              ? t('hud.sweep.step2Done')
+              : t('hud.sweep.step2Req')
           }
         >
           <HudStepBadge step={2} active={pick === 'path'} done={hasPath} />
@@ -211,8 +214,8 @@ function SweepHudBody({
         {hasPath ? (
           <button
             type="button"
-            aria-label="Clear path"
-            title="Clear selected path"
+            aria-label={t('hud.common.clearPath')}
+            title={t('hud.common.clearSelectedPath')}
             onMouseDown={(e) => e.preventDefault()}
             onClick={clearPath}
             style={clearBtnStyle}
@@ -236,12 +239,12 @@ function SweepHudBody({
 
       {profile && path ? (
         <>
-          <HudSection title="Options">
-            <HudField label="Distance">
+          <HudSection title={t('hud.common.options')}>
+            <HudField label={t('hud.common.distance')}>
               <label style={adaptiveFieldBoxStyle('solid', hotField === 'distance', layout)}>
                 <input
                   ref={distRef}
-                  aria-label="Sweep distance ratio"
+                  aria-label={t('hud.sweep.distRatioAria')}
                   inputMode="decimal"
                   autoComplete="off"
                   spellCheck={false}
@@ -254,10 +257,10 @@ function SweepHudBody({
                 />
               </label>
             </HudField>
-            <HudField label="Twist">
+            <HudField label={t('hud.common.twist')}>
               <label style={adaptiveFieldBoxStyle('solid', hotField === 'twist', layout)}>
                 <input
-                  aria-label="Sweep twist angle"
+                  aria-label={t('hud.sweep.twistAria')}
                   inputMode="decimal"
                   autoComplete="off"
                   spellCheck={false}
@@ -271,10 +274,10 @@ function SweepHudBody({
                 <span style={hudUnitStyle}>°</span>
               </label>
             </HudField>
-            <HudField label="Taper">
+            <HudField label={t('hud.common.taper')}>
               <label style={adaptiveFieldBoxStyle('solid', hotField === 'taper', layout)}>
                 <input
-                  aria-label="Sweep taper angle"
+                  aria-label={t('hud.sweep.taperAria')}
                   inputMode="decimal"
                   autoComplete="off"
                   spellCheck={false}
@@ -290,8 +293,8 @@ function SweepHudBody({
             </HudField>
           </HudSection>
 
-          <HudSection title="Operation">
-            <HudSegmented connected ariaLabel="Sweep operation">
+          <HudSection title={t('hud.common.operation')}>
+            <HudSegmented connected ariaLabel={t('hud.sweep.opAria')}>
               {OPERATIONS.map((opt) => (
                 <button
                   key={opt.value}
@@ -306,7 +309,7 @@ function SweepHudBody({
                     fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
                   }}
                 >
-                  {opt.label}
+                  {t(opt.labelKey)}
                 </button>
               ))}
             </HudSegmented>
@@ -321,13 +324,13 @@ function SweepHudBody({
           style={hudCommitBtnStyle('solid', !canCommit)}
           title={
             !hasProfile
-              ? 'Select a profile first'
+              ? t('hud.sweep.selectProfileFirst')
               : !hasPath
-                ? 'Select a path first'
-                : 'Create sweep (Enter)'
+                ? t('hud.sweep.selectPathFirst')
+                : t('hud.sweep.createEnter')
           }
         >
-          OK
+          {t('common.ok')}
         </button>
       </HudActions>
     </>

@@ -1,11 +1,12 @@
 import React from 'react';
 import { X } from 'lucide-react';
+import { useT } from '../i18n';
 import { hudCloseBtnStyle } from './hudStyles';
 
 export function HudCloseButton({
   onClick,
-  title = 'Close (Esc)',
-  ariaLabel = 'Close tool',
+  title,
+  ariaLabel,
   style,
 }: {
   onClick: () => void;
@@ -13,11 +14,14 @@ export function HudCloseButton({
   ariaLabel?: string;
   style?: React.CSSProperties;
 }) {
+  const t = useT();
+  const resolvedTitle = title ?? t('hud.closeTitle');
+  const resolvedAriaLabel = ariaLabel ?? t('ws.hud.closeTool');
   return (
     <button
       type="button"
-      aria-label={ariaLabel}
-      title={title}
+      aria-label={resolvedAriaLabel}
+      title={resolvedTitle}
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.preventDefault()}
       onClick={(e) => {

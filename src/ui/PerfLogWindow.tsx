@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Activity, Box, Check, Copy, Cpu, Flame, RefreshCw, Trash2 } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
+import { useT } from '../i18n';
 import { useKernelStore } from '../kernel/client';
 import { formatPerfLogText, formatPerfMs, usePerfLogStore } from '../session/perfLogStore';
 import { KERNEL_VERSION } from './BuildStamp';
@@ -9,6 +10,7 @@ import { cssVar } from './theme';
 import { ToolHudShell } from './ToolHudShell';
 
 export const PerfLogWindow: React.FC = () => {
+  const t = useT();
   const showPerfLog = useSettingsStore((s) => s.showPerfLog);
   const setShowPerfLog = useSettingsStore((s) => s.setShowPerfLog);
   const entries = usePerfLogStore((s) => s.entries);
@@ -83,16 +85,20 @@ export const PerfLogWindow: React.FC = () => {
       </span>
     </>
   ) : (
-    <span style={{ fontSize: 11, color: cssVar('text-muted') }}>0 ops</span>
+    <span style={{ fontSize: 11, color: cssVar('text-muted') }}>{t('ws.perf.zeroOps')}</span>
   );
   const minimizedTooltip = latest
-    ? `Restore Performance — ${latestEngineLabel} · ${latest.op} · ${formatPerfMs(latest.ms)}`
-    : 'Restore Performance';
+    ? t('ws.perf.restoreWithDetail', {
+        engine: latestEngineLabel,
+        op: latest.op,
+        ms: formatPerfMs(latest.ms),
+      })
+    : t('ws.perf.restore');
 
   return (
     <ToolHudShell
       category="solid"
-      title="Performance"
+      title={t('ws.perf.title')}
       toolId="perf-log"
       icon={<Activity size={13} />}
       as="div"
@@ -101,13 +107,13 @@ export const PerfLogWindow: React.FC = () => {
       minWidth={220}
       minHeight={140}
       variant="panel"
-      minimizedTitle={latest ? '' : 'Perf'}
+      minimizedTitle={latest ? '' : t('ws.perf.shortTitle')}
       minimizedIcon={minimizedIcon}
       minimizedSummary={minimizedSummary}
       minimizedTooltip={minimizedTooltip}
       onClose={() => setShowPerfLog(false)}
-      closeLabel="Hide performance log"
-      closeTitle="Hide performance log"
+      closeLabel={t('ws.perf.hideLog')}
+      closeTitle={t('ws.perf.hideLog')}
       dataTestId="perf-log-window"
     >
       <div
@@ -121,15 +127,18 @@ export const PerfLogWindow: React.FC = () => {
         }}
       >
         <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>
-          {KERNEL_VERSION} · {entries.length} op{entries.length === 1 ? '' : 's'}
+          {t(entries.length === 1 ? 'ws.perf.opCount' : 'ws.perf.opsCount', {
+            version: KERNEL_VERSION,
+            count: entries.length,
+          })}
         </span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           <button
             type="button"
             onClick={handleBenchmarkRebuild}
             disabled={rebuilding}
-            aria-label="Rebuild design from scratch"
-            title="Rebuild entire design from scratch (cold benchmark)"
+            aria-label={t('ws.perf.rebuildAria')}
+            title={t('ws.perf.rebuildTitle')}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -151,7 +160,7 @@ export const PerfLogWindow: React.FC = () => {
             type="button"
             onClick={handleCopy}
             disabled={entries.length === 0}
-            title="Copy performance log"
+            title={t('ws.perf.copyTitle')}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -168,13 +177,13 @@ export const PerfLogWindow: React.FC = () => {
             }}
           >
             {copied ? <Check size={11} /> : <Copy size={11} />}
-            {copied ? 'Copied' : 'Copy'}
+            {copied ? t('common.copied') : t('common.copy')}
           </button>
           <button
             type="button"
             onClick={clear}
             disabled={entries.length === 0}
-            title="Clear performance log"
+            title={t('ws.perf.clearTitle')}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -191,7 +200,7 @@ export const PerfLogWindow: React.FC = () => {
             }}
           >
             <Trash2 size={11} />
-            Clear
+            {t('ws.perf.clear')}
           </button>
         </div>
       </div>
@@ -216,7 +225,7 @@ export const PerfLogWindow: React.FC = () => {
       >
         {entries.length === 0 ? (
           <div style={{ color: cssVar('text-faint'), fontFamily: 'inherit', fontSize: 11, padding: '8px 2px' }}>
-            Drag a face, fillet, or edit the model to record timings.
+            {t('ws.perf.empty')}
           </div>
         ) : (
           entries.map((entry) => {

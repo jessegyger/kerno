@@ -23,24 +23,20 @@ import {
 import { cssVar } from './theme';
 import { hudCommitBtnStyle } from './hudStyles';
 import { QuickPlaneButton, launchQuickPlane } from './QuickPlaneButton';
-
-const MIRROR_MODE_TABS = [
-  { id: 'bodies', label: 'Bodies', title: 'Mirror whole bodies or split halves' },
-  { id: 'faces', label: 'Faces', title: 'Mirror selected faces' },
-  { id: 'features', label: 'Features', title: 'Mirror features by clicking them on the body or timeline' },
-] as const;
+import { t as translate, useT } from '../i18n';
 
 function planeLabel(plane: MirrorPlaneSelection | null): string {
-  if (!plane) return 'Pick plane';
-  if (plane.kind === 'datum') return `Plane: ${plane.datum.toUpperCase()}`;
+  if (!plane) return translate('hud.common.pickPlane');
+  if (plane.kind === 'datum') return translate('hud.mirror.planeDatum', { name: plane.datum.toUpperCase() });
   if (plane.kind === 'construction') {
     const datum = useDocumentStore.getState().document.datums[plane.planeId];
-    return `Plane: ${datum?.name ?? 'Construction'}`;
+    return translate('hud.mirror.planeDatum', { name: datum?.name ?? translate('hud.mirror.planeConstructionFallback') });
   }
-  return 'Plane: Face';
+  return translate('hud.mirror.planeFace');
 }
 
 export function MirrorHud() {
+  const t = useT();
   const active = useMirrorStore((s) => s.active);
   const editingId = useMirrorStore((s) => s.editingId);
   const type = useMirrorStore((s) => s.type);
@@ -72,15 +68,15 @@ export function MirrorHud() {
   const objectLabel =
     type === 'bodies'
       ? objectCount > 0
-        ? `Bodies (${objectCount})`
-        : 'Select bodies'
+        ? t('hud.common.bodiesCount', { count: objectCount })
+        : t('hud.common.selectBodies')
       : type === 'features'
         ? objectCount > 0
-          ? `Features (${objectCount})`
-          : 'Select features'
+          ? t('hud.common.featuresCount', { count: objectCount })
+          : t('hud.mirror.selectFeatures')
         : objectCount > 0
-          ? `Faces (${objectCount})`
-          : 'Select faces';
+          ? t('hud.common.facesCount', { count: objectCount })
+          : t('hud.common.selectFaces');
 
   const canCommit = objectCount > 0 && plane !== null;
   const displayError = error ?? previewError;
@@ -99,7 +95,7 @@ export function MirrorHud() {
       plane: cur.plane,
       pick: cur.pick,
     };
-    launchQuickPlane(kind, 'Mirror', (planeId) => {
+    launchQuickPlane(kind, t('hud.mirror.title'), (planeId) => {
       const store = useMirrorStore.getState();
       store.open();
       const nextPlane = planeId
@@ -122,23 +118,29 @@ export function MirrorHud() {
     });
   };
 
+  const modeTabs = [
+    { id: 'bodies', label: t('hud.common.bodies'), title: t('hud.mirror.tabBodiesTitle') },
+    { id: 'faces', label: t('hud.common.faces'), title: t('hud.mirror.tabFacesTitle') },
+    { id: 'features', label: t('hud.common.features'), title: t('hud.mirror.tabFeaturesTitle') },
+  ] as const;
+
   return (
     <ToolHudShell
       category="solid"
       toolId="mirror3d"
-      title="Mirror"
+      title={t('hud.mirror.title')}
       hideNumpad
       phoneHeaderSlot={
         <HudTabs
-          ariaLabel="Mirror type"
+          ariaLabel={t('hud.mirror.typeAria')}
           activeId={type}
           onChange={(id) => setType(id as MirrorType)}
-          tabs={MIRROR_MODE_TABS}
+          tabs={modeTabs}
         />
       }
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel mirror"
+      closeLabel={t('hud.mirror.cancel')}
       error={displayError}
     >
       <MirrorHudBody
@@ -204,14 +206,27 @@ function MirrorHudBody({
   clearObjects: () => void;
   clearPlane: () => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
 
+  const modeTabs = [
+    { id: 'bodies', label: t('hud.common.bodies'), title: t('hud.mirror.tabBodiesTitle') },
+    { id: 'faces', label: t('hud.common.faces'), title: t('hud.mirror.tabFacesTitle') },
+    { id: 'features', label: t('hud.common.features'), title: t('hud.mirror.tabFeaturesTitle') },
+  ] as const;
+  const typeLower =
+    type === 'bodies'
+      ? t('hud.mirror.typeBodiesLower')
+      : type === 'faces'
+        ? t('hud.mirror.typeFacesLower')
+        : t('hud.mirror.typeFeaturesLower');
+
   const referencesRow = (
     <HudPair gap={5} fullWidthInVertical>
       <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
-        <HudSteps ariaLabel="Mirror selection step">
+        <HudSteps ariaLabel={t('hud.mirror.selectionStepAria')}>
           <span
             data-step-state={objectCount > 0 ? 'done' : pick === 'objects' ? 'active' : 'missing'}
             style={hudStepSegmentStateStyle('solid', pick === 'objects', objectCount > 0, false, isVertical)}
@@ -225,10 +240,12 @@ function MirrorHudBody({
               style={hudStepHitStateBtnStyle('solid', pick === 'objects', objectCount > 0)}
               title={
                 objectCount > 0
-                  ? `Step 1 complete (${objectCount} selected) — click to add/change`
+                  ? t('hud.mirror.step1Done', { count: objectCount })
                   : type === 'features'
-                    ? 'Required — Step 1: Click features on the body or in the timeline (Tab to switch)'
-                    : `Required — Step 1: Select ${type === 'bodies' ? 'bodies' : 'faces'} to mirror (Tab to switch)`
+                    ? t('hud.mirror.step1ReqFeatures')
+                    : type === 'bodies'
+                      ? t('hud.mirror.step1ReqBodies')
+                      : t('hud.mirror.step1ReqFaces')
               }
             >
               <HudStepBadge step={1} active={pick === 'objects'} done={objectCount > 0} />
@@ -237,8 +254,8 @@ function MirrorHudBody({
             {objectCount > 0 && (
               <button
                 type="button"
-                aria-label="Clear selected objects"
-                title="Clear selected objects"
+                aria-label={t('hud.mirror.clearObjects')}
+                title={t('hud.mirror.clearObjects')}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={(event) => {
                   event.preventDefault();
@@ -265,8 +282,8 @@ function MirrorHudBody({
               style={hudStepHitStateBtnStyle('solid', pick === 'plane', plane !== null)}
               title={
                 plane !== null
-                  ? 'Step 2 complete — click to change mirror plane'
-                  : 'Required — Step 2: Select a planar face or plane as the mirror plane (Tab to switch)'
+                  ? t('hud.mirror.step2Done')
+                  : t('hud.mirror.step2Req')
               }
             >
               <HudStepBadge step={2} active={pick === 'plane'} done={plane !== null} />
@@ -275,8 +292,8 @@ function MirrorHudBody({
             {plane !== null && (
               <button
                 type="button"
-                aria-label="Clear mirror plane"
-                title="Clear mirror plane"
+                aria-label={t('hud.mirror.clearPlane')}
+                title={t('hud.mirror.clearPlane')}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={(event) => {
                   event.preventDefault();
@@ -293,7 +310,7 @@ function MirrorHudBody({
       </div>
 
       {canQuickPlane && (
-        <QuickPlaneButton toolLabel="Mirror" onLaunch={onQuickPlane} />
+        <QuickPlaneButton toolLabel={t('hud.mirror.title')} onLaunch={onQuickPlane} />
       )}
     </HudPair>
   );
@@ -302,10 +319,10 @@ function MirrorHudBody({
     <>
       {!isPhoneHorizontal && (
         <HudTabs
-          ariaLabel="Mirror type"
+          ariaLabel={t('hud.mirror.typeAria')}
           activeId={type}
           onChange={(id) => setType(id as MirrorType)}
-          tabs={MIRROR_MODE_TABS}
+          tabs={modeTabs}
         />
       )}
 
@@ -318,28 +335,28 @@ function MirrorHudBody({
       )}
 
       {type === 'bodies' && (
-        <HudSection title="Symmetry">
+        <HudSection title={t('hud.mirror.symmetry')}>
           <HudPair gap={5} fullWidthInVertical>
             <button
               type="button"
               aria-pressed={halfMode}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => setHalfMode(!halfMode)}
-              title="Split body at the mirror plane, keep one half, and mirror its features (holes, pockets, fillets) to the other side"
+              title={t('hud.mirror.mirrorHalfTitle')}
               style={adaptiveModeBtnStyle('solid', halfMode, layout, {
                 height: 26,
                 ...(isVertical ? { flex: '1 1 0%' } : null),
               })}
             >
-              Mirror Half
+              {t('hud.mirror.mirrorHalf')}
             </button>
             {halfMode && (
               <button
                 type="button"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={flipHalfSide}
-                aria-label="Flip kept side"
-                title="Swap which side of the mirror plane is copied to the other side"
+                aria-label={t('hud.mirror.flipKeptSideAria')}
+                title={t('hud.mirror.flipKeptSideTitle')}
                 style={{
                   height: isVertical ? 30 : 26,
                   padding: '0 9px',
@@ -359,19 +376,19 @@ function MirrorHudBody({
                 }}
               >
                 <ArrowLeftRight size={12} />
-                <span>{halfSide === 1 ? 'Side A' : 'Side B'}</span>
+                <span>{halfSide === 1 ? t('hud.mirror.sideA') : t('hud.mirror.sideB')}</span>
               </button>
             )}
           </HudPair>
         </HudSection>
       )}
 
-      <HudSection title="Operation">
-        <HudSegmented connected ariaLabel="Mirror operation">
+      <HudSection title={t('hud.common.operation')}>
+        <HudSegmented connected ariaLabel={t('hud.mirror.opAria')}>
           {(
             [
-              ['join', 'Join'],
-              ['newBody', 'New Body'],
+              ['join', t('hud.common.join')],
+              ['newBody', t('hud.common.newBody')],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -395,15 +412,15 @@ function MirrorHudBody({
           style={commitBtnStyle(!canCommit)}
           title={
             canCommit
-              ? 'Apply mirror (Enter)'
+              ? t('hud.mirror.applyEnter')
               : objectCount === 0 && plane === null
-                ? `Select ${type} and pick a mirror plane first`
+                ? t('hud.mirror.selectBothFirst', { type: typeLower })
                 : objectCount === 0
-                  ? `Select ${type} to mirror first`
-                  : 'Pick a mirror plane first'
+                  ? t('hud.mirror.selectObjectsFirst', { type: typeLower })
+                  : t('hud.mirror.pickPlaneFirst')
           }
         >
-          OK
+          {t('common.ok')}
         </button>
       </HudActions>
     </>

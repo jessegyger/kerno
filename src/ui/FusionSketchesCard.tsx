@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { ChevronDown, ChevronRight, PenTool } from 'lucide-react';
+import { useT } from '../i18n';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
 import { cssVar } from './theme';
 
@@ -142,6 +143,7 @@ const SketchSvgPreview: React.FC<{
   height: number;
   strokeWidth?: number;
 }> = ({ curves, width, height, strokeWidth = 1.6 }) => {
+  const t = useT();
   const { paths, viewBox, dims } = useMemo(() => {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     const built: Array<{ d: string; construction: boolean }> = [];
@@ -189,7 +191,7 @@ const SketchSvgPreview: React.FC<{
           flex: 'none',
         }}
       >
-        empty
+        {t('paf.fusionSketches.empty')}
       </div>
     );
   }
@@ -252,6 +254,7 @@ export const FusionSketchesCard: React.FC<{
   hasManifest?: boolean;
   cardStyle: CSSProperties;
 }> = ({ designKey, hasDump, hasManifest, cardStyle }) => {
+  const t = useT();
   const loadFileBytes = useFusionLibraryStore((s) => s.loadFileBytes);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -332,10 +335,13 @@ export const FusionSketchesCard: React.FC<{
         >
           {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
           <PenTool size={12} />
-          <span>SKETCHES{sketches ? ` (${sketches.length})` : ''}</span>
+          <span>
+            {t('paf.fusionSketches.heading')}
+            {sketches ? ` (${sketches.length})` : ''}
+          </span>
         </div>
         <span style={{ fontSize: 10.5, color: cssVar('text-faint') }}>
-          {open ? 'Click a sketch to enlarge' : '2D previews'}
+          {open ? t('paf.fusionSketches.clickToEnlarge') : t('paf.fusionSketches.previews2d')}
         </span>
       </div>
 
@@ -343,12 +349,12 @@ export const FusionSketchesCard: React.FC<{
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           {loading && (
             <div style={{ fontSize: 11.5, color: cssVar('text-muted'), padding: '6px 0' }}>
-              Loading sketches…
+              {t('paf.fusionSketches.loading')}
             </div>
           )}
           {!loading && sketches && sketches.length === 0 && (
             <div style={{ fontSize: 11.5, color: cssVar('text-muted'), padding: '6px 0' }}>
-              No sketches recorded in this export.
+              {t('paf.fusionSketches.noneRecorded')}
             </div>
           )}
           {!loading &&
@@ -386,9 +392,11 @@ export const FusionSketchesCard: React.FC<{
                         {sk.name}
                       </div>
                       <div style={{ fontSize: 10.5, color: cssVar('text-muted') }}>
-                        {sk.curves.length} curve{sk.curves.length === 1 ? '' : 's'}
-                        {sk.constraintCount > 0 ? ` · ${sk.constraintCount} constr` : ''}
-                        {sk.dimensionCount > 0 ? ` · ${sk.dimensionCount} dim` : ''}
+                        {sk.curves.length === 1
+                          ? t('paf.fusionSketches.curveOne')
+                          : t('paf.fusionSketches.curveMany', { count: sk.curves.length })}
+                        {sk.constraintCount > 0 ? t('paf.fusionSketches.constr', { count: sk.constraintCount }) : ''}
+                        {sk.dimensionCount > 0 ? t('paf.fusionSketches.dim', { count: sk.dimensionCount }) : ''}
                       </div>
                     </div>
                   </div>

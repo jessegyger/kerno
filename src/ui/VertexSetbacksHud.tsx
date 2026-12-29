@@ -13,6 +13,7 @@ import {
 import { hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
 import { LengthUnitLabel } from './UnitLabel';
+import { useT } from '../i18n';
 
 interface VertexSetbacksHudProps {
   vertex: VertexTargetRef;
@@ -34,6 +35,7 @@ export function VertexSetbacksHud({
   onToggleSnap,
   onChangeDistances,
 }: VertexSetbacksHudProps) {
+  const t = useT();
   const layout = useHudLayout();
   const isCustom = Boolean(vertex.edgeDistances || vertex.cutAxis);
   const [expanded, setExpanded] = useState(isCustom);
@@ -78,9 +80,9 @@ export function VertexSetbacksHud({
   const snapTargetBtn = (
     <button
       type="button"
-      aria-label="Snap edge dots to endpoints"
+      aria-label={t('hudB.vertexSetback.snapAria')}
       aria-pressed={snapEnabled}
-      title={snapEnabled ? 'Endpoint snap ON (click to disable, or hold Alt)' : 'Endpoint snap OFF (click to enable)'}
+      title={snapEnabled ? t('hudB.vertexSetback.snapOnTip') : t('hudB.vertexSetback.snapOffTip')}
       onMouseDown={(event) => event.preventDefault()}
       onClick={onToggleSnap}
       style={{
@@ -124,7 +126,7 @@ export function VertexSetbacksHud({
         }}
       >
         <div style={{ flex: 1, minWidth: 0 }}>
-          <HudSegmented ariaLabel="Corner symmetry">
+          <HudSegmented ariaLabel={t('hudB.vertexSetback.symmetryAria')}>
             <button
               type="button"
               aria-pressed={!expanded}
@@ -134,9 +136,9 @@ export function VertexSetbacksHud({
                 onChangeDistances(undefined);
               }}
               style={adaptiveModeBtnStyle('solid', !expanded, layout)}
-              title="Equal setback along all 3 edges"
+              title={t('hudB.vertexSetback.equalTip')}
             >
-              Equal
+              {t('hudB.sketch.equal')}
             </button>
             <button
               type="button"
@@ -150,9 +152,9 @@ export function VertexSetbacksHud({
                 }
               }}
               style={adaptiveModeBtnStyle('solid', expanded, layout)}
-              title="Set exact per-edge setbacks (Edge 1, 2, 3)"
+              title={t('hudB.vertexSetback.customTip')}
             >
-              Custom
+              {t('hudB.sketch.custom')}
             </button>
           </HudSegmented>
         </div>
@@ -182,7 +184,7 @@ export function VertexSetbacksHud({
                     flexShrink: 0,
                   }}
                 >
-                  Edge {idx + 1}
+                  {t('hudB.vertexSetback.edgeN', { index: idx + 1 })}
                 </span>
                 <label
                   style={{
@@ -208,7 +210,7 @@ export function VertexSetbacksHud({
                     type="text"
                     value={drafts[idx]}
                     placeholder="0"
-                    aria-label={`Corner edge ${idx + 1} distance`}
+                    aria-label={t('hudB.vertexSetback.edgeDistAria', { index: idx + 1 })}
                     inputMode="decimal"
                     autoComplete="off"
                     spellCheck={false}
@@ -224,7 +226,7 @@ export function VertexSetbacksHud({
           </div>
         ) : (
           [0, 1, 2].map((idx) => (
-            <HudField key={idx} label={`Edge ${idx + 1}`} hideLabelInHorizontal>
+            <HudField key={idx} label={t('hudB.vertexSetback.edgeN', { index: idx + 1 })} hideLabelInHorizontal>
               <label style={adaptiveFieldBoxStyle('solid', hotIdx === idx, layout)}>
                 <span
                   aria-hidden="true"
@@ -242,7 +244,7 @@ export function VertexSetbacksHud({
                   type="text"
                   value={drafts[idx]}
                   placeholder="0"
-                  aria-label={`Corner edge ${idx + 1} distance`}
+                  aria-label={t('hudB.vertexSetback.edgeDistAria', { index: idx + 1 })}
                   inputMode="decimal"
                   autoComplete="off"
                   spellCheck={false}

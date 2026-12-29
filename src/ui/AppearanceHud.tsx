@@ -18,8 +18,10 @@ import { useAppearanceStore } from './appearanceSession';
 import { browserBodyRows } from './browserBodies';
 import { ToolHudShell } from './ToolHudShell';
 import { cssVar } from './theme';
+import { useT } from '../i18n';
 
 export function AppearanceHud() {
+  const t = useT();
   const active = useAppearanceStore((s) => s.active);
   const activeBodyId = useAppearanceStore((s) => s.activeBodyId);
   const pickingBody = useAppearanceStore((s) => s.pickingBody);
@@ -152,7 +154,7 @@ export function AppearanceHud() {
   const activeBodyMeta = activeBodyId ? bodyEntries.find((b) => b.id === activeBodyId) : null;
   const activeBodyLabel =
     selectedBodyIds.length > 1
-      ? `${selectedBodyIds.length} bodies (linked)`
+      ? t('hudB.appearance.bodiesLinked', { count: selectedBodyIds.length })
       : (activeBodyMeta?.name ?? activeBodyId ?? '');
   const hasChosenBody = Boolean(activeBodyId && !pickingBody);
 
@@ -163,20 +165,22 @@ export function AppearanceHud() {
     faceBodyIds.length === 1
       ? (bodyEntries.find((b) => b.id === faceBodyIds[0])?.name ??
         document.bodies[faceBodyIds[0]]?.name ??
-        'Body')
-      : `${faceBodyIds.length} bodies`;
+        t('hudB.appearance.body'))
+      : t('hudB.appearance.bodiesCountLower', { count: faceBodyIds.length });
   const selectionLabel =
     targetMode === 'face'
       ? selectionCount === 0
-        ? 'Click faces on any body'
-        : `${selectionCount} ${selectionCount === 1 ? 'face' : 'faces'} on ${faceBodySummary}`
-      : `Painting whole ${activeBodyLabel || 'body'}`;
+        ? t('hudB.appearance.clickFacesAnyBody')
+        : selectionCount === 1
+          ? t('hudB.appearance.faceOnSummary', { count: selectionCount, summary: faceBodySummary })
+          : t('hudB.appearance.facesOnSummary', { count: selectionCount, summary: faceBodySummary })
+      : t('hudB.appearance.paintingWhole', { target: activeBodyLabel || t('hudB.appearance.bodyLower') });
 
   return (
     <ToolHudShell
       toolId="appearance"
       category="solid"
-      title="Appearance"
+      title={t('hudB.appearance.title')}
       icon={<Palette size={14} />}
       onClose={close}
       variant="panel"
@@ -186,14 +190,14 @@ export function AppearanceHud() {
         {/* Top bar: Apply To (Whole Body | Faces) + Paint/Eraser + Hide All */}
         <div>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>
-            <span style={{ ...sectionLabel, marginBottom: 0 }}>Apply To</span>
+            <span style={{ ...sectionLabel, marginBottom: 0 }}>{t('hudB.appearance.applyTo')}</span>
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
               {targetMode === 'body' && hasChosenBody && bodyAssignments.length > 0 ? (
                 <button
                   type="button"
                   onClick={clearActiveBody}
-                  aria-label={`Clear colors on ${activeBodyLabel}`}
-                  title={`Clear all colors on ${activeBodyLabel}`}
+                  aria-label={t('hudB.appearance.clearColorsOn', { target: activeBodyLabel })}
+                  title={t('hudB.appearance.clearAllColorsOn', { target: activeBodyLabel })}
                   style={{
                     height: 20,
                     padding: '0 6px',
@@ -210,15 +214,15 @@ export function AppearanceHud() {
                   }}
                 >
                   <Eraser size={11} />
-                  Clear
+                  {t('hudB.appearance.clear')}
                 </button>
               ) : null}
               {assignments.length > 0 ? (
                 <button
                   type="button"
                   onClick={toggleHideAllAppearances}
-                  aria-label={hideAllAppearances ? 'Show all appearances' : 'Hide all appearances'}
-                  title={hideAllAppearances ? 'Show all appearances' : 'Hide all appearances'}
+                  aria-label={hideAllAppearances ? t('hudB.appearance.showAll') : t('hudB.appearance.hideAllAria')}
+                  title={hideAllAppearances ? t('hudB.appearance.showAll') : t('hudB.appearance.hideAllAria')}
                   style={{
                     height: 20,
                     padding: '0 6px',
@@ -235,7 +239,7 @@ export function AppearanceHud() {
                   }}
                 >
                   {hideAllAppearances ? <EyeOff size={11} /> : <Eye size={11} />}
-                  {hideAllAppearances ? 'Hidden' : 'Hide all'}
+                  {hideAllAppearances ? t('hudB.appearance.hidden') : t('hudB.appearance.hideAll')}
                 </button>
               ) : null}
             </div>
@@ -243,8 +247,8 @@ export function AppearanceHud() {
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
             <div style={{ ...segmentedWrap, flex: 1, display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
               {([
-                ['body', 'Whole Body'],
-                ['face', 'Faces'],
+                ['body', t('hudB.appearance.wholeBody')],
+                ['face', t('hudB.pattern.faces')],
               ] as const).map(([id, label]) => {
                 const on = targetMode === id;
                 return (
@@ -262,7 +266,7 @@ export function AppearanceHud() {
             <div style={segmentedWrap}>
               <button
                 type="button"
-                title="Paint selected body or faces"
+                title={t('hudB.appearance.paintTip')}
                 onClick={() => setAction('paint')}
                 style={{ ...segmentedBtn(action === 'paint'), height: 28 }}
               >
@@ -270,7 +274,7 @@ export function AppearanceHud() {
               </button>
               <button
                 type="button"
-                title="Clear appearance on selected body or faces"
+                title={t('hudB.appearance.eraseTip')}
                 onClick={() => setAction('clear')}
                 style={{ ...segmentedBtn(action === 'clear'), height: 28 }}
               >
@@ -299,14 +303,14 @@ export function AppearanceHud() {
           >
             <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {selectedGroupIds.length > 1
-                ? `${selectedGroupIds.length} groups selected`
+                ? t('hudB.appearance.groupsSelected', { count: selectedGroupIds.length })
                 : selectedBodyIds.length === 0
-                  ? 'Click bodies in viewport'
+                  ? t('hudB.appearance.clickBodiesViewport')
                   : selectedBodyIds.length === 1
                     ? (bodyEntries.find((b) => b.id === selectedBodyIds[0])?.name ??
                       document.bodies[selectedBodyIds[0]]?.name ??
-                      'Body')
-                    : `${selectedBodyIds.length} bodies selected`}
+                      t('hudB.appearance.body'))
+                    : t('hudB.appearance.bodiesSelected', { count: selectedBodyIds.length })}
             </span>
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
               {bodyEntries.length > 1 ? (
@@ -329,13 +333,13 @@ export function AppearanceHud() {
                     cursor: 'pointer',
                   }}
                 >
-                  All
+                  {t('common.all')}
                 </button>
               ) : null}
               {selectedBodyIds.length > 0 ? (
                 <button
                   type="button"
-                  title="Clear selection"
+                  title={t('hudB.appearance.clearSelection')}
                   onClick={() => {
                     useSelectionStore.getState().hoverFaceBody(null);
                     clearSelection();
@@ -362,12 +366,12 @@ export function AppearanceHud() {
             {targetMode === 'face' ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                  <span style={{ ...sectionLabel, marginBottom: 0 }}>Face Select</span>
+                  <span style={{ ...sectionLabel, marginBottom: 0 }}>{t('hudB.appearance.faceSelect')}</span>
                   <div style={segmentedWrap}>
                     {([
-                      ['single', 'Single', 'Pick one exact face (supports 0.01 mm insets)'],
-                      ['angle', 'Angle', 'Select connected adjacent faces within edge angle'],
-                      ['plane', 'Plane', 'Select all coplanar faces at the same plane depth'],
+                      ['single', t('hudB.appearance.single'), t('hudB.appearance.singleTip')],
+                      ['angle', t('hudB.pattern.angle'), t('hudB.appearance.angleTip')],
+                      ['plane', t('hudB.prim.plane'), t('hudB.appearance.planeTip')],
                     ] as const).map(([id, label, tip]) => (
                       <button
                         key={id}
@@ -385,14 +389,16 @@ export function AppearanceHud() {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                     <div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}>
-                        <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>Adjacent Depth</span>
+                        <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>{t('hudB.appearance.adjacentDepth')}</span>
                         <span style={{ fontSize: 10.5, color: cssVar('text-muted'), fontFamily: 'ui-monospace, monospace' }}>
-                          {angleMaxHops} {angleMaxHops === 1 ? 'face' : 'faces'}
+                          {angleMaxHops === 1
+                            ? t('hudB.appearance.oneFace', { count: angleMaxHops })
+                            : t('hudB.appearance.manyFaces', { count: angleMaxHops })}
                         </span>
                       </div>
                       <input
                         type="range"
-                        aria-label="Adjacent depth"
+                        aria-label={t('hudB.appearance.adjacentDepthAria')}
                         min={1}
                         max={6}
                         step={1}
@@ -403,14 +409,14 @@ export function AppearanceHud() {
                     </div>
                     <div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}>
-                        <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>Edge Angle</span>
+                        <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>{t('hudB.appearance.edgeAngle')}</span>
                         <span style={{ fontSize: 10.5, color: cssVar('text-muted'), fontFamily: 'ui-monospace, monospace' }}>
                           ≤ {angleThresholdDeg}°
                         </span>
                       </div>
                       <input
                         type="range"
-                        aria-label="Edge angle threshold"
+                        aria-label={t('hudB.appearance.edgeAngleAria')}
                         min={5}
                         max={180}
                         step={1}
@@ -441,7 +447,7 @@ export function AppearanceHud() {
                   {selectionCount > 0 ? (
                     <button
                       type="button"
-                      title="Clear selection"
+                      title={t('hudB.appearance.clearSelection')}
                       onClick={clearSelection}
                       style={{
                         border: 'none',
@@ -473,14 +479,16 @@ export function AppearanceHud() {
                 material === 'solid' || !draftPreset ? color.toUpperCase() : draftPreset.shortLabel;
               const draftLabel =
                 targetMode === 'body'
-                  ? `(0) bodies - ${draftDescriptor}`
-                  : `(0) faces - ${draftDescriptor}`;
+                  ? t('hudB.appearance.draftBodies', { desc: draftDescriptor })
+                  : t('hudB.appearance.draftFaces', { desc: draftDescriptor });
               const groupHeading =
                 selectedGroupIds.length > 1
-                  ? `${targetMode === 'body' ? 'Body Groups' : 'Face Groups'} (${bodyAssignments.length}) · ${selectedGroupIds.length} selected`
+                  ? targetMode === 'body'
+                    ? t('hudB.appearance.bodyGroupsSelected', { count: bodyAssignments.length, selected: selectedGroupIds.length })
+                    : t('hudB.appearance.faceGroupsSelected', { count: bodyAssignments.length, selected: selectedGroupIds.length })
                   : targetMode === 'body'
-                    ? `Body Groups (${bodyAssignments.length})`
-                    : `Face Groups (${bodyAssignments.length})`;
+                    ? t('hudB.appearance.bodyGroups', { count: bodyAssignments.length })
+                    : t('hudB.appearance.faceGroups', { count: bodyAssignments.length });
 
               return (
                 <div>
@@ -504,8 +512,8 @@ export function AppearanceHud() {
                       onClick={startNewGroup}
                       title={
                         targetMode === 'body'
-                          ? 'Start a new body color group'
-                          : 'Start a new face color group'
+                          ? t('hudB.appearance.newBodyGroupTip')
+                          : t('hudB.appearance.newFaceGroupTip')
                       }
                       style={{
                         height: 22,
@@ -526,7 +534,7 @@ export function AppearanceHud() {
                       }}
                     >
                       <Plus size={11} />
-                      <span>New</span>
+                      <span>{t('hudB.prim.op.new')}</span>
                     </button>
                   </div>
                   <div
@@ -564,8 +572,8 @@ export function AppearanceHud() {
                         >
                           <button
                             type="button"
-                            aria-label={isGroupHidden ? `Show ${label}` : `Hide ${label}`}
-                            title={isGroupHidden ? `Show ${label}` : `Hide ${label}`}
+                            aria-label={isGroupHidden ? t('hudB.appearance.showGroup', { label }) : t('hudB.appearance.hideGroup', { label })}
+                            title={isGroupHidden ? t('hudB.appearance.showGroup', { label }) : t('hudB.appearance.hideGroup', { label })}
                             onClick={(e) => {
                               e.stopPropagation();
                               toggleGroupHidden(item.id);
@@ -601,7 +609,7 @@ export function AppearanceHud() {
                                 editGroup(item.id);
                               }
                             }}
-                            title={`Edit ${label} (Shift or Cmd/Ctrl+click to multi-select)`}
+                            title={t('hudB.appearance.editGroupTip', { label })}
                             style={{
                               flex: 1,
                               minWidth: 0,
@@ -640,8 +648,8 @@ export function AppearanceHud() {
                           </button>
                           <button
                             type="button"
-                            aria-label={`Delete ${label}`}
-                            title={`Delete ${label}`}
+                            aria-label={t('hudB.appearance.deleteGroup', { label })}
+                            title={t('hudB.appearance.deleteGroup', { label })}
                             onClick={(e) => {
                               e.stopPropagation();
                               deleteGroup(item.id);
@@ -701,8 +709,8 @@ export function AppearanceHud() {
                         </span>
                         <button
                           type="button"
-                          aria-label={`Delete ${draftLabel}`}
-                          title={`Delete ${draftLabel}`}
+                          aria-label={t('hudB.appearance.deleteGroup', { label: draftLabel })}
+                          title={t('hudB.appearance.deleteGroup', { label: draftLabel })}
                           onClick={(e) => {
                             e.stopPropagation();
                             cancelDraftGroup();
@@ -732,7 +740,7 @@ export function AppearanceHud() {
             {/* In This Design swatches (quick 1-click reuse across bodies) */}
             {designSwatches.length > 0 ? (
               <div>
-                <div style={sectionLabel}>In This Design</div>
+                <div style={sectionLabel}>{t('hudB.appearance.inThisDesign')}</div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                   {designSwatches.map((spec, idx) => {
                     const selected =
@@ -796,7 +804,7 @@ export function AppearanceHud() {
                   transition: 'transform 120ms ease',
                 }}
               />
-              <span>Shine</span>
+              <span>{t('hudB.appearance.shine')}</span>
             </span>
             <span style={{ fontSize: 10.5, color: cssVar('text-muted'), fontFamily: 'ui-monospace, monospace' }}>
               {shininess}%
@@ -805,7 +813,7 @@ export function AppearanceHud() {
           {shineOpen ? (
             <input
               type="range"
-              aria-label="Material shine"
+              aria-label={t('hudB.appearance.shineAria')}
               min={0}
               max={100}
               step={1}
@@ -821,13 +829,13 @@ export function AppearanceHud() {
 
         {/* Pattern / Texture Scale slider (only for textured materials) */}
         {materialHasTexture(material) ? (
-          <div title="Scale pattern / texture size (25% – 400%)">
+          <div title={t('hudB.appearance.textureScaleTip')}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3 }}>
-              <span style={sectionLabel}>Texture Scale</span>
+              <span style={sectionLabel}>{t('hudB.appearance.textureScale')}</span>
               <button
                 type="button"
                 disabled={textureScale === 100}
-                title={textureScale !== 100 ? 'Reset texture scale to 100%' : undefined}
+                title={textureScale !== 100 ? t('hudB.appearance.resetTextureScale') : undefined}
                 onClick={() => {
                   setTextureScale(100);
                   commitPendingShine();
@@ -847,7 +855,7 @@ export function AppearanceHud() {
             </div>
             <input
               type="range"
-              aria-label="Texture scale"
+              aria-label={t('hudB.appearance.textureScaleAria')}
               min={25}
               max={400}
               step={5}
@@ -863,7 +871,7 @@ export function AppearanceHud() {
 
         {/* Colors + inline Custom Color wheel in the last slot */}
         <div>
-          <div style={sectionLabel}>Colors</div>
+          <div style={sectionLabel}>{t('hudB.appearance.colors')}</div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(10, 1fr)', gap: 4 }}>
             {COMMON_FILAMENT_COLORS.map((swatch) => {
               const selected = color.toLowerCase() === swatch.color.toLowerCase() && action === 'paint';
@@ -890,7 +898,7 @@ export function AppearanceHud() {
               );
             })}
             <label
-              title={`Custom color (${color.toUpperCase()})`}
+              title={t('hudB.appearance.customColorTip', { hex: color.toUpperCase() })}
               style={{
                 position: 'relative',
                 display: 'block',
@@ -907,7 +915,7 @@ export function AppearanceHud() {
             >
               <input
                 type="color"
-                aria-label="Pick custom color"
+                aria-label={t('hudB.appearance.pickCustomColor')}
                 value={color}
                 onChange={(e) => setColor(e.target.value)}
                 style={{
@@ -928,7 +936,7 @@ export function AppearanceHud() {
         {/* Design Filaments (only filaments attached to this design's Print Profiles) */}
         {designFilaments.length > 0 ? (
           <div>
-            <div style={sectionLabel}>Design Filaments</div>
+            <div style={sectionLabel}>{t('hudB.appearance.designFilaments')}</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
               {designFilaments.map((fil) => {
                 const isActive =
@@ -1014,7 +1022,7 @@ export function AppearanceHud() {
                   transition: 'transform 120ms ease',
                 }}
               />
-              <span>Saved Colors</span>
+              <span>{t('hudB.appearance.savedColors')}</span>
             </span>
             <span style={{ fontSize: 10.5, color: cssVar('text-muted'), fontFamily: 'ui-monospace, monospace' }}>
               {savedColors.length > 0 ? savedColors.length : color.toUpperCase()}
@@ -1025,7 +1033,7 @@ export function AppearanceHud() {
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <input
                   type="color"
-                  aria-label="Pick custom color hex"
+                  aria-label={t('hudB.appearance.pickCustomColorHex')}
                   value={color}
                   onChange={(e) => setColor(e.target.value)}
                   style={{
@@ -1040,7 +1048,7 @@ export function AppearanceHud() {
                 />
                 <input
                   type="text"
-                  aria-label="Hex color"
+                  aria-label={t('hudB.appearance.hexColorAria')}
                   value={color}
                   onChange={(e) => {
                     const v = e.target.value;
@@ -1060,7 +1068,7 @@ export function AppearanceHud() {
                 />
                 <button
                   type="button"
-                  title="Save this color for quick reuse"
+                  title={t('hudB.appearance.saveColorTip')}
                   onClick={saveCurrentColor}
                   style={{
                     height: 26,
@@ -1078,7 +1086,7 @@ export function AppearanceHud() {
                   }}
                 >
                   <Plus size={12} />
-                  <span>Save</span>
+                  <span>{t('common.save')}</span>
                 </button>
               </div>
 
@@ -1090,7 +1098,7 @@ export function AppearanceHud() {
                       <div key={hex} style={{ position: 'relative', display: 'inline-flex' }}>
                         <button
                           type="button"
-                          title={`${hex} (right-click to remove)`}
+                          title={t('hudB.appearance.savedColorTip', { hex })}
                           onClick={() => setColor(hex)}
                           onContextMenu={(e) => {
                             e.preventDefault();
@@ -1110,7 +1118,7 @@ export function AppearanceHud() {
                         />
                         <button
                           type="button"
-                          aria-label={`Remove saved color ${hex}`}
+                          aria-label={t('hudB.appearance.removeSavedColor', { hex })}
                           onClick={() => removeSavedColor(hex)}
                           style={{
                             position: 'absolute',
@@ -1153,7 +1161,7 @@ export function AppearanceHud() {
             }}
           >
             <span style={{ fontSize: 11, fontWeight: 600, color: cssVar('text') }}>
-              Clear all colors from all solids?
+              {t('hudB.appearance.confirmResetPrompt')}
             </span>
             <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
               <button
@@ -1171,7 +1179,7 @@ export function AppearanceHud() {
                   cursor: 'pointer',
                 }}
               >
-                Cancel
+                {t('common.cancel')}
               </button>
               <button
                 type="button"
@@ -1191,7 +1199,7 @@ export function AppearanceHud() {
                   cursor: 'pointer',
                 }}
               >
-                Clear All
+                {t('hudB.appearance.clearAll')}
               </button>
             </div>
           </div>
@@ -1208,7 +1216,7 @@ export function AppearanceHud() {
           >
             <button
               type="button"
-              title="Clear all body and face coloring in this design"
+              title={t('hudB.appearance.resetAllTip')}
               onClick={() => setConfirmResetAll(true)}
               style={{
                 height: 28,
@@ -1227,7 +1235,7 @@ export function AppearanceHud() {
               }}
             >
               <RotateCcw size={12} />
-              <span>Reset All</span>
+              <span>{t('hudB.appearance.resetAll')}</span>
             </button>
             <button
               type="button"
@@ -1248,7 +1256,7 @@ export function AppearanceHud() {
               }}
             >
               <Check size={13} />
-              <span>OK</span>
+              <span>{t('common.ok')}</span>
             </button>
           </div>
         )}
@@ -1300,6 +1308,7 @@ function MaterialTextureDropdown({
   value: AppearanceMaterialId;
   onChange: (next: AppearanceMaterialId) => void;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [hoveredId, setHoveredId] = useState<AppearanceMaterialId | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -1326,10 +1335,10 @@ function MaterialTextureDropdown({
 
   return (
     <div ref={wrapRef} style={{ position: 'relative' }}>
-      <div style={sectionLabel}>Material &amp; Texture</div>
+      <div style={sectionLabel}>{t('hudB.appearance.materialAndTexture')}</div>
       <button
         type="button"
-        aria-label="Material and texture"
+        aria-label={t('hudB.appearance.materialAndTextureAria')}
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
@@ -1366,7 +1375,7 @@ function MaterialTextureDropdown({
       {open ? (
         <div
           role="listbox"
-          aria-label="Material and texture options"
+          aria-label={t('hudB.appearance.materialOptionsAria')}
           style={{
             position: 'absolute',
             top: 'calc(100% + 4px)',

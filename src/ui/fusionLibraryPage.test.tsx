@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { PRINT_AI_FUSION_EN } from '../i18n/domains/printAiFusion.en';
 import { FusionLibraryPage } from './FusionLibraryPage';
 
 describe('FusionLibraryPage hook stability', () => {
@@ -24,10 +25,11 @@ describe('FusionLibraryPage hook stability', () => {
     expect(src).toContain('onContextMenu={(e) => {');
     expect(src).toContain('role="menu"');
     expect(src).toContain('deleteDesigns([target.key])');
-    expect(src).toContain('New Design Timeline Walk');
-    expect(src).toContain('Open in Fusion');
+    expect(Object.values(PRINT_AI_FUSION_EN)).toContain('New Design Timeline Walk');
+    expect(Object.values(PRINT_AI_FUSION_EN)).toContain('Open in Fusion');
     const importTab = readFileSync(resolve(process.cwd(), 'src/ui/FusionImportFromFusionTab.tsx'), 'utf8');
-    expect(importTab).toContain('Import Selected (${selectedKeys.length})');
+    expect(importTab).toContain('selectedKeys.length');
+    expect(Object.values(PRINT_AI_FUSION_EN)).toContain('Import Selected ({count})');
   });
 
   it('surfaces incomplete imports instead of green-complete and offers Resume', () => {
@@ -35,7 +37,7 @@ describe('FusionLibraryPage hook stability', () => {
     expect(src).toContain('assessLibraryImport');
     expect(src).toContain('isLocalCloudCacheComplete');
     expect(src).toContain('resumeIncompleteImport');
-    expect(src).toContain('Import incomplete');
-    expect(src).toContain("['incomplete', `Incomplete (${incompleteImportCount})`]");
+    expect(Object.values(PRINT_AI_FUSION_EN)).toContain('Import incomplete');
+    expect(Object.values(PRINT_AI_FUSION_EN)).toContain('Incomplete ({count})');
   });
 });

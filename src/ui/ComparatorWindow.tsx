@@ -27,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { sortedDesigns } from '../core/io/designLibrary';
+import { useT } from '../i18n';
 import { drawnModelEdge, type TessellatedSolid } from '../kernel/adapter';
 import { pickSolidMeasureEntityAt } from '../measure/measureGesture';
 import type { MeasureEntity } from '../measure/measureMath';
@@ -99,7 +100,7 @@ function measureChrome(): { width: number; height: number; timelineTop: number; 
   const top = timeline?.getBoundingClientRect().top;
   const timelineTop = top && top > 0 ? top : height - 32;
   const obstacles: Box[] = [];
-  for (const selector of ['[aria-label="Browser"]', '[aria-label="CAD tools"]', '[aria-label="Designs"]']) {
+  for (const selector of ['[aria-label="Browser"]', '[aria-label="CAD tools"]', '[data-design-drawer="true"], [aria-label="Designs"]']) {
     const el = document.querySelector(selector);
     if (!el) continue;
     const rect = el.getBoundingClientRect();
@@ -118,7 +119,10 @@ function defaultComparatorFrame(
   const w = Math.max(280, Math.min(460, width - 32));
   const h = Math.max(240, Math.min(360, timelineTop - 96));
   const aiBtn = placeAiButton(width, timelineTop, obstacles);
-  const drawerEl = typeof document !== 'undefined' ? document.querySelector('[aria-label="Designs"]') : null;
+  const drawerEl =
+    typeof document !== 'undefined'
+      ? document.querySelector('[data-design-drawer="true"], [aria-label="Designs"]')
+      : null;
   const drawerRight = drawerEl ? drawerEl.getBoundingClientRect().right : 0;
   const x = Math.max(10, drawerRight > 2 ? drawerRight + 8 : 10);
   const y = Math.max(68, aiBtn.y - h - 8);
@@ -185,6 +189,7 @@ function matchesComparatorEdge(
 }
 
 export function ComparatorWindow() {
+  const t = useT();
   const open = useComparatorStore((s) => s.open);
   const surfaceId = 'window:comparator';
   const surfaceZ = useSurfaceZIndex(surfaceId);
@@ -759,7 +764,7 @@ export function ComparatorWindow() {
     return (
       <div
         role="region"
-        aria-label="Comparator minimized"
+        aria-label={t('ws.comp.minimizedAria')}
         onPointerDownCapture={raiseComparator}
         style={{
           position: 'fixed',
@@ -782,7 +787,7 @@ export function ComparatorWindow() {
         <button
           type="button"
           onClick={restoreWindow}
-          title={`Restore Comparator: ${title}`}
+          title={t('ws.comp.restoreTitle', { title })}
           style={{
             border: 'none',
             background: 'transparent',
@@ -799,13 +804,13 @@ export function ComparatorWindow() {
         >
           <Ruler size={14} color={cssVar('palette-analysis')} style={{ flex: 'none' }} />
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {title === 'Comparator' ? 'Compare' : title}
+            {title === 'Comparator' ? t('ws.comp.compareShort') : title}
           </span>
         </button>
         <button
           type="button"
-          aria-label="Close Comparator"
-          title="Close Comparator"
+          aria-label={t('ws.comp.closeAria')}
+          title={t('ws.comp.closeAria')}
           onClick={closeWindow}
           style={miniCloseBtn}
         >
@@ -861,7 +866,7 @@ export function ComparatorWindow() {
     <section
       ref={panelRef}
       data-comparator-window="true"
-      aria-label="Comparator"
+      aria-label={t('ws.comp.ariaLabel')}
       onPointerDownCapture={() => {
         raiseComparator();
         if (!enabled) setEnabled(true);
@@ -966,7 +971,7 @@ export function ComparatorWindow() {
             flex: 'none',
           }}
         >
-          {enabled ? 'Active' : 'Click to focus'}
+          {enabled ? t('ws.comp.active') : t('ws.comp.clickToFocus')}
         </span>
 
         <span style={{ flex: 1 }} />
@@ -977,14 +982,14 @@ export function ComparatorWindow() {
             type="button"
             onClick={() => setDesignMenuOpen((o) => !o)}
             style={hdrBtn}
-            title="Open saved design in Comparator"
+            title={t('ws.comp.openSavedTitle')}
           >
             <Layers size={12} />
           </button>
           {designMenuOpen ? (
             <div
               role="menu"
-              aria-label="Open design in Comparator"
+              aria-label={t('ws.comp.openMenuAria')}
               onPointerDown={(e) => e.stopPropagation()}
               style={{
                 ...menuPanelStyle,
@@ -998,7 +1003,7 @@ export function ComparatorWindow() {
             >
               {designs.length === 0 ? (
                 <div style={{ padding: '6px 10px', fontSize: 11.5, color: cssVar('text-muted') }}>
-                  No saved designs yet
+                  {t('ws.comp.noSavedDesigns')}
                 </div>
               ) : (
                 designs.map((d) => (
@@ -1023,21 +1028,21 @@ export function ComparatorWindow() {
           type="button"
           onClick={() => fileInputRef.current?.click()}
           style={hdrBtn}
-          title="Open CAD / STEP / Kerno / STL file in Comparator"
+          title={t('ws.comp.openFileTitle')}
         >
           <FolderOpen size={12} />
         </button>
 
         {solids.length > 0 ? (
-          <button type="button" onClick={triggerFit} style={hdrBtn} title="Fit model in view">
+          <button type="button" onClick={triggerFit} style={hdrBtn} title={t('ws.comp.fitViewTitle')}>
             <Maximize2 size={12} />
           </button>
         ) : null}
 
-        <button type="button" aria-label="Minimize Comparator" title="Minimize" onClick={minimizeWindow} style={hdrBtn}>
+        <button type="button" aria-label={t('ws.comp.minimizeAria')} title={t('ws.comp.minimizeTitle')} onClick={minimizeWindow} style={hdrBtn}>
           <ChevronDown size={14} />
         </button>
-        <button type="button" aria-label="Close Comparator" title="Close" onClick={closeWindow} style={hdrBtn}>
+        <button type="button" aria-label={t('ws.comp.closeAria')} title={t('common.close')} onClick={closeWindow} style={hdrBtn}>
           <X size={13} />
         </button>
       </header>
@@ -1142,7 +1147,7 @@ export function ComparatorWindow() {
                   if (e.button !== 0 || e.shiftKey) return;
                   copyValue(m.copyValue, m.label);
                 }}
-                title={`Click to copy ${m.label}: ${m.copyValue}`}
+                title={t('ws.comp.copyMetricTitle', { label: m.label, value: m.copyValue })}
                 style={{
                   pointerEvents: 'auto',
                   display: 'inline-flex',
@@ -1196,16 +1201,16 @@ export function ComparatorWindow() {
 
         {/* Empty / Loading / Error overlay */}
         {loading ? (
-          <div style={centerOverlay}>Loading model for comparison…</div>
+          <div style={centerOverlay}>{t('ws.comp.loading')}</div>
         ) : error ? (
           <div style={{ ...centerOverlay, color: cssVar('danger') }}>{error}</div>
         ) : solids.length === 0 ? (
           <div style={centerOverlay}>
             <div style={{ fontSize: 12.5, fontWeight: 600, color: cssVar('text') }}>
-              Inspect &amp; Measure Another Part
+              {t('ws.comp.emptyTitle')}
             </div>
             <div style={{ fontSize: 11.5, color: cssVar('text-muted'), maxWidth: 260, lineHeight: 1.45 }}>
-              Open a saved design or drop a STEP, Kerno (.krno / .gcad), or STL file here to inspect and measure alongside your work.
+              {t('ws.comp.emptyBody')}
             </div>
             <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
               <button
@@ -1214,7 +1219,7 @@ export function ComparatorWindow() {
                 style={emptyActionBtn(true)}
               >
                 <FolderOpen size={13} />
-                <span>Open File</span>
+                <span>{t('ws.comp.openFile')}</span>
               </button>
               {designs.length > 0 ? (
                 <button
@@ -1223,7 +1228,7 @@ export function ComparatorWindow() {
                   style={emptyActionBtn(false)}
                 >
                   <Layers size={13} />
-                  <span>Open Design</span>
+                  <span>{t('ws.comp.openDesign')}</span>
                 </button>
               ) : null}
             </div>

@@ -31,6 +31,7 @@ import {
   type FilamentProfile,
   type FilamentSnapshot,
 } from '../print/printProfiles';
+import { useT } from '../i18n';
 import { usePrintProfileStore } from '../session/printProfileStore';
 import { toast } from './Toast';
 import { cssVar } from './theme';
@@ -69,6 +70,7 @@ export function PrintProfileQuickAdd({
   editProfile,
   onClose,
 }: PrintProfileQuickAddProps) {
+  const t = useT();
   const savedPrinters = usePrintProfileStore((s) => s.printers);
   const savedMaterials = usePrintProfileStore((s) => s.materials);
   const managerOpen = usePrintProfileStore((s) => s.open);
@@ -335,7 +337,7 @@ export function PrintProfileQuickAdd({
       }
       onClose();
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not save print profile.', { kind: 'error' });
+      toast(err instanceof Error ? err.message : t('paf.ppQuick.saveError'), { kind: 'error' });
     }
   };
 
@@ -344,7 +346,7 @@ export function PrintProfileQuickAdd({
   const dialog = (
     <div
       role="dialog"
-      aria-label={editProfile ? 'Edit Print Profile' : 'Add Print Profile'}
+      aria-label={editProfile ? t('paf.ppQuick.editTitle') : t('paf.ppQuick.addTitle')}
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
@@ -402,12 +404,12 @@ export function PrintProfileQuickAdd({
       >
         <span style={{ fontWeight: 700, fontSize: 13 }}>
           {editProfile
-            ? 'Edit Print Profile'
+            ? t('paf.ppQuick.editTitle')
             : assignBodyIds && assignBodyIds.length > 0
-              ? 'Add & Assign Print Profile'
-              : 'Add Print Profile'}
+              ? t('paf.ppQuick.addAssignTitle')
+              : t('paf.ppQuick.addTitle')}
         </span>
-        <button type="button" aria-label="Close" onClick={onClose} style={iconBtnStyle}>
+        <button type="button" aria-label={t('common.close')} onClick={onClose} style={iconBtnStyle}>
           <X size={14} />
         </button>
       </div>
@@ -416,7 +418,7 @@ export function PrintProfileQuickAdd({
         {/* Printer selector */}
         <div style={fieldGroupStyle}>
           <label htmlFor="gcad-pp-qa-printer" style={sectionLabelStyle}>
-            Printer
+            {t('paf.ppQuick.printer')}
           </label>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <select
@@ -434,21 +436,21 @@ export function PrintProfileQuickAdd({
               style={selectStyle}
             >
               <option value="" style={optionStyle}>
-                — Select Printer —
+                {t('paf.ppQuick.selectPrinter')}
               </option>
               {savedPrinters.map((p) => {
                 const alreadyInDesign = usedPrinterIds.has(p.id);
                 return (
                   <option key={p.id} value={p.id} style={optionStyle}>
-                    {p.name} ({p.nozzleMm} mm){alreadyInDesign ? ' · in design' : ''}
+                    {p.name} ({p.nozzleMm} mm){alreadyInDesign ? t('paf.ppQuick.inDesign') : ''}
                   </option>
                 );
               })}
             </select>
             <button
               type="button"
-              title="Add a new printer to My Printers"
-              aria-label="New Printer"
+              title={t('paf.ppQuick.addPrinterTitle')}
+              aria-label={t('paf.ppQuick.newPrinter')}
               onClick={() => usePrintProfileStore.getState().openPage('printers', { addPreset: true })}
               style={plusBtnStyle}
             >
@@ -456,7 +458,7 @@ export function PrintProfileQuickAdd({
             </button>
           </div>
           {savedPrinters.length === 0 ? (
-            <span style={helperTextStyle}>No saved printers yet — click + to add one.</span>
+            <span style={helperTextStyle}>{t('paf.ppQuick.noSavedPrinters')}</span>
           ) : null}
         </div>
 
@@ -464,7 +466,7 @@ export function PrintProfileQuickAdd({
         <div style={fieldGroupStyle}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <label htmlFor="gcad-pp-qa-filament" style={sectionLabelStyle}>
-              Filaments {addedMaterials.length > 0 ? `(${addedMaterials.length})` : ''}
+              {t('paf.ppQuick.filaments')} {addedMaterials.length > 0 ? `(${addedMaterials.length})` : ''}
             </label>
           </div>
 
@@ -493,8 +495,8 @@ export function PrintProfileQuickAdd({
                   </span>
                   <button
                     type="button"
-                    aria-label={`Remove ${m.name}`}
-                    title="Remove filament from this profile"
+                    aria-label={t('paf.ppQuick.removeItem', { name: m.name })}
+                    title={t('paf.ppQuick.removeFilamentTitle')}
                     onClick={() => handleRemoveFilament(m.id)}
                     style={{
                       border: 'none',
@@ -568,11 +570,11 @@ export function PrintProfileQuickAdd({
                   >
                     {availableMaterials.length > 0
                       ? addedMaterials.length > 0
-                        ? '— Add another filament —'
-                        : '— Select Filament —'
+                        ? t('paf.ppQuick.addAnotherFilament')
+                        : t('paf.ppQuick.selectFilament')
                       : savedMaterials.length > 0
-                        ? 'All saved filaments added'
-                        : '— Select Filament —'}
+                        ? t('paf.ppQuick.allFilamentsAdded')
+                        : t('paf.ppQuick.selectFilament')}
                   </span>
                 )}
                 <ChevronDown size={13} color={cssVar('text-muted')} style={{ flex: 'none' }} />
@@ -661,7 +663,7 @@ export function PrintProfileQuickAdd({
               type="button"
               disabled={!pendingMaterial}
               onClick={handleAddPendingFilament}
-              title="Add selected filament to this printer profile"
+              title={t('paf.ppQuick.addFilamentBtnTitle')}
               style={{
                 ...secondaryBtnStyle,
                 height: 32,
@@ -671,12 +673,12 @@ export function PrintProfileQuickAdd({
                 flex: 'none',
               }}
             >
-              Add
+              {t('paf.ppQuick.add')}
             </button>
             <button
               type="button"
-              title="Create a new filament in My Filaments"
-              aria-label="New Filament"
+              title={t('paf.ppQuick.newFilamentTitle')}
+              aria-label={t('paf.ppQuick.newFilament')}
               onClick={() => {
                 setFilamentMenuOpen(false);
                 usePrintProfileStore.getState().openPage('materials', { addPreset: true });
@@ -687,7 +689,7 @@ export function PrintProfileQuickAdd({
             </button>
           </div>
           {savedMaterials.length === 0 ? (
-            <span style={helperTextStyle}>No saved filaments yet — click + to add one.</span>
+            <span style={helperTextStyle}>{t('paf.ppQuick.noSavedFilaments')}</span>
           ) : null}
         </div>
 
@@ -695,7 +697,7 @@ export function PrintProfileQuickAdd({
         {selectedPrinter && selectedPrinter.type !== 'resin' ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 2 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-              <span style={sectionLabelStyle}>Nozzle</span>
+              <span style={sectionLabelStyle}>{t('paf.ppQuick.nozzle')}</span>
               <div style={{ display: 'inline-flex', gap: 3 }}>
                 {COMMON_NOZZLE_SIZES_MM.map((sz) => (
                   <button
@@ -716,7 +718,7 @@ export function PrintProfileQuickAdd({
               </div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-              <span style={sectionLabelStyle}>Layer</span>
+              <span style={sectionLabelStyle}>{t('paf.ppQuick.layer')}</span>
               <div style={{ display: 'inline-flex', gap: 3 }}>
                 {layerHeightsForNozzle(nozzleMm).slice(1, 5).map((lh) => (
                   <button
@@ -738,7 +740,7 @@ export function PrintProfileQuickAdd({
         {selectedPrinter ? (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingTop: 2 }}>
             <label
-              title="Show automatic 3D-print overhang heatmap warnings for this design"
+              title={t('paf.ppQuick.overhangWarnTitle')}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -755,10 +757,10 @@ export function PrintProfileQuickAdd({
                 onChange={(e) => setShowOverhangWarnings(e.target.checked)}
                 style={{ margin: 0, cursor: 'pointer', accentColor: cssVar('accent') }}
               />
-              <span>Show overhang warnings</span>
+              <span>{t('paf.ppQuick.showOverhangWarnings')}</span>
             </label>
             <label
-              title="Keep overhang warnings visible on printed parts all the time (uncheck to show only during live tool previews)"
+              title={t('paf.ppQuick.alwaysShowOverhangsTitle')}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -777,7 +779,7 @@ export function PrintProfileQuickAdd({
                 onChange={(e) => setAlwaysShowOverhangs(e.target.checked)}
                 style={{ margin: 0, cursor: showOverhangWarnings ? 'pointer' : 'not-allowed', accentColor: cssVar('accent') }}
               />
-              <span>Always show</span>
+              <span>{t('paf.ppQuick.alwaysShow')}</span>
             </label>
           </div>
         ) : null}
@@ -802,7 +804,7 @@ export function PrintProfileQuickAdd({
               style={{ margin: 0, accentColor: cssVar('accent') }}
             />
             <span style={swatchDotStyle(firstColor, false)} />
-            <span>Apply filament color to body</span>
+            <span>{t('paf.ppQuick.applyColor')}</span>
           </label>
         ) : null}
       </div>
@@ -838,15 +840,15 @@ export function PrintProfileQuickAdd({
           }}
         >
           <SlidersHorizontal size={12} />
-          <span>Manage…</span>
+          <span>{t('paf.ppQuick.manage')}</span>
         </button>
 
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           <button type="button" onClick={onClose} style={secondaryBtnStyle}>
-            Cancel
+            {t('common.cancel')}
           </button>
           <button type="button" onClick={handleOk} style={primaryBtnStyle}>
-            OK
+            {t('common.ok')}
           </button>
         </div>
       </div>

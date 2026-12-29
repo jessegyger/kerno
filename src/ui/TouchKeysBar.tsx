@@ -27,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { useTouchShiftStore } from './touchShiftStore';
+import { tTool, useT } from '../i18n';
 import { usePrintStore } from '../print/printStore';
 import { useAssetStore } from '../session/assetStore';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
@@ -248,6 +249,7 @@ export function TouchKeysBar({
 }: {
   onTogglePalette: () => void;
 }) {
+  const t = useT();
   const touchKeys = useSettingsStore((s) => s.touchKeys);
   const setTouchKeys = useSettingsStore((s) => s.setTouchKeys);
   const resetAllToolbars = useToolbarStore((s) => s.resetToolbars);
@@ -1038,7 +1040,7 @@ export function TouchKeysBar({
         data-toolbar-id="touch-keys"
         data-toolbar-dock={layout.dock}
         data-toolbar-orientation={orientation}
-        aria-label="Shortcut keys"
+        aria-label={t('ws.touchKeys.toolbarAria')}
         aria-orientation={orientation}
         className="gcad-touch-keys"
         onPointerDownCapture={() => raiseSurfaceAbove(surfaceId, 'chrome:browser')}
@@ -1081,8 +1083,8 @@ export function TouchKeysBar({
         <div
           role="button"
           tabIndex={-1}
-          aria-label="Move shortcut keys toolbar or open toolbar menu"
-          title="Drag to move or dock shortcut bar · Tap for menu"
+          aria-label={t('ws.touchKeys.gripAria')}
+          title={t('ws.touchKeys.gripTitle')}
           onPointerDown={(event) => beginDrag(event, { openMenuOnTap: true })}
           style={{
             display: 'inline-flex',
@@ -1143,7 +1145,7 @@ export function TouchKeysBar({
                 key={`div:${entry.id}:${idx}`}
                 data-touchkey-idx={idx}
                 onPointerDown={(e) => beginItemReorder(idx, e)}
-                title="Drag to reorder divider"
+                title={t('ws.touchKeys.dividerTitle')}
                 style={{
                   display: 'inline-flex',
                   flexDirection: isVertical ? 'column' : 'row',
@@ -1198,7 +1200,7 @@ export function TouchKeysBar({
                   type="button"
                   aria-label={spec.title}
                   aria-pressed={spec.kind === 'tool' || spec.kind === 'numpad' || isShift ? active : undefined}
-                  title={`${spec.title} (drag to reorder or pop out to a new toolbar)`}
+                  title={t('ws.touchKeys.keyDragHint', { title: spec.title })}
                   onMouseDown={(e) => e.preventDefault()}
                   onContextMenu={isShift ? (e) => e.preventDefault() : undefined}
                   onPointerDown={(e) => beginItemReorder(idx, e)}
@@ -1252,6 +1254,7 @@ export function TouchKeysBar({
           const catalogEntry = allToolsById.get(entry.toolId);
           if (!catalogEntry) return null;
           const { tool, color } = catalogEntry;
+          const localizedLabel = tTool(tool.id, tool.label);
           const active = isToolIdActive(tool.id);
           const isHistoryDisabled =
             (tool.id === 'edit:undo' && !canUndo) ||
@@ -1273,10 +1276,14 @@ export function TouchKeysBar({
               {dropBar}
               <button
                 type="button"
-                aria-label={tool.label}
+                aria-label={localizedLabel}
                 aria-pressed={active}
                 aria-disabled={!customizing && isHistoryDisabled ? true : undefined}
-                title={tool.shortcut ? `${tool.label} (${tool.shortcut}) — drag to reorder or move` : `${tool.label} — drag to reorder or move`}
+                title={
+                  tool.shortcut
+                    ? t('ws.touchKeys.toolDragShortcut', { label: localizedLabel, shortcut: tool.shortcut })
+                    : t('ws.touchKeys.toolDrag', { label: localizedLabel })
+                }
                 onMouseDown={(e) => e.preventDefault()}
                 onPointerDown={(e) => beginItemReorder(idx, e)}
                 onClick={() => {
@@ -1307,7 +1314,7 @@ export function TouchKeysBar({
               {customizing ? (
                 <button
                   type="button"
-                  aria-label={`Remove ${tool.label}`}
+                  aria-label={t('ws.touchKeys.removeTool', { label: localizedLabel })}
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -1371,8 +1378,8 @@ export function TouchKeysBar({
         {customizing ? (
           <button
             type="button"
-            aria-label="Add tool icon to shortcut bar"
-            title="Pin a CAD tool icon onto this bar"
+            aria-label={t('ws.touchKeys.addToolAria')}
+            title={t('ws.touchKeys.addToolTitle')}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setToolPickerOpen((v) => !v)}
             style={{
@@ -1413,11 +1420,14 @@ export function TouchKeysBar({
             {draggedEntry.kind === 'key'
               ? TOUCH_KEY_SPECS[draggedEntry.id].label
               : draggedEntry.kind === 'tool'
-                ? allToolsById.get(draggedEntry.toolId)?.tool.label ?? draggedEntry.toolId
-                : 'Divider'}
+                ? (() => {
+                    const entryTool = allToolsById.get(draggedEntry.toolId)?.tool;
+                    return entryTool ? tTool(entryTool.id, entryTool.label) : draggedEntry.toolId;
+                  })()
+                : t('ws.touchKeys.divider')}
           </span>
           <span style={{ fontSize: 10, color: cssVar('text-muted') }}>
-            {itemReorder.targetToolbarId ? 'Drop to move' : 'Pop out'}
+            {itemReorder.targetToolbarId ? t('ws.touchKeys.dropToMove') : t('ws.touchKeys.popOut')}
           </span>
         </div>
       ) : null}
@@ -1427,7 +1437,7 @@ export function TouchKeysBar({
         <div
           ref={numpadRef}
           role="dialog"
-          aria-label="Floating numpad"
+          aria-label={t('ws.touchKeys.floatingNumpadAria')}
           onPointerDown={(e) => {
             e.stopPropagation();
             e.preventDefault();
@@ -1460,7 +1470,7 @@ export function TouchKeysBar({
                 // ignore
               }
             }}
-            title="Drag to move numpad (double-click to reset)"
+            title={t('ws.touchKeys.numpadDragTitle')}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -1484,11 +1494,11 @@ export function TouchKeysBar({
               }}
             >
               <GripHorizontal size={12} style={{ opacity: 0.7 }} />
-              Numpad
+              {t('ws.touchKeys.numpad')}
             </span>
             <button
               type="button"
-              aria-label="Close numpad"
+              aria-label={t('ws.touchKeys.closeNumpadAria')}
               onClick={() => setNumpadOpen(false)}
               style={{
                 width: 22,
@@ -1558,15 +1568,15 @@ export function TouchKeysBar({
               onClick={() => handleNumpadAction({ kind: 'clear' })}
               style={numpadFooterBtn(false)}
             >
-              Clr
+              {t('ws.touchKeys.clr')}
             </button>
             <button
               type="button"
               onClick={() => handleNumpadAction({ kind: 'tab' })}
-              title="Jump to next input field"
+              title={t('ws.touchKeys.tabTitle')}
               style={numpadFooterBtn(false)}
             >
-              Tab
+              {t('ws.touchKeys.tab')}
             </button>
             <button
               type="button"
@@ -1574,7 +1584,7 @@ export function TouchKeysBar({
               style={numpadFooterBtn(true)}
             >
               <CornerDownLeft size={14} strokeWidth={2.4} />
-              <span>OK</span>
+              <span>{t('common.ok')}</span>
             </button>
           </div>
         </div>
@@ -1638,10 +1648,10 @@ export function TouchKeysBar({
               marginBottom: 2,
             }}
           >
-            <span style={{ fontSize: 11, fontWeight: 600, color: cssVar('text-muted') }}>Size</span>
+            <span style={{ fontSize: 11, fontWeight: 600, color: cssVar('text-muted') }}>{t('ws.touchKeys.size')}</span>
             <input
               type="range"
-              aria-label="This toolbar button size"
+              aria-label={t('ws.touchKeys.sizeAria')}
               min={MIN_TOOLBAR_BUTTON_SIZE}
               max={MAX_TOOLBAR_BUTTON_SIZE}
               step={1}
@@ -1664,7 +1674,7 @@ export function TouchKeysBar({
             {layout.buttonSize !== undefined ? (
               <button
                 type="button"
-                title="Follow global toolbar size"
+                title={t('ws.touchKeys.followGlobalSize')}
                 onClick={() => setBarButtonSize(null)}
                 style={{
                   padding: '2px 5px',
@@ -1676,7 +1686,7 @@ export function TouchKeysBar({
                   cursor: 'pointer',
                 }}
               >
-                Auto
+                {t('common.auto')}
               </button>
             ) : null}
           </div>
@@ -1690,7 +1700,7 @@ export function TouchKeysBar({
             style={ctxItemStyle}
           >
             <SlidersHorizontal size={13} />
-            <span>{customizing ? 'Finish Customizing' : 'Customize Toolbars…'}</span>
+            <span>{customizing ? t('ws.touchKeys.finishCustomizing') : t('ws.touchKeys.customizeToolbars')}</span>
           </button>
           <button
             type="button"
@@ -1709,7 +1719,7 @@ export function TouchKeysBar({
             style={ctxItemStyle}
           >
             <RotateCw size={13} />
-            <span>{isVertical ? 'Flip to Horizontal' : 'Flip to Vertical'}</span>
+            <span>{isVertical ? t('ws.touchKeys.flipHorizontal') : t('ws.touchKeys.flipVertical')}</span>
           </button>
           <button
             type="button"
@@ -1721,7 +1731,7 @@ export function TouchKeysBar({
             style={{ ...ctxItemStyle, color: '#ef4444' }}
           >
             <Trash2 size={13} />
-            <span>Remove Toolbar</span>
+            <span>{t('ws.touchKeys.removeToolbar')}</span>
           </button>
           <button
             type="button"
@@ -1733,7 +1743,7 @@ export function TouchKeysBar({
             style={ctxItemStyle}
           >
             <RotateCcw size={13} />
-            <span>Reset All Toolbars</span>
+            <span>{t('ws.touchKeys.resetAllToolbars')}</span>
           </button>
         </div>
       ) : null}

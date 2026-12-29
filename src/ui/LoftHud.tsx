@@ -24,17 +24,18 @@ import {
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudAccent, hudCommitBtnStyle } from './hudStyles';
 import { cssVar } from './theme';
+import { useT, type I18nKey } from '../i18n';
 
-const END_LABEL: Record<LoftEndCondition, string> = {
-  free: 'Free',
-  direction: 'Direction',
-  tangent: 'Tangent G1',
+const END_LABEL_KEYS: Record<LoftEndCondition, I18nKey> = {
+  free: 'hud.loft.endFree',
+  direction: 'hud.loft.endDirection',
+  tangent: 'hud.loft.endTangent',
 };
 
-const END_TITLE: Record<LoftEndCondition, string> = {
-  free: 'No condition at this end',
-  direction: 'Leave or arrive square to the profile',
-  tangent: 'Continue the body face this profile was picked from',
+const END_TITLE_KEYS: Record<LoftEndCondition, I18nKey> = {
+  free: 'hud.loft.endFreeTitle',
+  direction: 'hud.loft.endDirectionTitle',
+  tangent: 'hud.loft.endTangentTitle',
 };
 
 /**
@@ -42,6 +43,7 @@ const END_TITLE: Record<LoftEndCondition, string> = {
  * end conditions, options, operation, and OK.
  */
 export function LoftHud() {
+  const t = useT();
   const active = useLoftStore((s) => s.active);
   const editingId = useLoftStore((s) => s.editingId);
   const sections = useLoftStore((s) => s.sections);
@@ -78,10 +80,10 @@ export function LoftHud() {
     <ToolHudShell
       category="solid"
       toolId="loft"
-      title={editingId ? 'Edit Loft' : 'Loft'}
+      title={editingId ? t('hud.loft.titleEdit') : t('hud.loft.title')}
       onSubmit={() => store.commit()}
       onClose={() => store.close()}
-      closeLabel="Cancel loft"
+      closeLabel={t('hud.loft.cancel')}
       error={message}
       verticalWidth={292}
     >
@@ -139,6 +141,7 @@ function LoftHudBody({
   setHotTwistIndex: React.Dispatch<React.SetStateAction<number | null>>;
   store: ReturnType<typeof useLoftStore.getState>;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
@@ -146,13 +149,13 @@ function LoftHudBody({
   const stepActive = !ready;
   const stepText =
     sections.length === 0
-      ? 'Select 2+ profiles'
+      ? t('hud.loft.select2Profiles')
       : sections.length === 1
-        ? '1 profile (pick 1+ more)'
-        : `Profiles (${sections.length})`;
+        ? t('hud.loft.oneProfilePickMore')
+        : t('hud.loft.profilesCount', { count: sections.length });
 
   const stepsControl = (
-    <HudSteps ariaLabel="Loft selection step">
+    <HudSteps ariaLabel={t('hud.loft.selectionStepAria')}>
       <span
         data-step-state={ready ? 'done' : 'active'}
         style={hudStepSegmentStateStyle('solid', stepActive, ready, false, isVertical)}
@@ -161,8 +164,8 @@ function LoftHudBody({
           aria-required={!ready ? true : undefined}
           title={
             ready
-              ? 'Profiles ready — click additional sketch regions or flat faces to append'
-              : 'Required — Click at least 2 sketch regions or flat faces in order'
+              ? t('hud.loft.stepDoneTip')
+              : t('hud.loft.stepReqTip')
           }
           style={{
             ...hudStepHitStateBtnStyle('solid', stepActive, ready),
@@ -175,8 +178,8 @@ function LoftHudBody({
         {sections.length > 0 ? (
           <button
             type="button"
-            aria-label="Clear profiles"
-            title="Clear all profiles"
+            aria-label={t('hud.loft.clearProfilesAria')}
+            title={t('hud.loft.clearProfilesTitle')}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => store.clearSections()}
             style={clearBtnStyle}
@@ -229,8 +232,8 @@ function LoftHudBody({
                 <span style={{ display: 'inline-flex', alignItems: 'center', minWidth: 0, flex: isVertical ? 1 : undefined }}>
                   <button
                     type="button"
-                    aria-label={`Move profile ${index + 1} earlier`}
-                    title="Earlier in the loft"
+                    aria-label={t('hud.loft.moveEarlierAria', { num: index + 1 })}
+                    title={t('hud.loft.moveEarlierTitle')}
                     disabled={index === 0}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => store.moveSection(index, -1)}
@@ -240,7 +243,7 @@ function LoftHudBody({
                   </button>
                   <button
                     type="button"
-                    title="Select this profile to show its 3D twist ring"
+                    title={t('hud.loft.selectProfileRingTitle')}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => store.setActiveSection(index)}
                     style={{
@@ -258,7 +261,7 @@ function LoftHudBody({
                 </span>
                 <span style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
                   <label
-                    title={`Twist angle for profile ${index + 1} (degrees)`}
+                    title={t('hud.loft.twistTitle', { num: index + 1 })}
                     style={{
                       ...twistBoxStyle,
                       borderColor: twistHot ? accent : cssVar('border'),
@@ -270,7 +273,7 @@ function LoftHudBody({
                       }}
                       value={item.twist}
                       placeholder="0"
-                      aria-label={`Profile ${index + 1} twist angle in degrees`}
+                      aria-label={t('hud.loft.twistAria', { num: index + 1 })}
                       inputMode="decimal"
                       autoComplete="off"
                       spellCheck={false}
@@ -286,8 +289,8 @@ function LoftHudBody({
                   </label>
                   <button
                     type="button"
-                    aria-label={`Move profile ${index + 1} later`}
-                    title="Later in the loft"
+                    aria-label={t('hud.loft.moveLaterAria', { num: index + 1 })}
+                    title={t('hud.loft.moveLaterTitle')}
                     disabled={index === sections.length - 1}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => store.moveSection(index, 1)}
@@ -297,8 +300,8 @@ function LoftHudBody({
                   </button>
                   <button
                     type="button"
-                    aria-label={`Remove profile ${index + 1}`}
-                    title="Remove from the loft"
+                    aria-label={t('hud.loft.removeProfileAria', { num: index + 1 })}
+                    title={t('hud.loft.removeProfileTitle')}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => store.removeSection(index)}
                     style={chipBtnStyle}
@@ -314,12 +317,12 @@ function LoftHudBody({
 
       <HudSection divided horizontalFullRow>
         <EndChoice
-          label="Start"
+          label={t('hud.loft.start')}
           value={start}
           choices={startChoices}
           onPick={(value) => store.setStart(value)}
         />
-        <EndChoice label="End" value={end} choices={endChoices} onPick={(value) => store.setEnd(value)} />
+        <EndChoice label={t('hud.loft.end')} value={end} choices={endChoices} onPick={(value) => store.setEnd(value)} />
       </HudSection>
 
       <HudPair>
@@ -327,24 +330,24 @@ function LoftHudBody({
           checked={closed}
           disabled={sections.length < 3}
           onChange={(checked) => store.setClosed(checked)}
-          label="Closed"
-          title="Run from the last profile back to the first (3 or more profiles)"
+          label={t('hud.loft.closed')}
+          title={t('hud.loft.closedTitle')}
         />
         <HudCheckbox
           checked={transition === 'ruled'}
           onChange={(checked) => store.setTransition(checked ? 'ruled' : 'smooth')}
-          label="Ruled"
-          title="Straight spans between profiles instead of one smooth surface"
+          label={t('hud.loft.ruled')}
+          title={t('hud.loft.ruledTitle')}
         />
       </HudPair>
 
-      <HudSection title="Operation" divided={false}>
-        <HudSegmented connected ariaLabel="Loft operation">
+      <HudSection title={t('hud.common.operation')} divided={false}>
+        <HudSegmented connected ariaLabel={t('hud.loft.opAria')}>
           {([
-            ['join', 'Join'],
-            ['cut', 'Cut'],
-            ['intersect', 'Intersect'],
-            ['new', 'New'],
+            ['join', t('hud.common.join')],
+            ['cut', t('hud.common.cut')],
+            ['intersect', t('hud.common.intersect')],
+            ['new', t('hud.common.new')],
           ] as const).map(([id, label]) => {
             const disabled = (id === 'cut' || id === 'intersect' || id === 'join') && !hasBody;
             return (
@@ -375,10 +378,10 @@ function LoftHudBody({
         <button
           type="submit"
           disabled={!ready}
-          title={!ready ? 'Select at least 2 profiles first' : 'Create loft (Enter)'}
+          title={!ready ? t('hud.loft.select2First') : t('hud.loft.createEnter')}
           style={hudCommitBtnStyle('solid', !ready)}
         >
-          OK
+          {t('common.ok')}
         </button>
       </HudActions>
     </>
@@ -391,18 +394,19 @@ function EndChoice(props: {
   choices: LoftEndCondition[];
   onPick: (value: LoftEndCondition) => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
   return (
     <HudSection title={props.label} divided={false}>
-      <HudSegmented connected ariaLabel={`${props.label} condition`}>
+      <HudSegmented connected ariaLabel={t('hud.loft.conditionAria', { label: props.label })}>
         {props.choices.map((choice) => (
           <button
             key={choice}
             type="button"
             aria-pressed={props.value === choice}
-            title={END_TITLE[choice]}
+            title={t(END_TITLE_KEYS[choice])}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => props.onPick(choice)}
             style={{
@@ -412,7 +416,7 @@ function EndChoice(props: {
               fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
             }}
           >
-            {END_LABEL[choice]}
+            {t(END_LABEL_KEYS[choice])}
           </button>
         ))}
       </HudSegmented>

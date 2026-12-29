@@ -8,6 +8,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useT } from '../i18n';
 import { PrintLoadingOverlay } from './PrintLoadingOverlay';
 import * as THREE from 'three';
 import {
@@ -308,6 +309,7 @@ function PrintPreview({
   bottomOverlay?: React.ReactNode;
   sideOverlay?: React.ReactNode;
 }) {
+  const t = useT();
   const hostRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<PrintWorld | null>(null);
   const bodies = usePrintStore((s) => s.bodies);
@@ -2270,7 +2272,7 @@ function PrintPreview({
   return (
     <div
       ref={hostRef}
-      aria-label="Build plate preview"
+      aria-label={t('paf.print.buildPlatePreviewAria')}
       style={{
         position: 'relative',
         flex: 1,
@@ -2351,7 +2353,7 @@ function PrintPreview({
                   e.stopPropagation();
                   setPlateEdit({ plateId: p.id, value: p.name, source: 'pill' });
                 }}
-                title="Click to switch plate · Double-click to rename"
+                title={t('paf.print.platePillTitle')}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -2370,7 +2372,7 @@ function PrintPreview({
                 {isEditingPill ? (
                   <input
                     autoFocus
-                    aria-label="Rename plate"
+                    aria-label={t('paf.print.renamePlateAria')}
                     value={plateEdit.value}
                     onFocus={(e) => e.currentTarget.select()}
                     onChange={(e) =>
@@ -2420,8 +2422,8 @@ function PrintPreview({
                 {plates.length > 1 ? (
                   <button
                     type="button"
-                    title={`Remove ${p.name}`}
-                    aria-label={`Remove ${p.name}`}
+                    title={t('paf.print.removeItem', { name: p.name })}
+                    aria-label={t('paf.print.removeItem', { name: p.name })}
                     onClick={(e) => {
                       e.stopPropagation();
                       removePlate(p.id);
@@ -2460,8 +2462,8 @@ function PrintPreview({
         >
           <button
             type="button"
-            title="Fit all build plates in view"
-            aria-label="Fit view"
+            title={t('paf.print.fitAllTitle')}
+            aria-label={t('paf.print.fitViewAria')}
             onClick={() => worldRef.current?.frame()}
             style={{
               pointerEvents: 'auto',
@@ -2482,11 +2484,11 @@ function PrintPreview({
             }}
           >
             <Focus size={compact ? 13 : 14} />
-            <span>Fit</span>
+            <span>{t('paf.print.fit')}</span>
           </button>
           <button
             type="button"
-            title="Edit part & face colors in Appearance (colors automatically export to multi-color 3MF)"
+            title={t('paf.print.appearanceTitle')}
             onClick={() => {
               usePrintStore.getState().close();
               useAppearanceStore.getState().open();
@@ -2510,7 +2512,7 @@ function PrintPreview({
             }}
           >
             <Palette size={compact ? 14 : 15} style={{ color: cssVar('accent') }} />
-            <span>{compact ? 'Color' : 'Color in Appearance'}</span>
+            <span>{compact ? t('paf.print.colorShort') : t('paf.print.colorInAppearance')}</span>
           </button>
           {sideOverlay}
         </div>
@@ -2535,7 +2537,7 @@ function PrintPreview({
       {plateEdit?.source === 'badge' ? (
         <input
           autoFocus
-          aria-label="Rename plate on bed"
+          aria-label={t('paf.print.renamePlateBedAria')}
           value={plateEdit.value}
           onFocus={(e) => e.currentTarget.select()}
           onChange={(e) =>
@@ -2897,6 +2899,7 @@ function PrintContextMenu({
   onCenterHere: (point: [number, number, number]) => void;
   onResetOrbit: () => void;
 }) {
+  const t = useT();
   const menuRef = useRef<HTMLDivElement>(null);
   const bodies = usePrintStore((s) => s.bodies);
   const plates = usePrintStore((s) => s.plates);
@@ -2965,7 +2968,11 @@ function PrintContextMenu({
     if (count > 0) {
       useToastStore
         .getState()
-        .show(count === 1 && part ? `Copied ${part.name}` : `Copied ${count} parts`);
+        .show(
+          count === 1 && part
+            ? t('paf.print.copiedItem', { name: part.name })
+            : t('paf.print.copiedParts', { count }),
+        );
     }
     onClose();
   };
@@ -2974,7 +2981,7 @@ function PrintContextMenu({
     <div
       ref={menuRef}
       role="menu"
-      aria-label={part ? part.name : 'Build plate'}
+      aria-label={part ? part.name : t('paf.print.buildPlate')}
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
@@ -3003,7 +3010,7 @@ function PrintContextMenu({
               whiteSpace: 'nowrap',
             }}
           >
-            {targetIds.length > 1 ? `${targetIds.length} parts selected` : part.name}
+            {targetIds.length > 1 ? t('paf.print.partsSelected', { count: targetIds.length }) : part.name}
           </div>
           {target.point ? (
             <>
@@ -3014,7 +3021,7 @@ function PrintContextMenu({
                 }}
               >
                 <Crosshair size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                <span>Center here</span>
+                <span>{t('paf.print.centerHere')}</span>
               </MenuItem>
               <MenuItem
                 onClick={() => {
@@ -3023,7 +3030,7 @@ function PrintContextMenu({
                 }}
               >
                 <Orbit size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                <span>Reset orbit</span>
+                <span>{t('paf.print.resetOrbit')}</span>
               </MenuItem>
               <div style={menuDividerStyle} />
             </>
@@ -3039,7 +3046,7 @@ function PrintContextMenu({
                 }}
               >
                 <Move3d size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                <span>Move / Rotate</span>
+                <span>{t('paf.print.moveRotate')}</span>
               </MenuItem>
               {target.faceNormal ? (
                 <MenuItem
@@ -3049,7 +3056,7 @@ function PrintContextMenu({
                   }}
                 >
                   <Layers size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                  <span>Lay this face flat</span>
+                  <span>{t('paf.print.layThisFaceFlat')}</span>
                 </MenuItem>
               ) : null}
               <MenuItem
@@ -3063,7 +3070,7 @@ function PrintContextMenu({
                 }}
               >
                 <Layers size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                <span>Lay on face</span>
+                <span>{t('paf.print.layOnFace')}</span>
               </MenuItem>
               <MenuItem
                 active={mirrorFace}
@@ -3079,7 +3086,7 @@ function PrintContextMenu({
                 }}
               >
                 <MirrorRectangular size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                <span>Mirror by face</span>
+                <span>{t('paf.print.mirrorByFace')}</span>
               </MenuItem>
               <div
                 style={{
@@ -3096,7 +3103,7 @@ function PrintContextMenu({
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                   <MirrorRectangular size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                  <span>Mirror</span>
+                  <span>{t('paf.print.mirror')}</span>
                 </span>
                 <span style={{ display: 'inline-flex', gap: 3 }}>
                   {(['x', 'y', 'z'] as const).map((axis) => (
@@ -3129,7 +3136,7 @@ function PrintContextMenu({
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                   <RotateCw size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                  <span>Rotate 90°</span>
+                  <span>{t('paf.print.rotate90')}</span>
                 </span>
                 <span style={{ display: 'inline-flex', gap: 3 }}>
                   {(['x', 'y', 'z'] as const).map((axis) => (
@@ -3150,7 +3157,7 @@ function PrintContextMenu({
               <div style={menuDividerStyle} />
               <MenuItem onClick={runCopy}>
                 <Copy size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                <span style={{ flex: 1 }}>Copy</span>
+                <span style={{ flex: 1 }}>{t('common.copy')}</span>
                 <span style={{ fontSize: 11, color: cssVar('text-faint') }}>Ctrl+C</span>
               </MenuItem>
               <MenuItem
@@ -3160,7 +3167,7 @@ function PrintContextMenu({
                 }}
               >
                 <CopyPlus size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                <span>Duplicate</span>
+                <span>{t('common.duplicate')}</span>
               </MenuItem>
               <MenuItem
                 disabled={clipboard.length === 0}
@@ -3170,7 +3177,7 @@ function PrintContextMenu({
                 }}
               >
                 <ClipboardPaste size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                <span style={{ flex: 1 }}>Paste</span>
+                <span style={{ flex: 1 }}>{t('paf.print.paste')}</span>
                 <span style={{ fontSize: 11, color: cssVar('text-faint') }}>Ctrl+V</span>
               </MenuItem>
               <div style={menuDividerStyle} />
@@ -3181,7 +3188,7 @@ function PrintContextMenu({
                 }}
               >
                 <RotateCcw size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                <span>Reset</span>
+                <span>{t('common.reset')}</span>
               </MenuItem>
               <MenuItem
                 onClick={() => {
@@ -3190,7 +3197,7 @@ function PrintContextMenu({
                 }}
               >
                 <LayoutGrid size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                <span>Arrange all</span>
+                <span>{t('paf.print.arrangeAll')}</span>
               </MenuItem>
               <div style={menuDividerStyle} />
               <MenuItem
@@ -3201,7 +3208,7 @@ function PrintContextMenu({
                 }}
               >
                 <Trash size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                <span>Remove from plate</span>
+                <span>{t('paf.print.removeFromPlate')}</span>
               </MenuItem>
             </>
           ) : (
@@ -3213,11 +3220,11 @@ function PrintContextMenu({
                 }}
               >
                 <LayoutGrid size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                <span>Place on plate</span>
+                <span>{t('paf.print.placeOnPlate')}</span>
               </MenuItem>
               <MenuItem onClick={runCopy}>
                 <Copy size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                <span style={{ flex: 1 }}>Copy</span>
+                <span style={{ flex: 1 }}>{t('common.copy')}</span>
                 <span style={{ fontSize: 11, color: cssVar('text-faint') }}>Ctrl+C</span>
               </MenuItem>
               <MenuItem
@@ -3227,7 +3234,7 @@ function PrintContextMenu({
                 }}
               >
                 <CopyPlus size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                <span>Duplicate</span>
+                <span>{t('common.duplicate')}</span>
               </MenuItem>
             </>
           )}
@@ -3243,7 +3250,7 @@ function PrintContextMenu({
                 }}
               >
                 <Crosshair size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                <span>Center here</span>
+                <span>{t('paf.print.centerHere')}</span>
               </MenuItem>
               <MenuItem
                 onClick={() => {
@@ -3252,7 +3259,7 @@ function PrintContextMenu({
                 }}
               >
                 <Orbit size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                <span>Reset orbit</span>
+                <span>{t('paf.print.resetOrbit')}</span>
               </MenuItem>
               <div style={menuDividerStyle} />
             </>
@@ -3268,7 +3275,7 @@ function PrintContextMenu({
             }}
           >
             <ClipboardPaste size={14} style={{ flex: 'none', opacity: 0.9 }} />
-            <span style={{ flex: 1 }}>Paste</span>
+            <span style={{ flex: 1 }}>{t('paf.print.paste')}</span>
             <span style={{ fontSize: 11, color: cssVar('text-faint') }}>Ctrl+V</span>
           </MenuItem>
           <MenuItem
@@ -3279,7 +3286,7 @@ function PrintContextMenu({
             }}
           >
             <LayoutGrid size={14} style={{ flex: 'none', opacity: 0.9 }} />
-            <span>Arrange all</span>
+            <span>{t('paf.print.arrangeAll')}</span>
           </MenuItem>
           <MenuItem
             disabled={bodies.length === 0}
@@ -3289,7 +3296,7 @@ function PrintContextMenu({
             }}
           >
             <Layers size={14} style={{ flex: 'none', opacity: 0.9 }} />
-            <span>Place all</span>
+            <span>{t('paf.print.placeAll')}</span>
           </MenuItem>
           <MenuItem
             onClick={() => {
@@ -3298,7 +3305,7 @@ function PrintContextMenu({
             }}
           >
             <Plus size={14} style={{ flex: 'none', opacity: 0.9 }} />
-            <span>New build plate</span>
+            <span>{t('paf.print.newBuildPlate')}</span>
           </MenuItem>
           {plates.length > 1 && target.kind === 'bed' && target.plateId ? (
             <MenuItem
@@ -3310,7 +3317,9 @@ function PrintContextMenu({
             >
               <Trash size={14} style={{ flex: 'none', opacity: 0.9 }} />
               <span>
-                Delete {plates.find((p) => p.id === target.plateId)?.name ?? 'plate'}
+                {t('paf.print.deletePlate', {
+                  name: plates.find((p) => p.id === target.plateId)?.name ?? t('paf.print.plateFallback'),
+                })}
               </span>
             </MenuItem>
           ) : null}
@@ -3322,7 +3331,7 @@ function PrintContextMenu({
             }}
           >
             <Focus size={14} style={{ flex: 'none', opacity: 0.9 }} />
-            <span>Reset view</span>
+            <span>{t('paf.print.resetView')}</span>
           </MenuItem>
         </>
       )}
@@ -3334,6 +3343,7 @@ function PrintContextMenu({
 }
 
 function PrintDialogShell({ onClose }: { onClose: () => void }) {
+  const t = useT();
   const bodies = usePrintStore((s) => s.bodies);
   const selectedIds = usePrintStore((s) => s.selectedIds);
   const plates = usePrintStore((s) => s.plates);
@@ -3672,7 +3682,11 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             const first = state.bodies.find((body) => body.bodyId === state.selectedIds[0]);
             useToastStore
               .getState()
-              .show(count === 1 && first ? `Copied ${first.name}` : `Copied ${count} parts`);
+              .show(
+                count === 1 && first
+                  ? t('paf.print.copiedItem', { name: first.name })
+                  : t('paf.print.copiedParts', { count }),
+              );
           }
           return;
         }
@@ -3773,11 +3787,11 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
         : 'custom';
 
   const activeToolPrompt = mirrorFace
-    ? 'Tap a face to mirror by it'
+    ? t('paf.print.promptMirrorFace')
     : layOnFace
-      ? 'Tap a face to lay flat'
+      ? t('paf.print.promptLayFace')
       : moveMode
-        ? 'Drag part or gizmo to move / rotate'
+        ? t('paf.print.promptMoveMode')
         : null;
 
   const dismissActiveTool = () => {
@@ -3803,12 +3817,12 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
       >
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
           <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.08em', color: cssVar('text-faint') }}>
-            BODIES ({onActivePlate.length}/{bodies.length})
+            {t('paf.print.bodiesCount', { on: onActivePlate.length, total: bodies.length })}
           </span>
           <button
             type="button"
-            title="List view"
-            aria-label="List view"
+            title={t('paf.print.listView')}
+            aria-label={t('paf.print.listView')}
             aria-pressed={bodyViewMode === 'list'}
             onClick={() => setBodyViewMode('list')}
             style={{
@@ -3828,8 +3842,8 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
           </button>
           <button
             type="button"
-            title="Thumbnail grid view"
-            aria-label="Thumbnail grid view"
+            title={t('paf.print.thumbGridView')}
+            aria-label={t('paf.print.thumbGridView')}
             aria-pressed={bodyViewMode === 'grid'}
             onClick={() => setBodyViewMode('grid')}
             style={{
@@ -3850,8 +3864,8 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
           {!isCompact ? (
             <button
               type="button"
-              title={sidebarWidth > 320 ? 'Collapse bodies pane' : 'Expand bodies pane'}
-              aria-label={sidebarWidth > 320 ? 'Collapse bodies pane' : 'Expand bodies pane'}
+              title={sidebarWidth > 320 ? t('paf.print.collapseBodies') : t('paf.print.expandBodies')}
+              aria-label={sidebarWidth > 320 ? t('paf.print.collapseBodies') : t('paf.print.expandBodies')}
               onClick={() => setSidebarWidth((w) => (w > 320 ? 264 : 440))}
               style={{
                 ...tinyBtn,
@@ -3868,17 +3882,17 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
         </div>
         <span style={{ display: 'inline-flex', gap: 4 }}>
           <button type="button" onClick={placeAll} style={tinyBtn}>
-            Place all
+            {t('paf.print.placeAll')}
           </button>
           <button type="button" onClick={() => clearPlate()} style={tinyBtn}>
-            Clear
+            {t('paf.print.clear')}
           </button>
         </span>
       </div>
       <div className="gcad-print-scroll" style={{ overflowY: 'auto', padding: '0 8px 10px', flex: 1, minHeight: 0 }}>
         {!isCompact ? (
           <div style={{ fontSize: 10, color: cssVar('text-faint'), padding: '0 4px 6px', lineHeight: 1.35 }}>
-            Drag a part onto any build plate, or check it to place on {activePlate?.name ?? 'the plate'}.
+            {t('paf.print.dragPartHint', { plate: activePlate?.name ?? t('paf.print.thePlate') })}
           </div>
         ) : null}
         <div
@@ -3970,7 +3984,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                     <input
                       type="checkbox"
                       checked={body.selected}
-                      aria-label={`Print ${body.name}`}
+                      aria-label={t('paf.print.printBodyAria', { name: body.name })}
                       onPointerDown={(event) => event.stopPropagation()}
                       onClick={(event) => event.stopPropagation()}
                       onChange={() => toggleBody(body.bodyId)}
@@ -4042,7 +4056,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                 <input
                   type="checkbox"
                   checked={body.selected}
-                  aria-label={`Print ${body.name}`}
+                  aria-label={t('paf.print.printBodyAria', { name: body.name })}
                   onPointerDown={(event) => event.stopPropagation()}
                   onClick={(event) => event.stopPropagation()}
                   onChange={() => toggleBody(body.bodyId)}
@@ -4073,9 +4087,9 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                         {bodyPlate.name}
                       </span>
                     ) : (
-                      <span>Off plate</span>
+                      <span>{t('paf.print.offPlate')}</span>
                     )}
-                    {body.visible === false ? <span>· hidden</span> : null}
+                    {body.visible === false ? <span>{t('paf.print.hiddenTag')}</span> : null}
                   </span>
                 </div>
               </div>
@@ -4083,7 +4097,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
           })}
         </div>
         {bodies.length === 0 ? (
-          <div style={{ fontSize: 11, color: cssVar('text-muted'), padding: 8 }}>No solids in this design.</div>
+          <div style={{ fontSize: 11, color: cssVar('text-muted'), padding: 8 }}>{t('paf.print.noSolids')}</div>
         ) : null}
       </div>
     </>
@@ -4092,7 +4106,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
   const toolIconSize = isTabletPortrait ? 17 : 20;
   const toolsAndSelectedContent = (
     <>
-      <Section title="Tools">
+      <Section title={t('paf.print.toolsSection')}>
         <div
           style={{
             display: 'grid',
@@ -4104,11 +4118,11 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
         >
           <ToolButton
             icon={<Move3d size={toolIconSize} />}
-            label="Move"
+            label={t('paf.print.toolMove')}
             compact={isTabletPortrait}
             active={moveMode}
             disabled={onAnyPlate.length === 0}
-            title="Move and rotate the selected parts"
+            title={t('paf.print.toolMoveTitle')}
             onClick={() => {
               const turningOn = !moveMode;
               setMirrorMode(false);
@@ -4118,11 +4132,11 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
           />
           <ToolButton
             icon={<MirrorRectangular size={toolIconSize} />}
-            label="Mirror"
+            label={t('paf.print.mirror')}
             compact={isTabletPortrait}
             active={mirrorFace}
             disabled={onAnyPlate.length === 0}
-            title="Hover a face and click to mirror by it"
+            title={t('paf.print.toolMirrorTitle')}
             onClick={() => {
               setMoveMode(false);
               if (mirrorFace) {
@@ -4136,11 +4150,11 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
           />
           <ToolButton
             icon={<Layers size={toolIconSize} />}
-            label="Lay"
+            label={t('paf.print.toolLay')}
             compact={isTabletPortrait}
             active={layOnFace}
             disabled={onAnyPlate.length === 0}
-            title="Lay a part flat on a face"
+            title={t('paf.print.toolLayTitle')}
             onClick={() => {
               setMoveMode(false);
               setMirrorMode(false);
@@ -4154,41 +4168,41 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
           />
           <ToolButton
             icon={<RotateCcw size={toolIconSize} />}
-            label="Reset"
+            label={t('common.reset')}
             compact={isTabletPortrait}
             disabled={!canTransform}
-            title="Upright, back in the middle of the plate"
+            title={t('paf.print.toolResetTitle')}
             onClick={() => resetBodies(placedSelected.map((body) => body.bodyId))}
           />
           <ToolButton
             icon={<Trash size={toolIconSize} />}
-            label="Remove"
+            label={t('paf.print.toolRemove')}
             compact={isTabletPortrait}
             disabled={selectedIds.length === 0}
-            title="Take the selected parts off the plate"
+            title={t('paf.print.toolRemoveTitle')}
             onClick={() => removeFromPlate(selectedIds)}
           />
           <ToolButton
             icon={<LayoutGrid size={toolIconSize} />}
-            label="Arrange"
+            label={t('paf.print.toolArrange')}
             compact={isTabletPortrait}
             disabled={onActivePlate.length === 0}
-            title="Auto-orient for minimal overhangs and pack parts onto this plate (0°, 90°, 45°)"
+            title={t('paf.print.toolArrangeTitle')}
             onClick={() => arrange(undefined, { autoOrient: true })}
           />
         </div>
         <div style={{ fontSize: 10, color: cssVar('text-muted') }}>
           {mirrorFace
-            ? 'Tap or click a face to mirror by it.'
+            ? t('paf.print.hintMirrorFace')
             : layOnFace
-              ? 'Tap or click a face on any part to lay it flat.'
+              ? t('paf.print.hintLayFace')
               : moveMode
-                ? 'Tap a part to grab the move/rotate gizmo.'
-                : 'Pick a part, then a tool.'}
+                ? t('paf.print.hintMoveMode')
+                : t('paf.print.hintPickTool')}
         </div>
       </Section>
 
-      <Section title="Selected parts">
+      <Section title={t('paf.print.selectedParts')}>
         {selectedBodies.length > 0 ? (
           <>
             <div
@@ -4201,7 +4215,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
               }}
             >
               <div style={{ fontSize: 12, fontWeight: 600 }}>
-                {selected ? selected.name : `${selectedBodies.length} parts selected`}
+                {selected ? selected.name : t('paf.print.partsSelected', { count: selectedBodies.length })}
               </div>
               {selected ? (
                 <div
@@ -4213,7 +4227,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                 >
                   {selected.width.toFixed(1)} × {selected.depth.toFixed(1)} mm
                   {selected.triangles
-                    ? ` · ${selected.triangles.toLocaleString()} tris`
+                    ? t('paf.print.trisCount', { count: selected.triangles.toLocaleString() })
                     : ''}
                 </div>
               ) : null}
@@ -4222,7 +4236,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
               <>
                 {!selected.selected ? (
                   <div style={{ fontSize: 10, color: cssVar('text-faint') }}>
-                    Not on the plate. Check it in Bodies to place it.
+                    {t('paf.print.notOnPlateHint')}
                   </div>
                 ) : null}
                 {isTabletPortrait ? (
@@ -4327,13 +4341,13 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
               </>
             ) : (
               <div style={{ fontSize: 10, color: cssVar('text-muted') }}>
-                Shift/Ctrl-click rows or parts to select several.
+                {t('paf.print.multiSelectHint')}
               </div>
             )}
           </>
         ) : (
           <div style={{ fontSize: 11, color: cssVar('text-muted') }}>
-            Tap a part on the plate or pick one in Bodies.
+            {t('paf.print.tapPartHint')}
           </div>
         )}
       </Section>
@@ -4341,9 +4355,9 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
   );
 
   const buildPlateSection = (
-    <Section title={plates.length > 1 ? `Build plate · ${activePlate?.name ?? ''}` : 'Build plate'}>
+    <Section title={plates.length > 1 ? t('paf.print.buildPlateNamed', { name: activePlate?.name ?? '' }) : t('paf.print.buildPlate')}>
       <select
-        aria-label="Plate preset"
+        aria-label={t('paf.print.platePresetAria')}
         value={plateSelectValue}
         onChange={(event) => {
           const val = event.target.value;
@@ -4383,7 +4397,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
         }}
       >
         {docProfiles.length > 0 ? (
-          <optgroup label="Design Print Profiles" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
+          <optgroup label={t('paf.print.designPrintProfiles')} style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
             {docProfiles.map((dp) => (
               <option
                 key={dp.id}
@@ -4396,7 +4410,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
           </optgroup>
         ) : null}
         {extraSavedPrinters.length > 0 ? (
-          <optgroup label="My Printers" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
+          <optgroup label={t('paf.pp.myPrinters')} style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
             {extraSavedPrinters.map((sp) => (
               <option
                 key={sp.id}
@@ -4408,7 +4422,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             ))}
           </optgroup>
         ) : null}
-        <optgroup label="Printer Presets" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
+        <optgroup label={t('paf.print.printerPresets')} style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
           {PRINTER_PRESETS.map((preset) => (
             <option
               key={preset.presetId}
@@ -4420,7 +4434,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
           ))}
         </optgroup>
         <option value="custom" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
-          Custom
+          {t('paf.print.custom')}
         </option>
       </select>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: isTabletPortrait ? 6 : 8 }}>
@@ -4433,7 +4447,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
 
   const qualityAndFileSections = (
     <>
-      <Section title="Mesh quality">
+      <Section title={t('paf.print.meshQuality')}>
         <div style={{ display: 'flex', gap: 4 }}>
           {(Object.keys(PRINT_QUALITIES) as PrintQuality[]).map((key) => (
             <button
@@ -4450,12 +4464,12 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
         {!isTabletPortrait ? (
           <div style={{ fontSize: 10, color: cssVar('text-faint') }}>
             {PRINT_QUALITIES[quality].detail}
-            {loading ? ' · building…' : ''}
+            {loading ? t('paf.print.buildingSuffix') : ''}
           </div>
         ) : null}
       </Section>
 
-      <Section title="File">
+      <Section title={t('paf.print.fileSection')}>
         <div style={{ display: 'flex', gap: 4 }}>
           <button type="button" onClick={() => setFormat('stl')} style={segStyle(format === 'stl')}>
             STL
@@ -4471,14 +4485,14 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
               onClick={() => setExportScope('active', null)}
               style={segStyle(exportScope === 'active' || format === 'stl')}
             >
-              {exportTargetPlate ? exportTargetPlate.name : 'One plate'}
+              {exportTargetPlate ? exportTargetPlate.name : t('paf.print.onePlate')}
             </button>
             <button
               type="button"
               onClick={() => setExportScope('all')}
               style={segStyle(exportScope === 'all' && format === '3mf')}
             >
-              All plates (ZIP)
+              {t('paf.print.allPlatesZip')}
             </button>
           </div>
         ) : null}
@@ -4486,9 +4500,9 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
           <div style={{ fontSize: 10, color: cssVar('text-faint') }}>
             {format === '3mf'
               ? plates.length > 1 && exportScope === 'all'
-                ? 'Exports a ZIP with one standard 3MF per plate (preserves colors without touching slicer profiles).'
-                : 'Every body stays a separate object in one file.'
-              : 'One merged mesh for this plate. Use 3MF for multiple plates or bodies.'}
+                ? t('paf.print.fileHintZip')
+                : t('paf.print.fileHint3mf')
+              : t('paf.print.fileHintStl')}
           </div>
         ) : null}
       </Section>
@@ -4540,7 +4554,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             flexShrink: 0,
           }}
         >
-          Done
+          {t('common.done')}
         </button>
       </div>
     ) : null;
@@ -4549,8 +4563,8 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
     isTabletLandscape && !tabletDrawerOpen ? (
       <button
         type="button"
-        title="Show print controls panel"
-        aria-label="Show print controls panel"
+        title={t('paf.print.showPanelTitle')}
+        aria-label={t('paf.print.showPanelTitle')}
         onClick={() => setTabletDrawerOpen(true)}
         style={{
           pointerEvents: 'auto',
@@ -4571,7 +4585,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
         }}
       >
         <PanelRightOpen size={14} />
-        <span>Panel</span>
+        <span>{t('paf.print.panel')}</span>
       </button>
     ) : null;
 
@@ -4638,7 +4652,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label="3D Print"
+        aria-label={t('paf.print.title')}
         data-layout-mode={layoutMode}
         style={{
           ...dialogFrameStyle,
@@ -4671,20 +4685,24 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: isPhone ? 8 : 14, minWidth: 0 }}>
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: isPhone ? 14 : 15, fontWeight: 600, whiteSpace: 'nowrap' }}>3D Print</div>
+              <div style={{ fontSize: isPhone ? 14 : 15, fontWeight: 600, whiteSpace: 'nowrap' }}>{t('paf.print.title')}</div>
               {!isPhone ? (
                 <div style={{ fontSize: 11, color: cssVar('text-muted'), marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {plates.length > 1 ? `${activePlate?.name ?? 'Plate'} · ` : ''}
-                  {onActivePlate.length} of {bodies.length} {bodies.length === 1 ? 'body' : 'bodies'} on{' '}
-                  {plates.length > 1 ? 'this plate' : 'the plate'}
-                  {triangles > 0 ? ` · ${triangles.toLocaleString()} triangles` : ''}
+                  {t('paf.print.headerSummary', {
+                    prefix: plates.length > 1 ? `${activePlate?.name ?? t('paf.print.plateShort')} · ` : '',
+                    on: onActivePlate.length,
+                    total: bodies.length,
+                    bodyWord: bodies.length === 1 ? t('paf.print.bodySingular') : t('paf.print.bodyPlural'),
+                    plateRef: plates.length > 1 ? t('paf.print.thisPlate') : t('paf.print.thePlate'),
+                    tris: triangles > 0 ? t('paf.print.trianglesSuffix', { count: triangles.toLocaleString() }) : '',
+                  })}
                 </div>
               ) : null}
             </div>
             <button
               type="button"
               onClick={() => addPlate()}
-              title="Add another build plate"
+              title={t('paf.print.addPlateTitle')}
               style={{
                 height: isPhone ? 28 : 34,
                 padding: isPhone ? '0 9px' : '0 12px',
@@ -4702,15 +4720,15 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
               }}
             >
               <Plus size={isPhone ? 13 : 15} />
-              {isPhone ? 'Plate' : 'New Build Plate'}
+              {isPhone ? t('paf.print.plateShort') : t('paf.print.newBuildPlateCap')}
             </button>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: isPhone ? 4 : 6, flexShrink: 0 }}>
             {!fillViewport ? (
               <button
                 type="button"
-                aria-label={maximized ? 'Restore print window' : 'Maximize print window'}
-                title={maximized ? 'Restore' : 'Maximize'}
+                aria-label={maximized ? t('paf.print.restoreWindow') : t('paf.print.maximizeWindow')}
+                title={maximized ? t('paf.print.restore') : t('paf.pp.maximize')}
                 onClick={() => setMaximized((value) => !value)}
                 style={{
                   width: 30,
@@ -4730,8 +4748,8 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             ) : null}
             <button
               type="button"
-              aria-label="Undo print change"
-              title="Undo (Ctrl+Z)"
+              aria-label={t('paf.print.undoAria')}
+              title={t('paf.svg.undoTitle')}
               disabled={past.length === 0}
               onClick={undo}
               style={{
@@ -4752,8 +4770,8 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             </button>
             <button
               type="button"
-              aria-label="Redo print change"
-              title="Redo (Ctrl+Shift+Z)"
+              aria-label={t('paf.print.redoAria')}
+              title={t('paf.svg.redoTitle')}
               disabled={future.length === 0}
               onClick={redo}
               style={{
@@ -4774,7 +4792,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             </button>
             <button
               type="button"
-              aria-label="Close 3D print"
+              aria-label={t('paf.print.closeAria')}
               onClick={onClose}
               style={{
                 width: isPhone ? 28 : 30,
@@ -4809,7 +4827,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             {/* Phone tab bar — always reachable without crushing the 3D bed */}
             <div
               role="tablist"
-              aria-label="3D Print panels"
+              aria-label={t('paf.print.panelsAria')}
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -4828,7 +4846,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                 style={compactTabBtnStyle(phoneTab === 'bodies')}
               >
                 <Box size={13} />
-                <span>Bodies ({onActivePlate.length})</span>
+                <span>{t('paf.print.bodiesTab', { count: onActivePlate.length })}</span>
               </button>
               <button
                 type="button"
@@ -4838,7 +4856,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                 style={compactTabBtnStyle(phoneTab === 'tools')}
               >
                 <Move3d size={13} />
-                <span>Tools</span>
+                <span>{t('paf.print.toolsSection')}</span>
                 {activeToolPrompt ? (
                   <span
                     style={{
@@ -4859,12 +4877,12 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                 style={compactTabBtnStyle(phoneTab === 'plate')}
               >
                 <SlidersHorizontal size={13} />
-                <span>Plate</span>
+                <span>{t('paf.print.plateShort')}</span>
               </button>
               <button
                 type="button"
-                aria-label={phoneTab ? 'Collapse panel' : 'Expand tools panel'}
-                title={phoneTab ? 'Collapse panel for full-screen view' : 'Open panel'}
+                aria-label={phoneTab ? t('paf.print.collapsePanelAria') : t('paf.print.expandPanelAria')}
+                title={phoneTab ? t('paf.print.collapsePanelTitle') : t('paf.print.openPanelTitle')}
                 onClick={() => setPhoneTab((prev) => (prev ? null : 'tools'))}
                 style={{
                   width: 32,
@@ -4999,7 +5017,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
               >
                 <div
                   role="tablist"
-                  aria-label="3D Print panels"
+                  aria-label={t('paf.print.panelsAria')}
                   style={{
                     display: 'flex',
                     alignItems: 'center',
@@ -5018,7 +5036,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                     style={compactTabBtnStyle(tabletTab === 'bodies')}
                   >
                     <Box size={12} />
-                    <span>Bodies ({onActivePlate.length})</span>
+                    <span>{t('paf.print.bodiesTab', { count: onActivePlate.length })}</span>
                   </button>
                   <button
                     type="button"
@@ -5028,7 +5046,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                     style={compactTabBtnStyle(tabletTab === 'tools')}
                   >
                     <Move3d size={12} />
-                    <span>Tools</span>
+                    <span>{t('paf.print.toolsSection')}</span>
                   </button>
                   <button
                     type="button"
@@ -5038,12 +5056,12 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                     style={compactTabBtnStyle(tabletTab === 'plate')}
                   >
                     <SlidersHorizontal size={12} />
-                    <span>Plate</span>
+                    <span>{t('paf.print.plateShort')}</span>
                   </button>
                   <button
                     type="button"
-                    title="Hide panel for full-width 3D view"
-                    aria-label="Hide print controls panel"
+                    title={t('paf.print.hidePanelTitle')}
+                    aria-label={t('paf.print.hidePanelAria')}
                     onClick={() => setTabletDrawerOpen(false)}
                     style={{
                       width: 28,
@@ -5106,7 +5124,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             >
               {bodiesPanelContent}
               <div
-                title="Drag to resize bodies pane"
+                title={t('paf.print.resizeBodiesTitle')}
                 onPointerDown={(event) => {
                   if (event.button !== 0) return;
                   event.stopPropagation();
@@ -5193,23 +5211,26 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             ) : note ? (
               <span style={{ color: cssVar('danger') }}>{note}</span>
             ) : loading ? (
-              <span style={{ color: cssVar('text-muted') }}>Building plate meshes…</span>
+              <span style={{ color: cssVar('text-muted') }}>{t('paf.print.buildingMeshes')}</span>
             ) : isCompact ? (
               <span style={{ color: cssVar('text-muted') }}>
-                {onActivePlate.length}/{bodies.length} on {activePlate?.name ?? 'plate'}
-                {triangles > 0 && !isPhone ? ` · ${triangles.toLocaleString()} tris` : ''}
+                {t('paf.print.compactFooter', {
+                  on: onActivePlate.length,
+                  total: bodies.length,
+                  plate: activePlate?.name ?? t('paf.print.plateFallback'),
+                  tris: triangles > 0 && !isPhone ? t('paf.print.trisCount', { count: triangles.toLocaleString() }) : '',
+                })}
               </span>
             ) : (
               <span style={{ color: cssVar('text-muted') }}>
-                Left-drag empty space orbits · drag a part to move it · right-click part for options ·
-                Ctrl+C / Ctrl+V copy &amp; paste · Ctrl+Z undo · Esc cancels · rings snap at 45° / 90°.
+                {t('paf.print.desktopFooter')}
               </span>
             )}
           </div>
           <div style={{ display: 'flex', gap: 8, flex: 'none' }}>
             {!isPhone ? (
               <button type="button" onClick={onClose} style={actionStyle()}>
-                Close
+                {t('common.close')}
               </button>
             ) : null}
             <div ref={exportMenuRef} style={{ position: 'relative', display: 'inline-flex' }}>
@@ -5233,18 +5254,21 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                 <Download size={14} />
                 {isExportAll
                   ? isPhone
-                    ? 'Export All · ZIP'
-                    : 'Export All Plates · ZIP'
+                    ? t('paf.print.exportAllZipShort')
+                    : t('paf.print.exportAllZip')
                   : isPhone
-                    ? `Export ${format === '3mf' ? '3MF' : 'STL'}`
-                    : `Export ${exportTargetPlate?.name ? `${exportTargetPlate.name} · ` : ''}${format === '3mf' ? '3MF' : 'STL'}`}
+                    ? t('paf.print.exportFmt', { fmt: format === '3mf' ? '3MF' : 'STL' })
+                    : t('paf.print.exportPlateFmt', {
+                        prefix: exportTargetPlate?.name ? `${exportTargetPlate.name} · ` : '',
+                        fmt: format === '3mf' ? '3MF' : 'STL',
+                      })}
               </button>
               <button
                 type="button"
-                aria-label="Choose plate to export"
+                aria-label={t('paf.print.choosePlateExportAria')}
                 aria-expanded={exportMenuOpen}
                 aria-haspopup="menu"
-                title="Choose plate or all plates to export"
+                title={t('paf.print.choosePlateExportTitle')}
                 onClick={() => setExportMenuOpen((v) => !v)}
                 style={{
                   ...actionStyle(true, false),
@@ -5262,7 +5286,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
               {exportMenuOpen ? (
                 <div
                   role="menu"
-                  aria-label="Export plate selection"
+                  aria-label={t('paf.print.exportPlateSelectionAria')}
                   style={{
                     position: 'absolute',
                     right: 0,
@@ -5290,7 +5314,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                       padding: '4px 8px 2px',
                     }}
                   >
-                    Export Target
+                    {t('paf.print.exportTarget')}
                   </div>
                   {plates.length > 1 ? (
                     <div
@@ -5330,15 +5354,15 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                         <span style={{ width: 14, display: 'inline-flex', justifyContent: 'center' }}>
                           {isExportAll ? <Check size={13} /> : null}
                         </span>
-                        <span style={{ flex: 1 }}>All plates (ZIP of 3MFs)</span>
+                        <span style={{ flex: 1 }}>{t('paf.print.allPlatesZipMenu')}</span>
                         <span style={{ fontSize: 10, color: cssVar('text-faint') }}>
                           {onAnyPlate.length}p
                         </span>
                       </button>
                       <button
                         type="button"
-                        title="Export all plates now"
-                        aria-label="Export all plates now"
+                        title={t('paf.print.exportAllNowTitle')}
+                        aria-label={t('paf.print.exportAllNowTitle')}
                         disabled={loading || onAnyPlate.length === 0}
                         onClick={() => {
                           if (format !== '3mf') setFormat('3mf');
@@ -5420,13 +5444,13 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                             {p.name}
                           </span>
                           <span style={{ fontSize: 10, color: cssVar('text-faint'), flex: 'none' }}>
-                            {count} {count === 1 ? 'part' : 'parts'}
+                            {count} {count === 1 ? t('paf.print.partSingular') : t('paf.print.partPlural')}
                           </span>
                         </button>
                         <button
                           type="button"
-                          title={`Export ${p.name} now`}
-                          aria-label={`Export ${p.name} now`}
+                          title={t('paf.print.exportPlateNow', { name: p.name })}
+                          aria-label={t('paf.print.exportPlateNow', { name: p.name })}
                           disabled={loading || count === 0}
                           onClick={() => {
                             setExportScope('active', p.id);
@@ -5466,7 +5490,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             onPointerMove={onResizePointerMove}
             onPointerUp={onResizePointerUp}
             onPointerCancel={onResizePointerUp}
-            title="Drag to resize"
+            title={t('paf.aiChat.dragResizeTitle')}
             style={{
               position: 'absolute',
               right: 0,
@@ -5531,8 +5555,8 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                   }}
                 >
                   {sidebarDrag.hoverPlateName
-                    ? `Drop onto ${sidebarDrag.hoverPlateName}`
-                    : 'Drag onto a build plate'}
+                    ? t('paf.print.dropOntoPlate', { name: sidebarDrag.hoverPlateName })
+                    : t('paf.print.dragOntoPlate')}
                 </span>
               </div>
             </div>,

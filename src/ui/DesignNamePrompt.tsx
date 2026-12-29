@@ -5,6 +5,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useDocumentStore } from '../core/commands/store';
 import { validateDesignName } from '../core/io/designLibrary';
+import { useT } from '../i18n';
 import { useDesignStore } from '../session/designStore';
 import { cssVar } from './theme';
 
@@ -15,6 +16,7 @@ export function DesignNamePrompt() {
   const activeId = useDesignStore((s) => s.activeId);
   const closeNamePrompt = useDesignStore((s) => s.closeNamePrompt);
   const saveNamePrompt = useDesignStore((s) => s.saveNamePrompt);
+  const t = useT();
 
   const [draft, setDraft] = useState(name);
   const [touched, setTouched] = useState(false);
@@ -56,19 +58,19 @@ export function DesignNamePrompt() {
     >
       <form
         role="dialog"
-        aria-label="Name this design"
+        aria-label={t('ws.namePrompt.title')}
         onSubmit={(event) => {
           event.preventDefault();
           submit();
         }}
         style={panel}
       >
-        <h2 style={title}>Name this design</h2>
-        <p style={hint}>It is saved to your library under this name.</p>
+        <h2 style={title}>{t('ws.namePrompt.title')}</h2>
+        <p style={hint}>{t('ws.namePrompt.hint')}</p>
         <input
           ref={inputRef}
           value={draft}
-          aria-label="Design name"
+          aria-label={t('ws.namePrompt.designNameAria')}
           autoComplete="off"
           spellCheck={false}
           onChange={(event) => {
@@ -92,10 +94,10 @@ export function DesignNamePrompt() {
         ) : null}
         <div style={row}>
           <button type="button" onClick={closeNamePrompt} style={cancel}>
-            Cancel
+            {t('common.cancel')}
           </button>
           <button type="submit" style={save}>
-            Save
+            {t('common.save')}
           </button>
         </div>
       </form>

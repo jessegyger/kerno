@@ -61,6 +61,7 @@ import {
 } from './ToolHudShell';
 import { cssVar } from './theme';
 import { LengthUnitLabel } from './UnitLabel';
+import { useT, type I18nKey } from '../i18n';
 
 function heldLength(value: string): number | null {
   if (!value.trim()) return null;
@@ -101,6 +102,7 @@ function heldCount(value: string): number | null {
  * when the mouse stops. A typed length or angle replaces that text and holds.
  */
 export function LineToolHud() {
+  const t = useT();
   const mode = useSketchStore((s) => s.mode);
   const tool = useSketchStore((s) => s.tool);
   const showOrigin = useSketchStore((s) => s.showOrigin);
@@ -502,33 +504,33 @@ export function LineToolHud() {
     (feature) => feature.type === 'sketch' && !feature.suppressed,
   );
   if (pickMode) {
-    const toolLabel: Record<string, string> = {
-      line: 'Line',
-      rectangle: 'Rectangle',
-      circle: 'Circle',
-      arc: 'Arc',
-      ellipse: 'Ellipse',
-      spline: 'Spline',
-      polygon: 'Polygon',
-      trim: 'Trim',
-      extend: 'Extend',
-      mirror: 'Mirror',
-      offset: 'Offset',
-      sketchFillet: 'Fillet',
-      chamfer: 'Chamfer',
-      sketchMove: 'Move',
-      patternRect: 'Rectangular Pattern',
-      patternCirc: 'Circular Pattern',
+    const toolLabelKey: Record<string, I18nKey> = {
+      line: 'hudB.sketch.tool.line',
+      rectangle: 'hudB.sketch.tool.rectangle',
+      circle: 'hudB.sketch.tool.circle',
+      arc: 'hudB.sketch.tool.arc',
+      ellipse: 'hudB.sketch.tool.ellipse',
+      spline: 'hudB.sketch.tool.spline',
+      polygon: 'hudB.sketch.tool.polygon',
+      trim: 'hudB.sketch.tool.trim',
+      extend: 'hudB.sketch.tool.extend',
+      mirror: 'hudB.sketch.tool.mirror',
+      offset: 'hudB.sketch.tool.offset',
+      sketchFillet: 'hudB.sketch.tool.fillet',
+      chamfer: 'hudB.sketch.tool.chamfer',
+      sketchMove: 'hudB.sketch.tool.move',
+      patternRect: 'hudB.sketch.tool.patternRect',
+      patternCirc: 'hudB.sketch.tool.patternCirc',
     };
-    const label = toolLabel[tool] ?? 'Sketch';
+    const label = toolLabelKey[tool] ? t(toolLabelKey[tool]) : t('hudB.patternPath.sketch');
     const prompt =
       mode === 'pick-sketch'
         ? hasVisibleSketch
-          ? 'Pick an existing sketch or closed profile to edit'
-          : 'No sketches found — create a sketch first'
+          ? t('hudB.sketch.pickSketchPrompt')
+          : t('hudB.sketch.noSketchesPrompt')
         : showOrigin
-          ? 'Pick an origin plane, closed sketch, or ViewCube face'
-          : 'Pick a solid face, closed sketch, or ViewCube face';
+          ? t('hudB.sketch.pickOriginPlanePrompt')
+          : t('hudB.sketch.pickFaceOrSketchPrompt');
     return (
       <ToolHudShell
         as="div"
@@ -536,7 +538,7 @@ export function LineToolHud() {
         toolId={tool}
         title={label}
         onClose={cancelDraw}
-        closeLabel={`Cancel ${label}`}
+        closeLabel={t('hudB.sketch.cancelTool', { tool: label })}
       >
         <HudStatusPill category="sketch" active>
           <span style={{ color: cssVar('text-muted'), fontSize: 12 }}>{prompt}</span>
@@ -583,36 +585,36 @@ export function LineToolHud() {
     const canOk = Boolean(offsetsResult && offsetsResult.offsets.length > 0);
     const axis1Label =
       patternPick === 'axis1Start'
-        ? 'Axis 1: Pick Start'
+        ? t('hudB.sketch.axis1PickStart')
         : patternPick === 'axis1End'
-          ? 'Axis 1: Pick End'
+          ? t('hudB.sketch.axis1PickEnd')
           : patternAxis1Start && patternAxis1End
-            ? 'Axis 1 ✓'
-            : 'Axis 1';
+            ? t('hudB.sketch.axis1Done')
+            : t('hudB.pattern.axis1');
     const axis2Label =
       patternPick === 'axis2Start'
-        ? 'Axis 2: Pick Start'
+        ? t('hudB.sketch.axis2PickStart')
         : patternPick === 'axis2End'
-          ? 'Axis 2: Pick End'
+          ? t('hudB.sketch.axis2PickEnd')
           : patternAxis2Start && patternAxis2End
-            ? 'Axis 2 ✓'
-            : 'Axis 2';
+            ? t('hudB.sketch.axis2Done')
+            : t('hudB.pattern.axis2');
     const first1Label =
       patternPick === 'axis1Start'
-        ? 'Axis 1: Pick start'
+        ? t('hudB.sketch.axis1PickStartLower')
         : patternPick === 'axis1End'
-          ? 'Axis 1: Pick copy 2'
+          ? t('hudB.sketch.axis1PickCopy2')
           : patternAxis1Start && patternAxis1End
-            ? 'Axis 1 ✓'
-            : 'Axis 1';
+            ? t('hudB.sketch.axis1Done')
+            : t('hudB.pattern.axis1');
     const first2Label =
       patternPick === 'axis2Start'
-        ? 'Axis 2: Pick start'
+        ? t('hudB.sketch.axis2PickStartLower')
         : patternPick === 'axis2End'
-          ? 'Axis 2: Pick copy 2'
+          ? t('hudB.sketch.axis2PickCopy2')
           : patternAxis2Start && patternAxis2End
-            ? 'Axis 2 ✓'
-            : 'Axis 2';
+            ? t('hudB.sketch.axis2Done')
+            : t('hudB.pattern.axis2');
 
     const launchQuickPatternAxisLine = (axis: 1 | 2) => {
       const snap = useSketchStore.getState();
@@ -637,7 +639,7 @@ export function LineToolHud() {
         patternPick: snap.patternPick,
         patternEditDirs: snap.patternEditDirs,
       };
-      launchQuickConstructionLine('Rectangular Pattern', (lineId) => {
+      launchQuickConstructionLine(t('hudB.sketch.tool.patternRect'), (lineId) => {
         const ends = resolveSketchLineEndpoints(saved.sketchId, lineId);
         let nextAxis1Start = saved.patternAxis1Start;
         let nextAxis1End = saved.patternAxis1End;
@@ -714,32 +716,32 @@ export function LineToolHud() {
       <ToolHudShell
         category="sketch"
         toolId="patternRect"
-        title="Rect Pattern"
+        title={t('hudB.patternRect.title')}
         onSubmit={confirmPatternRect}
         onClose={cancelSketch}
-        closeLabel="Cancel rectangular pattern"
+        closeLabel={t('hudB.patternRect.cancel')}
       >
-        <HudSegmented ariaLabel="Pattern mode">
+        <HudSegmented ariaLabel={t('hudB.pattern.modeAria')}>
           <AdaptiveSketchBtn
             on={patternMode === 'distance'}
             ariaPressed={patternMode === 'distance'}
             onClick={() => setPatternMode('distance')}
           >
-            Distance
+            {t('hudB.pattern.distance')}
           </AdaptiveSketchBtn>
           <AdaptiveSketchBtn
             on={patternMode === 'points'}
             ariaPressed={patternMode === 'points'}
             onClick={() => setPatternMode('points')}
           >
-            Between Points
+            {t('hudB.pattern.betweenPoints')}
           </AdaptiveSketchBtn>
           <AdaptiveSketchBtn
             on={patternMode === 'first'}
             ariaPressed={patternMode === 'first'}
             onClick={() => setPatternMode('first')}
           >
-            First Point
+            {t('hudB.pattern.firstPoint')}
           </AdaptiveSketchBtn>
         </HudSegmented>
 
@@ -750,13 +752,13 @@ export function LineToolHud() {
             onClick={() => setPatternPick('objects')}
             style={mirrorPillHit(patternPick === 'objects' || (patternMode === 'distance' && totalPatternObjectCount > 0))}
           >
-            {totalPatternObjectCount > 0 ? `Objects (${totalPatternObjectCount})` : 'Objects'}
+            {totalPatternObjectCount > 0 ? t('hudB.pattern.objectsCount', { count: totalPatternObjectCount }) : t('hudB.pattern.objects')}
           </button>
           {totalPatternObjectCount > 0 ? (
             <button
               type="button"
-              aria-label="Clear objects"
-              title="Clear selected objects"
+              aria-label={t('hudB.pattern.clearObjects')}
+              title={t('hudB.pattern.clearSelectedObjects')}
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -772,11 +774,11 @@ export function LineToolHud() {
         {patternMode === 'distance' ? (
           <>
             <AdaptiveRectAxes gridStyle={axisStackStyle}>
-              <AdaptiveRectAxisRow title="Axis 1">
-                <HorizontalOnlyAxisLabel style={axisLabelStyle}>Axis 1</HorizontalOnlyAxisLabel>
+              <AdaptiveRectAxisRow title={t('hudB.pattern.axis1')}>
+                <HorizontalOnlyAxisLabel style={axisLabelStyle}>{t('hudB.pattern.axis1')}</HorizontalOnlyAxisLabel>
                 <QtyNumberField
-                  title="Axis 1 quantity"
-                  ariaLabel="Axis 1 quantity"
+                  title={t('hudB.pattern.axis1Qty')}
+                  ariaLabel={t('hudB.pattern.axis1Qty')}
                   value={patternCount1}
                   onChange={setPatternCount1}
                 />
@@ -786,7 +788,7 @@ export function LineToolHud() {
                     horizontalWidth={56}
                     value={patternDist1.replace(/mm$/i, '')}
                     placeholder="0"
-                    aria-label="Axis 1 distance in millimeters"
+                    aria-label={t('hudB.pattern.axis1DistAria')}
                     inputMode="decimal"
                     autoComplete="off"
                     spellCheck={false}
@@ -798,12 +800,12 @@ export function LineToolHud() {
                 </SketchBoxLabel>
               </AdaptiveRectAxisRow>
 
-              <AdaptiveRectAxisRow title="Axis 2">
-                <HorizontalOnlyAxisLabel style={axisLabelStyle}>Axis 2</HorizontalOnlyAxisLabel>
+              <AdaptiveRectAxisRow title={t('hudB.pattern.axis2')}>
+                <HorizontalOnlyAxisLabel style={axisLabelStyle}>{t('hudB.pattern.axis2')}</HorizontalOnlyAxisLabel>
                 {showAxis2Qty ? (
                   <QtyNumberField
-                    title="Axis 2 quantity"
-                    ariaLabel="Axis 2 quantity"
+                    title={t('hudB.pattern.axis2Qty')}
+                    ariaLabel={t('hudB.pattern.axis2Qty')}
                     value={patternCount2}
                     onChange={setPatternCount2}
                   />
@@ -814,7 +816,7 @@ export function LineToolHud() {
                     horizontalWidth={56}
                     value={patternDist2.replace(/mm$/i, '')}
                     placeholder="0"
-                    aria-label="Axis 2 distance in millimeters"
+                    aria-label={t('hudB.pattern.axis2DistAria')}
                     inputMode="decimal"
                     autoComplete="off"
                     spellCheck={false}
@@ -827,26 +829,26 @@ export function LineToolHud() {
               </AdaptiveRectAxisRow>
             </AdaptiveRectAxes>
 
-            <HudSegmented ariaLabel="Distance step type">
+            <HudSegmented ariaLabel={t('hudB.pattern.stepTypeAria')}>
               <AdaptiveSketchBtn
                 on={patternStepType === 'total'}
                 ariaPressed={patternStepType === 'total'}
                 onClick={() => setPatternStepType('total')}
               >
-                Total
+                {t('hudB.pattern.total')}
               </AdaptiveSketchBtn>
               <AdaptiveSketchBtn
                 on={patternStepType === 'spacing'}
                 ariaPressed={patternStepType === 'spacing'}
                 onClick={() => setPatternStepType('spacing')}
               >
-                Spacing
+                {t('hudB.pattern.spacing')}
               </AdaptiveSketchBtn>
             </HudSegmented>
           </>
         ) : patternMode === 'first' ? (
           <AdaptiveRectAxes gridStyle={axisStackStyle}>
-            <AdaptiveRectAxisRow title="Axis 1">
+            <AdaptiveRectAxisRow title={t('hudB.pattern.axis1')}>
               <AdaptivePill on={patternPick === 'axis1Start' || patternPick === 'axis1End'} stretch={false}>
                 <button
                   type="button"
@@ -861,8 +863,8 @@ export function LineToolHud() {
                 {patternAxis1Start || patternAxis1End ? (
                   <button
                     type="button"
-                    aria-label="Clear Axis 1"
-                    title="Clear Axis 1 points"
+                    aria-label={t('hudB.pattern.clearAxis1')}
+                    title={t('hudB.pattern.clearAxis1Points')}
                     onClick={(event) => {
                       event.preventDefault();
                       event.stopPropagation();
@@ -875,23 +877,23 @@ export function LineToolHud() {
                 ) : null}
               </AdaptivePill>
               <QuickConstructionLineButton
-                toolLabel="Rectangular Pattern"
-                title="Draw quick construction line for Axis 1 (returns here with it selected)"
+                toolLabel={t('hudB.sketch.tool.patternRect')}
+                title={t('hudB.sketch.quickAxis1Tip')}
                 onLaunch={() => launchQuickPatternAxisLine(1)}
               />
               <QtyNumberField
-                title="Axis 1 quantity"
-                ariaLabel="Axis 1 quantity"
+                title={t('hudB.pattern.axis1Qty')}
+                ariaLabel={t('hudB.pattern.axis1Qty')}
                 value={patternCount1}
                 onChange={setPatternCount1}
               />
-              <SketchBoxLabel hot={patternHot === 'd1'} title="Spacing between the first and second copy">
+              <SketchBoxLabel hot={patternHot === 'd1'} title={t('hudB.sketch.firstCopySpacingTip')}>
                 <SketchOfferInput
                   ref={patternD1Ref}
                   horizontalWidth={56}
                   value={patternDist1.replace(/mm$/i, '')}
                   placeholder="0"
-                  aria-label="Axis 1 spacing in millimeters"
+                  aria-label={t('hudB.pattern.axis1SpacingAria')}
                   inputMode="decimal"
                   autoComplete="off"
                   spellCheck={false}
@@ -907,7 +909,7 @@ export function LineToolHud() {
               </SketchBoxLabel>
             </AdaptiveRectAxisRow>
 
-            <AdaptiveRectAxisRow title="Axis 2">
+            <AdaptiveRectAxisRow title={t('hudB.pattern.axis2')}>
               <AdaptivePill on={patternPick === 'axis2Start' || patternPick === 'axis2End'} stretch={false}>
                 <button
                   type="button"
@@ -922,8 +924,8 @@ export function LineToolHud() {
                 {patternAxis2Start || patternAxis2End ? (
                   <button
                     type="button"
-                    aria-label="Clear Axis 2"
-                    title="Clear Axis 2 points"
+                    aria-label={t('hudB.pattern.clearAxis2')}
+                    title={t('hudB.pattern.clearAxis2Points')}
                     onClick={(event) => {
                       event.preventDefault();
                       event.stopPropagation();
@@ -936,25 +938,25 @@ export function LineToolHud() {
                 ) : null}
               </AdaptivePill>
               <QuickConstructionLineButton
-                toolLabel="Rectangular Pattern"
-                title="Draw quick construction line for Axis 2 (returns here with it selected)"
+                toolLabel={t('hudB.sketch.tool.patternRect')}
+                title={t('hudB.sketch.quickAxis2Tip')}
                 onLaunch={() => launchQuickPatternAxisLine(2)}
               />
               {showAxis2Qty ? (
                 <QtyNumberField
-                  title="Axis 2 quantity"
-                  ariaLabel="Axis 2 quantity"
+                  title={t('hudB.pattern.axis2Qty')}
+                  ariaLabel={t('hudB.pattern.axis2Qty')}
                   value={patternCount2}
                   onChange={setPatternCount2}
                 />
               ) : null}
-              <SketchBoxLabel hot={patternHot === 'd2'} title="Spacing between the first and second copy">
+              <SketchBoxLabel hot={patternHot === 'd2'} title={t('hudB.sketch.firstCopySpacingTip')}>
                 <SketchOfferInput
                   ref={patternD2Ref}
                   horizontalWidth={56}
                   value={patternDist2.replace(/mm$/i, '')}
                   placeholder="0"
-                  aria-label="Axis 2 spacing in millimeters"
+                  aria-label={t('hudB.pattern.axis2SpacingAria')}
                   inputMode="decimal"
                   autoComplete="off"
                   spellCheck={false}
@@ -972,7 +974,7 @@ export function LineToolHud() {
           </AdaptiveRectAxes>
         ) : (
           <AdaptiveRectAxes gridStyle={axisStackStyle}>
-            <AdaptiveRectAxisRow title="Axis 1">
+            <AdaptiveRectAxisRow title={t('hudB.pattern.axis1')}>
               <AdaptivePill on={patternPick === 'axis1Start' || patternPick === 'axis1End'} stretch={false}>
                 <button
                   type="button"
@@ -987,8 +989,8 @@ export function LineToolHud() {
                 {patternAxis1Start || patternAxis1End ? (
                   <button
                     type="button"
-                    aria-label="Clear Axis 1"
-                    title="Clear Axis 1 points"
+                    aria-label={t('hudB.pattern.clearAxis1')}
+                    title={t('hudB.pattern.clearAxis1Points')}
                     onClick={(event) => {
                       event.preventDefault();
                       event.stopPropagation();
@@ -1001,13 +1003,13 @@ export function LineToolHud() {
                 ) : null}
               </AdaptivePill>
               <QuickConstructionLineButton
-                toolLabel="Rectangular Pattern"
-                title="Draw quick construction line for Axis 1 (returns here with it selected)"
+                toolLabel={t('hudB.sketch.tool.patternRect')}
+                title={t('hudB.sketch.quickAxis1Tip')}
                 onLaunch={() => launchQuickPatternAxisLine(1)}
               />
               <QtyNumberField
-                title="Axis 1 quantity"
-                ariaLabel="Axis 1 quantity"
+                title={t('hudB.pattern.axis1Qty')}
+                ariaLabel={t('hudB.pattern.axis1Qty')}
                 value={patternCount1}
                 onChange={setPatternCount1}
               />
@@ -1019,13 +1021,13 @@ export function LineToolHud() {
                   whiteSpace: 'nowrap',
                   minWidth: 72,
                 }}
-                title="Equal end margin and gap between copies"
+                title={t('hudB.sketch.equalMarginTip')}
               >
                 {offsetsResult?.axis1Info ? `m ${formatSketchMm(offsetsResult.axis1Info.margin)}` : ''}
               </span>
             </AdaptiveRectAxisRow>
 
-            <AdaptiveRectAxisRow title="Axis 2">
+            <AdaptiveRectAxisRow title={t('hudB.pattern.axis2')}>
               <AdaptivePill on={patternPick === 'axis2Start' || patternPick === 'axis2End'} stretch={false}>
                 <button
                   type="button"
@@ -1040,8 +1042,8 @@ export function LineToolHud() {
                 {patternAxis2Start || patternAxis2End ? (
                   <button
                     type="button"
-                    aria-label="Clear Axis 2"
-                    title="Clear Axis 2 points"
+                    aria-label={t('hudB.pattern.clearAxis2')}
+                    title={t('hudB.pattern.clearAxis2Points')}
                     onClick={(event) => {
                       event.preventDefault();
                       event.stopPropagation();
@@ -1054,14 +1056,14 @@ export function LineToolHud() {
                 ) : null}
               </AdaptivePill>
               <QuickConstructionLineButton
-                toolLabel="Rectangular Pattern"
-                title="Draw quick construction line for Axis 2 (returns here with it selected)"
+                toolLabel={t('hudB.sketch.tool.patternRect')}
+                title={t('hudB.sketch.quickAxis2Tip')}
                 onLaunch={() => launchQuickPatternAxisLine(2)}
               />
               {showAxis2Qty ? (
                 <QtyNumberField
-                  title="Axis 2 quantity"
-                  ariaLabel="Axis 2 quantity"
+                  title={t('hudB.pattern.axis2Qty')}
+                  ariaLabel={t('hudB.pattern.axis2Qty')}
                   value={patternCount2}
                   onChange={setPatternCount2}
                 />
@@ -1074,7 +1076,7 @@ export function LineToolHud() {
                   whiteSpace: 'nowrap',
                   minWidth: 72,
                 }}
-                title="Equal end margin and gap between copies"
+                title={t('hudB.sketch.equalMarginTip')}
               >
                 {offsetsResult?.axis2Info ? `m ${formatSketchMm(offsetsResult.axis2Info.margin)}` : ''}
               </span>
@@ -1084,7 +1086,7 @@ export function LineToolHud() {
 
         <HudActions>
           <button type="submit" disabled={!canOk} style={{ ...hudCommitBtnStyle('sketch', !canOk), padding: '4px 12px', height: 'auto' }}>
-            OK
+            {t('common.ok')}
           </button>
         </HudActions>
       </ToolHudShell>
@@ -1107,19 +1109,19 @@ export function LineToolHud() {
       angles.length > 0;
     const centerLabel =
       patternCircPick === 'center'
-        ? 'Pick Center…'
+        ? t('hudB.sketch.pickCenterEllipsis')
         : patternCircCenter
-          ? 'Center ✓'
-          : 'Center Point';
+          ? t('hudB.sketch.centerDone')
+          : t('hudB.sketch.centerPoint');
 
     return (
       <ToolHudShell
         category="sketch"
         toolId="patternCirc"
-        title="Circular Pattern"
+        title={t('hudB.patternCirc.title')}
         onSubmit={confirmPatternCirc}
         onClose={cancelSketch}
-        closeLabel="Cancel circular pattern"
+        closeLabel={t('hudB.patternCirc.cancel')}
       >
         <HudSteps>
           <AdaptivePill on={patternCircPick === 'objects'}>
@@ -1129,13 +1131,13 @@ export function LineToolHud() {
               onClick={() => setPatternCircPick('objects')}
               style={mirrorPillHit(patternCircPick === 'objects')}
             >
-              {totalCircObjectCount > 0 ? `Objects (${totalCircObjectCount})` : 'Objects'}
+              {totalCircObjectCount > 0 ? t('hudB.pattern.objectsCount', { count: totalCircObjectCount }) : t('hudB.pattern.objects')}
             </button>
             {totalCircObjectCount > 0 ? (
               <button
                 type="button"
-                aria-label="Clear objects"
-                title="Clear selected objects"
+                aria-label={t('hudB.pattern.clearObjects')}
+                title={t('hudB.pattern.clearSelectedObjects')}
                 onClick={(event) => {
                   event.preventDefault();
                   event.stopPropagation();
@@ -1160,8 +1162,8 @@ export function LineToolHud() {
             {patternCircCenter ? (
               <button
                 type="button"
-                aria-label="Clear center point"
-                title="Clear center point"
+                aria-label={t('hudB.sketch.clearCenterPoint')}
+                title={t('hudB.sketch.clearCenterPoint')}
                 onClick={(event) => {
                   event.preventDefault();
                   event.stopPropagation();
@@ -1175,12 +1177,12 @@ export function LineToolHud() {
           </AdaptivePill>
         </HudSteps>
 
-        <HudSegmented ariaLabel="Circular pattern type">
+        <HudSegmented ariaLabel={t('hudB.pattern.circTypeAria')}>
           {(
             [
-              { id: 'full', label: 'Full' },
-              { id: 'partial', label: 'Angle' },
-              { id: 'symmetric', label: 'Symmetric' },
+              { id: 'full', label: t('hudB.pattern.full') },
+              { id: 'partial', label: t('hudB.pattern.angle') },
+              { id: 'symmetric', label: t('hudB.pattern.symmetric') },
             ] as const
           ).map((item) => (
             <AdaptiveSketchBtn
@@ -1194,25 +1196,25 @@ export function LineToolHud() {
           ))}
         </HudSegmented>
 
-        <HudField label="Qty">
+        <HudField label={t('hudB.pattern.qty')}>
           <QtyNumberField
-            title="Quantity"
-            ariaLabel="Circular pattern quantity"
+            title={t('hudB.pattern.quantity')}
+            ariaLabel={t('hudB.pattern.circQtyAria')}
             value={patternCircCount}
             onChange={setPatternCircCount}
           />
         </HudField>
 
         {patternCircType !== 'full' ? (
-          <HudField label="Angle" hideLabelInHorizontal>
+          <HudField label={t('hudB.pattern.angle')} hideLabelInHorizontal>
             <HudPair>
-              <SketchBoxLabel hot={patternCircAngleHot} title="Angle in degrees">
+              <SketchBoxLabel hot={patternCircAngleHot} title={t('hudB.pattern.angleDegTip')}>
                 <SketchOfferInput
                   ref={patternCircAngleRef}
                   horizontalWidth={52}
                   value={patternCircAngle.replace(/deg|°$/i, '')}
                   placeholder="180"
-                  aria-label="Circular pattern angle in degrees"
+                  aria-label={t('hudB.pattern.circAngleAria')}
                   inputMode="decimal"
                   autoComplete="off"
                   spellCheck={false}
@@ -1225,13 +1227,13 @@ export function LineToolHud() {
               {patternCircType === 'partial' ? (
                 <button
                   type="button"
-                  aria-label="Flip circular pattern direction"
-                  title={patternCircFlip ? 'Clockwise (click to flip)' : 'Counter-clockwise (click to flip)'}
+                  aria-label={t('hudB.pattern.flipCircAria')}
+                  title={patternCircFlip ? t('hudB.pattern.cwTip') : t('hudB.pattern.ccwTip')}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => flipPatternCirc()}
                   style={{ ...hudModeBtnStyle('sketch', patternCircFlip), flexShrink: 0 }}
                 >
-                  {patternCircFlip ? 'CW ↻' : 'CCW ↺'}
+                  {patternCircFlip ? t('hudB.pattern.cw') : t('hudB.pattern.ccw')}
                 </button>
               ) : null}
             </HudPair>
@@ -1244,7 +1246,7 @@ export function LineToolHud() {
             disabled={!canOk}
             style={hudCommitBtnStyle('sketch', !canOk)}
           >
-            OK
+            {t('common.ok')}
           </button>
         </HudActions>
       </ToolHudShell>
@@ -1261,10 +1263,10 @@ export function LineToolHud() {
       <ToolHudShell
         category="sketch"
         toolId="sketchMove"
-        title="Move"
+        title={t('hudB.sketch.tool.move')}
         onSubmit={confirmSketchMove}
         onClose={cancelSketch}
-        closeLabel="Cancel sketch move"
+        closeLabel={t('hudB.sketch.cancelMove')}
       >
         <AdaptivePill on={sketchMoveIds.length > 0}>
           <span
@@ -1275,13 +1277,13 @@ export function LineToolHud() {
               cursor: 'default',
             }}
           >
-            {sketchMoveIds.length > 0 ? `Curves (${sketchMoveIds.length})` : 'Select curves'}
+            {sketchMoveIds.length > 0 ? t('hudB.sketch.curvesCount', { count: sketchMoveIds.length }) : t('hudB.sketch.selectCurves')}
           </span>
           {sketchMoveIds.length > 0 ? (
             <button
               type="button"
-              aria-label="Clear selected curves"
-              title="Clear selected curves"
+              aria-label={t('hudB.sketch.clearSelectedCurves')}
+              title={t('hudB.sketch.clearSelectedCurves')}
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -1299,16 +1301,16 @@ export function LineToolHud() {
             type="button"
             onClick={() => setSketchMovePickPivot(!sketchMovePickPivot)}
             aria-pressed={sketchMovePickPivot}
-            title="Click a point on the sketch plane to relocate the pivot"
+            title={t('hudB.sketch.relocatePivotTip')}
             style={{ ...hudModeBtnStyle('sketch', sketchMovePickPivot), height: 26, fontWeight: 600 }}
           >
-            {sketchMovePickPivot ? 'Pick Pivot…' : 'Set Pivot'}
+            {sketchMovePickPivot ? t('hudB.sketch.pickPivot') : t('hudB.sketch.setPivot')}
           </button>
         ) : null}
 
         {sketchMoveActiveEdit ? (
           <HudField
-            label={sketchMoveActiveEdit.kind === 'rotate' ? 'Angle' : 'Distance'}
+            label={sketchMoveActiveEdit.kind === 'rotate' ? t('hudB.pattern.angle') : t('hudB.pattern.distance')}
             hideLabelInHorizontal
           >
             <SketchBoxLabel hot={sketchMoveHot}>
@@ -1322,8 +1324,8 @@ export function LineToolHud() {
                 spellCheck={false}
                 aria-label={
                   sketchMoveActiveEdit.kind === 'rotate'
-                    ? 'Sketch move rotation degrees'
-                    : 'Sketch move distance millimeters'
+                    ? t('hudB.sketch.moveRotAria')
+                    : t('hudB.sketch.moveDistAria')
                 }
                 onFocus={() => setSketchMoveHot(true)}
                 onBlur={() => setSketchMoveHot(false)}
@@ -1340,8 +1342,8 @@ export function LineToolHud() {
         <HudCheckbox
           checked={sketchMoveCopy}
           onChange={setSketchMoveCopy}
-          label="Copy"
-          title="Keep original curves and create a moved/rotated copy"
+          label={t('common.copy')}
+          title={t('hudB.sketch.copyCurvesTip')}
         />
 
         <HudActions>
@@ -1350,7 +1352,7 @@ export function LineToolHud() {
             disabled={!canOk}
             style={{ ...hudCommitBtnStyle('sketch', !canOk), height: 26 }}
           >
-            OK
+            {t('common.ok')}
           </button>
         </HudActions>
       </ToolHudShell>
@@ -1378,7 +1380,7 @@ export function LineToolHud() {
         mirrorAxisLineId: snap.mirrorAxisLineId,
         mirrorSolidAxis: snap.mirrorSolidAxis,
       };
-      launchQuickConstructionLine('Mirror', (lineId) => {
+      launchQuickConstructionLine(t('hudB.sketch.tool.mirror'), (lineId) => {
         useSketchStore.setState({
           mode: 'draw',
           tool: 'mirror',
@@ -1395,25 +1397,25 @@ export function LineToolHud() {
       <ToolHudShell
         category="sketch"
         toolId="mirror"
-        title="Mirror"
+        title={t('hudB.sketch.tool.mirror')}
         onSubmit={confirmMirror}
         onClose={() => useSketchStore.getState().cancel()}
-        closeLabel="Cancel mirror"
+        closeLabel={t('hudB.sketch.cancelMirror')}
       >
-        <HudSteps ariaLabel="Mirror">
+        <HudSteps ariaLabel={t('hudB.sketch.tool.mirror')}>
           <AdaptivePill on={mirrorPick === 'objects'}>
             <button
               type="button"
               onClick={() => setMirrorPick('objects')}
               style={mirrorPillHit(mirrorPick === 'objects')}
             >
-              {totalMirrorObjects > 0 ? `Objects (${totalMirrorObjects})` : 'Objects'}
+              {totalMirrorObjects > 0 ? t('hudB.pattern.objectsCount', { count: totalMirrorObjects }) : t('hudB.pattern.objects')}
             </button>
             {totalMirrorObjects > 0 ? (
               <button
                 type="button"
-                aria-label="Clear objects"
-                title="Clear selected objects"
+                aria-label={t('hudB.pattern.clearObjects')}
+                title={t('hudB.pattern.clearSelectedObjects')}
                 onClick={(event) => {
                   event.preventDefault();
                   event.stopPropagation();
@@ -1432,13 +1434,13 @@ export function LineToolHud() {
                 onClick={() => setMirrorPick('line')}
                 style={mirrorPillHit(mirrorPick === 'line')}
               >
-                {hasMirrorAxis ? 'Mirror line (1)' : 'Mirror line'}
+                {hasMirrorAxis ? t('hudB.sketch.mirrorLineOne') : t('hudB.sketch.mirrorLine')}
               </button>
               {hasMirrorAxis ? (
                 <button
                   type="button"
-                  aria-label="Clear mirror line"
-                  title="Clear mirror line"
+                  aria-label={t('hudB.sketch.clearMirrorLine')}
+                  title={t('hudB.sketch.clearMirrorLine')}
                   onClick={(event) => {
                     event.preventDefault();
                     event.stopPropagation();
@@ -1451,7 +1453,7 @@ export function LineToolHud() {
               ) : null}
             </AdaptivePill>
             <QuickConstructionLineButton
-              toolLabel="Mirror"
+              toolLabel={t('hudB.sketch.tool.mirror')}
               onLaunch={handleQuickMirrorLine}
             />
           </div>
@@ -1462,7 +1464,7 @@ export function LineToolHud() {
             disabled={!canOk}
             style={hudCommitBtnStyle('sketch', !canOk)}
           >
-            OK
+            {t('common.ok')}
           </button>
         </HudActions>
       </ToolHudShell>
@@ -1472,20 +1474,22 @@ export function LineToolHud() {
   if (tool === 'offset') {
     const canOk = Boolean(offsetTarget);
     const targetLabel = !offsetTarget
-      ? 'Click curve, loop, or face outline'
+      ? t('hudB.sketch.offsetPickPrompt')
       : offsetTarget.kind === 'outline'
-        ? 'Face outline'
-        : `${offsetTarget.ids.length} curve${offsetTarget.ids.length === 1 ? '' : 's'}`;
+        ? t('hudB.sketch.faceOutline')
+        : offsetTarget.ids.length === 1
+          ? t('hudB.sketch.oneCurve', { count: offsetTarget.ids.length })
+          : t('hudB.sketch.manyCurves', { count: offsetTarget.ids.length });
     return (
       <ToolHudShell
         category="sketch"
         toolId="offset"
-        title="Offset"
+        title={t('hudB.sketch.tool.offset')}
         onSubmit={confirmOffset}
         onClose={() => useSketchStore.getState().cancel()}
-        closeLabel="Cancel offset"
+        closeLabel={t('hudB.sketch.cancelOffset')}
       >
-        <div role="group" aria-label="Offset mode" style={{ display: 'inline-flex', gap: 4 }}>
+        <div role="group" aria-label={t('hudB.sketch.offsetModeAria')} style={{ display: 'inline-flex', gap: 4 }}>
           <OffsetModeIcon mode="oneSide" on={offsetMode === 'oneSide'} onPick={() => setOffsetMode('oneSide')} />
           <OffsetModeIcon mode="symmetric" on={offsetMode === 'symmetric'} onPick={() => setOffsetMode('symmetric')} />
           <OffsetModeIcon mode="twoSides" on={offsetMode === 'twoSides'} onPick={() => setOffsetMode('twoSides')} />
@@ -1497,7 +1501,7 @@ export function LineToolHud() {
           </span>
         </HudStatusPill>
 
-        <HudField label={offsetMode === 'twoSides' ? 'Side 1' : 'Distance'} hideLabelInHorizontal>
+        <HudField label={offsetMode === 'twoSides' ? t('hudB.sketch.side1') : t('hudB.pattern.distance')} hideLabelInHorizontal>
           <HudPair>
             <SketchBoxLabel hot={offsetHot}>
               <SketchOfferInput
@@ -1505,7 +1509,7 @@ export function LineToolHud() {
                 horizontalWidth={64}
                 value={offsetDistance.replace(/mm$/i, '')}
                 placeholder="0"
-                aria-label={offsetMode === 'twoSides' ? 'Side 1 offset distance in millimeters' : 'Offset distance in millimeters'}
+                aria-label={offsetMode === 'twoSides' ? t('hudB.sketch.side1DistAria') : t('hudB.cplane.offsetDistAria')}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -1528,7 +1532,7 @@ export function LineToolHud() {
                 type="button"
                 onClick={flipOffset}
                 disabled={!offsetTarget}
-                title="Flip offset direction"
+                title={t('hudB.cplane.flipOffsetTip')}
                 style={{
                   ...hudModeBtnStyle('sketch', false),
                   flexShrink: 0,
@@ -1536,21 +1540,21 @@ export function LineToolHud() {
                   cursor: offsetTarget ? 'pointer' : 'default',
                 }}
               >
-                Flip
+                {t('hudB.cplane.flip')}
               </button>
             ) : null}
           </HudPair>
         </HudField>
 
         {offsetMode === 'twoSides' ? (
-          <HudField label="Side 2" hideLabelInHorizontal>
+          <HudField label={t('hudB.sketch.side2')} hideLabelInHorizontal>
             <SketchBoxLabel hot={offset2Hot}>
               <SketchOfferInput
                 ref={offsetInput2Ref}
                 horizontalWidth={64}
                 value={offsetDistance2.replace(/mm$/i, '')}
                 placeholder="0"
-                aria-label="Side 2 offset distance in millimeters"
+                aria-label={t('hudB.sketch.side2DistAria')}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -1577,7 +1581,7 @@ export function LineToolHud() {
             disabled={!canOk}
             style={hudCommitBtnStyle('sketch', !canOk)}
           >
-            OK
+            {t('common.ok')}
           </button>
         </HudActions>
       </ToolHudShell>
@@ -1604,10 +1608,10 @@ export function LineToolHud() {
     const canOk = Boolean(cornerPicks.length > 0 && preview?.valid);
     const hintText =
       cornerPicks.length > 0
-        ? `Corners (${cornerPicks.length})`
+        ? t('hudB.sketch.cornersCount', { count: cornerPicks.length })
         : cornerActiveLineId
-          ? 'Click intersecting curve'
-          : 'Click or swipe corners';
+          ? t('hudB.sketch.clickIntersectingCurve')
+          : t('hudB.sketch.clickOrSwipeCorners');
     const filletError =
       cornerPicks.length > 0 && preview && !preview.valid && preview.error ? preview.error : null;
     const maxLimit =
@@ -1621,26 +1625,26 @@ export function LineToolHud() {
       <ToolHudShell
         category="sketch"
         toolId="sketchFillet"
-        title="Fillet"
+        title={t('hudB.sketch.tool.fillet')}
         onSubmit={confirmSketchFillet}
         onClose={() => useSketchStore.getState().cancel()}
-        closeLabel="Cancel sketch fillet"
+        closeLabel={t('hudB.sketch.cancelFillet')}
         error={filletError}
       >
-        <HudSegmented ariaLabel="Corner type">
+        <HudSegmented ariaLabel={t('hudB.sketch.cornerTypeAria')}>
           <AdaptiveSketchBtn
             on={true}
             ariaPressed={true}
             onClick={() => switchCornerTool('sketchFillet')}
           >
-            Fillet
+            {t('hudB.sketch.tool.fillet')}
           </AdaptiveSketchBtn>
           <AdaptiveSketchBtn
             on={false}
             ariaPressed={false}
             onClick={() => switchCornerTool('chamfer')}
           >
-            Chamfer
+            {t('hudB.sketch.tool.chamfer')}
           </AdaptiveSketchBtn>
         </HudSegmented>
 
@@ -1651,8 +1655,8 @@ export function LineToolHud() {
           {cornerPicks.length > 0 || cornerActiveLineId ? (
             <button
               type="button"
-              aria-label="Clear corners"
-              title="Clear selected corners"
+              aria-label={t('hudB.sketch.clearCorners')}
+              title={t('hudB.sketch.clearSelectedCorners')}
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -1665,12 +1669,12 @@ export function LineToolHud() {
           ) : null}
         </AdaptivePill>
 
-        <HudSegmented ariaLabel="Fillet type">
+        <HudSegmented ariaLabel={t('hudB.sketch.filletTypeAria')}>
           {(
             [
-              ['constant', 'Constant', 'Constant radius arc or smooth profile'],
-              ['twoDistances', '2 Distance', 'Independent setback along each leg'],
-              ['chordLength', 'Chord', 'Constant chord width across the corner'],
+              ['constant', t('hudB.sketch.constant'), t('hudB.sketch.constantTip')],
+              ['twoDistances', t('hudB.sketch.twoDistanceShort'), t('hudB.sketch.twoDistanceTip')],
+              ['chordLength', t('hudB.sketch.chord'), t('hudB.sketch.chordTip')],
             ] as const
           ).map(([id, label, tooltip]) => (
             <AdaptiveSketchBtn
@@ -1686,7 +1690,7 @@ export function LineToolHud() {
         </HudSegmented>
 
         <HudField
-          label={sketchFilletType === 'twoDistances' ? 'Dist 1' : sketchFilletType === 'chordLength' ? 'Chord' : 'Radius'}
+          label={sketchFilletType === 'twoDistances' ? t('hudB.sketch.dist1') : sketchFilletType === 'chordLength' ? t('hudB.sketch.chord') : t('hudB.sketch.radius')}
           hideLabelInHorizontal
         >
           <HudPair>
@@ -1698,10 +1702,10 @@ export function LineToolHud() {
                 placeholder="2"
                 aria-label={
                   sketchFilletType === 'twoDistances'
-                    ? 'Fillet distance 1 in millimeters'
+                    ? t('hudB.sketch.filletDist1Aria')
                     : sketchFilletType === 'chordLength'
-                      ? 'Fillet chord length in millimeters'
-                      : 'Fillet radius in millimeters'
+                      ? t('hudB.sketch.filletChordAria')
+                      : t('hudB.sketch.filletRadiusAria')
                 }
                 inputMode="decimal"
                 autoComplete="off"
@@ -1716,7 +1720,7 @@ export function LineToolHud() {
             {maxLimit !== null ? (
               <button
                 type="button"
-                title={`Set to max allowed (${maxLimit} mm)`}
+                title={t('hudB.sketch.setMaxAllowedTip', { max: maxLimit })}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => setSketchFilletRadius(String(maxLimit), 'type')}
                 style={{
@@ -1738,15 +1742,15 @@ export function LineToolHud() {
                 <span style={{ fontSize: 9.5, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
                   {Number(maxLimit.toFixed(2))}
                 </span>
-                <span style={{ fontSize: 7.5, fontWeight: 700, letterSpacing: '0.06em' }}>MAX</span>
+                <span style={{ fontSize: 7.5, fontWeight: 700, letterSpacing: '0.06em' }}>{t('hudB.sketch.maxBadge')}</span>
               </button>
             ) : null}
 
             {sketchFilletType === 'twoDistances' ? (
               <button
                 type="button"
-                aria-label="Swap fillet distances"
-                title="Swap D1 and D2 distances"
+                aria-label={t('hudB.sketch.swapFilletAria')}
+                title={t('hudB.sketch.swapD1D2Tip')}
                 onPointerDown={(event) => event.preventDefault()}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={(event) => {
@@ -1785,14 +1789,14 @@ export function LineToolHud() {
         </HudField>
 
         {sketchFilletType === 'twoDistances' ? (
-          <HudField label="Dist 2" hideLabelInHorizontal>
+          <HudField label={t('hudB.sketch.dist2')} hideLabelInHorizontal>
             <SketchBoxLabel hot={filletDist2Hot}>
               <SketchOfferInput
                 ref={filletDist2Ref}
                 horizontalWidth={52}
                 value={sketchFilletDist2.replace(/mm$/i, '')}
                 placeholder="4"
-                aria-label="Fillet distance 2 in millimeters"
+                aria-label={t('hudB.sketch.filletDist2Aria')}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -1805,14 +1809,14 @@ export function LineToolHud() {
           </HudField>
         ) : null}
 
-        <HudSegmented ariaLabel="Fillet profile">
+        <HudSegmented ariaLabel={t('hudB.sketch.filletProfileAria')}>
           {(
             [
-              ['circular', 'Circ', 'Circular arc (or smooth ellipse for 2-Distance)'],
-              ['G2', 'G2', 'Curvature-continuous squircle spline blend'],
-              ['G3', 'G3', 'Ultra-smooth Class-A G3 spline blend'],
-              ['print', 'Printable', '3D-Print hybrid: angled chamfer into tangent circular arc'],
-              ['custom', 'Custom', 'Custom tangency fullness & skew spline blend'],
+              ['circular', t('hudB.sketch.circ'), t('hudB.sketch.circTip')],
+              ['G2', 'G2', t('hudB.sketch.g2Tip')],
+              ['G3', 'G3', t('hudB.sketch.g3Tip')],
+              ['print', t('hudB.sketch.printable'), t('hudB.sketch.printableTip')],
+              ['custom', t('hudB.sketch.custom'), t('hudB.sketch.customTip')],
             ] as const
           ).map(([id, label, tooltip]) => (
             <AdaptiveSketchBtn
@@ -1832,10 +1836,10 @@ export function LineToolHud() {
             <AdaptiveSketchBtn
               on={sketchFilletPrintFlip}
               ariaPressed={sketchFilletPrintFlip}
-              title="Flip which leg gets the angled chamfer"
+              title={t('hudB.sketch.flipChamferLegTip')}
               onClick={() => toggleSketchFilletPrintFlip()}
             >
-              Flip
+              {t('hudB.cplane.flip')}
             </AdaptiveSketchBtn>
             <div
               style={{
@@ -1848,13 +1852,13 @@ export function LineToolHud() {
                 border: `1px solid ${cssVar('border')}`,
                 background: cssVar('section-bg'),
               }}
-              title="Chamfer angle (15°–75°, Shift+click arrows for 5°)"
+              title={t('hudB.sketch.chamferAngleTip')}
             >
-              <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>Angle</span>
+              <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>{t('hudB.pattern.angle')}</span>
               <input
                 type="text"
                 inputMode="decimal"
-                aria-label="Printable chamfer angle in degrees"
+                aria-label={t('hudB.sketch.printableAngleAria')}
                 value={String(sketchFilletPrintAngle)}
                 onChange={(event) => {
                   const n = Number.parseFloat(event.target.value);
@@ -1875,7 +1879,7 @@ export function LineToolHud() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
                 <button
                   type="button"
-                  aria-label="Increase printable angle"
+                  aria-label={t('hudB.sketch.increasePrintAngle')}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={(event) => setSketchFilletPrintAngle(sketchFilletPrintAngle + (event.shiftKey ? 5 : 1))}
                   style={{
@@ -1895,7 +1899,7 @@ export function LineToolHud() {
                 </button>
                 <button
                   type="button"
-                  aria-label="Decrease printable angle"
+                  aria-label={t('hudB.sketch.decreasePrintAngle')}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={(event) => setSketchFilletPrintAngle(sketchFilletPrintAngle - (event.shiftKey ? 5 : 1))}
                   style={{
@@ -1921,13 +1925,13 @@ export function LineToolHud() {
         {sketchFilletContinuity === 'custom' ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: cssVar('text-muted') }}>
-              <span>Full</span>
+              <span>{t('hudB.sketch.fullShort')}</span>
               <input
                 type="range"
                 min={0.25}
                 max={1.65}
                 step={0.05}
-                aria-label="Custom fillet fullness"
+                aria-label={t('hudB.sketch.customFullnessAria')}
                 value={sketchFilletFullness}
                 onChange={(event) => setSketchFilletFullness(Number(event.target.value))}
                 style={{ width: 68 }}
@@ -1937,13 +1941,13 @@ export function LineToolHud() {
               </span>
             </label>
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: cssVar('text-muted') }}>
-              <span>Skew</span>
+              <span>{t('hudB.sketch.skew')}</span>
               <input
                 type="range"
                 min={-0.75}
                 max={0.75}
                 step={0.05}
-                aria-label="Custom fillet skew"
+                aria-label={t('hudB.sketch.customSkewAria')}
                 value={sketchFilletSkew}
                 onChange={(event) => setSketchFilletSkew(Number(event.target.value))}
                 style={{ width: 60 }}
@@ -1961,7 +1965,7 @@ export function LineToolHud() {
             disabled={!canOk}
             style={hudCommitBtnStyle('sketch', !canOk)}
           >
-            OK
+            {t('common.ok')}
           </button>
         </HudActions>
       </ToolHudShell>
@@ -1979,10 +1983,10 @@ export function LineToolHud() {
     const canOk = Boolean(cornerPicks.length > 0 && preview?.valid);
     const hintText =
       cornerPicks.length > 0
-        ? `Corners (${cornerPicks.length})`
+        ? t('hudB.sketch.cornersCount', { count: cornerPicks.length })
         : cornerActiveLineId
-          ? 'Click intersecting curve'
-          : 'Click or swipe corners';
+          ? t('hudB.sketch.clickIntersectingCurve')
+          : t('hudB.sketch.clickOrSwipeCorners');
     const chamferError =
       cornerPicks.length > 0 && preview && !preview.valid && preview.error ? preview.error : null;
 
@@ -1990,26 +1994,26 @@ export function LineToolHud() {
       <ToolHudShell
         category="sketch"
         toolId="chamfer"
-        title="Chamfer"
+        title={t('hudB.sketch.tool.chamfer')}
         onSubmit={confirmChamfer}
         onClose={() => useSketchStore.getState().cancel()}
-        closeLabel="Cancel sketch chamfer"
+        closeLabel={t('hudB.sketch.cancelChamfer')}
         error={chamferError}
       >
-        <HudSegmented ariaLabel="Corner type">
+        <HudSegmented ariaLabel={t('hudB.sketch.cornerTypeAria')}>
           <AdaptiveSketchBtn
             on={false}
             ariaPressed={false}
             onClick={() => switchCornerTool('sketchFillet')}
           >
-            Fillet
+            {t('hudB.sketch.tool.fillet')}
           </AdaptiveSketchBtn>
           <AdaptiveSketchBtn
             on={true}
             ariaPressed={true}
             onClick={() => switchCornerTool('chamfer')}
           >
-            Chamfer
+            {t('hudB.sketch.tool.chamfer')}
           </AdaptiveSketchBtn>
         </HudSegmented>
 
@@ -2020,8 +2024,8 @@ export function LineToolHud() {
           {cornerPicks.length > 0 || cornerActiveLineId ? (
             <button
               type="button"
-              aria-label="Clear corners"
-              title="Clear selected corners"
+              aria-label={t('hudB.sketch.clearCorners')}
+              title={t('hudB.sketch.clearSelectedCorners')}
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -2034,24 +2038,24 @@ export function LineToolHud() {
           ) : null}
         </AdaptivePill>
 
-        <HudSegmented ariaLabel="Chamfer mode">
+        <HudSegmented ariaLabel={t('hudB.sketch.chamferModeAria')}>
           <AdaptiveSketchBtn
             on={chamferMode === 'equal'}
             ariaPressed={chamferMode === 'equal'}
             onClick={() => setChamferMode('equal')}
           >
-            Equal
+            {t('hudB.sketch.equal')}
           </AdaptiveSketchBtn>
           <AdaptiveSketchBtn
             on={chamferMode === 'twoDistance'}
             ariaPressed={chamferMode === 'twoDistance'}
             onClick={() => setChamferMode('twoDistance')}
           >
-            Two Distances
+            {t('hudB.sketch.twoDistances')}
           </AdaptiveSketchBtn>
         </HudSegmented>
 
-        <HudField label={chamferMode === 'equal' ? 'Distance' : 'Dist 1'} hideLabelInHorizontal>
+        <HudField label={chamferMode === 'equal' ? t('hudB.pattern.distance') : t('hudB.sketch.dist1')} hideLabelInHorizontal>
           <HudPair>
             <SketchBoxLabel hot={chamferHot === 'd1'}>
               <SketchOfferInput
@@ -2059,7 +2063,7 @@ export function LineToolHud() {
                 horizontalWidth={52}
                 value={chamferDist1.replace(/mm$/i, '')}
                 placeholder="2"
-                aria-label={chamferMode === 'equal' ? 'Chamfer distance in millimeters' : 'Chamfer distance 1 in millimeters'}
+                aria-label={chamferMode === 'equal' ? t('hudB.sketch.chamferDistAria') : t('hudB.sketch.chamferDist1Aria')}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -2073,8 +2077,8 @@ export function LineToolHud() {
             {chamferMode === 'twoDistance' ? (
               <button
                 type="button"
-                aria-label="Swap distances"
-                title="Swap all D1 and D2 distances"
+                aria-label={t('hudB.sketch.swapDistancesAria')}
+                title={t('hudB.sketch.swapAllD1D2Tip')}
                 onPointerDown={(event) => event.preventDefault()}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={(event) => {
@@ -2113,14 +2117,14 @@ export function LineToolHud() {
         </HudField>
 
         {chamferMode === 'twoDistance' ? (
-          <HudField label="Distance 2" hideLabelInHorizontal>
+          <HudField label={t('hudB.sketch.distance2')} hideLabelInHorizontal>
             <SketchBoxLabel hot={chamferHot === 'd2'}>
               <SketchOfferInput
                 ref={chamferD2Ref}
                 horizontalWidth={52}
                 value={chamferDist2.replace(/mm$/i, '')}
                 placeholder="4"
-                aria-label="Chamfer distance 2 in millimeters"
+                aria-label={t('hudB.sketch.chamferDist2Aria')}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -2139,7 +2143,7 @@ export function LineToolHud() {
             disabled={!canOk}
             style={hudCommitBtnStyle('sketch', !canOk)}
           >
-            OK
+            {t('common.ok')}
           </button>
         </HudActions>
       </ToolHudShell>
@@ -2152,15 +2156,15 @@ export function LineToolHud() {
         as="div"
         category="sketch"
         toolId="point"
-        title="Point"
+        title={t('hudB.sketch.tool.point')}
         onClose={() => useSketchStore.getState().cancel()}
-        closeLabel="Cancel point tool"
-        closeTitle="Done / Close (Esc)"
+        closeLabel={t('hudB.sketch.cancelPoint')}
+        closeTitle={t('hudB.sketch.doneCloseEsc')}
       >
         <LineTypeToggle construction={drawConstruction} onChange={setDrawConstruction} />
         <HudStatusPill category="sketch" active>
           <span style={{ fontSize: 12, color: cssVar('text-faint') }}>
-            Click on sketch plane to place point
+            {t('hudB.sketch.placePointPrompt')}
           </span>
         </HudStatusPill>
       </ToolHudShell>
@@ -2171,18 +2175,18 @@ export function LineToolHud() {
     const canFinish = draft.length >= 2;
     const hint =
       draft.length === 0
-        ? 'Click first point'
+        ? t('hudB.sketch.clickFirstPoint')
         : draft.length < 3
-          ? 'Click next point'
-          : 'Click next, start to close, or OK';
+          ? t('hudB.sketch.clickNextPoint')
+          : t('hudB.sketch.splineFinishHint');
     return (
       <ToolHudShell
         as="div"
         category="sketch"
         toolId="spline"
-        title="Spline"
+        title={t('hudB.sketch.tool.spline')}
         onClose={() => useSketchStore.getState().cancel()}
-        closeLabel="Cancel spline"
+        closeLabel={t('hudB.sketch.cancelSpline')}
       >
         <LineTypeToggle construction={drawConstruction} onChange={setDrawConstruction} />
         <AdaptivePill on={draft.length > 0}>
@@ -2194,7 +2198,9 @@ export function LineToolHud() {
               cursor: 'default',
             }}
           >
-            {draft.length} pt{draft.length === 1 ? '' : 's'}
+            {draft.length === 1
+              ? t('hudB.sketch.onePt', { count: draft.length })
+              : t('hudB.sketch.manyPts', { count: draft.length })}
           </span>
         </AdaptivePill>
         <HudStatusPill category="sketch">
@@ -2208,7 +2214,7 @@ export function LineToolHud() {
             onClick={() => useSketchStore.getState().finishSpline()}
             style={hudCommitBtnStyle('sketch', !canFinish)}
           >
-            OK
+            {t('common.ok')}
           </button>
         </HudActions>
       </ToolHudShell>
@@ -2221,14 +2227,14 @@ export function LineToolHud() {
         as="div"
         category="sketch"
         toolId={tool}
-        title={tool === 'trim' ? 'Trim' : 'Extend'}
+        title={tool === 'trim' ? t('hudB.sketch.tool.trim') : t('hudB.sketch.tool.extend')}
         onClose={() => useSketchStore.getState().cancel()}
-        closeLabel={`Close ${tool}`}
-        closeTitle="Done / Close (Esc)"
+        closeLabel={tool === 'trim' ? t('hudB.sketch.closeTrim') : t('hudB.sketch.closeExtend')}
+        closeTitle={t('hudB.sketch.doneCloseEsc')}
       >
         <HudStatusPill category="sketch" active>
           <span style={{ fontSize: 12, color: cssVar('text-faint') }}>
-            {tool === 'trim' ? 'Click a curve segment to trim' : 'Click near a curve end to extend'}
+            {tool === 'trim' ? t('hudB.sketch.trimPrompt') : t('hudB.sketch.extendPrompt')}
           </span>
         </HudStatusPill>
       </ToolHudShell>
@@ -2247,45 +2253,45 @@ export function LineToolHud() {
   const primaryFieldLabel =
     (arc || ellipse) && draft.length >= 2
       ? arc
-        ? 'Height'
-        : 'Minor'
+        ? t('hudB.prim.height')
+        : t('hudB.sketch.minor')
       : rectangle && rectMode === 'threePoint' && draft.length >= 2
-        ? 'Height'
+        ? t('hudB.prim.height')
         : circle || polygon
-          ? 'Diameter'
+          ? t('hudB.prim.diameter')
           : rectangle
-            ? 'Width'
-            : 'Distance';
+            ? t('hudB.prim.width')
+            : t('hudB.pattern.distance');
 
   const secondaryFieldLabel = polygon
-    ? 'Sides'
+    ? t('hudB.sketch.sides')
     : rectangle && rectMode !== 'threePoint'
-      ? 'Height'
-      : 'Angle';
+      ? t('hudB.prim.height')
+      : t('hudB.pattern.angle');
 
   const firstPointPrompt = circle
     ? circleMode === 'twoTangent'
       ? circleTangentPicks.length === 0
-        ? 'Click 1st tangent curve'
-        : 'Click 2nd tangent curve'
+        ? t('hudB.sketch.click1stTangent')
+        : t('hudB.sketch.click2ndTangent')
       : circleMode === 'threeTangent'
         ? circleTangentPicks.length === 0
-          ? 'Click 1st tangent curve'
+          ? t('hudB.sketch.click1stTangent')
           : circleTangentPicks.length === 1
-            ? 'Click 2nd tangent curve'
-            : 'Click 3rd tangent curve'
+            ? t('hudB.sketch.click2ndTangent')
+            : t('hudB.sketch.click3rdTangent')
         : circleMode === 'center'
-          ? 'Click center'
-          : 'Click first point'
+          ? t('hudB.sketch.clickCenter')
+          : t('hudB.sketch.clickFirstPoint')
     : polygon
-      ? 'Click center'
+      ? t('hudB.sketch.clickCenter')
       : rectangle
         ? rectMode === 'center'
-          ? 'Click center'
+          ? t('hudB.sketch.clickCenter')
           : rectMode === 'threePoint'
-            ? 'Click first corner'
-            : 'Click first corner'
-        : 'Click start point';
+            ? t('hudB.sketch.clickFirstCorner')
+            : t('hudB.sketch.clickFirstCorner')
+        : t('hudB.sketch.clickStartPoint');
 
   const effectiveHasFirstPoint =
     circle && (circleMode === 'twoTangent' || circleMode === 'threeTangent')
@@ -2301,22 +2307,26 @@ export function LineToolHud() {
       toolId={tool}
       title={
         isQuickLine
-          ? 'Quick Construction Line'
+          ? t('hudB.sketch.quickLineTitle')
           : arc
-            ? 'Arc'
+            ? t('hudB.sketch.tool.arc')
             : ellipse
-              ? 'Ellipse'
+              ? t('hudB.sketch.tool.ellipse')
               : circle
-                ? 'Circle'
+                ? t('hudB.sketch.tool.circle')
                 : polygon
-                  ? 'Polygon'
+                  ? t('hudB.sketch.tool.polygon')
                   : rectangle
-                    ? 'Rectangle'
-                    : 'Line'
+                    ? t('hudB.sketch.tool.rectangle')
+                    : t('hudB.sketch.tool.line')
       }
       onSubmit={commit}
       onClose={() => useSketchStore.getState().cancel()}
-      closeLabel={isQuickLine ? `Cancel quick construction line and return to ${quickLineReturn!.label}` : 'Cancel sketch drawing tool'}
+      closeLabel={
+        isQuickLine
+          ? t('hudB.sketch.cancelQuickLine', { tool: quickLineReturn!.label })
+          : t('hudB.sketch.cancelDrawTool')
+      }
       phoneHeaderSlot={showQuickDrawSwitcher ? <DrawToolSwitcher activeTool={tool} compactHeader /> : undefined}
     >
       {isQuickLine && quickLineReturn ? (
@@ -2324,7 +2334,7 @@ export function LineToolHud() {
           type="button"
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => useSketchStore.getState().cancel()}
-          title={`Cancel quick construction line and return to ${quickLineReturn.label} (Esc)`}
+          title={t('hudB.sketch.cancelQuickLineEsc', { tool: quickLineReturn.label })}
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -2343,20 +2353,20 @@ export function LineToolHud() {
           }}
         >
           <span aria-hidden="true">←</span>
-          <span>Back to {quickLineReturn.label}</span>
+          <span>{t('hudB.cplane.backTo', { tool: quickLineReturn.label })}</span>
         </button>
       ) : null}
       {showQuickDrawSwitcher ? <DrawToolSwitcher activeTool={tool} /> : null}
       {tool === 'line' ? (
-        <LabeledGroup label="Mode">
-          <div role="group" aria-label="Line mode" style={{ display: 'inline-flex', gap: 4 }}>
+        <LabeledGroup label={t('hudB.pattern.mode')}>
+          <div role="group" aria-label={t('hudB.sketch.lineModeAria')} style={{ display: 'inline-flex', gap: 4 }}>
             <LineModeIcon mode="normal" on={lineMode === 'normal'} onPick={() => setLineMode('normal')} />
             <LineModeIcon mode="symmetric" on={lineMode === 'symmetric'} onPick={() => setLineMode('symmetric')} />
           </div>
         </LabeledGroup>
       ) : circle ? (
-        <LabeledGroup label="Mode">
-          <div role="group" aria-label="Circle mode" style={{ display: 'inline-flex', gap: 4 }}>
+        <LabeledGroup label={t('hudB.pattern.mode')}>
+          <div role="group" aria-label={t('hudB.sketch.circleModeAria')} style={{ display: 'inline-flex', gap: 4 }}>
             <CircleModeIcon mode="center" on={circleMode === 'center'} onPick={() => setCircleMode('center')} />
             <CircleModeIcon mode="twoPoint" on={circleMode === 'twoPoint'} onPick={() => setCircleMode('twoPoint')} />
             <CircleModeIcon mode="threePoint" on={circleMode === 'threePoint'} onPick={() => setCircleMode('threePoint')} />
@@ -2365,15 +2375,15 @@ export function LineToolHud() {
           </div>
         </LabeledGroup>
       ) : polygon ? (
-        <LabeledGroup label="Mode">
-          <div role="group" aria-label="Polygon mode" style={{ display: 'inline-flex', gap: 4 }}>
+        <LabeledGroup label={t('hudB.pattern.mode')}>
+          <div role="group" aria-label={t('hudB.sketch.polygonModeAria')} style={{ display: 'inline-flex', gap: 4 }}>
             <PolygonModeIcon mode="inscribed" on={polygonMode === 'inscribed'} onPick={() => setPolygonMode('inscribed')} />
             <PolygonModeIcon mode="circumscribed" on={polygonMode === 'circumscribed'} onPick={() => setPolygonMode('circumscribed')} />
           </div>
         </LabeledGroup>
       ) : rectangle ? (
-        <LabeledGroup label="Mode">
-          <div role="group" aria-label="Rectangle mode" style={{ display: 'inline-flex', gap: 4 }}>
+        <LabeledGroup label={t('hudB.pattern.mode')}>
+          <div role="group" aria-label={t('hudB.sketch.rectModeAria')} style={{ display: 'inline-flex', gap: 4 }}>
             <ModeIcon mode="corner" on={rectMode === 'corner'} onPick={() => setRectMode('corner')} />
             <ModeIcon mode="center" on={rectMode === 'center'} onPick={() => setRectMode('center')} />
             <ModeIcon mode="threePoint" on={rectMode === 'threePoint'} onPick={() => setRectMode('threePoint')} />
@@ -2393,13 +2403,13 @@ export function LineToolHud() {
               cursor: 'default',
             }}
           >
-            {circleTangentPicks.length} / {circleMode === 'twoTangent' ? 2 : 3} selected
+            {t('hudB.sketch.selectedOfTotal', { selected: circleTangentPicks.length, total: circleMode === 'twoTangent' ? 2 : 3 })}
           </span>
           {circleTangentPicks.length > 0 ? (
             <button
               type="button"
-              aria-label="Clear selected tangent curves"
-              title="Clear selected curves"
+              aria-label={t('hudB.sketch.clearTangentCurvesAria')}
+              title={t('hudB.sketch.clearSelectedCurves')}
               onMouseDown={(event) => event.preventDefault()}
               onClick={clearCircleTangentPicks}
               style={mirrorClearBtn}
@@ -2459,8 +2469,8 @@ export function LineToolHud() {
             </SketchBoxLabel>
             <button
               type="button"
-              aria-label={`Reset ${primaryFieldLabel.toLowerCase()}`}
-              title={`Reset ${primaryFieldLabel.toLowerCase()} (follow mouse)`}
+              aria-label={t('hudB.sketch.resetFieldAria', { field: primaryFieldLabel.toLowerCase() })}
+              title={t('hudB.sketch.resetFieldTip', { field: primaryFieldLabel.toLowerCase() })}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 editingLength.current = false;
@@ -2531,13 +2541,13 @@ export function LineToolHud() {
                   }
                 }}
               />
-              <span style={unitStyle}>{polygon ? 'sides' : rectangle && rectMode !== 'threePoint' ? 'mm' : '°'}</span>
+              <span style={unitStyle}>{polygon ? t('hudB.sketch.sidesUnit') : rectangle && rectMode !== 'threePoint' ? 'mm' : '°'}</span>
             </SketchBoxLabel>
             {!polygon ? (
               <button
                 type="button"
-                aria-label={`Reset ${secondaryFieldLabel.toLowerCase()}`}
-                title={`Reset ${secondaryFieldLabel.toLowerCase()} (follow mouse)`}
+                aria-label={t('hudB.sketch.resetFieldAria', { field: secondaryFieldLabel.toLowerCase() })}
+                title={t('hudB.sketch.resetFieldTip', { field: secondaryFieldLabel.toLowerCase() })}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => {
                   editingAngle.current = false;
@@ -2558,11 +2568,11 @@ export function LineToolHud() {
         <HudActions>
           <button
             type="button"
-            aria-label={tool === 'line' && draft.length >= 2 ? 'End line chain' : 'Restart stroke'}
+            aria-label={tool === 'line' && draft.length >= 2 ? t('hudB.sketch.endLineChain') : t('hudB.sketch.restartStroke')}
             title={
               tool === 'line' && draft.length >= 2
-                ? 'End current line chain and stay in Line tool (Right-Click)'
-                : 'Cancel current stroke and stay in tool'
+                ? t('hudB.sketch.endLineChainTip')
+                : t('hudB.sketch.restartStrokeTip')
             }
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
@@ -2601,16 +2611,16 @@ export function LineToolHud() {
               flexShrink: 0,
             }}
           >
-            {tool === 'line' && draft.length >= 2 ? '✓ End' : '↺'}
+            {tool === 'line' && draft.length >= 2 ? t('hudB.sketch.endCheck') : '↺'}
           </button>
           <button
             type="submit"
             disabled={!cursor && lockLength == null && lockAngle == null}
             onMouseDown={(event) => event.preventDefault()}
-            title="Confirm (Enter)"
+            title={t('hudB.sketch.confirmEnter')}
             style={hudCommitBtnStyle('sketch', Boolean(cursor || lockLength != null || lockAngle != null))}
           >
-            OK
+            {t('common.ok')}
           </button>
         </HudActions>
       ) : null}
@@ -2649,10 +2659,11 @@ function lockClearBtnStyle(locked: boolean): React.CSSProperties {
 }
 
 function PolygonModeIcon({ mode, on, onPick }: { mode: PolygonMode; on: boolean; onPick: () => void }) {
+  const t = useT();
   const label =
     mode === 'inscribed'
-      ? 'Inscribed polygon (across corners)'
-      : 'Circumscribed polygon (across flats)';
+      ? t('hudB.sketch.inscribedPolygon')
+      : t('hudB.sketch.circumscribedPolygon');
   return (
     <button
       type="button"
@@ -2711,16 +2722,17 @@ function CircumscribedPolygonGlyph() {
 }
 
 function CircleModeIcon({ mode, on, onPick }: { mode: CircleMode; on: boolean; onPick: () => void }) {
+  const t = useT();
   const label =
     mode === 'center'
-      ? 'Center (default)'
+      ? t('hudB.sketch.circleCenterDefault')
       : mode === 'twoPoint'
-        ? '2-point circle'
+        ? t('hudB.sketch.circleTwoPoint')
         : mode === 'threePoint'
-          ? '3-point circle'
+          ? t('hudB.sketch.circleThreePoint')
           : mode === 'twoTangent'
-            ? '2-tangent circle'
-            : '3-tangent circle';
+            ? t('hudB.sketch.circleTwoTangent')
+            : t('hudB.sketch.circleThreeTangent');
   return (
     <button
       type="button"
@@ -2808,7 +2820,13 @@ function ThreePointCircleGlyph() {
 }
 
 function ModeIcon({ mode, on, onPick }: { mode: RectMode; on: boolean; onPick: () => void }) {
-  const label = mode === 'corner' ? '2-Point Corner' : mode === 'center' ? 'Center' : '3-Point Rectangle';
+  const t = useT();
+  const label =
+    mode === 'corner'
+      ? t('hudB.sketch.rectCorner')
+      : mode === 'center'
+        ? t('hudB.sketch.rectCenter')
+        : t('hudB.sketch.rectThreePoint');
   return (
     <button
       type="button"
@@ -2871,12 +2889,12 @@ function CenterGlyph() {
   );
 }
 
-const QUICK_DRAW_TOOLS = [
-  { id: 'line', label: 'Line (L)' },
-  { id: 'rectangle', label: 'Rectangle (R)' },
-  { id: 'circle', label: 'Circle (C)' },
-  { id: 'arc', label: 'Arc (A)' },
-] as const;
+const QUICK_DRAW_TOOLS: readonly { id: 'line' | 'rectangle' | 'circle' | 'arc'; labelKey: I18nKey }[] = [
+  { id: 'line', labelKey: 'hudB.sketch.quickDraw.line' },
+  { id: 'rectangle', labelKey: 'hudB.sketch.quickDraw.rectangle' },
+  { id: 'circle', labelKey: 'hudB.sketch.quickDraw.circle' },
+  { id: 'arc', labelKey: 'hudB.sketch.quickDraw.arc' },
+];
 
 export function DrawToolSwitcher({
   activeTool,
@@ -2885,11 +2903,12 @@ export function DrawToolSwitcher({
   activeTool: string;
   compactHeader?: boolean;
 }) {
+  const t = useT();
   const isVertical = useHudLayout() === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
   if (!compactHeader && isPhoneHorizontal) return null;
 
-  const byId = new Map(sketchTools().map((t) => [t.id, t]));
+  const byId = new Map(sketchTools().map((tool) => [tool.id, tool]));
   const accent = hudAccent('sketch');
 
   const switchTo = (id: (typeof QUICK_DRAW_TOOLS)[number]['id']) => {
@@ -2904,7 +2923,7 @@ export function DrawToolSwitcher({
   return (
     <div
       role="group"
-      aria-label="Sketch draw tools"
+      aria-label={t('hudB.sketch.drawToolsAria')}
       data-testid={compactHeader ? 'draw-tool-switcher-header' : 'draw-tool-switcher'}
       style={
         compactHeader
@@ -2940,13 +2959,14 @@ export function DrawToolSwitcher({
       {QUICK_DRAW_TOOLS.map((entry) => {
         const def = byId.get(entry.id);
         const on = activeTool === entry.id;
+        const entryLabel = t(entry.labelKey);
         return (
           <button
             key={entry.id}
             type="button"
-            aria-label={entry.label}
+            aria-label={entryLabel}
             aria-pressed={on}
-            title={entry.label}
+            title={entryLabel}
             onMouseDown={(event) => event.preventDefault()}
             onClick={(event) => {
               event.preventDefault();
@@ -2969,7 +2989,7 @@ export function DrawToolSwitcher({
               transition: 'background 120ms ease, border-color 120ms ease, color 120ms ease',
             }}
           >
-            {def?.icon ?? entry.label[0]}
+            {def?.icon ?? entryLabel[0]}
           </button>
         );
       })}
@@ -3006,14 +3026,15 @@ function LineTypeToggle({
   construction: boolean;
   onChange: (construction: boolean) => void;
 }) {
+  const t = useT();
   return (
-    <LabeledGroup label="Line Type">
-      <div role="group" aria-label="Line type" style={{ display: 'inline-flex', gap: 4 }}>
+    <LabeledGroup label={t('hudB.sketch.lineType')}>
+      <div role="group" aria-label={t('hudB.sketch.lineTypeAria')} style={{ display: 'inline-flex', gap: 4 }}>
         <button
           type="button"
-          aria-label="Normal line (X)"
+          aria-label={t('hudB.sketch.normalLineKey')}
           aria-pressed={!construction}
-          title="Normal geometry (X)"
+          title={t('hudB.sketch.normalGeomKey')}
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
             event.preventDefault();
@@ -3034,9 +3055,9 @@ function LineTypeToggle({
         </button>
         <button
           type="button"
-          aria-label="Construction line (X)"
+          aria-label={t('hudB.sketch.constructionLineKey')}
           aria-pressed={construction}
-          title="Construction geometry (X)"
+          title={t('hudB.sketch.constructionGeomKey')}
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
             event.preventDefault();
@@ -3068,7 +3089,8 @@ function LineTypeToggle({
 }
 
 function LineModeIcon({ mode, on, onPick }: { mode: 'normal' | 'symmetric'; on: boolean; onPick: () => void }) {
-  const label = mode === 'normal' ? 'Normal line' : 'Symmetric line';
+  const t = useT();
+  const label = mode === 'normal' ? t('hudB.sketch.normalLine') : t('hudB.sketch.symmetricLine');
   return (
     <button
       type="button"
@@ -3108,7 +3130,13 @@ function LineModeIcon({ mode, on, onPick }: { mode: 'normal' | 'symmetric'; on: 
 }
 
 function OffsetModeIcon({ mode, on, onPick }: { mode: 'oneSide' | 'symmetric' | 'twoSides'; on: boolean; onPick: () => void }) {
-  const label = mode === 'oneSide' ? 'One side' : mode === 'symmetric' ? 'Symmetric' : 'Two sides';
+  const t = useT();
+  const label =
+    mode === 'oneSide'
+      ? t('hudB.sketch.oneSideLower')
+      : mode === 'symmetric'
+        ? t('hudB.pattern.symmetric')
+        : t('hudB.sketch.twoSidesLower');
   return (
     <button
       type="button"
@@ -3164,6 +3192,7 @@ function QtyNumberField({
   ariaLabel: string;
   title?: string;
 }) {
+  const t = useT();
   const inputRef = useRef<HTMLInputElement>(null);
   const bump = (delta: number) => {
     onChange(value + delta);
@@ -3217,14 +3246,14 @@ function QtyNumberField({
       />
       <span
         role="group"
-        aria-label={`${ariaLabel} steppers`}
+        aria-label={t('hudB.sketch.steppersAria', { label: ariaLabel })}
         style={qtyStepperCol}
       >
         <button
           type="button"
           className="gcad-qty-step"
           tabIndex={-1}
-          aria-label={`Increase ${ariaLabel}`}
+          aria-label={t('hudB.sketchPatternPath.increase', { label: ariaLabel })}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => bump(1)}
         >
@@ -3234,7 +3263,7 @@ function QtyNumberField({
           type="button"
           className="gcad-qty-step"
           tabIndex={-1}
-          aria-label={`Decrease ${ariaLabel}`}
+          aria-label={t('hudB.sketchPatternPath.decrease', { label: ariaLabel })}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => bump(-1)}
         >
@@ -3412,12 +3441,13 @@ function AdaptiveRectAxes({
   gridStyle: React.CSSProperties;
   children: React.ReactNode;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   if (layout === 'vertical') {
     return (
       <div
         role="group"
-        aria-label="Pattern axes"
+        aria-label={t('hudB.sketch.patternAxesAria')}
         style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%' }}
       >
         {children}
@@ -3425,7 +3455,7 @@ function AdaptiveRectAxes({
     );
   }
   return (
-    <div role="group" aria-label="Pattern axes" style={gridStyle}>
+    <div role="group" aria-label={t('hudB.sketch.patternAxesAria')} style={gridStyle}>
       {children}
     </div>
   );

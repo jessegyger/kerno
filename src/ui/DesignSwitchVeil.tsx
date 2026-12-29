@@ -2,18 +2,20 @@
  * Compact, non-blocking status pill shown while a design is being downloaded
  * or opened, so the workspace and chrome stay visible instead of blanking out.
  */
+import { useT } from '../i18n';
 import { useDesignStore } from '../session/designStore';
 import { BUSY_BOTTOM } from './chromeLayout';
 import { cssVar } from './theme';
 
 export function DesignSwitchVeil() {
   const switching = useDesignStore((s) => s.switching);
+  const t = useT();
   if (!switching) return null;
   return (
     <div
       role="status"
       aria-live="polite"
-      aria-label={`Opening ${switching}`}
+      aria-label={t('ws.switch.openingAria', { name: switching })}
       style={{
         position: 'fixed',
         right: 12,
@@ -59,7 +61,7 @@ export function DesignSwitchVeil() {
           whiteSpace: 'nowrap',
         }}
       >
-        Opening {switching}…
+        {t('ws.switch.opening', { name: switching })}
       </span>
     </div>
   );

@@ -43,11 +43,7 @@ import { cssVar } from './theme';
 import { formatLength } from '../core/expressions/units';
 import { useDisplayLengthUnit } from './UnitLabel';
 import { useToolDockStore } from './toolDockStore';
-
-const FILLET_OP_TABS = [
-  { id: 'fillet', label: 'Fillet', title: 'Round edges or corners' },
-  { id: 'chamfer', label: 'Chamfer', title: 'Switch to chamfer bevel mode' },
-] as const;
+import { useT } from '../i18n';
 
 export function FilletHud() {
   const active = useFilletStore((s) => s.active);
@@ -56,6 +52,7 @@ export function FilletHud() {
 }
 
 function FilletHudInner() {
+  const t = useT();
   const active = useFilletStore((s) => s.active);
   const radius = useFilletStore((s) => s.radius);
   const filletType = useFilletStore((s) => s.filletType);
@@ -133,26 +130,31 @@ function FilletHudInner() {
     autoFocusSelect(radiusRef.current);
   }, [active, radius, radiusTyped, edges.length, vertices.length]);
 
+  const opTabs = [
+    { id: 'fillet', label: t('hud.fillet.title'), title: t('hud.fillet.tabFilletTitle') },
+    { id: 'chamfer', label: t('hud.chamfer.title'), title: t('hud.fillet.tabChamferTitle') },
+  ] as const;
+
   return (
     <ToolHudShell
       category="solid"
       toolId="fillet"
-      title={isVertexMode ? 'Fillet Vertex' : 'Fillet'}
+      title={isVertexMode ? t('hud.fillet.titleVertex') : t('hud.fillet.title')}
       verticalWidth={268}
       autoHeight
       phoneHeaderSlot={
         <HudTabs
-          ariaLabel="Edge operation"
+          ariaLabel={t('hud.common.edgeOperationAria')}
           activeId="fillet"
           onChange={(id) => {
             if (id === 'chamfer') switchFilletToChamfer();
           }}
-          tabs={FILLET_OP_TABS}
+          tabs={opTabs}
         />
       }
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel fillet"
+      closeLabel={t('hud.fillet.cancel')}
       error={shownError}
     >
       <FilletHudBody
@@ -254,6 +256,7 @@ function FilletHudBody({
   setVertexEdgeDistances: (index: number, distances: number[] | undefined) => void;
   toggleVertexSnap: () => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
@@ -297,20 +300,22 @@ function FilletHudBody({
   const twoDistLimit1Mm = swapped ? twoDistLimits.limitB : twoDistLimits.limitA;
   const twoDistLimit2Mm = swapped ? twoDistLimits.limitA : twoDistLimits.limitB;
   const totalSelected = edgesCount + verticesCount;
+  const edgeText = edgesCount === 1 ? t('hud.fillet.edgeOne', { count: edgesCount }) : t('hud.fillet.edgeMany', { count: edgesCount });
+  const cornerText = verticesCount === 1 ? t('hud.fillet.cornerOne', { count: verticesCount }) : t('hud.fillet.cornerMany', { count: verticesCount });
   const selectionLabel =
     totalSelected === 0
-      ? 'Select edges or corners'
+      ? t('hud.fillet.selectEdgesOrCorners')
       : atMaxLimit && maxRadiusMm && maxRadiusMm > 0
-        ? `Max ${formatLength(maxRadiusMm, displayUnit)}`
+        ? t('hud.fillet.maxPrefix', { max: formatLength(maxRadiusMm, displayUnit) })
         : edgesCount > 0 && verticesCount > 0
-          ? `${edgesCount} edge${edgesCount === 1 ? '' : 's'}, ${verticesCount} corner${verticesCount === 1 ? '' : 's'}`
+          ? `${edgeText}, ${cornerText}`
           : verticesCount > 0
-            ? `${verticesCount} corner${verticesCount === 1 ? '' : 's'}`
-            : `${edgesCount} edge${edgesCount === 1 ? '' : 's'}`;
+            ? cornerText
+            : edgeText;
 
   const selectionRow = (
     <div style={isVertical ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
-      <HudSteps ariaLabel="Fillet selection step">
+      <HudSteps ariaLabel={t('hud.fillet.selectionStepAria')}>
         <span
           data-step-state={totalSelected > 0 ? 'done' : 'active'}
           style={hudStepSegmentStateStyle('solid', totalSelected === 0, totalSelected > 0, false, isVertical)}
@@ -323,8 +328,8 @@ function FilletHudBody({
             }}
             title={
               totalSelected > 0
-                ? 'Click more edges or corners to add, or press × to clear'
-                : 'Required — Click edges or corners to fillet'
+                ? t('hud.fillet.stepDoneTip')
+                : t('hud.fillet.stepReqTip')
             }
           >
             <HudStepBadge step={1} active={totalSelected === 0} done={totalSelected > 0} />
@@ -333,8 +338,8 @@ function FilletHudBody({
           {totalSelected > 0 ? (
             <button
               type="button"
-              aria-label="Clear selected edges"
-              title="Clear selection"
+              aria-label={t('hud.fillet.clearEdgesAria')}
+              title={t('hud.common.clearSelection')}
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 event.preventDefault();
@@ -352,16 +357,21 @@ function FilletHudBody({
     </div>
   );
 
+  const opTabs = [
+    { id: 'fillet', label: t('hud.fillet.title'), title: t('hud.fillet.tabFilletTitle') },
+    { id: 'chamfer', label: t('hud.chamfer.title'), title: t('hud.fillet.tabChamferTitle') },
+  ] as const;
+
   return (
     <>
       {!isPhoneHorizontal && (
         <HudTabs
-          ariaLabel="Edge operation"
+          ariaLabel={t('hud.common.edgeOperationAria')}
           activeId="fillet"
           onChange={(id) => {
             if (id === 'chamfer') switchFilletToChamfer();
           }}
-          tabs={FILLET_OP_TABS}
+          tabs={opTabs}
         />
       )}
 
@@ -374,14 +384,14 @@ function FilletHudBody({
       )}
 
       {!isVertexMode && (
-        <HudSection title="Type" divided={isVertical}>
-          <HudSegmented connected ariaLabel="Fillet radius type">
+        <HudSection title={t('hud.common.type')} divided={isVertical}>
+          <HudSegmented connected ariaLabel={t('hud.fillet.typeAria')}>
             {(
               [
-                ['constant', 'Constant', 'Constant radius along the entire edge'],
-                ['twoDistances', '2 Distance', 'Independent distances along each adjacent face (works with all profiles)'],
-                ['chordLength', 'Chord', 'Constant surface width (chord) across the blend even when face angles vary'],
-                ['variable', 'Variable', 'Taper smoothly from Start R to End R along the edge'],
+                ['constant', t('hud.fillet.typeConstant'), t('hud.fillet.typeConstantTip')],
+                ['twoDistances', t('hud.fillet.typeTwoDist'), t('hud.fillet.typeTwoDistTip')],
+                ['chordLength', t('hud.fillet.typeChord'), t('hud.fillet.typeChordTip')],
+                ['variable', t('hud.fillet.typeVariable'), t('hud.fillet.typeVariableTip')],
               ] as const
             ).map(([id, label, tooltip]) => (
               <button
@@ -410,16 +420,16 @@ function FilletHudBody({
       <HudField
         label={
           filletType === 'twoDistances'
-            ? 'Dist 1'
+            ? t('hud.common.dist1')
             : filletType === 'chordLength'
-              ? 'Chord'
+              ? t('hud.fillet.typeChord')
               : filletType === 'variable'
-                ? 'Start R'
+                ? t('hud.fillet.startR')
                 : concentricWall && wallInfo.pairCount > 0
                   ? concentricWallRef === 'inner'
-                    ? 'Inner R'
-                    : 'Outer R'
-                  : 'Radius'
+                    ? t('hud.fillet.innerR')
+                    : t('hud.fillet.outerR')
+                  : t('hud.common.radius')
         }
         hideLabelInHorizontal
       >
@@ -429,7 +439,7 @@ function FilletHudBody({
               ref={radiusRef}
               value={radius.replace(/mm$/i, '')}
               placeholder="0"
-              aria-label={filletType === 'chordLength' ? 'Fillet chord length' : 'Fillet radius'}
+              aria-label={filletType === 'chordLength' ? t('hud.fillet.chordAria') : t('hud.fillet.radiusAria')}
               inputMode="decimal"
               autoComplete="off"
               spellCheck={false}
@@ -471,9 +481,11 @@ function FilletHudBody({
                 title={
                   limitMm !== null
                     ? isAtLimit
-                      ? `At max valid ${filletType === 'twoDistances' ? 'Dist 1' : 'radius'} (${formatLength(limitMm, displayUnit)})`
-                      : `Click to snap to max (${formatLength(limitMm, displayUnit)})`
-                    : 'At max valid radius'
+                      ? filletType === 'twoDistances'
+                        ? t('hud.fillet.atMaxDist1', { max: formatLength(limitMm, displayUnit) })
+                        : t('hud.fillet.atMaxRadius', { max: formatLength(limitMm, displayUnit) })
+                      : t('hud.common.clickSnapMax', { max: formatLength(limitMm, displayUnit) })
+                    : t('hud.fillet.atMaxRadiusPlain')
                 }
                 style={{
                   display: 'inline-flex',
@@ -497,7 +509,7 @@ function FilletHudBody({
                 {limitNum ? (
                   <span style={{ fontSize: 9.5, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{limitNum}</span>
                 ) : null}
-                <span style={{ fontSize: 7.5, fontWeight: 700, letterSpacing: '0.06em' }}>MAX</span>
+                <span style={{ fontSize: 7.5, fontWeight: 700, letterSpacing: '0.06em' }}>{t('hud.common.maxBadge')}</span>
               </button>
             );
           })()}
@@ -519,7 +531,7 @@ function FilletHudBody({
               type="button"
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => swapDistances()}
-              title="Swap Distance 1 and Distance 2 between the two adjacent faces"
+              title={t('hud.fillet.swapDistTip')}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -537,17 +549,17 @@ function FilletHudBody({
               }}
             >
               <span aria-hidden="true" style={{ fontSize: 11, lineHeight: 1 }}>⇅</span>
-              Swap
+              {t('hud.common.swap')}
             </button>
           </div>
-          <HudField label="Dist 2" hideLabelInHorizontal>
+          <HudField label={t('hud.common.dist2')} hideLabelInHorizontal>
             <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, flex: layout === 'vertical' ? '1 1 auto' : '0 0 auto' }}>
               <label style={{ ...adaptiveFieldBoxStyle('solid', radiusEndHot, layout), flex: '1 1 auto', minWidth: 0 }}>
                 <VariableOfferInput
                   ref={radiusEndRef}
                   value={distance2.replace(/mm$/i, '')}
                   placeholder="2"
-                  aria-label="Fillet second distance"
+                  aria-label={t('hud.fillet.dist2Aria')}
                   inputMode="decimal"
                   autoComplete="off"
                   spellCheck={false}
@@ -572,8 +584,8 @@ function FilletHudBody({
                     }}
                     title={
                       isAtLimit
-                        ? `At max valid Dist 2 (${formatLength(limitMm, displayUnit)})`
-                        : `Click to snap to max (${formatLength(limitMm, displayUnit)})`
+                        ? t('hud.fillet.atMaxDist2', { max: formatLength(limitMm, displayUnit) })
+                        : t('hud.common.clickSnapMax', { max: formatLength(limitMm, displayUnit) })
                     }
                     style={{
                       display: 'inline-flex',
@@ -595,7 +607,7 @@ function FilletHudBody({
                     }}
                   >
                     <span style={{ fontSize: 9.5, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{limitNum}</span>
-                    <span style={{ fontSize: 7.5, fontWeight: 700, letterSpacing: '0.06em' }}>MAX</span>
+                    <span style={{ fontSize: 7.5, fontWeight: 700, letterSpacing: '0.06em' }}>{t('hud.common.maxBadge')}</span>
                   </button>
                 );
               })()}
@@ -605,13 +617,13 @@ function FilletHudBody({
       )}
 
       {!isVertexMode && filletType === 'variable' && (
-        <HudField label="End R" hideLabelInHorizontal>
+        <HudField label={t('hud.fillet.endR')} hideLabelInHorizontal>
           <label style={adaptiveFieldBoxStyle('solid', radiusEndHot, layout)}>
             <VariableOfferInput
               ref={radiusEndRef}
               value={radiusEnd.replace(/mm$/i, '')}
               placeholder="2"
-              aria-label="Fillet end radius"
+              aria-label={t('hud.fillet.endRadiusAria')}
               inputMode="decimal"
               autoComplete="off"
               spellCheck={false}
@@ -627,15 +639,15 @@ function FilletHudBody({
 
       {!isVertexMode && (
         <>
-          <HudSection title="Profile" divided={isVertical}>
-            <HudSegmented connected ariaLabel="Fillet profile flavor">
+          <HudSection title={t('hud.fillet.profile')} divided={isVertical}>
+            <HudSegmented connected ariaLabel={t('hud.fillet.profileAria')}>
               {(
                 [
-                  ['circular', 'Circ'],
+                  ['circular', t('hud.fillet.profileCirc')],
                   ['G2', 'G2'],
                   ['G3', 'G3'],
-                  ['print', 'Printable'],
-                  ['custom', 'Custom'],
+                  ['print', t('hud.fillet.profilePrintable')],
+                  ['custom', t('hud.fillet.profileCustom')],
                 ] as const
               ).map(([id, label]) => {
                 const disabled = filletType === 'variable' && id !== 'circular';
@@ -647,16 +659,16 @@ function FilletHudBody({
                     aria-pressed={continuity === id}
                     title={
                       disabled
-                        ? 'Variable radius supports Circular profile only'
+                        ? t('hud.fillet.profileVarOnlyTip')
                         : id === 'circular'
-                          ? 'Rolling-ball circular arc (G1 tangent-continuous)'
+                          ? t('hud.fillet.profileCircTip')
                           : id === 'G2'
-                            ? 'Curvature-continuous "squircle" blend — smooth reflections with no highlight crease'
+                            ? t('hud.fillet.profileG2Tip')
                             : id === 'G3'
-                              ? 'Ultra-smooth G3 blend — continuous rate of curvature change for Class-A surfaces (best for smaller radii)'
+                              ? t('hud.fillet.profileG3Tip')
                               : id === 'print'
-                                ? '3D-Print support-free hybrid fillet — 45° chamfer into a tangent circular radius (no overhang > 45°)'
-                                : 'Custom tangency weight — adjust blend fullness continuously from flatter (0.25) to fuller (1.65)'
+                                ? t('hud.fillet.profilePrintTip')
+                                : t('hud.fillet.profileCustomTip')
                     }
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => setContinuity(id)}
@@ -690,7 +702,7 @@ function FilletHudBody({
               <button
                 type="button"
                 aria-pressed={printFlip}
-                title="Flip which adjacent face gets the angled chamfer"
+                title={t('hud.fillet.printFlipTip')}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => togglePrintFlip()}
                 style={{
@@ -701,7 +713,7 @@ function FilletHudBody({
                   flex: '0 0 auto',
                 }}
               >
-                Flip
+                {t('hud.common.flip')}
               </button>
               <label
                 style={{
@@ -710,14 +722,14 @@ function FilletHudBody({
                   flex: '0 0 auto',
                   gap: 2,
                 }}
-                title="Chamfer angle from the bed face (15°–75°, default 45°; Shift+click arrows for 5°)"
+                title={t('hud.fillet.printAngleTitle')}
               >
-                <span style={{ fontSize: 10.5, color: cssVar('text-muted'), paddingLeft: 4 }}>Angle</span>
+                <span style={{ fontSize: 10.5, color: cssVar('text-muted'), paddingLeft: 4 }}>{t('hud.common.angle')}</span>
                 <input
                   type="text"
                   inputMode="decimal"
                   value={printAngle}
-                  aria-label="Printable chamfer angle"
+                  aria-label={t('hud.fillet.printAngleAria')}
                   onChange={(e) => {
                     const v = Number(e.target.value);
                     if (Number.isFinite(v)) setPrintAngle(v);
@@ -733,8 +745,8 @@ function FilletHudBody({
                 <span style={angleStepperWrapStyle}>
                   <button
                     type="button"
-                    aria-label="Increase chamfer angle"
-                    title="Increase angle by 1° (Shift for +5°)"
+                    aria-label={t('hud.fillet.incAngleAria')}
+                    title={t('hud.fillet.incAngleTitle')}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={(e) => setPrintAngle(printAngle + (e.shiftKey ? 5 : 1))}
                     style={angleStepperBtnStyle}
@@ -743,8 +755,8 @@ function FilletHudBody({
                   </button>
                   <button
                     type="button"
-                    aria-label="Decrease chamfer angle"
-                    title="Decrease angle by 1° (Shift for -5°)"
+                    aria-label={t('hud.fillet.decAngleAria')}
+                    title={t('hud.fillet.decAngleTitle')}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={(e) => setPrintAngle(printAngle - (e.shiftKey ? 5 : 1))}
                     style={angleStepperBtnStyle}
@@ -758,7 +770,7 @@ function FilletHudBody({
 
           {continuity === 'custom' && filletType !== 'variable' && (
             <>
-              <HudField label="Weight" hideLabelInHorizontal>
+              <HudField label={t('hud.fillet.weight')} hideLabelInHorizontal>
                 <div
                   style={{
                     display: 'flex',
@@ -774,8 +786,8 @@ function FilletHudBody({
                     max={1.65}
                     step={0.05}
                     value={Math.min(1.65, fullness)}
-                    aria-label="Tangency weight"
-                    title="Tangency weight: < 1.0 flatter, 1.0 balanced, > 1.0 fuller (double-click number to reset)"
+                    aria-label={t('hud.fillet.weightAria')}
+                    title={t('hud.fillet.weightTitle')}
                     onChange={(e) => setFullness(Number(e.target.value))}
                     style={{
                       flex: 1,
@@ -787,7 +799,7 @@ function FilletHudBody({
                   />
                   <span
                     onDoubleClick={() => setFullness(1.0)}
-                    title="Double-click to reset to 1.00"
+                    title={t('hud.fillet.weightResetDbl')}
                     style={{
                       fontSize: 11,
                       fontVariantNumeric: 'tabular-nums',
@@ -806,8 +818,8 @@ function FilletHudBody({
                     disabled={Math.abs(fullness - 1.0) < 1e-3}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => setFullness(1.0)}
-                    title="Reset weight to 1.00"
-                    aria-label="Reset tangency weight"
+                    title={t('hud.fillet.weightResetTitle')}
+                    aria-label={t('hud.fillet.weightResetAria')}
                     style={{
                       width: 22,
                       height: 22,
@@ -832,7 +844,7 @@ function FilletHudBody({
                 </div>
               </HudField>
 
-              <HudField label="Skew" hideLabelInHorizontal>
+              <HudField label={t('hud.fillet.skew')} hideLabelInHorizontal>
                 <div
                   style={{
                     display: 'flex',
@@ -848,8 +860,8 @@ function FilletHudBody({
                     max={0.85}
                     step={0.02}
                     value={skew}
-                    aria-label="Fillet arch skew"
-                    title="Lean the fillet arch left or right (keeps the long side at R and pulls the opposite side in)"
+                    aria-label={t('hud.fillet.skewAria')}
+                    title={t('hud.fillet.skewTitle')}
                     onChange={(e) => setSkew(Number(e.target.value))}
                     style={{
                       flex: 1,
@@ -861,7 +873,7 @@ function FilletHudBody({
                   />
                   <span
                     onDoubleClick={() => setSkew(0)}
-                    title="Double-click to reset skew to symmetric (0)"
+                    title={t('hud.fillet.skewResetTitle')}
                     style={{
                       fontSize: 11,
                       fontVariantNumeric: 'tabular-nums',
@@ -880,8 +892,8 @@ function FilletHudBody({
                     disabled={Math.abs(skew) < 1e-3}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => setSkew(0)}
-                    title="Reset skew to symmetric (0)"
-                    aria-label="Reset skew to symmetric"
+                    title={t('hud.fillet.skewResetTitle')}
+                    aria-label={t('hud.fillet.skewResetAria')}
                     style={{
                       width: 22,
                       height: 22,
@@ -908,13 +920,13 @@ function FilletHudBody({
             </>
           )}
 
-          <HudSection title="Corner" divided={isVertical}>
-            <HudSegmented connected ariaLabel="Fillet corner flavor">
+          <HudSection title={t('hud.common.corner')} divided={isVertical}>
+            <HudSegmented connected ariaLabel={t('hud.fillet.cornerAria')}>
               {(
                 [
-                  ['patch', 'Patch'],
-                  ['mitre', 'Mitre'],
-                  ['setback', 'Setback'],
+                  ['patch', t('hud.common.patch')],
+                  ['mitre', t('hud.common.mitre')],
+                  ['setback', t('hud.fillet.setback')],
                 ] as const
               ).map(([id, label]) => {
                 const disabled =
@@ -928,16 +940,16 @@ function FilletHudBody({
                     aria-pressed={cornerFlavor === id}
                     title={
                       id === 'patch'
-                        ? 'Standard ball corner patch'
+                        ? t('hud.fillet.cornerPatchTip')
                         : id === 'mitre'
                           ? canMitre
-                            ? 'Machined mitre seams (3 convex or 3 concave edges meeting at a corner)'
-                            : 'Select all 3 edges meeting at a corner to use Mitre'
+                            ? t('hud.fillet.cornerMitreTip')
+                            : t('hud.fillet.cornerMitreDisabled')
                           : filletType === 'variable'
-                            ? 'Variable radius does not support Setback'
+                            ? t('hud.fillet.cornerSetbackVarDisabled')
                             : canSetback
-                              ? 'Softer molded setback corner (3+ edges meeting at a corner)'
-                              : 'Select all 3+ edges meeting at a corner to use Setback'
+                              ? t('hud.fillet.cornerSetbackTip')
+                              : t('hud.fillet.cornerSetbackDisabled')
                     }
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => setCornerFlavor(id)}
@@ -955,32 +967,32 @@ function FilletHudBody({
           </HudSection>
 
           {filletType === 'constant' && wallInfo.pairCount > 0 && (
-            <HudSection title="Wall" divided={isVertical}>
-              <HudSegmented connected ariaLabel="Uniform wall thickness fillet">
+            <HudSection title={t('hud.common.wall')} divided={isVertical}>
+              <HudSegmented connected ariaLabel={t('hud.fillet.wallAria')}>
                 {concentricWall && (
                   <button
                     type="button"
                     title={
                       concentricWallRef === 'outer'
-                        ? 'Radius controls Outer corner — click to swap so Radius controls Inner corner'
-                        : 'Radius controls Inner corner — click to swap so Radius controls Outer corner'
+                        ? t('hud.fillet.wallSwapOuterTip')
+                        : t('hud.fillet.wallSwapInnerTip')
                     }
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => swapConcentricWallRef()}
                     style={adaptiveModeBtnStyle('solid', false, layout, { height: 26 })}
                   >
-                    {concentricWallRef === 'outer' ? 'Outer ⇄' : 'Inner ⇄'}
+                    {concentricWallRef === 'outer' ? t('hud.common.outerSwap') : t('hud.common.innerSwap')}
                   </button>
                 )}
                 <button
                   type="button"
                   aria-pressed={concentricWall}
-                  title="Keep uniform wall thickness (R_out − R_in = wall thickness) across paired outer/inner corners for clean 3D printing"
+                  title={t('hud.fillet.wallUniformTip')}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => setConcentricWall(!concentricWall)}
                   style={adaptiveModeBtnStyle('solid', concentricWall, layout, { height: 26 })}
                 >
-                  Uniform
+                  {t('hud.common.uniform')}
                 </button>
               </HudSegmented>
               {concentricWall && layout === 'vertical' && (
@@ -997,22 +1009,42 @@ function FilletHudBody({
                     concentricWallRef === 'outer' ? (
                       baseRadiusMm - wallInfo.wallThicknessMm >= 0.05 ? (
                         <>
-                          Out {formatLength(baseRadiusMm, displayUnit)} · In{' '}
-                          {formatLength(baseRadiusMm - wallInfo.wallThicknessMm, displayUnit)}
+                          {t('hud.fillet.wallOutIn', {
+                            out: formatLength(baseRadiusMm, displayUnit),
+                            inVal: formatLength(baseRadiusMm - wallInfo.wallThicknessMm, displayUnit),
+                          })}
                         </>
                       ) : (
-                        <>Out {formatLength(baseRadiusMm, displayUnit)} · In sharp</>
+                        <>{t('hud.fillet.wallOutSharp', { out: formatLength(baseRadiusMm, displayUnit) })}</>
                       )
                     ) : (
                       <>
-                        Out {formatLength(baseRadiusMm + wallInfo.wallThicknessMm, displayUnit)} · In{' '}
-                        {formatLength(baseRadiusMm, displayUnit)}
+                        {t('hud.fillet.wallOutIn', {
+                          out: formatLength(baseRadiusMm + wallInfo.wallThicknessMm, displayUnit),
+                          inVal: formatLength(baseRadiusMm, displayUnit),
+                        })}
                       </>
                     )
                   ) : wallInfo.wallThicknessMm !== null ? (
-                    <>Wall {formatLength(wallInfo.wallThicknessMm, displayUnit)} ({wallInfo.pairCount} {wallInfo.pairCount === 1 ? 'pair' : 'pairs'})</>
+                    <>
+                      {wallInfo.pairCount === 1
+                        ? t('hud.common.wallPairsSingle', {
+                            thickness: formatLength(wallInfo.wallThicknessMm, displayUnit),
+                            count: wallInfo.pairCount,
+                          })
+                        : t('hud.common.wallPairsPlural', {
+                            thickness: formatLength(wallInfo.wallThicknessMm, displayUnit),
+                            count: wallInfo.pairCount,
+                          })}
+                    </>
                   ) : (
-                    <>{wallInfo.pairCount} wall pairs ({formatLength(wallInfo.minWallThicknessMm ?? 0, displayUnit)}–{formatLength(wallInfo.maxWallThicknessMm ?? 0, displayUnit)})</>
+                    <>
+                      {t('hud.common.wallPairsRange', {
+                        count: wallInfo.pairCount,
+                        min: formatLength(wallInfo.minWallThicknessMm ?? 0, displayUnit),
+                        max: formatLength(wallInfo.maxWallThicknessMm ?? 0, displayUnit),
+                      })}
+                    </>
                   )}
                 </div>
               )}
@@ -1022,8 +1054,8 @@ function FilletHudBody({
           <HudCheckbox
             checked={tangentChain}
             onChange={setTangentChain}
-            label="Tangent Chain"
-            title="Automatically follow smooth tangent-connected edges when clicking an edge"
+            label={t('hud.common.tangentChain')}
+            title={t('hud.fillet.tangentChainTip')}
           />
         </>
       )}
@@ -1043,9 +1075,9 @@ function FilletHudBody({
           type="submit"
           disabled={totalSelected === 0}
           style={{ ...hudCommitBtnStyle('solid', totalSelected === 0), height: 26, padding: '0 11px' }}
-          title={totalSelected === 0 ? 'Select edges or corners first' : 'Apply fillet (Enter)'}
+          title={totalSelected === 0 ? t('hud.fillet.selectFirst') : t('hud.fillet.applyEnter')}
         >
-          OK
+          {t('common.ok')}
         </button>
       </HudActions>
     </>

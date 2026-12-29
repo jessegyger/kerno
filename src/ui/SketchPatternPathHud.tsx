@@ -24,6 +24,7 @@ import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
 import { LengthUnitLabel } from './UnitLabel';
+import { useT } from '../i18n';
 
 const qtyBtnStyle: React.CSSProperties = {
   width: 26,
@@ -68,6 +69,7 @@ function QtyStepper({
   title: string;
   onChange: (next: string) => void;
 }) {
+  const t = useT();
   const num = Number(value);
   const current = Number.isFinite(num) ? Math.round(num) : min;
   const step = (delta: number) => {
@@ -90,7 +92,7 @@ function QtyStepper({
     >
       <button
         type="button"
-        aria-label={`Decrease ${ariaLabel}`}
+        aria-label={t('hudB.sketchPatternPath.decrease', { label: ariaLabel })}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => step(-1)}
         style={qtyBtnStyle}
@@ -119,7 +121,7 @@ function QtyStepper({
       />
       <button
         type="button"
-        aria-label={`Increase ${ariaLabel}`}
+        aria-label={t('hudB.sketchPatternPath.increase', { label: ariaLabel })}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => step(1)}
         style={qtyBtnStyle}
@@ -131,6 +133,7 @@ function QtyStepper({
 }
 
 export function SketchPatternPathHud() {
+  const t = useT();
   const active = useSketchPatternPathStore((s) => s.active);
   const pick = useSketchPatternPathStore((s) => s.pick);
   const objectIds = useSketchPatternPathStore((s) => s.objectIds);
@@ -169,18 +172,18 @@ export function SketchPatternPathHud() {
   }, [active]);
 
   const pathLabel = useMemo(() => {
-    if (!path) return 'Select path';
+    if (!path) return t('hudB.sketchPatternPath.selectPath');
     const len = Math.round(pathLength2d(path.points, Boolean(path.closed)) * 10) / 10;
     const kindLabel =
       path.sourceKind === 'edge'
         ? path.edgeNames && path.edgeNames.length > 1
-          ? `Edge chain (${path.edgeNames.length})`
-          : 'Body edge'
+          ? t('hudB.sketchPatternPath.edgeChainCount', { count: path.edgeNames.length })
+          : t('hudB.sketchPatternPath.bodyEdge')
         : path.itemIds && path.itemIds.length > 1
-          ? `Sketch chain (${path.itemIds.length})`
-          : 'Sketch curve';
+          ? t('hudB.sketchPatternPath.sketchChainCount', { count: path.itemIds.length })
+          : t('hudB.sketchPatternPath.sketchCurve');
     return `${kindLabel} · ${len} mm`;
-  }, [path]);
+  }, [path, t]);
 
   if (!active) return null;
 
@@ -188,10 +191,10 @@ export function SketchPatternPathHud() {
     <ToolHudShell
       category="sketch"
       toolId="patternPath"
-      title="Pattern Along Path"
+      title={t('hudB.sketchPatternPath.title')}
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel sketch pattern along path"
+      closeLabel={t('hudB.sketchPatternPath.cancel')}
       error={error}
     >
       <SketchPatternPathHudBody
@@ -281,6 +284,7 @@ function SketchPatternPathHudBody({
   setStartPoint: (v: number) => void;
   toggleFlip: () => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const distDisplay = distance.replace(/mm$/i, '').trim();
@@ -330,8 +334,8 @@ function SketchPatternPathHudBody({
       {onClear ? (
         <button
           type="button"
-          aria-label={clearTitle ?? 'Clear'}
-          title={clearTitle ?? 'Clear'}
+          aria-label={clearTitle ?? t('hudB.sketchPatternPath.clear')}
+          title={clearTitle ?? t('hudB.sketchPatternPath.clear')}
           onMouseDown={(e) => e.preventDefault()}
           onClick={(e) => {
             e.preventDefault();
@@ -348,18 +352,18 @@ function SketchPatternPathHudBody({
 
   return (
     <>
-      <HudField label="Objects" hideLabelInHorizontal>
+      <HudField label={t('hudB.pattern.objects')} hideLabelInHorizontal>
         {renderPickPill(
           pick === 'objects',
           objectCount > 0,
-          objectCount > 0 ? `Objects (${objectCount})` : 'Select objects',
+          objectCount > 0 ? t('hudB.pattern.objectsCount', { count: objectCount }) : t('hudB.pattern.selectObjects'),
           () => setPick('objects'),
           objectCount > 0 ? clearObjects : undefined,
-          'Clear selected objects',
+          t('hudB.pattern.clearSelectedObjects'),
         )}
       </HudField>
 
-      <HudField label="Path" hideLabelInHorizontal>
+      <HudField label={t('hudB.pattern.path')} hideLabelInHorizontal>
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
           {renderPickPill(
             pick === 'path',
@@ -367,10 +371,10 @@ function SketchPatternPathHudBody({
             pathLabel,
             () => setPick('path'),
             pathSelected ? clearPath : undefined,
-            'Clear path',
+            t('hudB.patternPath.clearPath'),
           )}
           <QuickConstructionLineButton
-            toolLabel="Pattern Along Path"
+            toolLabel={t('hudB.sketchPatternPath.title')}
             onLaunch={() => {
               const snap = useSketchPatternPathStore.getState();
               const saved = {
@@ -390,7 +394,7 @@ function SketchPatternPathHudBody({
                 flip: snap.flip,
               };
               useSketchPatternPathStore.setState({ active: false });
-              launchQuickConstructionLine('Pattern Along Path', (lineId) => {
+              launchQuickConstructionLine(t('hudB.sketchPatternPath.title'), (lineId) => {
                 activateTool('patternPath', 'Draw');
                 const ends = resolveSketchLineEndpoints(saved.sketchId, lineId);
                 if (ends && lineId && saved.sketchId) {
@@ -424,9 +428,9 @@ function SketchPatternPathHudBody({
         </div>
       </HudField>
 
-      <HudField label="Chain" hideLabelInHorizontal>
+      <HudField label={t('hudB.sketchPatternPath.chain')} hideLabelInHorizontal>
         <label
-          title="Automatically follow smooth tangent-connected curves and edges (stops at sharp corners; uncheck to pick one segment at a time)"
+          title={t('hudB.pattern.tangentChainTip')}
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -447,29 +451,29 @@ function SketchPatternPathHudBody({
             onChange={(e) => setTangentChain(e.target.checked)}
             style={{ margin: 0, cursor: 'pointer', accentColor: cssVar('accent') }}
           />
-          <span>Tangent Chain</span>
+          <span>{t('hudB.pattern.tangentChain')}</span>
         </label>
       </HudField>
 
-      <HudField label="Count">
+      <HudField label={t('hudB.pattern.count')}>
         <QtyStepper
           value={count}
           min={2}
           max={100}
-          ariaLabel="Sketch pattern count"
-          title="Number of instances along the path"
+          ariaLabel={t('hudB.sketchPatternPath.countAria')}
+          title={t('hudB.pattern.countTip')}
           onChange={setCount}
         />
       </HudField>
 
-      <HudField label={spacingType === 'extent' ? 'Distance' : 'Spacing'}>
+      <HudField label={spacingType === 'extent' ? t('hudB.pattern.distance') : t('hudB.pattern.spacing')}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, width: isVertical ? '100%' : 'auto' }}>
           <label style={adaptiveFieldBoxStyle('sketch', hotField === 'distance', layout)}>
             <VariableOfferInput
               ref={distanceRef}
               value={distDisplay}
               placeholder="0"
-              aria-label="Pattern distance along path"
+              aria-label={t('hudB.pattern.pathDistAria')}
               inputMode="decimal"
               autoComplete="off"
               spellCheck={false}
@@ -483,7 +487,7 @@ function SketchPatternPathHudBody({
           <button
             type="button"
             aria-pressed={flip}
-            title="Reverse direction along path"
+            title={t('hudB.pattern.reversePath')}
             onMouseDown={(e) => e.preventDefault()}
             onClick={toggleFlip}
             style={{
@@ -505,8 +509,8 @@ function SketchPatternPathHudBody({
         </div>
       </HudField>
 
-      <HudField label="Distribution" hideLabelInHorizontal>
-        <HudSegmented ariaLabel="Distribution mode">
+      <HudField label={t('hudB.pattern.distribution')} hideLabelInHorizontal>
+        <HudSegmented ariaLabel={t('hudB.pattern.distributionModeAria')}>
           <button
             type="button"
             aria-pressed={spacingType === 'extent'}
@@ -514,7 +518,7 @@ function SketchPatternPathHudBody({
             onClick={() => setSpacingType('extent')}
             style={adaptiveModeBtnStyle('sketch', spacingType === 'extent', layout)}
           >
-            Extent
+            {t('hudB.pattern.extent')}
           </button>
           <button
             type="button"
@@ -523,13 +527,13 @@ function SketchPatternPathHudBody({
             onClick={() => setSpacingType('spacing')}
             style={adaptiveModeBtnStyle('sketch', spacingType === 'spacing', layout)}
           >
-            Spacing
+            {t('hudB.pattern.spacing')}
           </button>
         </HudSegmented>
       </HudField>
 
-      <HudField label="Direction" hideLabelInHorizontal>
-        <HudSegmented ariaLabel="Direction mode">
+      <HudField label={t('hudB.pattern.direction')} hideLabelInHorizontal>
+        <HudSegmented ariaLabel={t('hudB.pattern.directionModeAria')}>
           <button
             type="button"
             aria-pressed={directionType === 'oneSide'}
@@ -537,7 +541,7 @@ function SketchPatternPathHudBody({
             onClick={() => setDirectionType('oneSide')}
             style={adaptiveModeBtnStyle('sketch', directionType === 'oneSide', layout)}
           >
-            One Side
+            {t('hudB.pattern.oneSide')}
           </button>
           <button
             type="button"
@@ -546,47 +550,47 @@ function SketchPatternPathHudBody({
             onClick={() => setDirectionType('symmetric')}
             style={adaptiveModeBtnStyle('sketch', directionType === 'symmetric', layout)}
           >
-            Symmetric
+            {t('hudB.pattern.symmetric')}
           </button>
         </HudSegmented>
       </HudField>
 
-      <HudField label="Align" hideLabelInHorizontal>
-        <HudSegmented ariaLabel="Alignment mode">
+      <HudField label={t('hudB.pattern.align')} hideLabelInHorizontal>
+        <HudSegmented ariaLabel={t('hudB.pattern.alignAria')}>
           <button
             type="button"
             aria-pressed={orientation === 'pathDirection'}
-            title="Rotate copies to follow the path direction"
+            title={t('hudB.pattern.alignPathTip')}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setOrientation('pathDirection')}
             style={adaptiveModeBtnStyle('sketch', orientation === 'pathDirection', layout)}
           >
-            Path
+            {t('hudB.pattern.path')}
           </button>
           <button
             type="button"
             aria-pressed={orientation === 'keepOrientation'}
-            title="Follow path offset without rotating the copies"
+            title={t('hudB.pattern.alignKeepTip')}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setOrientation('keepOrientation')}
             style={adaptiveModeBtnStyle('sketch', orientation === 'keepOrientation', layout)}
           >
-            Keep
+            {t('hudB.pattern.keep')}
           </button>
           <button
             type="button"
             aria-pressed={orientation === 'identical'}
-            title="Pure translation along path"
+            title={t('hudB.pattern.alignFixedSketchTip')}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setOrientation('identical')}
             style={adaptiveModeBtnStyle('sketch', orientation === 'identical', layout)}
           >
-            Fixed
+            {t('hudB.pattern.fixed')}
           </button>
         </HudSegmented>
       </HudField>
 
-      <HudField label="Start">
+      <HudField label={t('hudB.pattern.start')}>
         <div
           style={{
             display: 'flex',
@@ -601,7 +605,7 @@ function SketchPatternPathHudBody({
             max={1}
             step={0.005}
             value={startPoint}
-            aria-label="Start point along path"
+            aria-label={t('hudB.pattern.startPointAria')}
             onChange={(e) => setStartPoint(Number(e.target.value))}
             style={{ flex: 1, accentColor: cssVar('palette-sketch'), cursor: 'pointer' }}
           />
@@ -623,9 +627,9 @@ function SketchPatternPathHudBody({
         <button
           type="submit"
           style={hudCommitBtnStyle('sketch')}
-          title="Apply sketch pattern along path (Enter)"
+          title={t('hudB.sketchPatternPath.applyTip')}
         >
-          Apply
+          {t('common.apply')}
         </button>
       </HudActions>
     </>

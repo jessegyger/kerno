@@ -24,6 +24,7 @@ import {
   Square,
   Zap,
 } from 'lucide-react';
+import { useT } from '../i18n';
 import { useDocumentStore } from '../core/commands/store';
 import { useKernelStore } from '../kernel/client';
 import { useDesignStore } from '../session/designStore';
@@ -42,13 +43,13 @@ function statusColor(status: ImportStep['status']): string {
   return cssVar('text-disabled');
 }
 
-function statusLabel(status: ImportStep['status']): string {
-  if (status === 'applied') return 'done';
-  if (status === 'warning') return 'warn';
-  if (status === 'error') return 'error';
-  if (status === 'skipped') return 'skipped';
-  if (status === 'unsupported') return 'no Kerno match';
-  return 'next';
+function statusLabelKey(status: ImportStep['status']) {
+  if (status === 'applied') return 'paf.walker.status.applied' as const;
+  if (status === 'warning') return 'paf.walker.status.warning' as const;
+  if (status === 'error') return 'paf.walker.status.error' as const;
+  if (status === 'skipped') return 'paf.walker.status.skipped' as const;
+  if (status === 'unsupported') return 'paf.walker.status.unsupported' as const;
+  return 'paf.walker.status.pending' as const;
 }
 
 function fallbackCopyText(text: string): boolean {
@@ -120,18 +121,19 @@ function CopyButton({
   copy: (key: string, text: string) => void;
   iconOnly?: boolean;
 }) {
+  const t = useT();
   const done = copied === id;
   const failed = copied === `failed:${id}`;
   return (
     <button
       type="button"
-      aria-label={done ? 'Copied' : failed ? 'Copy failed' : 'Copy for AI'}
+      aria-label={done ? t('common.copied') : failed ? t('paf.walker.copyFailed') : t('paf.walker.copyForAi')}
       title={
         done
-          ? 'Copied!'
+          ? t('paf.walker.copiedExcl')
           : failed
-            ? 'Copy failed. Your browser blocked the clipboard.'
-            : 'Copy for AI'
+            ? t('paf.walker.copyBlockedTitle')
+            : t('paf.walker.copyForAi')
       }
       onClick={() => copy(id, text)}
       style={{
@@ -153,7 +155,7 @@ function CopyButton({
       }}
     >
       {done ? <Check size={11} /> : <Copy size={11} />}
-      {iconOnly ? null : done ? 'Copied' : failed ? 'Copy failed' : 'Copy'}
+      {iconOnly ? null : done ? t('common.copied') : failed ? t('paf.walker.copyFailed') : t('common.copy')}
     </button>
   );
 }
@@ -218,6 +220,7 @@ function StepRow({
   copied: string | null;
   copy: (key: string, text: string) => void;
 }) {
+  const t = useT();
   const bad = step.status === 'error' || step.status === 'warning' || step.status === 'unsupported';
   const copyable = bad || step.status === 'skipped';
   const clickable = canJump && !isCurrentTip;
@@ -226,7 +229,7 @@ function StepRow({
     <div
       role={clickable ? 'button' : undefined}
       tabIndex={clickable ? 0 : undefined}
-      title={clickable ? `Click to jump timeline to ${step.label} (step ${step.index + 1})` : undefined}
+      title={clickable ? t('paf.walker.jumpStepTitle', { label: step.label, step: step.index + 1 }) : undefined}
       onMouseEnter={clickable ? () => setHovered(true) : undefined}
       onMouseLeave={clickable ? () => setHovered(false) : undefined}
       onClick={
@@ -302,7 +305,7 @@ function StepRow({
                 maxWidth: 110,
                 flex: '0 1 auto',
               }}
-              title={`Component: ${step.component}`}
+              title={t('paf.walker.componentTitle', { name: step.component })}
             >
               {step.component}
             </span>
@@ -343,7 +346,7 @@ function StepRow({
         ) : null}
         {typeof step.matchPct === 'number' ? (
           <span
-            title={step.matchDetail ?? `${step.matchPct.toFixed(1)}% solid match vs Fusion`}
+            title={step.matchDetail ?? t('paf.walker.solidMatchTitle', { pct: step.matchPct.toFixed(1) })}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -372,7 +375,7 @@ function StepRow({
           </span>
         ) : null}
         <span
-          title={statusLabel(step.status)}
+          title={t(statusLabelKey(step.status))}
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -387,7 +390,7 @@ function StepRow({
             flex: 'none',
           }}
         >
-          {statusLabel(step.status)}
+          {t(statusLabelKey(step.status))}
         </span>
       </div>
     </div>
@@ -395,6 +398,7 @@ function StepRow({
 }
 
 export function FusionImportWindow() {
+  const t = useT();
   const activeDesignId = useDesignStore((s) => s.activeId);
   const docId = useDocumentStore((s) => s.document.id);
 
@@ -495,15 +499,17 @@ export function FusionImportWindow() {
   const issueSteps = steps.filter(
     (s) => s.status === 'error' || s.status === 'warning' || s.status === 'unsupported' || s.status === 'skipped',
   );
-  const title = manifest ? `Sketch Walker · ${manifest.source.designName}` : 'Sketch Walker';
+  const title = manifest
+    ? t('paf.walker.titleWithName', { name: manifest.source.designName })
+    : t('paf.walker.title');
   const statusDetail = hasError
     ? currentStep
-      ? `Error · Step ${cursor + 1}: ${currentStep.label}`
-      : 'Error'
+      ? t('paf.walker.statusErrorStep', { step: cursor + 1, label: currentStep.label })
+      : t('common.error')
     : finished
-      ? `Finished · ${appliedCount}/${steps.length}`
+      ? t('paf.walker.statusFinished', { applied: appliedCount, total: steps.length })
       : currentStep
-        ? `Step ${cursor + 1}/${steps.length} · ${currentStep.label}`
+        ? t('paf.walker.statusStep', { step: cursor + 1, total: steps.length, label: currentStep.label })
         : `${cursor}/${steps.length}`;
 
   // A closed walk keeps a pill in the bottom tray so its status is one click away.
@@ -520,7 +526,7 @@ export function FusionImportWindow() {
           done={finished}
           error={hasError}
           onRestore={openWindow}
-          restoreLabel={`Sketch Walker: ${manifest.source.designName}`}
+          restoreLabel={t('paf.walker.restoreLabel', { name: manifest.source.designName })}
         />
       </WindowTrayPortal>
     );
@@ -566,7 +572,7 @@ export function FusionImportWindow() {
               marginLeft: 4,
             }}
           >
-            {started ? `${Math.min(cursor + 1, steps.length)} / ${steps.length}` : `${steps.length} steps`}
+            {started ? `${Math.min(cursor + 1, steps.length)} / ${steps.length}` : t('paf.walker.stepsCount', { count: steps.length })}
             <span style={{ display: 'inline-flex', width: 12, height: 12, alignItems: 'center', justifyContent: 'center' }}>
               {busy || autoRunning ? (
                 <>
@@ -588,8 +594,8 @@ export function FusionImportWindow() {
       minimizedDone={finished}
       minimizedError={hasError}
       onClose={handleCloseClick}
-      closeLabel="Close Sketch Walker"
-      closeTitle="Close or finish Sketch Walker"
+      closeLabel={t('paf.walker.closeLabel')}
+      closeTitle={t('paf.walker.closeTitle')}
       dataTestId="sketch-walker-window"
     >
       <div
@@ -622,13 +628,13 @@ export function FusionImportWindow() {
               <ToolbarButton
                 onClick={() => void prev()}
                 disabled={busy || !started || cursor === 0}
-                title="Step back (undo last step)"
+                title={t('paf.walker.prevTitle')}
               >
-                <ChevronLeft size={12} /> Prev
+                <ChevronLeft size={12} /> {t('paf.walker.prev')}
               </ToolbarButton>
               {autoRunning ? (
-                <ToolbarButton onClick={() => stopAuto()} primary title="Stop after this step">
-                  <Square size={10} /> Stop
+                <ToolbarButton onClick={() => stopAuto()} primary title={t('paf.walker.stopTitle')}>
+                  <Square size={10} /> {t('paf.walker.stop')}
                 </ToolbarButton>
               ) : (
                 <div ref={runMenuRef} style={{ position: 'relative', display: 'inline-flex', alignItems: 'stretch' }}>
@@ -641,8 +647,8 @@ export function FusionImportWindow() {
                     disabled={busy || !started || !currentStep}
                     title={
                       fastMode
-                        ? 'Fast Run: skip intermediate viewport renders and render at end'
-                        : 'Run steps automatically until done or error'
+                        ? t('paf.walker.fastRunTitle')
+                        : t('paf.walker.runAutoTitle')
                     }
                     style={{
                       display: 'inline-flex',
@@ -664,14 +670,15 @@ export function FusionImportWindow() {
                       opacity: busy || !started || !currentStep ? 0.5 : 1,
                     }}
                   >
-                    {fastMode ? <Zap size={11} /> : <Play size={11} />} {fastMode ? 'Fast' : 'Run'}
+                    {fastMode ? <Zap size={11} /> : <Play size={11} />}{' '}
+                    {fastMode ? t('paf.walker.fast') : t('paf.walker.run')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setRunMenuOpen((v) => !v)}
                     disabled={busy || !started || !currentStep}
-                    title="Choose Run mode (Normal or Fast)"
-                    aria-label="Run mode options"
+                    title={t('paf.walker.runModeTitle')}
+                    aria-label={t('paf.walker.runModeAria')}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -733,7 +740,7 @@ export function FusionImportWindow() {
                           textAlign: 'left',
                         }}
                       >
-                        <Play size={11} /> Run (watch steps)
+                        <Play size={11} /> {t('paf.walker.runWatch')}
                       </button>
                       <button
                         type="button"
@@ -757,7 +764,7 @@ export function FusionImportWindow() {
                           textAlign: 'left',
                         }}
                       >
-                        <Zap size={11} /> Fast Run (render at end)
+                        <Zap size={11} /> {t('paf.walker.fastRunEnd')}
                       </button>
                     </div>
                   ) : null}
@@ -766,19 +773,19 @@ export function FusionImportWindow() {
               <ToolbarButton
                 onClick={() => void next()}
                 disabled={busy || autoRunning || !started || !currentStep}
-                title={retry ? 'Run this step again' : 'Step forward one Fusion step'}
+                title={retry ? t('paf.walker.retryTitle') : t('paf.walker.nextTitle')}
               >
-                {retry ? 'Retry' : 'Next'} <ChevronRight size={12} />
+                {retry ? t('paf.walker.retry') : t('paf.walker.next')} <ChevronRight size={12} />
               </ToolbarButton>
-              <ToolbarButton onClick={() => void skip()} disabled={busy || !started || !currentStep} title="Leave this step out">
-                <SkipForward size={11} /> Skip
+              <ToolbarButton onClick={() => void skip()} disabled={busy || !started || !currentStep} title={t('paf.walker.skipTitle')}>
+                <SkipForward size={11} /> {t('paf.walker.skip')}
               </ToolbarButton>
               <ToolbarButton
                 onClick={() => void startOver()}
                 disabled={busy}
-                title="Restart from step 1 in this tab"
+                title={t('paf.walker.startOverTitle')}
               >
-                Start over
+                {t('paf.walker.startOver')}
               </ToolbarButton>
               <span style={{ flex: 1 }} />
               <CopyButton
@@ -788,8 +795,8 @@ export function FusionImportWindow() {
                 copy={copy}
                 iconOnly
               />
-              <ToolbarButton onClick={openLibrary} title="Open My Fusion Library to pick another design">
-                <Boxes size={11} /> Library
+              <ToolbarButton onClick={openLibrary} title={t('paf.walker.libraryTitle')}>
+                <Boxes size={11} /> {t('paf.walker.library')}
               </ToolbarButton>
             </div>
 
@@ -819,7 +826,9 @@ export function FusionImportWindow() {
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                       <AlertTriangle size={13} style={{ color: '#f97316', flexShrink: 0 }} />
                       <span>
-                        Kerno now supports <strong>{reexportTypes.join(', ')}</strong> — re-export this design from Fusion to apply it.
+                        {t('paf.walker.reexportBefore')}
+                        <strong>{reexportTypes.join(', ')}</strong>
+                        {t('paf.walker.reexportAfter')}
                       </span>
                     </span>
                     <button
@@ -881,14 +890,18 @@ export function FusionImportWindow() {
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      {canOneClickReexport ? (libraryJobRunning ? 'Re-exporting…' : 'Re-export') : 'Open Library'}
+                      {canOneClickReexport
+                        ? libraryJobRunning
+                          ? t('paf.walker.reexporting')
+                          : t('paf.walker.reexport')
+                        : t('paf.walker.openLibrary')}
                     </button>
                   </div>
                   {libraryJobRunning && libraryExportItem ? (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: cssVar('text-muted') }}>
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {libraryExportItem.message || 'Exporting in Fusion…'}
+                          {libraryExportItem.message || t('paf.walker.exportingInFusion')}
                         </span>
                         <span style={{ fontVariantNumeric: 'tabular-nums', flexShrink: 0, marginLeft: 8 }}>
                           {Math.round(libraryExportItem.percent)}%
@@ -977,7 +990,7 @@ export function FusionImportWindow() {
                   >
                     {detailsOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                     <span style={{ fontWeight: 600, flex: 'none' }}>
-                      {shownStep ? `Step ${shownIdx + 1}` : 'Walk Details'}
+                      {shownStep ? t('paf.walker.stepNum', { step: shownIdx + 1 }) : t('paf.walker.walkDetails')}
                     </span>
                     <span
                       title={
@@ -1027,7 +1040,9 @@ export function FusionImportWindow() {
                     >
                       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                         <strong style={{ color: cssVar('text-primary') }}>
-                          {shownStep ? `Step ${shownIdx + 1}: ${shownStep.label}` : 'Not started'}
+                          {shownStep
+                            ? t('paf.walker.stepLabelHeader', { step: shownIdx + 1, label: shownStep.label })
+                            : t('paf.walker.notStarted')}
                         </strong>
                         {shownStep ? (
                           <span style={{ color: cssVar('text-muted') }}>({shownStep.type})</span>
@@ -1035,20 +1050,26 @@ export function FusionImportWindow() {
                       </div>
                       <div>
                         <span style={{ color: cssVar('text-muted') }}>
-                          {bodyNames.length > 1 ? 'Active Bodies: ' : 'Active Body: '}
+                          {bodyNames.length > 1 ? t('paf.walker.activeBodies') : t('paf.walker.activeBody')}
                         </span>
                         <span style={{ color: cssVar('text-primary'), fontWeight: 600 }}>
-                          {bodyNames.length > 0 ? bodyNames.join(', ') : 'None yet (sketch / setup)'}
+                          {bodyNames.length > 0 ? bodyNames.join(', ') : t('paf.walker.noneYet')}
                         </span>
                       </div>
                       {shownStep?.matchDetail ? (
                         <div style={{ fontVariantNumeric: 'tabular-nums', color: cssVar('text-primary') }}>
-                          <span style={{ color: cssVar('text-muted') }}>Solid Check: </span>
+                          <span style={{ color: cssVar('text-muted') }}>{t('paf.walker.solidCheck')}</span>
                           {shownStep.matchDetail}
                         </div>
                       ) : null}
                       <div style={{ fontSize: 10.5, color: cssVar('text-muted'), fontVariantNumeric: 'tabular-nums' }}>
-                        Applied: {appliedCount}/{steps.length} · Warnings: {warnCount} · Skipped: {skipCount} · Errors: {errCount}
+                        {t('paf.walker.statsSummary', {
+                          applied: appliedCount,
+                          total: steps.length,
+                          warn: warnCount,
+                          skip: skipCount,
+                          err: errCount,
+                        })}
                       </div>
                     </div>
                   ) : null}
@@ -1088,11 +1109,11 @@ export function FusionImportWindow() {
                   {issuesOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                   <AlertTriangle size={11} />
                   <span>
-                    Warnings / Skipped ({issueSteps.length})
+                    {t('paf.walker.warningsSkipped', { count: issueSteps.length })}
                   </span>
                   <span style={{ flex: 1 }} />
                   <span style={{ fontSize: 10, color: cssVar('text-muted'), fontWeight: 500 }}>
-                    {issuesOpen ? 'Hide' : 'Expand to inspect & copy'}
+                    {issuesOpen ? t('paf.walker.hide') : t('paf.walker.expandInspect')}
                   </span>
                 </button>
                 {issuesOpen ? (
@@ -1176,7 +1197,7 @@ export function FusionImportWindow() {
                       />
                       <span style={{ fontWeight: 600, color: cssVar('text-primary'), flex: 'none' }}>STEP</span>
                       <span style={{ color: cssVar('text-muted'), fontSize: 10.5 }}>
-                        Comparing…
+                        {t('paf.walker.comparing')}
                       </span>
                     </>
                   ) : stepVerify ? (
@@ -1240,17 +1261,17 @@ export function FusionImportWindow() {
                 </div>
               ) : null}
               {steps.length === 0 ? (
-                <div style={{ padding: 10, fontSize: 11.5, color: cssVar('text-muted') }}>This design has no timeline steps.</div>
+                <div style={{ padding: 10, fontSize: 11.5, color: cssVar('text-muted') }}>{t('paf.walker.noTimelineSteps')}</div>
               ) : null}
             </div>
 
             {!started ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 'none' }}>
-                <ToolbarButton onClick={() => void startImport()} disabled={busy} primary title="Make a new design and apply the parameters">
-                  Start in a new design
+                <ToolbarButton onClick={() => void startImport()} disabled={busy} primary title={t('paf.walker.startNewTitle')}>
+                  {t('paf.walker.startNew')}
                 </ToolbarButton>
                 <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>
-                  Creates a new design named “{manifest.source.designName}”.
+                  {t('paf.walker.createsNamed', { name: manifest.source.designName })}
                 </span>
               </div>
             ) : null}
@@ -1272,12 +1293,14 @@ export function FusionImportWindow() {
               background: cssVar('input-bg'),
             }}
           >
-            <div style={{ fontSize: 12, fontWeight: 600, color: cssVar('text') }}>No design loaded</div>
+            <div style={{ fontSize: 12, fontWeight: 600, color: cssVar('text') }}>{t('paf.walker.noDesignLoaded')}</div>
             <div style={{ fontSize: 11, color: cssVar('text-muted'), maxWidth: 360, lineHeight: 1.45 }}>
-              Select a design in My Fusion Library and click <strong>Open in Sketch Walker</strong> to rebuild its sketches and timeline step by step.
+              {t('paf.walker.noDesignBefore')}
+              <strong>{t('paf.walker.noDesignBtn')}</strong>
+              {t('paf.walker.noDesignAfter')}
             </div>
             <ToolbarButton onClick={openLibrary} primary>
-              <Boxes size={12} /> Open My Fusion Library
+              <Boxes size={12} /> {t('paf.walker.openMyFusionLibrary')}
             </ToolbarButton>
           </div>
         )}
@@ -1364,19 +1387,23 @@ export function FusionImportWindow() {
                 }}
               >
                 {finished
-                  ? `${appliedCount} / ${steps.length} steps`
+                  ? t('paf.walker.appliedSteps', { applied: appliedCount, total: steps.length })
                   : started
-                    ? `Step ${Math.min(cursor + 1, steps.length)} / ${steps.length}`
-                    : `0 / ${steps.length} steps`}
+                    ? t('paf.walker.stepOfTotal', { step: Math.min(cursor + 1, steps.length), total: steps.length })
+                    : t('paf.walker.zeroSteps', { total: steps.length })}
               </span>
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0 }}>
                 {busy
-                  ? `· ${currentStep ? currentStep.label : 'Updating model…'}${kernelProgressDetail ? ` · ${kernelProgressDetail}` : ''}`
+                  ? `· ${currentStep ? currentStep.label : t('paf.walker.updatingModel')}${kernelProgressDetail ? ` · ${kernelProgressDetail}` : ''}`
                   : finished
-                    ? `· Finished${issueSteps.length > 0 ? ` (${issueSteps.length} warning${issueSteps.length === 1 ? '' : 's'} / skipped)` : ''}`
+                    ? issueSteps.length === 0
+                      ? t('paf.walker.finished')
+                      : issueSteps.length === 1
+                        ? t('paf.walker.finishedIssuesOne')
+                        : t('paf.walker.finishedIssuesMany', { count: issueSteps.length })
                     : log.length > 0
                       ? `· ${log[0].title}${log[0].detail ? ` — ${log[0].detail}` : ''}`
-                      : '· Ready'}
+                      : t('paf.walker.ready')}
               </span>
               {busy ? (
                 <span
@@ -1425,7 +1452,7 @@ export function FusionImportWindow() {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Finish Sketch Walk"
+        aria-label={t('paf.walker.finishDialogAria')}
         onPointerDown={(e) => {
           e.stopPropagation();
           if (e.target === e.currentTarget) setConfirmUnlinkOpen(false);
@@ -1459,23 +1486,23 @@ export function FusionImportWindow() {
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Layers size={16} style={{ color: cssVar('accent'), flexShrink: 0 }} />
-            <div style={{ fontSize: 14, fontWeight: 600 }}>Finish Sketch Walk?</div>
+            <div style={{ fontSize: 14, fontWeight: 600 }}>{t('paf.walker.finishDialogTitle')}</div>
           </div>
           <div style={{ fontSize: 12.5, color: cssVar('text-muted'), lineHeight: 1.5 }}>
-            Convert <strong style={{ color: cssVar('text') }}>{manifest.source.designName}</strong> into a regular
-            Kerno design and remove the Sketch Walker link? Every sketch and 3D feature you&apos;ve built will stay
-            intact.
+            {t('paf.walker.finishBodyBefore')}
+            <strong style={{ color: cssVar('text') }}>{manifest.source.designName}</strong>
+            {t('paf.walker.finishBodyAfter')}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
-            <ToolbarButton onClick={() => setConfirmUnlinkOpen(false)}>Cancel</ToolbarButton>
+            <ToolbarButton onClick={() => setConfirmUnlinkOpen(false)}>{t('common.cancel')}</ToolbarButton>
             <ToolbarButton
               onClick={() => {
                 setConfirmUnlinkOpen(false);
                 closeWindow();
               }}
-              title="Keep the Sketch Walker link and hide to the bottom tray"
+              title={t('paf.walker.keepInTrayTitle')}
             >
-              Keep in Tray
+              {t('paf.walker.keepInTray')}
             </ToolbarButton>
             <ToolbarButton
               primary
@@ -1483,9 +1510,9 @@ export function FusionImportWindow() {
                 setConfirmUnlinkOpen(false);
                 forget();
               }}
-              title="Remove the Sketch Walker link permanently"
+              title={t('paf.walker.finishUnlinkTitle')}
             >
-              Finish &amp; Unlink
+              {t('paf.walker.finishUnlink')}
             </ToolbarButton>
           </div>
         </div>

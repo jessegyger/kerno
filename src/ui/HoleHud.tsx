@@ -14,12 +14,9 @@ import {
   OFFSET_MODES,
   PRESSFIT_ITEMS,
   PRESS_FITS,
-  PRESS_FIT_LABEL,
   PRESS_FIT_OFFSET_MM,
-  PRESS_FIT_TITLE,
   PRINT_TOL_PRESETS,
   SELFTAP_FITS,
-  SELFTAP_FIT_LABEL,
   STANDARD_DRILL_TABLE,
   TAP_DRILL_TABLE,
   formatMmShort,
@@ -30,6 +27,7 @@ import {
   type DrillPoint,
   type HoleKind,
   type HolePurpose,
+  type PressFit,
   type SelfTapFit,
   type TapStandard,
 } from '../solid/holePresets';
@@ -54,6 +52,7 @@ import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
 import { LengthUnitLabel } from './UnitLabel';
+import { useT, type I18nKey } from '../i18n';
 
 const selectStyle: CSSProperties = {
   background: cssVar('chrome'),
@@ -97,32 +96,53 @@ const specNoteStyle: CSSProperties = {
   padding: '5px 7px',
 };
 
-const PURPOSES: { value: HolePurpose; label: string; title: string }[] = [
-  { value: 'clearance', label: 'Clear', title: 'ISO 273 bolt/screw clearance hole' },
-  { value: 'selftap', label: 'PLA', title: 'Self-tap metal screw directly into PLA / PETG (e.g. M3 tight = 2.8 mm)' },
-  { value: 'tap', label: 'Tap', title: 'Tap-drill pilot size (Metric / UNC / UNF). Use Thread (T) for modeled spiral threads.' },
-  { value: 'insert', label: 'Insert', title: 'Brass heat-set insert pilot hole with depth & boss guidance' },
-  { value: 'pressfit', label: 'Press', title: 'Press-fit / slip-fit hole for bearings, dowels & bushings' },
-  { value: 'custom', label: 'Custom', title: 'Enter any custom hole diameter or expression' },
+const PURPOSES: { value: HolePurpose; labelKey: I18nKey; titleKey: I18nKey }[] = [
+  { value: 'clearance', labelKey: 'hud.hole.purposeClear', titleKey: 'hud.hole.purposeClearTitle' },
+  { value: 'selftap', labelKey: 'hud.hole.purposePla', titleKey: 'hud.hole.purposePlaTitle' },
+  { value: 'tap', labelKey: 'hud.hole.purposeTap', titleKey: 'hud.hole.purposeTapTitle' },
+  { value: 'insert', labelKey: 'hud.hole.purposeInsert', titleKey: 'hud.hole.purposeInsertTitle' },
+  { value: 'pressfit', labelKey: 'hud.hole.purposePress', titleKey: 'hud.hole.purposePressTitle' },
+  { value: 'custom', labelKey: 'hud.hole.purposeCustom', titleKey: 'hud.hole.purposeCustomTitle' },
 ];
 
-const TAP_STANDARDS: { value: TapStandard; label: string }[] = [
-  { value: 'metric-coarse', label: 'M Coarse' },
-  { value: 'metric-fine', label: 'M Fine' },
-  { value: 'unc', label: 'UNC' },
-  { value: 'unf', label: 'UNF' },
+const TAP_STANDARDS: { value: TapStandard; labelKey?: I18nKey; literal?: string }[] = [
+  { value: 'metric-coarse', labelKey: 'hud.hole.tapCoarse' },
+  { value: 'metric-fine', labelKey: 'hud.hole.tapFine' },
+  { value: 'unc', literal: 'UNC' },
+  { value: 'unf', literal: 'UNF' },
 ];
 
-const CLEARANCE_LABELS: Record<ClearanceFit, { label: string; title: string }> = {
-  close: { label: 'Close', title: 'ISO 273 fine / close clearance fit' },
-  medium: { label: 'Medium', title: 'ISO 273 medium / standard clearance fit' },
-  loose: { label: 'Loose', title: 'ISO 273 coarse / loose clearance fit' },
+const CLEARANCE_KEYS: Record<ClearanceFit, { labelKey: I18nKey; titleKey: I18nKey }> = {
+  close: { labelKey: 'hud.hole.fitClose', titleKey: 'hud.hole.fitCloseTitle' },
+  medium: { labelKey: 'hud.hole.fitMedium', titleKey: 'hud.hole.fitMediumTitle' },
+  loose: { labelKey: 'hud.hole.fitLoose', titleKey: 'hud.hole.fitLooseTitle' },
 };
 
-const SEAT_OPTIONS: { kind: HoleKind; label: string; title: string; path: string }[] = [
-  { kind: 'clearance', label: 'Simple', title: 'Straight cylindrical hole', path: 'M8 3 V19 H18 V3' },
-  { kind: 'counterbore', label: "C'bore", title: 'Flat-bottomed socket-head counterbore', path: 'M4 3 V8 H8.5 V19 H17.5 V8 H22 V3' },
-  { kind: 'countersink', label: "C'sink", title: 'Conical countersink (90° metric / 82° imperial)', path: 'M4 3 L9 10 V19 H17 V10 L22 3' },
+const SELFTAP_KEYS: Record<SelfTapFit, { labelKey: I18nKey; titleKey: I18nKey }> = {
+  tight: { labelKey: 'hud.hole.selfTapTight', titleKey: 'hud.hole.selfTapTightTitle' },
+  standard: { labelKey: 'hud.hole.selfTapStd', titleKey: 'hud.hole.selfTapStdTitle' },
+  loose: { labelKey: 'hud.hole.selfTapLoose', titleKey: 'hud.hole.selfTapLooseTitle' },
+};
+
+const PRESS_FIT_KEYS: Record<PressFit, { labelKey: I18nKey; titleKey: I18nKey }> = {
+  slip: { labelKey: 'hud.hole.pressSlip', titleKey: 'hud.hole.pressSlipTitle' },
+  snug: { labelKey: 'hud.hole.pressSnug', titleKey: 'hud.hole.pressSnugTitle' },
+  transition: { labelKey: 'hud.hole.pressTrans', titleKey: 'hud.hole.pressTransTitle' },
+  light_press: { labelKey: 'hud.hole.pressLight', titleKey: 'hud.hole.pressLightTitle' },
+  press: { labelKey: 'hud.hole.pressFirm', titleKey: 'hud.hole.pressFirmTitle' },
+};
+
+const PRINT_TOL_TITLE_KEYS: Record<string, I18nKey> = {
+  '0': 'hud.hole.tol0Title',
+  '0.1': 'hud.hole.tol01Title',
+  '0.2': 'hud.hole.tol02Title',
+  '0.3': 'hud.hole.tol03Title',
+};
+
+const SEAT_OPTIONS: { kind: HoleKind; labelKey: I18nKey; titleKey: I18nKey; path: string }[] = [
+  { kind: 'clearance', labelKey: 'hud.hole.seatSimple', titleKey: 'hud.hole.seatSimpleTitle', path: 'M8 3 V19 H18 V3' },
+  { kind: 'counterbore', labelKey: 'hud.hole.seatCbore', titleKey: 'hud.hole.seatCboreTitle', path: 'M4 3 V8 H8.5 V19 H17.5 V8 H22 V3' },
+  { kind: 'countersink', labelKey: 'hud.hole.seatCsink', titleKey: 'hud.hole.seatCsinkTitle', path: 'M4 3 L9 10 V19 H17 V10 L22 3' },
 ];
 
 const CHART_TABS = ['metric', 'imperial', 'inserts', 'press', 'drills'] as const;
@@ -167,6 +187,7 @@ function InlineStepper({
 
 /** Hole uses the unified vertical ToolHudShell layout matching ThreadHud. */
 export function HoleHud() {
+  const t = useT();
   const active = useHoleStore((s) => s.active);
   const editingId = useHoleStore((s) => s.editingId);
   const purpose = useHoleStore((s) => s.purpose);
@@ -297,10 +318,10 @@ export function HoleHud() {
     <ToolHudShell
       category="solid"
       toolId="hole"
-      title={editingId ? 'Edit Hole' : 'Hole'}
+      title={editingId ? t('hud.hole.titleEdit') : t('hud.hole.title')}
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel hole"
+      closeLabel={t('hud.hole.cancel')}
       error={shown}
       verticalWidth={292}
       minWidth={268}
@@ -525,6 +546,7 @@ function HoleHudBody({
   clearSpots: () => void;
   toggleReversed: () => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const compactInputStyle: CSSProperties = {
     ...adaptiveInputStyle(layout, 24, ''),
@@ -576,42 +598,65 @@ function HoleHudBody({
 
   const statusText =
     placementMode === 'multiple' && spotCount > 0
-      ? `${spotCount} hole${spotCount === 1 ? '' : 's'}`
+      ? spotCount === 1
+        ? t('hud.hole.statusHolesOne', { count: spotCount })
+        : t('hud.hole.statusHolesMany', { count: spotCount })
       : placementKind === 'onSketch'
-        ? 'Sketch line'
+        ? t('hud.hole.statusSketchLine')
         : placementKind === 'sketchPoint'
-          ? 'Sketch point'
+          ? t('hud.hole.statusSketchPoint')
           : placed
-            ? 'Face'
-            : 'Click a face or point';
+            ? t('hud.common.face')
+            : t('hud.hole.statusClickFace');
 
   const guidanceText = useMemo(() => {
     if (purpose === 'selftap') {
-      return `Self-tap ${size} in PLA/PETG (${SELFTAP_FIT_LABEL[selfTapFit].label.toLowerCase()}) · Ø${formatMmShort(diaNum)} mm · Min boss Ø${formatMmShort(preset.minBossOd ?? diaNum * 2.3)} mm`;
+      return t('hud.hole.guidanceSelfTap', {
+        size,
+        fit: t(SELFTAP_KEYS[selfTapFit].labelKey).toLowerCase(),
+        dia: formatMmShort(diaNum),
+        boss: formatMmShort(preset.minBossOd ?? diaNum * 2.3),
+      });
     }
     if (purpose === 'tap' && activeTap) {
-      return `${activeTap.label} → ${activeTap.drillName} drill (${activeTap.engagementPct}% thread). Use Thread (T) for modeled spiral threads.`;
+      return t('hud.hole.guidanceTap', {
+        label: activeTap.label,
+        drill: activeTap.drillName,
+        pct: activeTap.engagementPct,
+      });
     }
     if (purpose === 'insert' && activeInsert) {
-      return `Pilot Ø${formatMmShort(activeInsert.pilotMm)} × ${formatMmShort(activeInsert.depthMm)} deep · Min boss Ø${formatMmShort(activeInsert.minBossOdMm)} mm · ${activeInsert.note}`;
+      return t('hud.hole.guidanceInsert', {
+        pilot: formatMmShort(activeInsert.pilotMm),
+        depth: formatMmShort(activeInsert.depthMm),
+        boss: formatMmShort(activeInsert.minBossOdMm),
+        note: activeInsert.note,
+      });
     }
     if (purpose === 'pressfit' && activePress) {
       const off = PRESS_FIT_OFFSET_MM[pressFit];
       const sign = off >= 0 ? `+${off.toFixed(2)}` : off.toFixed(2);
-      return `Nom OD Ø${formatMmShort(activePress.nominalOdMm)} ${sign} mm fit · Min boss Ø${formatMmShort(activePress.minBossOdMm)} mm`;
+      return t('hud.hole.guidancePress', {
+        od: formatMmShort(activePress.nominalOdMm),
+        sign,
+        boss: formatMmShort(activePress.minBossOdMm),
+      });
     }
     if (purpose === 'clearance') {
-      return `ISO 273 ${CLEARANCE_LABELS[clearanceFit].label.toLowerCase()} · Rec. min boss Ø${formatMmShort(preset.minBossOd ?? diaNum * 2.2)} mm`;
+      return t('hud.hole.guidanceClearance', {
+        fit: t(CLEARANCE_KEYS[clearanceFit].labelKey).toLowerCase(),
+        boss: formatMmShort(preset.minBossOd ?? diaNum * 2.2),
+      });
     }
-    return `Custom hole Ø${formatMmShort(diaNum)} mm`;
-  }, [purpose, size, selfTapFit, activeTap, activeInsert, activePress, pressFit, clearanceFit, preset.minBossOd, diaNum]);
+    return t('hud.hole.guidanceCustom', { dia: formatMmShort(diaNum) });
+  }, [purpose, size, selfTapFit, activeTap, activeInsert, activePress, pressFit, clearanceFit, preset.minBossOd, diaNum, t]);
 
   return (
     <>
       {/* Step badge + X-Ray toggle */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <HudSteps ariaLabel="Hole selection step">
+          <HudSteps ariaLabel={t('hud.hole.selectionStepAria')}>
             <span
               data-step-state={placed ? 'done' : 'active'}
               style={hudStepSegmentStateStyle('solid', !placed, placed, false, true)}
@@ -624,8 +669,8 @@ function HoleHudBody({
                 }}
                 title={
                   placed
-                    ? 'Placement selected — adjust parameters or click another face/point'
-                    : 'Required — Click a face or sketch point'
+                    ? t('hud.hole.stepDoneTip')
+                    : t('hud.hole.stepReqTip')
                 }
               >
                 <HudStepBadge step={1} active={!placed} done={placed} />
@@ -639,7 +684,7 @@ function HoleHudBody({
           aria-pressed={xray}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => setXray(!xray)}
-          title="See through bodies to inspect hole depth, drill point, and offset holes"
+          title={t('hud.hole.xrayTitle')}
           style={{
             ...adaptiveModeBtnStyle('solid', xray, layout),
             flex: '0 0 auto',
@@ -649,19 +694,19 @@ function HoleHudBody({
             whiteSpace: 'nowrap',
           }}
         >
-          X-Ray
+          {t('hud.common.xray')}
         </button>
       </div>
 
       {/* Purpose */}
-      <HudSection title="Purpose" divided={false}>
-        <HudSegmented connected ariaLabel="Hole purpose">
+      <HudSection title={t('hud.hole.purpose')} divided={false}>
+        <HudSegmented connected ariaLabel={t('hud.hole.purposeAria')}>
           {PURPOSES.map((item) => (
             <button
               key={item.value}
               type="button"
               aria-pressed={purpose === item.value}
-              title={item.title}
+              title={t(item.titleKey)}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setPurpose(item.value)}
               style={{
@@ -671,7 +716,7 @@ function HoleHudBody({
                 padding: '0 2px',
               }}
             >
-              {item.label}
+              {t(item.labelKey)}
             </button>
           ))}
         </HudSegmented>
@@ -680,9 +725,9 @@ function HoleHudBody({
       {/* Purpose-specific selector */}
       {purpose === 'clearance' && (
         <div style={{ display: 'grid', gridTemplateColumns: '90px minmax(0, 1fr)', gap: 6, alignItems: 'end' }}>
-          <HudSection title="Size" divided={false}>
+          <HudSection title={t('hud.common.size')} divided={false}>
             <select
-              aria-label="Hole size"
+              aria-label={t('hud.hole.sizeAria')}
               value={size}
               onChange={(e) => setSize(e.target.value as (typeof HOLE_SIZES)[number])}
               style={selectStyle}
@@ -694,14 +739,14 @@ function HoleHudBody({
               ))}
             </select>
           </HudSection>
-          <HudSection title="Fit" divided={false}>
-            <HudSegmented connected ariaLabel="Clearance fit">
+          <HudSection title={t('hud.hole.fit')} divided={false}>
+            <HudSegmented connected ariaLabel={t('hud.hole.clearanceFitAria')}>
               {CLEARANCE_FITS.map((fit) => (
                 <button
                   key={fit}
                   type="button"
                   aria-pressed={clearanceFit === fit}
-                  title={CLEARANCE_LABELS[fit].title}
+                  title={t(CLEARANCE_KEYS[fit].titleKey)}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => setClearanceFit(fit)}
                   style={{
@@ -711,7 +756,7 @@ function HoleHudBody({
                     padding: '0 3px',
                   }}
                 >
-                  {CLEARANCE_LABELS[fit].label}
+                  {t(CLEARANCE_KEYS[fit].labelKey)}
                 </button>
               ))}
             </HudSegmented>
@@ -721,9 +766,9 @@ function HoleHudBody({
 
       {purpose === 'selftap' && (
         <div style={{ display: 'grid', gridTemplateColumns: '90px minmax(0, 1fr)', gap: 6, alignItems: 'end' }}>
-          <HudSection title="Screw Size" divided={false}>
+          <HudSection title={t('hud.hole.screwSize')} divided={false}>
             <select
-              aria-label="Self-tap screw size"
+              aria-label={t('hud.hole.selfTapSizeAria')}
               value={size}
               onChange={(e) => setSize(e.target.value as (typeof HOLE_SIZES)[number])}
               style={selectStyle}
@@ -735,14 +780,14 @@ function HoleHudBody({
               ))}
             </select>
           </HudSection>
-          <HudSection title="Plastic Grip" divided={false}>
-            <HudSegmented connected ariaLabel="Self-tap plastic fit">
+          <HudSection title={t('hud.hole.plasticGrip')} divided={false}>
+            <HudSegmented connected ariaLabel={t('hud.hole.selfTapFitAria')}>
               {SELFTAP_FITS.map((fit) => (
                 <button
                   key={fit}
                   type="button"
                   aria-pressed={selfTapFit === fit}
-                  title={SELFTAP_FIT_LABEL[fit].title}
+                  title={t(SELFTAP_KEYS[fit].titleKey)}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => setSelfTapFit(fit)}
                   style={{
@@ -752,7 +797,7 @@ function HoleHudBody({
                     padding: '0 3px',
                   }}
                 >
-                  {SELFTAP_FIT_LABEL[fit].label}
+                  {t(SELFTAP_KEYS[fit].labelKey)}
                 </button>
               ))}
             </HudSegmented>
@@ -762,7 +807,7 @@ function HoleHudBody({
 
       {purpose === 'tap' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-          <HudSegmented connected ariaLabel="Tap thread standard">
+          <HudSegmented connected ariaLabel={t('hud.hole.tapStdAria')}>
             {TAP_STANDARDS.map((std) => (
               <button
                 key={std.value}
@@ -777,12 +822,12 @@ function HoleHudBody({
                   padding: '0 2px',
                 }}
               >
-                {std.label}
+                {std.labelKey ? t(std.labelKey) : std.literal}
               </button>
             ))}
           </HudSegmented>
           <select
-            aria-label="Tap drill size"
+            aria-label={t('hud.hole.tapSizeAria')}
             value={tapEntryId}
             onChange={(e) => setTapEntryId(e.target.value)}
             style={selectStyle}
@@ -797,9 +842,9 @@ function HoleHudBody({
       )}
 
       {purpose === 'insert' && (
-        <HudSection title="Heat-Set Insert" divided={false}>
+        <HudSection title={t('hud.hole.heatsetInsert')} divided={false}>
           <select
-            aria-label="Heat-set insert size"
+            aria-label={t('hud.hole.heatsetAria')}
             value={insertId}
             onChange={(e) => setInsertId(e.target.value)}
             style={selectStyle}
@@ -816,7 +861,7 @@ function HoleHudBody({
       {purpose === 'pressfit' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
           <select
-            aria-label="Press-fit hardware"
+            aria-label={t('hud.hole.pressHardwareAria')}
             value={pressItemId}
             onChange={(e) => setPressItemId(e.target.value)}
             style={selectStyle}
@@ -827,13 +872,13 @@ function HoleHudBody({
               </option>
             ))}
           </select>
-          <HudSegmented connected ariaLabel="Press fit class">
+          <HudSegmented connected ariaLabel={t('hud.hole.pressClassAria')}>
             {PRESS_FITS.map((fit) => (
               <button
                 key={fit}
                 type="button"
                 aria-pressed={pressFit === fit}
-                title={PRESS_FIT_TITLE[fit]}
+                title={t(PRESS_FIT_KEYS[fit].titleKey)}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setPressFit(fit)}
                 style={{
@@ -843,7 +888,7 @@ function HoleHudBody({
                   padding: '0 2px',
                 }}
               >
-                {PRESS_FIT_LABEL[fit]}
+                {t(PRESS_FIT_KEYS[fit].labelKey)}
               </button>
             ))}
           </HudSegmented>
@@ -852,17 +897,18 @@ function HoleHudBody({
 
       {/* 3D-Print Compensation */}
       {purpose !== 'custom' && (
-        <HudSection title="3D-Print Tolerance" divided={false}>
+        <HudSection title={t('hud.hole.printTol')} divided={false}>
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 82px', gap: 5, alignItems: 'center' }}>
-            <HudSegmented connected ariaLabel="3D-print tolerance preset">
+            <HudSegmented connected ariaLabel={t('hud.hole.printTolPresetAria')}>
               {PRINT_TOL_PRESETS.map((p) => {
                 const activeTol = Math.abs(tolNum - p.mm) < 1e-4;
+                const tolTitleKey = PRINT_TOL_TITLE_KEYS[p.id];
                 return (
                   <button
                     key={p.id}
                     type="button"
                     aria-pressed={activeTol}
-                    title={p.title}
+                    title={tolTitleKey ? t(tolTitleKey) : p.title}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => setPrintTol(String(p.mm))}
                     style={{
@@ -879,15 +925,15 @@ function HoleHudBody({
             </HudSegmented>
             <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
               <input
-                aria-label="3D-print diametral tolerance"
+                aria-label={t('hud.hole.printTolInputAria')}
                 value={printTol}
                 onChange={(e) => setPrintTol(e.target.value)}
                 placeholder="0"
                 style={compactInputStyle}
               />
               <InlineStepper
-                upLabel="Increase print tolerance by 0.05 mm"
-                downLabel="Decrease print tolerance by 0.05 mm"
+                upLabel={t('hud.hole.incTolAria')}
+                downLabel={t('hud.hole.decTolAria')}
                 onUp={() => stepTol(1)}
                 onDown={() => stepTol(-1)}
               />
@@ -898,21 +944,30 @@ function HoleHudBody({
               {(
                 [
                   [
-                    `Printer +${printProfile.printer.xyToleranceMm}`,
+                    t('hud.hole.chipPrinter', { mm: printProfile.printer.xyToleranceMm }),
                     printProfile.printer.xyToleranceMm,
-                    `Apply ${printProfile.printer.name} XY tolerance (${printProfile.printer.xyToleranceMm} mm)`,
+                    t('hud.hole.chipPrinterTitle', {
+                      name: printProfile.printer.name,
+                      mm: printProfile.printer.xyToleranceMm,
+                    }),
                   ],
                   ...(profileMaterials(printProfile).length > 0
                     ? ([
                         [
-                          `Snug +${printProfile.material.clearanceSnugMm}`,
+                          t('hud.hole.chipSnug', { mm: printProfile.material.clearanceSnugMm }),
                           printProfile.material.clearanceSnugMm,
-                          `Apply ${printProfile.material.name} snug clearance (${printProfile.material.clearanceSnugMm} mm)`,
+                          t('hud.hole.chipSnugTitle', {
+                            name: printProfile.material.name,
+                            mm: printProfile.material.clearanceSnugMm,
+                          }),
                         ],
                         [
-                          `Std +${printProfile.material.clearanceStandardMm}`,
+                          t('hud.hole.chipStd', { mm: printProfile.material.clearanceStandardMm }),
                           printProfile.material.clearanceStandardMm,
-                          `Apply ${printProfile.material.name} standard clearance (${printProfile.material.clearanceStandardMm} mm)`,
+                          t('hud.hole.chipStdTitle', {
+                            name: printProfile.material.name,
+                            mm: printProfile.material.clearanceStandardMm,
+                          }),
                         ],
                       ] as const)
                     : []),
@@ -946,13 +1001,13 @@ function HoleHudBody({
 
       {/* Diameter & Depth row */}
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 6, alignItems: 'end' }}>
-        <HudSection title="Diameter" divided={false}>
+        <HudSection title={t('hud.common.diameter')} divided={false}>
           <label style={{ ...adaptiveFieldBoxStyle('solid', diameterHot, layout), display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
             <VariableOfferInput
               ref={diameterRef}
               value={diameter.replace(/mm$/i, '')}
               placeholder="0"
-              aria-label="Hole diameter in millimeters"
+              aria-label={t('hud.hole.diaAria')}
               inputMode="decimal"
               autoComplete="off"
               spellCheck={false}
@@ -963,16 +1018,16 @@ function HoleHudBody({
             />
             <LengthUnitLabel style={hudUnitStyle} />
             <InlineStepper
-              upLabel="Increase hole diameter"
-              downLabel="Decrease hole diameter"
+              upLabel={t('hud.hole.incDiaAria')}
+              downLabel={t('hud.hole.decDiaAria')}
               onUp={() => stepDiameter(1)}
               onDown={() => stepDiameter(-1)}
             />
           </label>
         </HudSection>
 
-        <HudSection title="Depth Mode" divided={false}>
-          <HudSegmented connected ariaLabel="Hole depth">
+        <HudSection title={t('hud.hole.depthMode')} divided={false}>
+          <HudSegmented connected ariaLabel={t('hud.hole.depthAria')}>
             <button
               type="button"
               aria-pressed={depthMode === 'through'}
@@ -980,7 +1035,7 @@ function HoleHudBody({
               onClick={() => setDepthMode('through')}
               style={{ ...adaptiveModeBtnStyle('solid', depthMode === 'through', layout), height: 26, fontSize: 11, padding: '0 3px' }}
             >
-              Through
+              {t('hud.hole.through')}
             </button>
             <button
               type="button"
@@ -989,7 +1044,7 @@ function HoleHudBody({
               onClick={() => setDepthMode('blind')}
               style={{ ...adaptiveModeBtnStyle('solid', depthMode === 'blind', layout), height: 26, fontSize: 11, padding: '0 3px' }}
             >
-              Blind
+              {t('hud.hole.blind')}
             </button>
           </HudSegmented>
         </HudSection>
@@ -999,12 +1054,12 @@ function HoleHudBody({
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         {depthMode === 'blind' ? (
           <label style={{ ...adaptiveFieldBoxStyle('solid', hot, layout), display: 'flex', alignItems: 'center', gap: 2, flex: 1, minWidth: 0 }}>
-            <span style={{ fontSize: 10.5, color: cssVar('text-faint'), paddingLeft: 4 }}>Depth</span>
+            <span style={{ fontSize: 10.5, color: cssVar('text-faint'), paddingLeft: 4 }}>{t('hud.common.depth')}</span>
             <VariableOfferInput
               ref={depthRef}
               value={depth.replace(/mm$/i, '')}
               placeholder="0"
-              aria-label="Hole depth in millimeters"
+              aria-label={t('hud.hole.depthMmAria')}
               inputMode="decimal"
               autoComplete="off"
               spellCheck={false}
@@ -1015,24 +1070,24 @@ function HoleHudBody({
             />
             <LengthUnitLabel style={hudUnitStyle} />
             <InlineStepper
-              upLabel="Increase hole depth"
-              downLabel="Decrease hole depth"
+              upLabel={t('hud.hole.incDepthAria')}
+              downLabel={t('hud.hole.decDepthAria')}
               onUp={() => stepDepth(1)}
               onDown={() => stepDepth(-1)}
             />
           </label>
         ) : (
-          <div style={{ flex: 1, fontSize: 11, color: cssVar('text-faint') }}>Cuts completely through body</div>
+          <div style={{ flex: 1, fontSize: 11, color: cssVar('text-faint') }}>{t('hud.hole.cutsThrough')}</div>
         )}
         <button
           type="button"
           aria-pressed={reversed}
           onMouseDown={(event) => event.preventDefault()}
           onClick={toggleReversed}
-          title="Flip drill direction"
+          title={t('hud.hole.flipDrillTitle')}
           style={{ ...adaptiveModeBtnStyle('solid', reversed, layout), flexShrink: 0, fontSize: 11, padding: '4px 9px' }}
         >
-          Flip
+          {t('hud.common.flip')}
         </button>
       </div>
 
@@ -1040,17 +1095,18 @@ function HoleHudBody({
       <div style={specNoteStyle}>{guidanceText}</div>
 
       {/* Seat / Shape (Simple / Counterbore / Countersink) */}
-      <HudSection title="Seat Shape" divided={false}>
-        <HudSegmented connected ariaLabel="Hole seat shape">
+      <HudSection title={t('hud.hole.seatShape')} divided={false}>
+        <HudSegmented connected ariaLabel={t('hud.hole.seatShapeAria')}>
           {SEAT_OPTIONS.map((item) => {
             const activeSeat = seatKind === item.kind;
+            const seatLabel = t(item.labelKey);
             return (
               <button
                 key={item.kind}
                 type="button"
-                aria-label={item.label}
+                aria-label={seatLabel}
                 aria-pressed={activeSeat}
-                title={item.title}
+                title={t(item.titleKey)}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => setKind(item.kind)}
                 style={{
@@ -1069,7 +1125,7 @@ function HoleHudBody({
                 <svg width="26" height="20" viewBox="0 0 26 22" aria-hidden="true">
                   <path d={item.path} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round" />
                 </svg>
-                <span>{item.label}</span>
+                <span>{seatLabel}</span>
               </button>
             );
           })}
@@ -1078,12 +1134,12 @@ function HoleHudBody({
 
       {/* 3D-Print Teardrop Roof (for support-free horizontal bores) */}
       {(printProfile || teardrop !== 'off') && (
-        <HudSection title="3D-Print Roof" divided={false}>
-          <HudSegmented connected ariaLabel="3D-print horizontal hole roof">
+        <HudSection title={t('hud.hole.printRoof')} divided={false}>
+          <HudSegmented connected ariaLabel={t('hud.hole.printRoofAria')}>
             {(
               [
-                ['off', 'Round', 'Standard circular bore'],
-                ['peak', 'Teardrop', 'Smooth curved teardrop roof aligned with Print Up'],
+                ['off', t('hud.common.round'), t('hud.hole.roofRoundTitle')],
+                ['peak', t('hud.hole.roofTeardrop'), t('hud.hole.roofTeardropTitle')],
               ] as const
             ).map(([mode, label, title]) => {
               const isSelected = mode === 'off' ? teardrop === 'off' : teardrop !== 'off';
@@ -1109,10 +1165,10 @@ function HoleHudBody({
           </HudSegmented>
           {teardrop !== 'off' && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
-              <span style={{ fontSize: 10.5, color: cssVar('text-muted'), whiteSpace: 'nowrap' }}>Arch</span>
+              <span style={{ fontSize: 10.5, color: cssVar('text-muted'), whiteSpace: 'nowrap' }}>{t('hud.hole.arch')}</span>
               <input
                 type="range"
-                aria-label="Teardrop arch height"
+                aria-label={t('hud.hole.archAria')}
                 min={0}
                 max={100}
                 step={1}
@@ -1146,10 +1202,10 @@ function HoleHudBody({
       {/* Editable Counterbore / Countersink dims */}
       {seatKind === 'counterbore' && (
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 6 }}>
-          <HudSection title="Head Ø" divided={false}>
+          <HudSection title={t('hud.hole.headDia')} divided={false}>
             <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
               <VariableOfferInput
-                aria-label="Counterbore head diameter"
+                aria-label={t('hud.hole.cboreHeadDiaAria')}
                 value={headDiameter}
                 onChange={(e) => setHeadDiameter(e.target.value)}
                 placeholder={formatMmShort(autoHeadDia)}
@@ -1158,10 +1214,10 @@ function HoleHudBody({
               <LengthUnitLabel style={hudUnitStyle} />
             </div>
           </HudSection>
-          <HudSection title="Head Depth" divided={false}>
+          <HudSection title={t('hud.hole.headDepth')} divided={false}>
             <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
               <VariableOfferInput
-                aria-label="Counterbore head depth"
+                aria-label={t('hud.hole.cboreHeadDepthAria')}
                 value={headDepth}
                 onChange={(e) => setHeadDepth(e.target.value)}
                 placeholder={formatMmShort(preset.headDepth ?? 3.5)}
@@ -1175,10 +1231,10 @@ function HoleHudBody({
 
       {seatKind === 'countersink' && (
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 6 }}>
-          <HudSection title="Head Ø" divided={false}>
+          <HudSection title={t('hud.hole.headDia')} divided={false}>
             <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
               <VariableOfferInput
-                aria-label="Countersink head diameter"
+                aria-label={t('hud.hole.csinkHeadDiaAria')}
                 value={headDiameter}
                 onChange={(e) => setHeadDiameter(e.target.value)}
                 placeholder={formatMmShort(autoHeadDia)}
@@ -1187,10 +1243,10 @@ function HoleHudBody({
               <LengthUnitLabel style={hudUnitStyle} />
             </div>
           </HudSection>
-          <HudSection title="Angle" divided={false}>
+          <HudSection title={t('hud.common.angle')} divided={false}>
             <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
               <input
-                aria-label="Countersink angle in degrees"
+                aria-label={t('hud.hole.csinkAngleAria')}
                 value={countersinkAngle}
                 onChange={(e) => setCountersinkAngle(e.target.value)}
                 placeholder={String(COUNTERSINK_ANGLE)}
@@ -1205,7 +1261,7 @@ function HoleHudBody({
       {/* Placement mode */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <HudSegmented connected ariaLabel="Hole placement">
+          <HudSegmented connected ariaLabel={t('hud.hole.placementAria')}>
             <button
               type="button"
               aria-pressed={placementMode === 'single'}
@@ -1213,7 +1269,7 @@ function HoleHudBody({
               onClick={() => setPlacementMode('single')}
               style={{ ...adaptiveModeBtnStyle('solid', placementMode === 'single', layout), height: 26, fontSize: 11, padding: '0 6px' }}
             >
-              Single
+              {t('hud.hole.single')}
             </button>
             <button
               type="button"
@@ -1222,7 +1278,7 @@ function HoleHudBody({
               onClick={() => setPlacementMode('multiple')}
               style={{ ...adaptiveModeBtnStyle('solid', placementMode === 'multiple', layout), height: 26, fontSize: 11, padding: '0 6px' }}
             >
-              Multiple{spotCount > 1 ? ` (${spotCount})` : ''}
+              {spotCount > 1 ? t('hud.hole.multipleCount', { count: spotCount }) : t('hud.hole.multiple')}
             </button>
           </HudSegmented>
         </div>
@@ -1232,19 +1288,19 @@ function HoleHudBody({
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={removeLastSpot}
-              title="Remove last placed hole"
+              title={t('hud.hole.popTitle')}
               style={{ ...adaptiveModeBtnStyle('solid', false, layout), fontSize: 10.5, padding: '4px 6px' }}
             >
-              Pop
+              {t('hud.hole.pop')}
             </button>
             <button
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={clearSpots}
-              title="Clear all placed holes"
+              title={t('hud.hole.clearSpotsTitle')}
               style={{ ...adaptiveModeBtnStyle('solid', false, layout), fontSize: 10.5, padding: '4px 6px' }}
             >
-              Clear
+              {t('hud.common.clear')}
             </button>
           </div>
         )}
@@ -1263,7 +1319,7 @@ function HoleHudBody({
             padding: '4px 6px',
           }}
         >
-          {chartOpen ? '▾ Drill & Tap Chart' : '▸ Drill & Tap Chart'}
+          {chartOpen ? t('hud.hole.chartOpen') : t('hud.hole.chartClosed')}
         </button>
         <button
           type="button"
@@ -1276,7 +1332,7 @@ function HoleHudBody({
             padding: '4px 6px',
           }}
         >
-          {advancedOpen ? '▾ Point / Offset' : '▸ Point / Offset'}
+          {advancedOpen ? t('hud.hole.advancedOpen') : t('hud.hole.advancedClosed')}
         </button>
       </div>
 
@@ -1293,13 +1349,13 @@ function HoleHudBody({
             gap: 5,
           }}
         >
-          <HudSegmented connected ariaLabel="Drill table category">
+          <HudSegmented connected ariaLabel={t('hud.hole.chartAria')}>
             {([
-              ['metric', 'Metric'],
-              ['imperial', 'UNC/F'],
-              ['inserts', 'Inserts'],
-              ['press', 'Press'],
-              ['drills', 'Drills'],
+              ['metric', t('hud.hole.chartMetric')],
+              ['imperial', t('hud.hole.chartImperial')],
+              ['inserts', t('hud.hole.chartInserts')],
+              ['press', t('hud.hole.chartPress')],
+              ['drills', t('hud.hole.chartDrills')],
             ] as const).map(([tab, label]) => (
               <button
                 key={tab}
@@ -1330,7 +1386,7 @@ function HoleHudBody({
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => setTapEntryId(entry.id)}
-                  title={`Click to use ${entry.label} tap drill (Ø${entry.tapDrillMm} mm)`}
+                  title={t('hud.hole.chartTapTitle', { label: entry.label, mm: entry.tapDrillMm })}
                   style={{
                     display: 'grid',
                     gridTemplateColumns: '1fr auto auto',
@@ -1357,7 +1413,7 @@ function HoleHudBody({
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => setInsertId(ins.id)}
-                  title={`Click to use ${ins.label} pilot Ø${ins.pilotMm} × ${ins.depthMm} mm`}
+                  title={t('hud.hole.chartInsertTitle', { label: ins.label, pilot: ins.pilotMm, depth: ins.depthMm })}
                   style={{
                     display: 'grid',
                     gridTemplateColumns: '1fr auto auto',
@@ -1374,7 +1430,7 @@ function HoleHudBody({
                 >
                   <span style={{ fontWeight: 600 }}>{ins.label}</span>
                   <span>Ø{ins.pilotMm}×{ins.depthMm}</span>
-                  <span style={{ opacity: 0.75 }}>boss {ins.minBossOdMm}</span>
+                  <span style={{ opacity: 0.75 }}>{t('hud.hole.chartBoss', { mm: ins.minBossOdMm })}</span>
                 </button>
               ))}
             {chartTab === 'press' &&
@@ -1384,7 +1440,7 @@ function HoleHudBody({
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => setPressItemId(item.id)}
-                  title={`Click to use ${item.label}`}
+                  title={t('hud.hole.chartPressTitle', { label: item.label })}
                   style={{
                     display: 'grid',
                     gridTemplateColumns: '1fr auto auto',
@@ -1411,7 +1467,7 @@ function HoleHudBody({
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => applyChartEntry(drill.diameterMm, { purpose: 'custom' })}
-                  title={`Click to set diameter to ${drill.diameterMm} mm (${drill.name})`}
+                  title={t('hud.hole.chartDrillTitle', { mm: drill.diameterMm, name: drill.name })}
                   style={{
                     display: 'grid',
                     gridTemplateColumns: '1fr auto auto',
@@ -1447,8 +1503,8 @@ function HoleHudBody({
             gap: 6,
           }}
         >
-          <HudSection title="Drill Point (Blind)" divided={false}>
-            <HudSegmented connected ariaLabel="Drill point">
+          <HudSection title={t('hud.hole.drillPoint')} divided={false}>
+            <HudSegmented connected ariaLabel={t('hud.hole.drillPointAria')}>
               {DRILL_POINTS.map((item) => (
                 <button
                   key={item}
@@ -1458,15 +1514,15 @@ function HoleHudBody({
                   onClick={() => setDrillPoint(item)}
                   style={{ ...adaptiveModeBtnStyle('solid', drillPoint === item, layout), height: 26, fontSize: 11, padding: '0 4px' }}
                 >
-                  {item === 'flat' ? 'Flat' : `${item}°`}
+                  {item === 'flat' ? t('hud.hole.flat') : `${item}°`}
                 </button>
               ))}
             </HudSegmented>
           </HudSection>
 
-          <HudSection title="Start Offset" divided={false}>
+          <HudSection title={t('hud.hole.startOffset')} divided={false}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-              <HudSegmented connected ariaLabel="Start offset">
+              <HudSegmented connected ariaLabel={t('hud.hole.startOffsetAria')}>
                 {OFFSET_MODES.map((item) => (
                   <button
                     key={item}
@@ -1476,18 +1532,18 @@ function HoleHudBody({
                     onClick={() => setOffsetMode(item)}
                     style={{ ...adaptiveModeBtnStyle('solid', offsetMode === item, layout), height: 26, fontSize: 11, padding: '0 4px' }}
                   >
-                    {item === 'none' ? 'At face' : 'Below face'}
+                    {item === 'none' ? t('hud.hole.atFace') : t('hud.hole.belowFace')}
                   </button>
                 ))}
               </HudSegmented>
               {offsetMode === 'offset' && (
                 <>
                   <label style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
-                    <span style={{ fontSize: 10.5, color: '#f5c451', paddingLeft: 4 }}>Offset</span>
+                    <span style={{ fontSize: 10.5, color: '#f5c451', paddingLeft: 4 }}>{t('hud.common.offset')}</span>
                     <VariableOfferInput
                       value={offset.replace(/mm$/i, '')}
                       placeholder="0"
-                      aria-label="Hole offset in millimeters"
+                      aria-label={t('hud.hole.offsetAria')}
                       inputMode="decimal"
                       autoComplete="off"
                       spellCheck={false}
@@ -1496,14 +1552,14 @@ function HoleHudBody({
                     />
                     <LengthUnitLabel style={hudUnitStyle} />
                     <InlineStepper
-                      upLabel="Increase start offset by 0.5 mm"
-                      downLabel="Decrease start offset by 0.5 mm"
+                      upLabel={t('hud.hole.incOffsetAria')}
+                      downLabel={t('hud.hole.decOffsetAria')}
                       onUp={() => stepOffset(1)}
                       onDown={() => stepOffset(-1)}
                     />
                   </label>
                   <div style={{ fontSize: 10.5, color: '#f5c451', lineHeight: 1.3 }}>
-                    Starts inside the solid (hidden from outside unless hollow). X-Ray stays enabled while offsetting.
+                    {t('hud.hole.offsetNote')}
                   </div>
                 </>
               )}
@@ -1522,9 +1578,9 @@ function HoleHudBody({
             padding: '0 11px',
             ...(!placed && spotCount === 0 ? { opacity: 0.5, cursor: 'not-allowed' } : {}),
           }}
-          title={!placed && spotCount === 0 ? 'Click a face or sketch point first' : 'Apply hole (Enter)'}
+          title={!placed && spotCount === 0 ? t('hud.hole.clickFirst') : t('hud.hole.applyEnter')}
         >
-          OK
+          {t('common.ok')}
         </button>
       </HudActions>
     </>

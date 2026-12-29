@@ -19,20 +19,21 @@ import {
 } from './ToolHudShell';
 import { hudCommitBtnStyle } from './hudStyles';
 import { QuickPlaneButton, launchQuickPlane } from './QuickPlaneButton';
+import { t as translate, useT } from '../i18n';
 
 function toolLabel(tool: SplitBodyToolRef | null): string {
-  if (!tool) return 'Pick plane';
+  if (!tool) return translate('hud.common.pickPlane');
   if (tool.kind === 'datum') {
     const plane = planeForDatumId(tool.id);
-    if (plane === 'xy') return 'XY Plane';
-    if (plane === 'xz') return 'XZ Plane';
-    if (plane === 'yz') return 'YZ Plane';
+    if (plane === 'xy') return translate('hud.splitBody.xyPlane');
+    if (plane === 'xz') return translate('hud.splitBody.xzPlane');
+    if (plane === 'yz') return translate('hud.splitBody.yzPlane');
     const datum = useDocumentStore.getState().document.datums[tool.id];
     return datum?.name ?? tool.id;
   }
   if (tool.kind === 'constructionPlane') {
     const datum = useDocumentStore.getState().document.datums[tool.id];
-    return datum?.name ?? 'Construction Plane';
+    return datum?.name ?? translate('hud.splitBody.constructionPlane');
   }
   if (tool.kind === 'face') {
     const doc = useDocumentStore.getState().document;
@@ -41,17 +42,20 @@ function toolLabel(tool: SplitBodyToolRef | null): string {
       (b) => b.id === tool.body,
     );
     const rawName = row?.name ?? doc.bodies[tool.body]?.name;
-    const bodyName = rawName && rawName !== tool.body && !rawName.startsWith('body_') ? rawName : 'Body';
-    return `Face on ${bodyName}`;
+    const bodyName = rawName && rawName !== tool.body && !rawName.startsWith('body_') ? rawName : translate('hud.common.body');
+    return translate('hud.splitBody.faceOnBody', { name: bodyName });
   }
   const sketch = useDocumentStore
     .getState()
     .document.features.find((f) => f.id === tool.sketchId);
-  const skName = sketch?.name ?? 'Sketch';
-  return tool.lineIds.length > 1 ? `${skName} (${tool.lineIds.length} curves)` : `${skName} Curve`;
+  const skName = sketch?.name ?? translate('hud.splitBody.sketchFallback');
+  return tool.lineIds.length > 1
+    ? translate('hud.splitBody.sketchCurves', { name: skName, count: tool.lineIds.length })
+    : translate('hud.splitBody.sketchCurve', { name: skName });
 }
 
 export function SplitBodyHud() {
+  const t = useT();
   const active = useSplitBodyStore((s) => s.active);
   const editingId = useSplitBodyStore((s) => s.editingId);
   const pick = useSplitBodyStore((s) => s.pick);
@@ -82,7 +86,7 @@ export function SplitBodyHud() {
       extendTool: cur.extendTool,
       pick: cur.pick,
     };
-    launchQuickPlane(kind, 'Split Body', (planeId) => {
+    launchQuickPlane(kind, t('hud.splitBody.title'), (planeId) => {
       const store = useSplitBodyStore.getState();
       store.open();
       const nextTool: SplitBodyToolRef | null = planeId
@@ -104,11 +108,11 @@ export function SplitBodyHud() {
     <ToolHudShell
       category="solid"
       toolId="splitBody"
-      title="Split Body"
+      title={t('hud.splitBody.title')}
       hideNumpad
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel split body"
+      closeLabel={t('hud.splitBody.cancel')}
       error={displayError}
     >
       <SplitBodyHudBody
@@ -156,6 +160,7 @@ function SplitBodyHudBody({
   clearTargets: () => void;
   clearTool: () => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
@@ -163,7 +168,7 @@ function SplitBodyHudBody({
   const stepsRow = (
     <HudPair gap={5} fullWidthInVertical>
       <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
-        <HudSteps ariaLabel="Split Body selection step">
+        <HudSteps ariaLabel={t('hud.splitBody.selectionStepAria')}>
           <span
             data-step-state={targetBodiesCount > 0 ? 'done' : pick === 'bodies' ? 'active' : 'missing'}
             style={hudStepSegmentStateStyle('solid', pick === 'bodies', targetBodiesCount > 0, false, isVertical)}
@@ -177,20 +182,22 @@ function SplitBodyHudBody({
               style={hudStepHitStateBtnStyle('solid', pick === 'bodies', targetBodiesCount > 0)}
               title={
                 targetBodiesCount > 0
-                  ? `Step 1 complete (${targetBodiesCount} selected) — click to add/change`
-                  : 'Required — Step 1: Select bodies to split (Tab to switch)'
+                  ? t('hud.splitBody.step1Done', { count: targetBodiesCount })
+                  : t('hud.splitBody.step1Req')
               }
             >
               <HudStepBadge step={1} active={pick === 'bodies'} done={targetBodiesCount > 0} />
               <span style={hudStepTextStyle}>
-                {targetBodiesCount > 0 ? `Bodies (${targetBodiesCount})` : 'Select bodies'}
+                {targetBodiesCount > 0
+                  ? t('hud.common.bodiesCount', { count: targetBodiesCount })
+                  : t('hud.common.selectBodies')}
               </span>
             </button>
             {targetBodiesCount > 0 && (
               <button
                 type="button"
-                aria-label="Clear bodies to split"
-                title="Clear bodies to split"
+                aria-label={t('hud.splitBody.clearBodies')}
+                title={t('hud.splitBody.clearBodies')}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={(event) => {
                   event.preventDefault();
@@ -217,8 +224,8 @@ function SplitBodyHudBody({
               style={hudStepHitStateBtnStyle('solid', pick === 'tool', tool !== null)}
               title={
                 tool !== null
-                  ? 'Step 2 complete — click to change splitting plane'
-                  : 'Required — Step 2: Select a planar face, plane, or sketch curve (Tab to switch)'
+                  ? t('hud.splitBody.step2Done')
+                  : t('hud.splitBody.step2Req')
               }
             >
               <HudStepBadge step={2} active={pick === 'tool'} done={tool !== null} />
@@ -227,8 +234,8 @@ function SplitBodyHudBody({
             {tool && (
               <button
                 type="button"
-                aria-label="Clear splitting plane"
-                title="Clear splitting plane"
+                aria-label={t('hud.splitBody.clearPlane')}
+                title={t('hud.splitBody.clearPlane')}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={(event) => {
                   event.preventDefault();
@@ -245,22 +252,22 @@ function SplitBodyHudBody({
       </div>
 
       {canQuickPlane && (
-        <QuickPlaneButton toolLabel="Split Body" onLaunch={onQuickPlane} />
+        <QuickPlaneButton toolLabel={t('hud.splitBody.title')} onLaunch={onQuickPlane} />
       )}
     </HudPair>
   );
 
   const commitTitle = canCommit
-    ? 'Split selected bodies (Enter)'
+    ? t('hud.splitBody.applyEnter')
     : targetBodiesCount === 0 && tool === null
-      ? 'Select bodies and pick a splitting plane first'
+      ? t('hud.splitBody.selectBothFirst')
       : targetBodiesCount === 0
-        ? 'Select bodies to split first'
+        ? t('hud.splitBody.selectBodiesFirst')
         : tool === null
-          ? 'Pick a splitting plane first'
+          ? t('hud.splitBody.pickPlaneFirst')
           : hasPreviewError
-            ? 'Fix the splitting error above first'
-            : 'Split selected bodies (Enter)';
+            ? t('hud.splitBody.fixErrorFirst')
+            : t('hud.splitBody.applyEnter');
 
   return (
     <>
@@ -275,8 +282,8 @@ function SplitBodyHudBody({
       <HudCheckbox
         checked={extendTool}
         onChange={setExtendTool}
-        label="Extend Splitting Tool"
-        title="Extend splitting plane or line across the full bounding box of the selected bodies"
+        label={t('hud.splitBody.extendTool')}
+        title={t('hud.splitBody.extendToolTitle')}
       />
 
       <HudActions>
@@ -286,7 +293,7 @@ function SplitBodyHudBody({
           style={commitBtnStyle(!canCommit)}
           title={commitTitle}
         >
-          Split
+          {t('hud.splitBody.splitBtn')}
         </button>
       </HudActions>
     </>

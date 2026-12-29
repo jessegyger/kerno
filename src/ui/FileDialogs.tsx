@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEven
 import type { KernelExportOptions } from '../kernel/adapter';
 import { Box, Download, FileCode2, FolderUp, Layers, Package, PackagePlus, Printer, Search, X } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
+import { t as i18nT, useT, type I18nKey } from '../i18n';
 import {
   exportModelFormat,
   IMPORT_ACCEPT_ATTR,
@@ -23,9 +24,10 @@ interface ExportFormatSpec {
   id: string;
   ext: string;
   label: string;
-  badge: string;
+  badgeKey?: I18nKey;
+  badge?: string;
   category: ExportCategory;
-  description: string;
+  descriptionKey: I18nKey;
   needsSolid: boolean;
 }
 
@@ -34,36 +36,36 @@ const EXPORT_FORMATS: ExportFormatSpec[] = [
     id: 'stl',
     ext: 'stl',
     label: 'STL',
-    badge: '3D Print',
+    badgeKey: 'ws.file.fmt.stlBadge',
     category: 'mesh',
-    description: 'Standard triangle mesh for 3D printing & slicers (binary or ASCII).',
+    descriptionKey: 'ws.file.fmt.stlDesc',
     needsSolid: true,
   },
   {
     id: 'obj',
     ext: 'obj',
     label: 'OBJ',
-    badge: 'Mesh',
+    badgeKey: 'ws.file.fmt.objBadge',
     category: 'mesh',
-    description: 'Wavefront mesh with per-corner normals for sharp edges.',
+    descriptionKey: 'ws.file.fmt.objDesc',
     needsSolid: true,
   },
   {
     id: 'glb',
     ext: 'glb',
     label: 'GLB',
-    badge: 'glTF Bin',
+    badgeKey: 'ws.file.fmt.glbBadge',
     category: 'mesh',
-    description: 'Compact binary glTF 2.0 with colors, names, and B-rep edges.',
+    descriptionKey: 'ws.file.fmt.glbDesc',
     needsSolid: true,
   },
   {
     id: 'gltf',
     ext: 'gltf',
     label: 'glTF',
-    badge: 'glTF JSON',
+    badgeKey: 'ws.file.fmt.gltfBadge',
     category: 'mesh',
-    description: 'Self-contained glTF 2.0 JSON for web & 3D viewers.',
+    descriptionKey: 'ws.file.fmt.gltfDesc',
     needsSolid: true,
   },
   {
@@ -72,7 +74,7 @@ const EXPORT_FORMATS: ExportFormatSpec[] = [
     label: 'STEP',
     badge: 'AP214',
     category: 'cad',
-    description: 'Exact B-rep CAD exchange for Fusion, SolidWorks, Onshape & FreeCAD.',
+    descriptionKey: 'ws.file.fmt.stepDesc',
     needsSolid: true,
   },
   {
@@ -81,7 +83,7 @@ const EXPORT_FORMATS: ExportFormatSpec[] = [
     label: 'BREP',
     badge: 'OCCT',
     category: 'cad',
-    description: 'Exact OpenCASCADE boundary representation.',
+    descriptionKey: 'ws.file.fmt.brepDesc',
     needsSolid: true,
   },
   {
@@ -90,7 +92,7 @@ const EXPORT_FORMATS: ExportFormatSpec[] = [
     label: 'SMB',
     badge: 'SMLib',
     category: 'cad',
-    description: 'Exact SMLib native B-rep preserving analytic surfaces.',
+    descriptionKey: 'ws.file.fmt.smbDesc',
     needsSolid: true,
   },
   {
@@ -99,7 +101,7 @@ const EXPORT_FORMATS: ExportFormatSpec[] = [
     label: 'USD',
     badge: 'USDA',
     category: 'cad',
-    description: 'Universal Scene Description ASCII.',
+    descriptionKey: 'ws.file.fmt.usdaDesc',
     needsSolid: true,
   },
   {
@@ -108,34 +110,34 @@ const EXPORT_FORMATS: ExportFormatSpec[] = [
     label: 'DXF',
     badge: '2D CAD',
     category: 'project',
-    description: 'AutoCAD Drawing Exchange Format.',
+    descriptionKey: 'ws.file.fmt.dxfDesc',
     needsSolid: true,
   },
   {
     id: 'svg',
     ext: 'svg',
     label: 'SVG',
-    badge: 'Vector',
+    badgeKey: 'ws.file.fmt.svgBadge',
     category: 'project',
-    description: 'Scalable Vector Graphics.',
+    descriptionKey: 'ws.file.fmt.svgDesc',
     needsSolid: true,
   },
   {
     id: 'gcad',
     ext: 'krno',
     label: 'Kerno',
-    badge: 'Native',
+    badgeKey: 'ws.file.fmt.gcadBadge',
     category: 'project',
-    description: 'Full parametric feature timeline, sketches, parameters & history.',
+    descriptionKey: 'ws.file.fmt.gcadDesc',
     needsSolid: false,
   },
 ];
 
 type MeshQuality = 'fine' | 'standard' | 'draft';
-const MESH_PRESETS: Record<MeshQuality, { label: string; tolerance: number | null; angle: number }> = {
-  fine: { label: 'Fine (0.02 mm)', tolerance: 0.02, angle: 8 },
-  standard: { label: 'Standard (0.1%)', tolerance: null, angle: 15 },
-  draft: { label: 'Draft (0.2 mm)', tolerance: 0.2, angle: 25 },
+const MESH_PRESETS: Record<MeshQuality, { labelKey: I18nKey; tolerance: number | null; angle: number }> = {
+  fine: { labelKey: 'ws.file.meshFine', tolerance: 0.02, angle: 8 },
+  standard: { labelKey: 'ws.file.meshStandard', tolerance: null, angle: 15 },
+  draft: { labelKey: 'ws.file.meshDraft', tolerance: 0.2, angle: 25 },
 };
 
 export function InsertIntoDesignDialog({
@@ -147,6 +149,7 @@ export function InsertIntoDesignDialog({
   onClose: () => void;
   embedded?: boolean;
 }) {
+  const t = useT();
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
@@ -171,7 +174,7 @@ export function InsertIntoDesignDialog({
   if (!open) return null;
 
   const insertFile = async (file: File) => {
-    setBusyLabel(`Inserting ${file.name}…`);
+    setBusyLabel(t('ws.file.insertingFile', { name: file.name }));
     setError(null);
     try {
       await useAssetStore.getState().importFileDirectlyToWorkspace(file);
@@ -184,7 +187,7 @@ export function InsertIntoDesignDialog({
   };
 
   const insertSaved = async (designId: string, name: string) => {
-    setBusyLabel(`Inserting ${name}…`);
+    setBusyLabel(t('ws.file.insertingFile', { name }));
     setError(null);
     try {
       await insertSavedDesignIntoWorkspace(designId, name);
@@ -241,10 +244,10 @@ export function InsertIntoDesignDialog({
       >
         <PackagePlus size={22} color={dragging ? cssVar('accent') : cssVar('text-faint')} />
         <div style={{ fontSize: 13, fontWeight: 600, color: cssVar('text') }}>
-          {busyLabel ?? 'Drop or browse a file to insert into this design'}
+          {busyLabel ?? t('ws.file.dropInsert')}
         </div>
         <div style={{ fontSize: 11.5, color: cssVar('text-muted') }}>
-          .krno, .step, .igs, .brep, .smb, .usd, .stl, .obj, .3mf (preserves names &amp; colors)
+          {t('ws.file.insertExts')}
         </div>
       </div>
 
@@ -252,7 +255,7 @@ export function InsertIntoDesignDialog({
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
           <div style={{ fontSize: 12, fontWeight: 600, color: cssVar('text') }}>
-            Or insert from My Designs ({filteredDesigns.length})
+            {t('ws.file.insertFromMyDesigns', { count: filteredDesigns.length })}
           </div>
           <div
             style={{
@@ -271,7 +274,7 @@ export function InsertIntoDesignDialog({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter designs…"
+              placeholder={t('ws.file.filterDesignsPlaceholder')}
               style={{
                 border: 'none',
                 outline: 'none',
@@ -298,7 +301,7 @@ export function InsertIntoDesignDialog({
         >
           {filteredDesigns.length === 0 ? (
             <div style={{ fontSize: 12, color: cssVar('text-muted'), padding: '12px 4px' }}>
-              No matching saved designs.
+              {t('ws.file.noMatchingSavedDesigns')}
             </div>
           ) : (
             filteredDesigns.map((d) => {
@@ -337,7 +340,7 @@ export function InsertIntoDesignDialog({
                       {d.name}
                     </div>
                     <div style={{ fontSize: 10.5, color: cssVar('text-muted') }}>
-                      {isCurrent ? 'Current design (copy)' : 'Insert into workspace'}
+                      {isCurrent ? t('ws.file.currentDesignCopy') : t('ws.file.insertIntoWorkspace')}
                     </div>
                   </div>
                 </button>
@@ -381,6 +384,7 @@ export function ExportDialog({
   /** When true, render panel content only (no modal chrome). Used by Settings. */
   embedded?: boolean;
 }) {
+  const t = useT();
   const docName = useDocumentStore((s) => s.document.name);
   const bodies = useDocumentStore((s) => s.document.bodies);
   const solids = useKernelStore((s) => s.solids);
@@ -554,15 +558,15 @@ export function ExportDialog({
               <Download size={16} />
             </div>
             <div>
-              <div style={{ fontSize: 15, fontWeight: 600, color: cssVar('text') }}>Export Model</div>
+              <div style={{ fontSize: 15, fontWeight: 600, color: cssVar('text') }}>{t('ws.file.exportModelTitle')}</div>
               <div style={{ fontSize: 12, color: cssVar('text-muted') }}>
-                3D printing meshes, exact B-rep CAD exchange, 2D &amp; native project
+                {t('ws.file.exportModelSub')}
               </div>
             </div>
           </div>
           <button
             type="button"
-            aria-label="Close export dialog"
+            aria-label={t('ws.file.closeExportAria')}
             onClick={() => !busy && onClose()}
             style={closeBtnStyle}
           >
@@ -577,7 +581,7 @@ export function ExportDialog({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <span style={labelStyle}>
-                  Bodies ({selectedBodyIds.length}/{bodyRows.length})
+                  {t('ws.file.bodiesCount', { selected: selectedBodyIds.length, total: bodyRows.length })}
                 </span>
                 {bodyRows.length > 1 && (
                   <button
@@ -596,7 +600,7 @@ export function ExportDialog({
                       cursor: 'pointer',
                     }}
                   >
-                    {selectedBodyIds.length === bodyRows.length ? 'Clear All' : 'All Bodies'}
+                    {selectedBodyIds.length === bodyRows.length ? t('ws.file.clearAll') : t('ws.file.allBodies')}
                   </button>
                 )}
               </div>
@@ -615,7 +619,7 @@ export function ExportDialog({
                       key={row.id}
                       type="button"
                       onClick={(e) => toggleBodySelection(row.id, e.ctrlKey || e.metaKey || e.shiftKey)}
-                      title={`${row.name} — Click to select, Ctrl/Shift+Click to multi-select`}
+                      title={t('ws.file.bodySelectTitle', { name: row.name })}
                       style={{
                         display: 'flex',
                         flexDirection: 'column',
@@ -671,7 +675,7 @@ export function ExportDialog({
               </div>
               {bodyRows.length > 1 && (
                 <div style={{ fontSize: 11, color: cssVar('text-muted') }}>
-                  Click a body to export it alone, or Ctrl/Shift+Click to select multiple.
+                  {t('ws.file.bodySelectHint')}
                 </div>
               )}
             </div>
@@ -679,7 +683,7 @@ export function ExportDialog({
 
           {/* File Name */}
           <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <span style={labelStyle}>File Name</span>
+            <span style={labelStyle}>{t('ws.file.fileName')}</span>
             <div style={{ display: 'flex', alignItems: 'center', gap: 0 }}>
               <input
                 type="text"
@@ -719,21 +723,21 @@ export function ExportDialog({
 
           {/* Format Sections */}
           <FormatSection
-            title="3D Printing & Mesh"
+            title={t('ws.file.catMesh')}
             icon={<Printer size={13} />}
             formats={EXPORT_FORMATS.filter((f) => f.category === 'mesh')}
             selectedId={formatId}
             onSelect={setFormatId}
           />
           <FormatSection
-            title="CAD Exchange (Exact B-Rep)"
+            title={t('ws.file.catCad')}
             icon={<Package size={13} />}
             formats={EXPORT_FORMATS.filter((f) => f.category === 'cad')}
             selectedId={formatId}
             onSelect={setFormatId}
           />
           <FormatSection
-            title="2D & Project"
+            title={t('ws.file.catProject')}
             icon={<Layers size={13} />}
             formats={EXPORT_FORMATS.filter((f) => f.category === 'project')}
             selectedId={formatId}
@@ -752,12 +756,12 @@ export function ExportDialog({
               gap: 10,
             }}
           >
-            <div style={{ fontSize: 12.5, color: cssVar('text') }}>{spec.description}</div>
+            <div style={{ fontSize: 12.5, color: cssVar('text') }}>{t(spec.descriptionKey)}</div>
 
             {(spec.id === 'stl' || spec.id === 'obj' || spec.id === 'glb' || spec.id === 'gltf') && (
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 14 }}>
                 <label style={inlineFieldStyle}>
-                  <span style={subLabelStyle}>Mesh Quality</span>
+                  <span style={subLabelStyle}>{t('ws.file.meshQuality')}</span>
                   <select
                     value={meshQuality}
                     onChange={(e) => setMeshQuality(e.target.value as MeshQuality)}
@@ -765,7 +769,7 @@ export function ExportDialog({
                   >
                     {(Object.keys(MESH_PRESETS) as MeshQuality[]).map((key) => (
                       <option key={key} value={key} style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
-                        {MESH_PRESETS[key].label}
+                        {t(MESH_PRESETS[key].labelKey)}
                       </option>
                     ))}
                   </select>
@@ -779,7 +783,7 @@ export function ExportDialog({
                       onChange={(e) => setStlAscii(e.target.checked)}
                       style={{ accentColor: cssVar('accent') }}
                     />
-                    <span>ASCII text STL (larger file)</span>
+                    <span>{t('ws.file.stlAscii')}</span>
                   </label>
                 )}
 
@@ -791,7 +795,7 @@ export function ExportDialog({
                       onChange={(e) => setGltfEdges(e.target.checked)}
                       style={{ accentColor: cssVar('accent') }}
                     />
-                    <span>Include B-rep edges</span>
+                    <span>{t('ws.file.includeBrepEdges')}</span>
                   </label>
                 )}
               </div>
@@ -800,16 +804,16 @@ export function ExportDialog({
             {spec.id === 'step' && (
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 14 }}>
                 <label style={inlineFieldStyle}>
-                  <span style={subLabelStyle}>Units</span>
+                  <span style={subLabelStyle}>{t('ws.file.units')}</span>
                   <select
                     value={stepUnit}
                     onChange={(e) => setStepUnit(e.target.value as 'mm' | 'cm' | 'm' | 'inch')}
                     style={selectStyle}
                   >
-                    <option value="mm" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>Millimeters (mm)</option>
-                    <option value="cm" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>Centimeters (cm)</option>
-                    <option value="m" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>Meters (m)</option>
-                    <option value="inch" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>Inches (in)</option>
+                    <option value="mm" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>{t('ws.file.unitMm')}</option>
+                    <option value="cm" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>{t('ws.file.unitCm')}</option>
+                    <option value="m" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>{t('ws.file.unitM')}</option>
+                    <option value="inch" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>{t('ws.file.unitIn')}</option>
                   </select>
                 </label>
                 <label style={checkboxLabelStyle}>
@@ -819,7 +823,7 @@ export function ExportDialog({
                     onChange={(e) => setStepAssembly(e.target.checked)}
                     style={{ accentColor: cssVar('accent') }}
                   />
-                  <span>Multi-body assembly</span>
+                  <span>{t('ws.file.stepAssembly')}</span>
                 </label>
               </div>
             )}
@@ -832,14 +836,14 @@ export function ExportDialog({
                   onChange={(e) => setSmbAscii(e.target.checked)}
                   style={{ accentColor: cssVar('accent') }}
                 />
-                <span>ASCII SMLib format</span>
+                <span>{t('ws.file.smbAscii')}</span>
               </label>
             )}
           </div>
 
           {spec.needsSolid && !hasSolids && (
             <div style={warnBoxStyle}>
-              Create at least one solid body first to export .{spec.ext}, or choose .krno to save your sketches.
+              {t('ws.file.needSolidWarn', { ext: spec.ext })}
             </div>
           )}
 
@@ -849,7 +853,7 @@ export function ExportDialog({
         <div style={embedded ? embeddedFooterStyle : footerStyle}>
           {!embedded && (
             <button type="button" onClick={() => !busy && onClose()} style={secondaryBtnStyle}>
-              Cancel
+              {t('common.cancel')}
             </button>
           )}
           <button
@@ -859,19 +863,19 @@ export function ExportDialog({
             style={primaryBtnStyle(disabled)}
           >
             <Download size={14} />
-            <span>{busy ? 'Exporting…' : `Export .${spec.ext}`}</span>
+            <span>{busy ? t('ws.file.exporting') : t('ws.file.exportExt', { ext: spec.ext })}</span>
           </button>
         </div>
     </>
   );
 
   if (embedded) {
-    return <div aria-label="Export model">{content}</div>;
+    return <div aria-label={t('ws.file.exportModelAria')}>{content}</div>;
   }
 
   return (
     <div style={backdropStyle} onPointerDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label="Export model" className="gcad-scroll" style={modalStyle}>
+      <div role="dialog" aria-modal="true" aria-label={t('ws.file.exportModelAria')} className="gcad-scroll" style={modalStyle}>
         {content}
       </div>
     </div>
@@ -920,7 +924,9 @@ function FormatSection({
               }}
             >
               <span style={{ fontSize: 13, fontWeight: 600 }}>{f.label}</span>
-              <span style={{ fontSize: 10.5, color: active ? cssVar('accent') : cssVar('text-muted') }}>{f.badge}</span>
+              <span style={{ fontSize: 10.5, color: active ? cssVar('accent') : cssVar('text-muted') }}>
+                {f.badgeKey ? i18nT(f.badgeKey) : f.badge}
+              </span>
             </button>
           );
         })}
@@ -938,6 +944,7 @@ export function ImportDialog({
   onClose: () => void;
   embedded?: boolean;
 }) {
+  const t = useT();
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -992,15 +999,15 @@ export function ImportDialog({
               <FolderUp size={16} />
             </div>
             <div>
-              <div style={{ fontSize: 15, fontWeight: 600, color: cssVar('text') }}>Import CAD or Project</div>
+              <div style={{ fontSize: 15, fontWeight: 600, color: cssVar('text') }}>{t('ws.file.importTitle')}</div>
               <div style={{ fontSize: 12, color: cssVar('text-muted') }}>
-                Open a .krno project or bring 3D B-rep geometry into the timeline
+                {t('ws.file.importSub')}
               </div>
             </div>
           </div>
           <button
             type="button"
-            aria-label="Close import dialog"
+            aria-label={t('ws.file.closeImportAria')}
             onClick={() => !busy && onClose()}
             style={closeBtnStyle}
           >
@@ -1046,10 +1053,10 @@ export function ImportDialog({
           >
             <FolderUp size={26} color={dragging ? cssVar('accent') : cssVar('text-faint')} />
             <div style={{ fontSize: 13.5, fontWeight: 600, color: cssVar('text') }}>
-              {busy ? 'Importing file…' : 'Drop a file here or click to browse'}
+              {busy ? t('ws.file.importingFile') : t('ws.file.dropBrowse')}
             </div>
             <div style={{ fontSize: 12, color: cssVar('text-muted') }}>
-              STEP, IGES, BREP, SMB, USD, STL, OBJ, 3MF (with colors), SVG, PNG/JPG/WebP, or .krno / .gcad
+              {t('ws.file.importExts')}
             </div>
           </div>
 
@@ -1063,30 +1070,30 @@ export function ImportDialog({
             <div style={infoCardStyle}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: cssVar('accent') }}>
                 <Layers size={13} />
-                <span>Vectors &amp; Images</span>
+                <span>{t('ws.file.vectorsImages')}</span>
               </div>
               <div style={{ fontSize: 11.5, color: cssVar('text-muted'), lineHeight: 1.45 }}>
-                <code>.svg</code>, <code>.png</code>, <code>.jpg</code>, <code>.webp</code> — opens Assets to preview, simplify &amp; place on a face.
+                <code>.svg</code>, <code>.png</code>, <code>.jpg</code>, <code>.webp</code> {t('ws.file.vectorsDesc')}
               </div>
             </div>
             <div style={infoCardStyle}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: cssVar('accent') }}>
                 <Package size={13} />
-                <span>3D CAD &amp; Meshes</span>
+                <span>{t('ws.file.cadMeshes')}</span>
               </div>
               <div style={{ fontSize: 11.5, color: cssVar('text-muted'), lineHeight: 1.45 }}>
                 <code>.step</code>, <code>.stp</code>, <code>.igs</code>, <code>.brep</code>,{' '}
                 <code>.smb</code>, <code>.usd</code>, <code>.stl</code>, <code>.obj</code>,{' '}
-                <code>.3mf</code> (preserves names &amp; colors).
+                <code>.3mf</code> {t('ws.file.cadMeshesNote')}
               </div>
             </div>
             <div style={infoCardStyle}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: cssVar('accent') }}>
                 <FileCode2 size={13} />
-                <span>Native Project</span>
+                <span>{t('ws.file.nativeProject')}</span>
               </div>
               <div style={{ fontSize: 11.5, color: cssVar('text-muted'), lineHeight: 1.45 }}>
-                <code>.krno</code>, <code>.gcad</code>, <code>.json</code> — opens the parametric design in your library.
+                <code>.krno</code>, <code>.gcad</code>, <code>.json</code> {t('ws.file.nativeProjectDesc')}
               </div>
             </div>
           </div>
@@ -1097,7 +1104,7 @@ export function ImportDialog({
         <div style={embedded ? embeddedFooterStyle : footerStyle}>
           {!embedded && (
             <button type="button" onClick={() => !busy && onClose()} style={secondaryBtnStyle}>
-              Cancel
+              {t('common.cancel')}
             </button>
           )}
           <button
@@ -1107,19 +1114,19 @@ export function ImportDialog({
             style={primaryBtnStyle(busy)}
           >
             <FolderUp size={14} />
-            <span>Browse Files…</span>
+            <span>{t('ws.file.browseFiles')}</span>
           </button>
         </div>
     </>
   );
 
   if (embedded) {
-    return <div aria-label="Import file">{content}</div>;
+    return <div aria-label={t('ws.file.importFileAria')}>{content}</div>;
   }
 
   return (
     <div style={backdropStyle} onPointerDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label="Import file" className="gcad-scroll" style={{ ...modalStyle, maxWidth: 480 }}>
+      <div role="dialog" aria-modal="true" aria-label={t('ws.file.importFileAria')} className="gcad-scroll" style={{ ...modalStyle, maxWidth: 480 }}>
         {content}
       </div>
     </div>

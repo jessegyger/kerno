@@ -46,6 +46,7 @@ import { cssVar } from './theme';
 import { TIMELINE_BOTTOM, TIMELINE_HEIGHT_PX } from './chromeLayout';
 import { RebuildButton } from './RebuildButton';
 import { useDeviceKind } from './deviceLayout';
+import { useT } from '../i18n';
 
 /** Painted thumb. Thinner than the rejected 12px rail, thicker than the native 4px edge bar. */
 export const TIMELINE_THUMB_PX = 6;
@@ -141,6 +142,7 @@ export function featureIdForSelection(
 }
 
 export const Timeline: React.FC = () => {
+  const t = useT();
   const surfaceId = 'chrome:timeline';
   const surfaceZ = useSurfaceZIndex(surfaceId);
   const raiseTimeline = () => raiseSurface(surfaceId);
@@ -573,7 +575,7 @@ export const Timeline: React.FC = () => {
   return (
     <div
       role="toolbar"
-      aria-label="Timeline"
+      aria-label={t('timeline.title')}
       aria-disabled={waiting || undefined}
       title={waiting ? 'Waiting for the model' : undefined}
       onPointerDownCapture={raiseTimeline}
@@ -639,31 +641,31 @@ export const Timeline: React.FC = () => {
           <>
             <button
               type="button"
-              aria-label="Move to beginning"
+              aria-label={t('timeline.rollStart')}
               onClick={jumpStart}
               disabled={waiting || count === 0 || playIndex === 0}
-              title={waiting ? 'Waiting for the model' : 'Move to beginning'}
+              title={waiting ? 'Waiting for the model' : t('timeline.rollStart')}
               style={navBtn(!waiting && count > 0 && playIndex > 0)}
             >
               <SkipBack size={12} />
             </button>
             <button
               type="button"
-              aria-label="Previous step"
+              aria-label={t('timeline.stepBack')}
               onClick={stepBack}
               disabled={waiting || count === 0 || playIndex === 0}
-              title={waiting ? 'Waiting for the model' : 'Previous step'}
+              title={waiting ? 'Waiting for the model' : t('timeline.stepBack')}
               style={navBtn(!waiting && count > 0 && playIndex > 0)}
             >
               <ChevronLeft size={13} />
             </button>
             <button
               type="button"
-              aria-label={playing ? 'Pause timeline' : 'Play timeline'}
+              aria-label={playing ? t('timeline.pause') : t('timeline.play')}
               aria-pressed={playing}
               onClick={togglePlay}
               disabled={waiting || count === 0}
-              title={waiting ? 'Waiting for the model' : playing ? 'Pause' : 'Play timeline'}
+              title={waiting ? 'Waiting for the model' : playing ? t('timeline.pause') : t('timeline.play')}
               style={{
                 ...navBtn(!waiting && count > 0),
                 ...(playing ? { color: cssVar('accent') } : {}),
@@ -673,20 +675,20 @@ export const Timeline: React.FC = () => {
             </button>
             <button
               type="button"
-              aria-label="Next step"
+              aria-label={t('timeline.stepForward')}
               onClick={stepForward}
               disabled={waiting || count === 0 || playIndex >= count}
-              title={waiting ? 'Waiting for the model' : 'Next step'}
+              title={waiting ? 'Waiting for the model' : t('timeline.stepForward')}
               style={navBtn(!waiting && count > 0 && playIndex < count)}
             >
               <ChevronRight size={13} />
             </button>
             <button
               type="button"
-              aria-label="Move to end"
+              aria-label={t('timeline.rollEnd')}
               onClick={jumpEnd}
               disabled={waiting || count === 0 || playIndex >= count}
-              title={waiting ? 'Waiting for the model' : 'Move to end'}
+              title={waiting ? 'Waiting for the model' : t('timeline.rollEnd')}
               style={navBtn(!waiting && count > 0 && playIndex < count)}
             >
               <SkipForward size={12} />

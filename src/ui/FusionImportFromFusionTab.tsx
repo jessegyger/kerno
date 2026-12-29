@@ -21,6 +21,7 @@ import {
 } from '../fusion/bridge';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
 import { CURRENT_DUMP_VERSION, isDumpOutdated } from '../fusion/fusionLibraryStorage';
+import { useT } from '../i18n';
 import { formatBytes } from '../cloud/plans';
 import { cssVar } from './theme';
 
@@ -33,6 +34,7 @@ interface Props {
 }
 
 export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onOpenInLibrary }) => {
+  const t = useT();
   const {
     connected,
     connecting,
@@ -247,11 +249,11 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
                 style={primaryBtnStyle}
               >
                 <Plug size={14} />
-                {connecting ? 'Connecting…' : 'Connect to Fusion 360'}
+                {connecting ? t('paf.fusionSettings.connecting') : t('paf.fusionImportTab.connectFusion')}
               </button>
               <button type="button" onClick={onOpenSettings} style={secondaryBtnStyle}>
                 <Settings size={13} />
-                Setup
+                {t('paf.fusionImportTab.setup')}
               </button>
             </>
           ) : (
@@ -262,22 +264,25 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
               style={secondaryBtnStyle}
             >
               <RefreshCw size={13} />
-              Scan Fusion 360
+              {t('paf.fusionImportTab.scanFusion')}
             </button>
           )}
 
           <span style={{ fontSize: 12, color: cssVar('text-muted') }}>
-            <strong style={{ color: cssVar('text') }}>{counts.total}</strong> found
+            <strong style={{ color: cssVar('text') }}>{counts.total}</strong>
+            {t('paf.fusionImportTab.found')}
             {counts.exported > 0 ? (
               <>
                 {' · '}
-                <strong style={{ color: '#22c55e' }}>{counts.exported}</strong> in library
+                <strong style={{ color: '#22c55e' }}>{counts.exported}</strong>
+                {t('paf.fusionImportTab.inLibraryLower')}
               </>
             ) : null}
             {counts.outdated > 0 ? (
               <>
                 {' · '}
-                <strong style={{ color: cssVar('palette-construction') }}>{counts.outdated}</strong> updated
+                <strong style={{ color: cssVar('palette-construction') }}>{counts.outdated}</strong>
+                {t('paf.fusionImportTab.updatedLower')}
               </>
             ) : null}
           </span>
@@ -297,10 +302,10 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
             type="button"
             onClick={() => setWalkTimeline(!walkTimeline)}
             style={pillStyle(walkTimeline)}
-            title="Capture all sketches, constraints, dimensions, construction planes, parameters, and timeline features into dump.json"
+            title={t('paf.fusionImportTab.fullDumpTitle')}
           >
             {walkTimeline && <Check size={11} />}
-            Full Dump
+            {t('paf.fusionImportTab.fullDump')}
           </button>
 
           {/* Optional extra formats tucked away */}
@@ -309,9 +314,10 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
               type="button"
               onClick={() => setShowMoreFormats((v) => !v)}
               style={pillStyle(showMoreFormats || extraFormatCount > 0)}
-              title="Extra CAD formats (optional — Kerno can convert STEP to STL/IGES/3MF offline anytime)"
+              title={t('paf.fusionImportTab.moreFormatsTitle')}
             >
-              More{extraFormatCount > 0 ? ` (${extraFormatCount})` : ''}
+              {t('paf.fusionImportTab.more')}
+              {extraFormatCount > 0 ? ` (${extraFormatCount})` : ''}
               <ChevronDown size={11} />
             </button>
             {showMoreFormats && (
@@ -333,7 +339,7 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
                 }}
               >
                 <div style={{ fontSize: 11, color: cssVar('text-muted'), lineHeight: 1.4 }}>
-                  Optional extras (STEP already preserves exact NURBS geometry and converts to STL/3MF/IGES offline).
+                  {t('paf.fusionImportTab.moreDesc')}
                 </div>
                 <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
                   {EXTRA_FORMATS.map((fmt) => {
@@ -363,7 +369,7 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
                     checked={overwrite}
                     onChange={(e) => setOverwrite(e.target.checked)}
                   />
-                  Overwrite existing files
+                  {t('paf.fusionImportTab.overwrite')}
                 </label>
               </div>
             )}
@@ -382,9 +388,9 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
             <Download size={14} />
             {selectedKeys.length > 0
               ? selectedExportedCount === selectedKeys.length
-                ? `Update Selected (${selectedKeys.length})`
-                : `Import Selected (${selectedKeys.length})`
-              : `Import All Shown (${filtered.length})`}
+                ? t('paf.fusionImportTab.updateSelected', { count: selectedKeys.length })
+                : t('paf.fusionImportTab.importSelected', { count: selectedKeys.length })
+              : t('paf.fusionImportTab.importAllShown', { count: filtered.length })}
           </button>
         </div>
       </div>
@@ -413,7 +419,7 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
                   whiteSpace: 'nowrap',
                 }}
               >
-                {isJobRunning ? job?.message || 'Working…' : errorMessage}
+                {isJobRunning ? job?.message || t('paf.fusionImportTab.working') : errorMessage}
               </span>
               {isJobRunning && (
                 <span
@@ -439,7 +445,7 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
             {isJobRunning && (
               <button type="button" onClick={() => void cancelActiveJob()} style={dangerBtnStyle}>
                 <Square size={12} />
-                Stop
+                {t('paf.fusionImportTab.stop')}
               </button>
             )}
           </div>
@@ -555,7 +561,7 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
                         }}
                       >
                         {elapsed ? `${elapsed} · ` : ''}
-                        {isDone ? '100%' : isFailed ? 'Error' : `${item.percent}%`}
+                        {isDone ? '100%' : isFailed ? t('common.error') : `${item.percent}%`}
                       </span>
                     </div>
                     <div style={{ height: 4, borderRadius: 2, background: cssVar('border'), overflow: 'hidden' }}>
@@ -603,7 +609,7 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search Fusion designs, projects, or folders…"
+            placeholder={t('paf.fusionImportTab.searchPlaceholder')}
             style={{
               width: '100%',
               height: 34,
@@ -620,7 +626,7 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
           {query && (
             <button
               type="button"
-              aria-label="Clear search"
+              aria-label={t('paf.pp.clearSearch')}
               onClick={() => setQuery('')}
               style={{
                 position: 'absolute',
@@ -642,11 +648,13 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
           {(
             [
-              ['all', `All (${counts.total})`],
-              ...(counts.openCount > 0 ? ([['open', `Open in Fusion (${counts.openCount})`]] as const) : []),
-              ['missing', `Not Imported (${counts.missing})`],
-              ['outdated', `Needs Update (${counts.outdated})`],
-              ['exported', `In Library (${counts.exported})`],
+              ['all', t('paf.fusionImportTab.filterAll', { count: counts.total })],
+              ...(counts.openCount > 0
+                ? ([['open', t('paf.fusionImportTab.filterOpen', { count: counts.openCount })]] as const)
+                : []),
+              ['missing', t('paf.fusionImportTab.filterMissing', { count: counts.missing })],
+              ['outdated', t('paf.fusionImportTab.filterOutdated', { count: counts.outdated })],
+              ['exported', t('paf.fusionImportTab.filterExported', { count: counts.exported })],
             ] as const
           ).map(([id, label]) => (
             <button key={id} type="button" onClick={() => setStatusFilter(id)} style={pillStyle(statusFilter === id)}>
@@ -661,7 +669,7 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
             onChange={(e) => setProjectFilter(e.target.value)}
             style={selectStyle}
           >
-            <option value="">All Projects ({projects.length})</option>
+            <option value="">{t('paf.fusionImportTab.allProjects', { count: projects.length })}</option>
             {projects.map((p) => (
               <option key={p} value={p}>
                 {p}
@@ -672,19 +680,19 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginLeft: 'auto' }}>
           <button type="button" onClick={selectMissing} style={secondaryBtnStyle}>
-            Select Missing
+            {t('paf.fusionImportTab.selectMissing')}
           </button>
           {counts.outdated > 0 && (
             <button type="button" onClick={selectOutdated} style={secondaryBtnStyle}>
-              Select Outdated
+              {t('paf.fusionImportTab.selectOutdated')}
             </button>
           )}
           <button type="button" onClick={() => selectKeys(filtered.map((d) => d.key))} style={secondaryBtnStyle}>
-            Select All
+            {t('paf.fusionImportTab.selectAll')}
           </button>
           {selectedKeys.length > 0 && (
             <button type="button" onClick={clearSelection} style={secondaryBtnStyle}>
-              Clear ({selectedKeys.length})
+              {t('paf.fusionImportTab.clearCount', { count: selectedKeys.length })}
             </button>
           )}
         </div>
@@ -701,8 +709,8 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
         {filtered.length === 0 ? (
           <div style={{ padding: 48, textAlign: 'center', color: cssVar('text-muted'), fontSize: 13 }}>
             {allEntries.length === 0
-              ? 'No Fusion 360 designs scanned yet. Connect Kerno Bridge and click "Scan Fusion 360".'
-              : 'No designs match your current search or filter.'}
+              ? t('paf.fusionImportTab.emptyNone')
+              : t('paf.fusionImportTab.emptyFilter')}
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -767,7 +775,7 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
                 maxWidth: 240,
               }}
             >
-              {isMultiTarget ? `${targetKeys.length} designs selected` : entry.name}
+              {isMultiTarget ? t('paf.fusionImportTab.designsSelected', { count: targetKeys.length }) : entry.name}
             </div>
             {connected && !isJobRunning && (
               <button
@@ -785,10 +793,10 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
               >
                 <Download size={13} />
                 {isMultiTarget
-                  ? `Import / Update ${targetKeys.length} Selected`
+                  ? t('paf.fusionImportTab.importUpdateSelected', { count: targetKeys.length })
                   : isExported
-                    ? 'Update in Library'
-                    : 'Import to Library'}
+                    ? t('paf.fusionImportTab.updateInLibrary')
+                    : t('paf.fusionImportTab.importToLibrary')}
               </button>
             )}
             {!isMultiTarget && connected && (
@@ -802,7 +810,7 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
                 }}
               >
                 <ExternalLink size={13} />
-                Open in Fusion 360
+                {t('paf.fusionImportTab.openInFusion')}
               </button>
             )}
             {!isMultiTarget && isExported && (
@@ -816,7 +824,7 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
                 }}
               >
                 <ExternalLink size={13} />
-                View in Library
+                {t('paf.fusionImportTab.viewInLibrary')}
               </button>
             )}
             <div style={{ height: 1, background: cssVar('border'), margin: '3px 4px' }} />
@@ -831,8 +839,8 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
             >
               <Trash2 size={13} />
               {isMultiTarget
-                ? `Remove ${targetKeys.length} from Scan List`
-                : 'Remove from Scan List'}
+                ? t('paf.fusionImportTab.removeManyScan', { count: targetKeys.length })
+                : t('paf.fusionImportTab.removeScan')}
             </button>
           </div>
         );
@@ -848,6 +856,7 @@ const ImportRow: React.FC<{
   onOpen: () => void;
   onContextMenu: (e: React.MouseEvent<HTMLDivElement>) => void;
 }> = ({ entry, checked, onToggle, onOpen, onContextMenu }) => {
+  const t = useT();
   const isExported = Boolean(entry.hasStep || entry.hasDump || entry.hasManifest);
   const dumpOutdated = isDumpOutdated(entry);
   const needsUpdate = Boolean(entry.needsUpdate || dumpOutdated);
@@ -908,7 +917,7 @@ const ImportRow: React.FC<{
             textOverflow: 'ellipsis',
           }}
         >
-          {[entry.project, entry.folderPath || entry.folder].filter(Boolean).join(' / ') || 'Root'}
+          {[entry.project, entry.folderPath || entry.folder].filter(Boolean).join(' / ') || t('paf.fusionImportTab.root')}
           {entry.version ? ` · v${entry.version}` : ''}
           {entry.totalBytes > 0 ? ` · ${formatBytes(entry.totalBytes)}` : ''}
         </div>
@@ -928,7 +937,7 @@ const ImportRow: React.FC<{
               borderRadius: 99,
             }}
           >
-            Open in Fusion
+            {t('paf.fusionImportTab.openInFusionBadge')}
           </span>
         )}
         {entry.lastError && (
@@ -947,15 +956,15 @@ const ImportRow: React.FC<{
             }}
           >
             <AlertTriangle size={11} />
-            Error
+            {t('common.error')}
           </span>
         )}
         {needsUpdate ? (
           <span
             title={
               dumpOutdated
-                ? `Export schema outdated — re-export for v${CURRENT_DUMP_VERSION}`
-                : 'Updated in Fusion — re-export to refresh'
+                ? t('paf.fusionImportTab.schemaOutdatedTitle', { ver: CURRENT_DUMP_VERSION })
+                : t('paf.fusionImportTab.updatedInFusionTitle')
             }
             style={{
               fontSize: 11,
@@ -966,7 +975,9 @@ const ImportRow: React.FC<{
               borderRadius: 99,
             }}
           >
-            {dumpOutdated ? `Needs Update (v${CURRENT_DUMP_VERSION})` : 'Needs Update'}
+            {dumpOutdated
+              ? t('paf.fusionImportTab.needsUpdateVer', { ver: CURRENT_DUMP_VERSION })
+              : t('paf.fusionImportTab.needsUpdate')}
           </span>
         ) : isExported ? (
           <span
@@ -984,7 +995,11 @@ const ImportRow: React.FC<{
             }}
           >
             <CheckCircle2 size={11} />
-            {entry.hasDump ? 'In Library (Full Dump)' : entry.hasStep ? 'In Library (STEP)' : 'In Library'}
+            {entry.hasDump
+              ? t('paf.fusionImportTab.inLibraryFullDump')
+              : entry.hasStep
+                ? t('paf.fusionImportTab.inLibraryStep')
+                : t('paf.fusionImportTab.inLibrary')}
           </span>
         ) : (
           <span
@@ -996,13 +1011,13 @@ const ImportRow: React.FC<{
               borderRadius: 99,
             }}
           >
-            Not Imported
+            {t('paf.fusionImportTab.notImported')}
           </span>
         )}
 
         {isExported && (
           <button type="button" onClick={onOpen} style={secondaryBtnStyle}>
-            View
+            {t('paf.fusionImportTab.view')}
           </button>
         )}
       </div>

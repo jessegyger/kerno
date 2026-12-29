@@ -1,7 +1,9 @@
+import { useT } from '../i18n';
 import { usePrintStore } from '../print/printStore';
 import { cssVar } from './theme';
 
 export function PrintLoadingOverlay() {
+  const t = useT();
   const loadProgress = usePrintStore((s) => s.loadProgress);
   const loadDetail = usePrintStore((s) => s.loadDetail);
   const selectedCount = usePrintStore((s) => s.bodies.filter((b) => b.selected).length);
@@ -9,10 +11,10 @@ export function PrintLoadingOverlay() {
   const pct = Math.max(4, Math.min(100, Math.round((loadProgress ?? 0.08) * 100)));
   const heading =
     selectedCount > 1
-      ? `Preparing ${selectedCount} bodies`
+      ? t('paf.print.preparingMany', { count: selectedCount })
       : selectedCount === 1
-        ? 'Preparing 1 body'
-        : 'Preparing print meshes';
+        ? t('paf.print.preparingOne')
+        : t('paf.print.preparingMeshes');
 
   return (
     <div
@@ -89,7 +91,7 @@ export function PrintLoadingOverlay() {
             textOverflow: 'ellipsis',
           }}
         >
-          {loadDetail || 'Preparing meshes…'}
+          {loadDetail || t('paf.print.preparingMeshesShort')}
         </span>
       </div>
     </div>

@@ -47,20 +47,21 @@ import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
 import { LengthUnitLabel } from './UnitLabel';
+import { useT, type I18nKey } from '../i18n';
 
 const SERIES: ThreadSeries[] = ['print', 'metric', 'unc', 'unf'];
 
-const FITS: { value: ThreadFit; label: string; title: string }[] = [
-  { value: 'exact', label: '0', title: 'Exact (0.00 mm radial clearance)' },
-  { value: 'snug', label: 'Snug', title: 'Snug 3D-print fit (0.08 mm radial clearance)' },
-  { value: 'standard', label: 'Std', title: 'Standard 3D-print fit (0.15 mm radial clearance)' },
-  { value: 'loose', label: 'Loose', title: 'Loose 3D-print fit (0.30 mm radial clearance)' },
+const FITS: { value: ThreadFit; labelKey?: I18nKey; literal?: string; titleKey: I18nKey }[] = [
+  { value: 'exact', literal: '0', titleKey: 'hud.thread.fitExactTitle' },
+  { value: 'snug', labelKey: 'hud.thread.fitSnug', titleKey: 'hud.thread.fitSnugTitle' },
+  { value: 'standard', labelKey: 'hud.thread.fitStd', titleKey: 'hud.thread.fitStdTitle' },
+  { value: 'loose', labelKey: 'hud.thread.fitLoose', titleKey: 'hud.thread.fitLooseTitle' },
 ];
 
-const PROFILES: { value: ThreadProfile; label: string; title: string }[] = [
-  { value: 'print', label: '45° Print', title: '45° overhang (90° included) — zero-sag FDM printable' },
-  { value: 'print50', label: '50°', title: '50° overhang (80° included) — stronger, FDM-friendly' },
-  { value: 'sharp', label: '60° ISO', title: '60° ISO/UNC standard V-thread with truncated crest/root' },
+const PROFILES: { value: ThreadProfile; labelKey?: I18nKey; literal?: string; titleKey: I18nKey }[] = [
+  { value: 'print', labelKey: 'hud.thread.profilePrint', titleKey: 'hud.thread.profilePrintTitle' },
+  { value: 'print50', literal: '50°', titleKey: 'hud.thread.profilePrint50Title' },
+  { value: 'sharp', labelKey: 'hud.thread.profileSharp', titleKey: 'hud.thread.profileSharpTitle' },
 ];
 
 const selectStyle: CSSProperties = {
@@ -133,6 +134,7 @@ function InlineStepper({
 }
 
 export function ThreadHud() {
+  const t = useT();
   const active = useThreadStore((s) => s.active);
   const editingId = useThreadStore((s) => s.editingId);
   const series = useThreadStore((s) => s.series);
@@ -225,11 +227,11 @@ export function ThreadHud() {
     <ToolHudShell
       category="solid"
       toolId="thread"
-      title={editingId ? 'Edit Thread' : 'Thread'}
+      title={editingId ? t('hud.thread.titleEdit') : t('hud.thread.title')}
       onSubmit={commit}
       onReset={resetSettings}
       onClose={close}
-      closeLabel="Cancel thread"
+      closeLabel={t('hud.thread.cancel')}
       error={shown}
       verticalWidth={276}
       minWidth={260}
@@ -415,6 +417,7 @@ function ThreadHudBody({
   acceptAllSuggestedMates: () => void;
   matchExistingThread: (featureId: string) => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const sizes = threadSizesFor(series);
   const activeFaces =
@@ -470,15 +473,18 @@ function ThreadHudBody({
     activeFaces.length === 1
       ? activeFaces[0].label
       : matedPairCount > 0
-        ? `${activeFaces.length} faces (${matedPairCount} mated)`
-        : `${activeFaces.length} faces`;
+        ? t('hud.thread.facesMated', { count: activeFaces.length, mated: matedPairCount })
+        : t('hud.thread.facesPlain', { count: activeFaces.length });
+
+  const seriesLabel = (s: ThreadSeries) =>
+    s === 'print' ? t('hud.thread.seriesPrint') : s === 'metric' ? t('hud.thread.seriesMetric') : threadSeriesLabel(s);
 
   return (
     <>
       {/* Target face(s) + X-Ray see-through toggle */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <HudSteps ariaLabel="Thread selection step">
+          <HudSteps ariaLabel={t('hud.thread.selectionStepAria')}>
             <span
               data-step-state={activeFaces.length > 0 ? 'done' : 'active'}
               style={hudStepSegmentStateStyle('solid', activeFaces.length === 0, activeFaces.length > 0, false, true)}
@@ -491,18 +497,18 @@ function ThreadHudBody({
                 }}
                 title={
                   activeFaces.length > 0
-                    ? 'Click more cylindrical faces in the viewport to add, or × to clear'
-                    : 'Required — Click a cylindrical face'
+                    ? t('hud.thread.stepDoneTip')
+                    : t('hud.thread.stepReqTip')
                 }
               >
                 <HudStepBadge step={1} active={activeFaces.length === 0} done={activeFaces.length > 0} />
-                <span style={hudStepTextStyle}>{activeFaces.length > 0 ? selectionLabel : 'Pick a cylinder face'}</span>
+                <span style={hudStepTextStyle}>{activeFaces.length > 0 ? selectionLabel : t('hud.thread.pickCylinder')}</span>
               </span>
               {activeFaces.length > 0 && (
                 <button
                   type="button"
-                  aria-label="Clear selected faces"
-                  title="Clear selected faces (or click a face in viewport to toggle it)"
+                  aria-label={t('hud.common.clearSelectedFaces')}
+                  title={t('hud.thread.clearFacesTitle')}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={clearFace}
                   style={{
@@ -527,7 +533,7 @@ function ThreadHudBody({
           aria-pressed={xray}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => setXray(!xray)}
-          title="See through bodies to inspect or pick hidden mating shafts and holes"
+          title={t('hud.thread.xrayTitle')}
           style={{
             ...adaptiveModeBtnStyle('solid', xray, layout),
             flex: '0 0 auto',
@@ -537,7 +543,7 @@ function ThreadHudBody({
             whiteSpace: 'nowrap',
           }}
         >
-          X-Ray
+          {t('hud.common.xray')}
         </button>
       </div>
 
@@ -546,7 +552,7 @@ function ThreadHudBody({
           type="button"
           onMouseDown={(e) => e.preventDefault()}
           onClick={acceptAllSuggestedMates}
-          title="Add all coaxial mating shafts/holes with phase-locked pitch and clearance"
+          title={t('hud.thread.acceptMatesTitle')}
           style={{
             ...adaptiveModeBtnStyle('solid', false, layout),
             flex: '0 0 auto',
@@ -557,8 +563,8 @@ function ThreadHudBody({
           }}
         >
           {pendingMates.length === 1
-            ? `+ Thread both (${pendingMates[0].label})`
-            : `+ Pair ${pendingMates.length} mating faces`}
+            ? t('hud.thread.threadBoth', { label: pendingMates[0].label })
+            : t('hud.thread.pairMates', { count: pendingMates.length })}
         </button>
       )}
 
@@ -567,7 +573,7 @@ function ThreadHudBody({
           type="button"
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => setPickingMate(!pickingMate)}
-          title="Click additional cylindrical faces (or hidden mating holes/shafts with X-Ray) to thread them together"
+          title={t('hud.thread.pickMateTitle')}
           style={{
             ...adaptiveModeBtnStyle('solid', pickingMate, layout),
             flex: '0 0 auto',
@@ -577,10 +583,12 @@ function ThreadHudBody({
           }}
         >
           {pickingMate
-            ? 'Click mating hole / shaft (X-Ray on)…'
+            ? t('hud.thread.pickingMate')
             : matedPairCount > 0
-              ? `Phase-locked (${matedPairCount} ${matedPairCount === 1 ? 'pair' : 'pairs'}) · + Pick more`
-              : '+ Pair mating / pick more faces'}
+              ? matedPairCount === 1
+                ? t('hud.thread.phaseLockedOne', { count: matedPairCount })
+                : t('hud.thread.phaseLockedMany', { count: matedPairCount })
+              : t('hud.thread.pairOrPickMore')}
         </button>
       )}
 
@@ -592,7 +600,7 @@ function ThreadHudBody({
               aria-pressed={pickingCutBody}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setPickingCutBody(!pickingCutBody)}
-              title="Click a solid body in the viewport to bore and cut a matching internal thread into it"
+              title={t('hud.thread.cutBodyTitle')}
               style={{
                 ...adaptiveModeBtnStyle('solid', pickingCutBody, layout),
                 flex: '0 0 auto',
@@ -602,10 +610,10 @@ function ThreadHudBody({
               }}
             >
               {pickingCutBody
-                ? 'Click a body…'
+                ? t('hud.thread.clickBody')
                 : cutIntoBodies.length > 0
-                  ? '+ Thread into another body'
-                  : '+ Thread into body'}
+                  ? t('hud.thread.threadIntoAnother')
+                  : t('hud.thread.threadIntoBody')}
             </button>
             {cutIntoBodies.length > 0 && (
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4 }}>
@@ -627,7 +635,7 @@ function ThreadHudBody({
                     <span>{bodyNames[bid] || bid}</span>
                     <button
                       type="button"
-                      aria-label={`Remove ${bodyNames[bid] || bid}`}
+                      aria-label={t('hud.thread.removeBodyAria', { name: bodyNames[bid] || bid })}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => toggleCutBody(bid)}
                       style={{
@@ -658,7 +666,7 @@ function ThreadHudBody({
                       padding: '2px 4px',
                     }}
                   >
-                    Clear
+                    {t('hud.common.clear')}
                   </button>
                 )}
               </div>
@@ -669,7 +677,7 @@ function ThreadHudBody({
       {!mateFace && existingThreads.length > 0 && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <span style={{ fontSize: 11, color: cssVar('text-faint'), whiteSpace: 'nowrap' }}>
-            Match:
+            {t('hud.thread.match')}
           </span>
           {existingThreads.slice(-2).map((item) => (
             <button
@@ -677,7 +685,10 @@ function ThreadHudBody({
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => matchExistingThread(item.id)}
-              title={`Copy specs from ${item.name} and flip to ${item.side === 'external' ? 'internal' : 'external'}`}
+              title={t('hud.thread.matchTitle', {
+                name: item.name,
+                side: item.side === 'external' ? t('hud.thread.sideInternalLower') : t('hud.thread.sideExternalLower'),
+              })}
               style={{
                 ...adaptiveModeBtnStyle('solid', false, layout),
                 fontSize: 11,
@@ -695,7 +706,7 @@ function ThreadHudBody({
       )}
 
       {/* Series */}
-      <HudSegmented connected ariaLabel="Thread series">
+      <HudSegmented connected ariaLabel={t('hud.thread.seriesAria')}>
         {SERIES.map((item) => (
           <button
             key={item}
@@ -705,15 +716,15 @@ function ThreadHudBody({
             onClick={() => setSeries(item)}
             style={{ ...adaptiveModeBtnStyle('solid', series === item, layout), height: 28, fontSize: 11, padding: '0 4px' }}
           >
-            {threadSeriesLabel(item)}
+            {seriesLabel(item)}
           </button>
         ))}
       </HudSegmented>
 
       {/* Size */}
-      <HudSection title="Size">
+      <HudSection title={t('hud.common.size')}>
         <select
-          aria-label="Thread size"
+          aria-label={t('hud.thread.sizeAria')}
           value={size}
           onChange={(e) => setSize(e.target.value)}
           style={selectStyle}
@@ -728,10 +739,10 @@ function ThreadHudBody({
 
       {/* Pitch & Depth */}
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 6, alignItems: 'end' }}>
-        <HudSection title="Pitch">
+        <HudSection title={t('hud.thread.pitch')}>
           <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
             <input
-              aria-label="Thread pitch"
+              aria-label={t('hud.thread.pitchAria')}
               value={pitchOverride}
               onChange={(e) => setPitchOverride(e.target.value)}
               placeholder={formatSketchMm(pitchMm)}
@@ -739,18 +750,18 @@ function ThreadHudBody({
             />
             <span style={hudUnitStyle}>mm</span>
             <InlineStepper
-              upLabel={`Increase pitch by ${pitchStep} mm`}
-              downLabel={`Decrease pitch by ${pitchStep} mm`}
+              upLabel={t('hud.thread.incPitchAria', { step: pitchStep })}
+              downLabel={t('hud.thread.decPitchAria', { step: pitchStep })}
               onUp={() => stepPitch(1)}
               onDown={() => stepPitch(-1)}
             />
           </div>
         </HudSection>
 
-        <HudSection title="Depth">
+        <HudSection title={t('hud.common.depth')}>
           <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
             <VariableOfferInput
-              aria-label="Thread depth"
+              aria-label={t('hud.thread.depthAria')}
               value={depth}
               onChange={(e) => setDepth(e.target.value)}
               placeholder={formatSketchMm(tooth.depth)}
@@ -760,8 +771,8 @@ function ThreadHudBody({
               <LengthUnitLabel />
             </span>
             <InlineStepper
-              upLabel="Increase thread depth by 0.05 mm"
-              downLabel="Decrease thread depth by 0.05 mm"
+              upLabel={t('hud.thread.incDepthAria')}
+              downLabel={t('hud.thread.decDepthAria')}
               onUp={() => stepDepth(1)}
               onDown={() => stepDepth(-1)}
             />
@@ -770,9 +781,9 @@ function ThreadHudBody({
       </div>
 
       {/* 3D-Print Clearance */}
-      <HudSection title="Clearance">
+      <HudSection title={t('hud.thread.clearance')}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-          <HudSegmented connected ariaLabel="Thread clearance preset">
+          <HudSegmented connected ariaLabel={t('hud.thread.clearancePresetAria')}>
             {FITS.map((item) => {
               const hasMaterial = Boolean(printProfile && profileMaterials(printProfile).length > 0);
               const materialMm =
@@ -787,10 +798,15 @@ function ThreadHudBody({
                 materialMm != null
                   ? customClear != null && Math.abs(customClear - materialMm) < 1e-4
                   : !clearance.trim() && fit === item.value;
+              const labelText = item.labelKey ? t(item.labelKey) : item.literal!;
               const tip =
                 materialMm != null
-                  ? `${printProfile!.material.name} ${item.label.toLowerCase()} clearance (${materialMm} mm)`
-                  : item.title;
+                  ? t('hud.thread.materialClearanceTip', {
+                      material: printProfile!.material.name,
+                      fit: labelText.toLowerCase(),
+                      mm: materialMm,
+                    })
+                  : t(item.titleKey);
               return (
                 <button
                   key={item.value}
@@ -808,15 +824,15 @@ function ThreadHudBody({
                   }}
                   style={{ ...adaptiveModeBtnStyle('solid', isPressed, layout), height: 26, padding: '0 4px' }}
                 >
-                  {item.label}
+                  {labelText}
                 </button>
               );
             })}
           </HudSegmented>
           <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
-            <span style={{ fontSize: 10.5, color: cssVar('text-faint'), paddingLeft: 4 }}>Gap</span>
+            <span style={{ fontSize: 10.5, color: cssVar('text-faint'), paddingLeft: 4 }}>{t('hud.thread.gap')}</span>
             <VariableOfferInput
-              aria-label="Thread clearance"
+              aria-label={t('hud.thread.clearanceAria')}
               value={clearance}
               onChange={(e) => setClearance(e.target.value)}
               placeholder={formatSketchMm(threadClearanceMm(fit))}
@@ -826,8 +842,8 @@ function ThreadHudBody({
               <LengthUnitLabel />
             </span>
             <InlineStepper
-              upLabel="Increase clearance by 0.01 mm"
-              downLabel="Decrease clearance by 0.01 mm"
+              upLabel={t('hud.thread.incClearanceAria')}
+              downLabel={t('hud.thread.decClearanceAria')}
               onUp={() => {
                 const cur = customClear != null && Number.isFinite(customClear) ? customClear : threadClearanceMm(fit);
                 const next = Math.round((cur + 0.01) * 100) / 100;
@@ -841,12 +857,12 @@ function ThreadHudBody({
             />
           </div>
           {(matedPairCount > 0 || cutIntoBodies.length > 0) && (
-            <HudSegmented connected ariaLabel="Clearance target">
+            <HudSegmented connected ariaLabel={t('hud.thread.clearanceTargetAria')}>
               {(
                 [
-                  ['split', 'Split', 'Split clearance 50/50 between shaft and hole'],
-                  ['shaft', 'Keep Shaft', 'Keep shaft exact nominal size — hole absorbs full clearance'],
-                  ['hole', 'Keep Hole', 'Keep hole exact nominal size — shaft absorbs full clearance'],
+                  ['split', t('hud.thread.biasSplit'), t('hud.thread.biasSplitTitle')],
+                  ['shaft', t('hud.thread.biasShaft'), t('hud.thread.biasShaftTitle')],
+                  ['hole', t('hud.thread.biasHole'), t('hud.thread.biasHoleTitle')],
                 ] as const
               ).map(([value, label, tip]) => (
                 <button
@@ -872,19 +888,19 @@ function ThreadHudBody({
       </HudSection>
 
       {/* Flank angle profile */}
-      <HudSection title="Flank">
-        <HudSegmented connected ariaLabel="Thread profile">
+      <HudSection title={t('hud.thread.flank')}>
+        <HudSegmented connected ariaLabel={t('hud.thread.profileAria')}>
           {PROFILES.map((item) => (
             <button
               key={item.value}
               type="button"
               aria-pressed={profile === item.value}
-              title={item.title}
+              title={t(item.titleKey)}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setProfile(item.value)}
               style={{ ...adaptiveModeBtnStyle('solid', profile === item.value, layout), height: 26, fontSize: 11, padding: '0 4px' }}
             >
-              {item.label}
+              {item.labelKey ? t(item.labelKey) : item.literal}
             </button>
           ))}
         </HudSegmented>
@@ -892,7 +908,7 @@ function ThreadHudBody({
 
       {/* Side + Hand */}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 6 }}>
-        <HudSegmented connected ariaLabel="Thread side">
+        <HudSegmented connected ariaLabel={t('hud.thread.sideAria')}>
           <button
             type="button"
             aria-pressed={side === 'external'}
@@ -900,7 +916,7 @@ function ThreadHudBody({
             onClick={() => setSide('external')}
             style={{ ...adaptiveModeBtnStyle('solid', side === 'external', layout), height: 26, fontSize: 11, padding: '0 6px' }}
           >
-            External
+            {t('hud.thread.external')}
           </button>
           <button
             type="button"
@@ -909,11 +925,11 @@ function ThreadHudBody({
             onClick={() => setSide('internal')}
             style={{ ...adaptiveModeBtnStyle('solid', side === 'internal', layout), height: 26, fontSize: 11, padding: '0 6px' }}
           >
-            Internal
+            {t('hud.thread.internal')}
           </button>
         </HudSegmented>
 
-        <HudSegmented connected ariaLabel="Thread hand">
+        <HudSegmented connected ariaLabel={t('hud.thread.handAria')}>
           <button
             type="button"
             aria-pressed={hand === 'right'}
@@ -921,7 +937,7 @@ function ThreadHudBody({
             onClick={() => setHand('right')}
             style={{ ...adaptiveModeBtnStyle('solid', hand === 'right', layout), height: 26, fontSize: 11, padding: '0 7px' }}
           >
-            RH
+            {t('hud.thread.rh')}
           </button>
           <button
             type="button"
@@ -930,37 +946,37 @@ function ThreadHudBody({
             onClick={() => setHand('left')}
             style={{ ...adaptiveModeBtnStyle('solid', hand === 'left', layout), height: 26, fontSize: 11, padding: '0 7px' }}
           >
-            LH
+            {t('hud.thread.lh')}
           </button>
         </HudSegmented>
       </div>
 
       {/* Length: Full / Flip End + Slider + Numeric Input */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-        <HudCheckbox checked={fullLength} onChange={setFullLength} label="Full length" />
+        <HudCheckbox checked={fullLength} onChange={setFullLength} label={t('hud.thread.fullLength')} />
         <button
           type="button"
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => setFlipEnd(!flipEnd)}
-          title="Measure thread length and offset from the opposite end of the cylinder"
+          title={t('hud.thread.flipEndTitle')}
           style={{
             ...adaptiveModeBtnStyle('solid', flipEnd, layout),
             fontSize: 11,
             padding: '3px 7px',
           }}
         >
-          Flip end
+          {t('hud.thread.flipEnd')}
         </button>
       </div>
 
       {face && (
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 6, alignItems: 'end' }}>
-          <HudSection title="Start (Tip)">
+          <HudSection title={t('hud.thread.startTip')}>
             <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
               <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#f5c451', flexShrink: 0, marginLeft: 3 }} />
               <VariableOfferInput
                 ref={offsetRef}
-                aria-label="Thread offset"
+                aria-label={t('hud.thread.offsetAria')}
                 value={offset}
                 onChange={(e) => setOffset(e.target.value)}
                 placeholder="0"
@@ -970,20 +986,20 @@ function ThreadHudBody({
                 <LengthUnitLabel />
               </span>
               <InlineStepper
-                upLabel="Increase start offset by 0.5 mm"
-                downLabel="Decrease start offset by 0.5 mm"
+                upLabel={t('hud.thread.incOffsetAria')}
+                downLabel={t('hud.thread.decOffsetAria')}
                 onUp={() => stepOffset(1)}
                 onDown={() => stepOffset(-1)}
               />
             </div>
           </HudSection>
 
-          <HudSection title="Length">
+          <HudSection title={t('hud.thread.length')}>
             <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
               <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#ffffff', border: '1px solid #121418', flexShrink: 0, marginLeft: 3 }} />
               <VariableOfferInput
                 ref={lengthRef}
-                aria-label="Thread length"
+                aria-label={t('hud.thread.lengthAria')}
                 value={fullLength ? formatSketchMm(maxLen) : length}
                 onChange={(e) => setLength(e.target.value)}
                 style={compactInputStyle}
@@ -992,8 +1008,8 @@ function ThreadHudBody({
                 <LengthUnitLabel />
               </span>
               <InlineStepper
-                upLabel="Increase thread length"
-                downLabel="Decrease thread length"
+                upLabel={t('hud.thread.incLengthAria')}
+                downLabel={t('hud.thread.decLengthAria')}
                 onUp={() => stepLength(1)}
                 onDown={() => stepLength(-1)}
               />
@@ -1007,22 +1023,22 @@ function ThreadHudBody({
         <HudCheckbox
           checked={leadIn}
           onChange={setLeadIn}
-          label="Chamfered tip"
-          title="45° lead-in chamfer on the gold Start (Tip) end of the thread"
+          label={t('hud.thread.chamferedTip')}
+          title={t('hud.thread.chamferedTipTitle')}
         />
         {!fullLength && (
           <HudCheckbox
             checked={shankClearance}
             onChange={setShankClearance}
-            label="Shank clearance"
-            title="Extend radial clearance along the unthreaded shank so partial-length bolts slide freely"
+            label={t('hud.thread.shankClearance')}
+            title={t('hud.thread.shankClearanceTitle')}
           />
         )}
         <HudCheckbox
           checked={modeled}
           onChange={setModeled}
-          label="Modeled helix"
-          title="Cut real helical geometry now. Turn off to defer until STEP/STL/3MF export."
+          label={t('hud.thread.modeledHelix')}
+          title={t('hud.thread.modeledHelixTitle')}
         />
       </div>
 
@@ -1032,10 +1048,10 @@ function ThreadHudBody({
           disabled={commitProbing || activeFaces.length === 0}
           title={
             commitProbing
-              ? 'Applying thread…'
+              ? t('hud.thread.applying')
               : activeFaces.length === 0
-                ? 'Pick a cylindrical face first'
-                : 'Apply thread (Enter)'
+                ? t('hud.thread.pickFirst')
+                : t('hud.thread.applyEnter')
           }
           style={{
             ...hudCommitBtnStyle('solid'),
@@ -1046,7 +1062,7 @@ function ThreadHudBody({
                 : {}),
           }}
         >
-          {commitProbing ? 'Working…' : 'OK'}
+          {commitProbing ? t('hud.thread.working') : t('common.ok')}
         </button>
       </HudActions>
     </>

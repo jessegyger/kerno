@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import bridgeManifest from '../../fusion/FusionKernoBridge/FusionKernoBridge.manifest?raw';
 import bridgeScript from '../../fusion/FusionKernoBridge/FusionKernoBridge.py?raw';
+import { useT } from '../i18n';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
 import { cssVar } from './theme';
 
@@ -31,15 +32,24 @@ export const FUSION_BRIDGE_STEPS = [
   'Future updates require no Fusion restart: click "Update in Fusion 360" (or overwrite FusionKernoBridge.py) and the built-in watcher reloads automatically in ~2 seconds.',
 ] as const;
 
-const FILES: { name: string; where: string; text: string }[] = [
+const FUSION_BRIDGE_STEP_KEYS = [
+  'paf.fusionBridge.step1',
+  'paf.fusionBridge.step2',
+  'paf.fusionBridge.step3',
+  'paf.fusionBridge.step4',
+  'paf.fusionBridge.step5',
+  'paf.fusionBridge.step6',
+] as const;
+
+const FILES: { name: string; whereKey: 'paf.fusionBridge.filePyDesc' | 'paf.fusionBridge.fileManifestDesc'; text: string }[] = [
   {
     name: 'FusionKernoBridge.py',
-    where: 'The add-in script. Put this in the FusionKernoBridge AddIns folder.',
+    whereKey: 'paf.fusionBridge.filePyDesc',
     text: bridgeScript,
   },
   {
     name: 'FusionKernoBridge.manifest',
-    where: 'Tells Fusion 360 the folder is the Kerno Bridge add-in. Put this beside the .py file.',
+    whereKey: 'paf.fusionBridge.fileManifestDesc',
     text: bridgeManifest,
   },
 ];
@@ -58,6 +68,7 @@ export function FusionBridgeSetupSection({
 }: {
   collapsibleInstructions?: boolean;
 } = {}) {
+  const t = useT();
   const connected = useFusionLibraryStore((s) => s.connected);
   const liveBridgeBuild = useFusionLibraryStore((s) => s.bridgeBuild);
   const [status, setStatus] = useState<AddInStatus | null>(null);
@@ -95,10 +106,10 @@ export function FusionBridgeSetupSection({
       });
       const data = await resp.json();
       if (!resp.ok || !data.ok) {
-        throw new Error(data.error || 'Install failed.');
+        throw new Error(data.error || t('paf.fusionBridge.installFailed'));
       }
       setStatus(data as AddInStatus);
-      setResultMsg(data.message || 'Installed FusionKernoBridge.');
+      setResultMsg(data.message || t('paf.fusionBridge.installedDefault'));
       window.setTimeout(() => {
         void useFusionLibraryStore.getState().connect();
       }, 2500);
@@ -110,10 +121,10 @@ export function FusionBridgeSetupSection({
   };
 
   return (
-    <div aria-label="Fusion bridge setup" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ fontSize: 13.5, fontWeight: 600, color: cssVar('text') }}>Fusion bridge setup</div>
+    <div aria-label={t('paf.fusionBridge.title')} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div style={{ fontSize: 13.5, fontWeight: 600, color: cssVar('text') }}>{t('paf.fusionBridge.title')}</div>
       <div style={{ fontSize: 12, color: cssVar('text-muted'), lineHeight: 1.45, marginTop: -8 }}>
-        Install Kerno Bridge into Fusion 360 once. Changing your library folder in Settings never requires editing or reinstalling this script.
+        {t('paf.fusionBridge.subtitle')}
       </div>
 
       {/* Hosted / Remote Bridge Version Status (shown on mycad.space where local Vite installer isn't present) */}
@@ -153,21 +164,24 @@ export function FusionBridgeSetupSection({
                 }}
               >
                 {isUpToDate
-                  ? 'Kerno Bridge is up to date ✓'
+                  ? t('paf.fusionBridge.upToDateTitle')
                   : needsUpdate
-                    ? 'Kerno Bridge update available'
+                    ? t('paf.fusionBridge.updateAvailTitle')
                     : connected
-                      ? 'Kerno Bridge connected'
-                      : 'Kerno Bridge not connected'}
+                      ? t('paf.fusionBridge.connectedTitle')
+                      : t('paf.fusionBridge.notConnectedTitle')}
               </div>
               <div style={{ fontSize: 11.5, color: cssVar('text-muted'), marginTop: 2 }}>
                 {isUpToDate
-                  ? `Running ${liveBridgeBuild}`
+                  ? t('paf.fusionBridge.runningBuild', { build: liveBridgeBuild ?? '' })
                   : needsUpdate
-                    ? `Running ${liveBridgeBuild} · Latest is ${BUNDLED_BRIDGE_BUILD}`
+                    ? t('paf.fusionBridge.runningBuildLatest', {
+                        build: liveBridgeBuild ?? '',
+                        latest: BUNDLED_BRIDGE_BUILD,
+                      })
                     : connected
-                      ? 'Connected to Fusion 360.'
-                      : 'Start Fusion 360 with Kerno Bridge running, or expand setup instructions below to install it.'}
+                      ? t('paf.fusionBridge.connectedDesc')
+                      : t('paf.fusionBridge.notConnectedDesc')}
               </div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 'none' }}>
@@ -182,7 +196,7 @@ export function FusionBridgeSetupSection({
                     border: '1px solid rgba(34, 197, 94, 0.5)',
                   }}
                 >
-                  Up to Date
+                  {t('paf.fusionBridge.upToDateBadge')}
                 </span>
               ) : needsUpdate ? (
                 <button
@@ -197,7 +211,7 @@ export function FusionBridgeSetupSection({
                     color: cssVar('palette-construction'),
                   }}
                 >
-                  Download Updated .py
+                  {t('paf.fusionBridge.downloadUpdatedPy')}
                 </button>
               ) : null}
             </div>
@@ -240,10 +254,10 @@ export function FusionBridgeSetupSection({
                   }}
                 >
                   {status.upToDate
-                    ? 'Kerno Bridge is up to date ✓'
+                    ? t('paf.fusionBridge.upToDateTitle')
                     : needsUpdate
-                      ? 'Kerno Bridge update available'
-                      : '1-Click Install into Fusion 360'}
+                      ? t('paf.fusionBridge.updateAvailTitle')
+                      : t('paf.fusionBridge.oneClickInstall')}
                 </div>
                 <div style={{ fontSize: 11.5, color: cssVar('text-muted'), marginTop: 2, wordBreak: 'break-all' }}>
                   {status.targetDir}
@@ -264,16 +278,16 @@ export function FusionBridgeSetupSection({
                         border: '1px solid rgba(34, 197, 94, 0.5)',
                       }}
                     >
-                      Up to Date
+                      {t('paf.fusionBridge.upToDateBadge')}
                     </span>
                     <button
                       type="button"
                       disabled={installing}
                       onClick={() => void handleInstall()}
                       style={{ ...secondaryBtnStyle, fontSize: 11.5, opacity: installing ? 0.6 : 0.8 }}
-                      title="Overwrite the installed add-in files again if needed"
+                      title={t('paf.fusionBridge.reinstallTitle')}
                     >
-                      {installing ? 'Updating…' : 'Reinstall'}
+                      {installing ? t('paf.fusionBridge.updating') : t('paf.fusionBridge.reinstall')}
                     </button>
                   </>
                 ) : (
@@ -296,10 +310,10 @@ export function FusionBridgeSetupSection({
                     }}
                   >
                     {installing
-                      ? 'Updating…'
+                      ? t('paf.fusionBridge.updating')
                       : needsUpdate
-                        ? 'Update in Fusion 360'
-                        : 'Install in Fusion 360'}
+                        ? t('paf.fusionBridge.updateInFusion')
+                        : t('paf.fusionBridge.installInFusion')}
                   </button>
                 )}
               </div>
@@ -322,7 +336,9 @@ export function FusionBridgeSetupSection({
                   onChange={(e) => setRemoveLegacy(e.target.checked)}
                 />
                 <span>
-                  Older <strong>FusionGcadBridge</strong> add-in detected — remove it during install so it does not conflict on port 8765 (your old gcad-fusion-library backup is untouched).
+                  {t('paf.fusionBridge.legacyBefore')}
+                  <strong>FusionGcadBridge</strong>
+                  {t('paf.fusionBridge.legacyAfter')}
                 </span>
               </label>
             )}
@@ -343,7 +359,7 @@ export function FusionBridgeSetupSection({
 
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
         <div style={{ fontSize: 12.5, fontWeight: 600, color: cssVar('text') }}>
-          How to get it going &amp; manual files
+          {t('paf.fusionBridge.manualHeading')}
         </div>
         {collapsibleInstructions && (
           <button
@@ -351,7 +367,7 @@ export function FusionBridgeSetupSection({
             onClick={() => setShowInstructions((v) => !v)}
             style={secondaryBtnStyle}
           >
-            {showInstructions ? 'Hide Instructions' : 'Show Instructions & Files'}
+            {showInstructions ? t('paf.fusionBridge.hideInstructions') : t('paf.fusionBridge.showInstructions')}
           </button>
         )}
       </div>
@@ -359,15 +375,15 @@ export function FusionBridgeSetupSection({
       {showInstructions && (
         <>
           <ol style={stepsStyle}>
-            {FUSION_BRIDGE_STEPS.map((step) => (
-              <li key={step} style={{ margin: '0 0 8px', lineHeight: 1.45 }}>
-                {step}
+            {FUSION_BRIDGE_STEP_KEYS.map((stepKey) => (
+              <li key={stepKey} style={{ margin: '0 0 8px', lineHeight: 1.45 }}>
+                {t(stepKey)}
               </li>
             ))}
           </ol>
 
           {FILES.map((file) => (
-            <FileBlock key={file.name} name={file.name} where={file.where} text={file.text} />
+            <FileBlock key={file.name} name={file.name} where={t(file.whereKey)} text={file.text} />
           ))}
         </>
       )}
@@ -376,6 +392,7 @@ export function FusionBridgeSetupSection({
 }
 
 function FileBlock({ name, where, text }: { name: string; where: string; text: string }) {
+  const t = useT();
   const [note, setNote] = useState<'idle' | 'copied' | 'selected'>('idle');
   const areaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -401,15 +418,15 @@ function FileBlock({ name, where, text }: { name: string; where: string; text: s
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
           <button
             type="button"
-            aria-label={`Download ${name}`}
+            aria-label={t('paf.fusionBridge.downloadFileAria', { name })}
             onClick={handleDownload}
             style={secondaryBtnStyle}
           >
-            Download
+            {t('paf.fusionBridge.download')}
           </button>
           <button
             type="button"
-            aria-label={`Copy ${name}`}
+            aria-label={t('paf.fusionBridge.copyFileAria', { name })}
             onClick={() => {
               void copyText(text, areaRef.current).then((result) => {
                 setNote(result);
@@ -418,7 +435,11 @@ function FileBlock({ name, where, text }: { name: string; where: string; text: s
             }}
             style={copyBtnStyle}
           >
-            {note === 'copied' ? 'Copied' : note === 'selected' ? 'Selected' : 'Copy'}
+            {note === 'copied'
+              ? t('common.copied')
+              : note === 'selected'
+                ? t('paf.fusionBridge.selected')
+                : t('common.copy')}
           </button>
         </div>
       </div>

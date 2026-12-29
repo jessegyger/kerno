@@ -28,13 +28,14 @@ import {
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
 import { LengthUnitLabel } from './UnitLabel';
-
-const PATTERN_RECT_TYPE_TABS = [
-  { id: 'bodies', label: 'Bodies', title: 'Pattern whole bodies' },
-  { id: 'faces', label: 'Faces', title: 'Pattern selected faces' },
-] as const;
+import { useT } from '../i18n';
 
 export function PatternRectHud() {
+  const t = useT();
+  const typeTabs = [
+    { id: 'bodies', label: t('hudB.pattern.bodies'), title: t('hudB.pattern.bodiesTip') },
+    { id: 'faces', label: t('hudB.pattern.faces'), title: t('hudB.pattern.facesTip') },
+  ] as const;
   const active = usePatternRectStore((s) => s.active);
   const mode = usePatternRectStore((s) => s.mode);
   const stepType = usePatternRectStore((s) => s.stepType);
@@ -88,11 +89,11 @@ export function PatternRectHud() {
   const objectLabel =
     type === 'bodies'
       ? objectCount > 0
-        ? `Bodies (${objectCount})`
-        : 'Select bodies'
+        ? t('hudB.pattern.bodiesCount', { count: objectCount })
+        : t('hudB.pattern.selectBodies')
       : objectCount > 0
-        ? `Faces (${objectCount})`
-        : 'Select faces';
+        ? t('hudB.pattern.facesCount', { count: objectCount })
+        : t('hudB.pattern.selectFaces');
 
   const canCommit = objectCount > 0;
   const displayError = error ?? previewError;
@@ -101,18 +102,18 @@ export function PatternRectHud() {
     <ToolHudShell
       category="solid"
       toolId="patternRect3d"
-      title="Rect Pattern"
+      title={t('hudB.patternRect.title')}
       phoneHeaderSlot={
         <HudTabs
-          ariaLabel="Pattern object type"
+          ariaLabel={t('hudB.pattern.objectTypeAria')}
           activeId={type}
           onChange={(id) => setType(id as PatternObjectType)}
-          tabs={PATTERN_RECT_TYPE_TABS}
+          tabs={typeTabs}
         />
       }
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel rectangular pattern"
+      closeLabel={t('hudB.patternRect.cancel')}
       error={displayError}
     >
       <PatternRectHudBody
@@ -185,6 +186,11 @@ function PatternRectHudBody(props: {
   clearAxis2Points: () => void;
   clearObjects: () => void;
 }) {
+  const t = useT();
+  const typeTabs = [
+    { id: 'bodies', label: t('hudB.pattern.bodies'), title: t('hudB.pattern.bodiesTip') },
+    { id: 'faces', label: t('hudB.pattern.faces'), title: t('hudB.pattern.facesTip') },
+  ] as const;
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
@@ -194,27 +200,27 @@ function PatternRectHudBody(props: {
   const axis1Active = props.pick === 'axis1Start' || props.pick === 'axis1End';
   const axis1PtLabel =
     props.pick === 'axis1Start'
-      ? 'Pick start…'
+      ? t('hudB.pattern.pickStart')
       : props.pick === 'axis1End'
         ? props.mode === 'first'
-          ? 'Pick copy 2…'
-          : 'Pick end…'
+          ? t('hudB.pattern.pickCopy2')
+          : t('hudB.pattern.pickEnd')
         : axis1Done
-          ? 'Axis 1 set'
-          : 'Pick Axis 1';
+          ? t('hudB.pattern.axis1Set')
+          : t('hudB.pattern.pickAxis1');
 
   const axis2Done = Boolean(props.axis2Start && props.axis2End);
   const axis2Active = props.pick === 'axis2Start' || props.pick === 'axis2End';
   const axis2PtLabel =
     props.pick === 'axis2Start'
-      ? 'Pick start…'
+      ? t('hudB.pattern.pickStart')
       : props.pick === 'axis2End'
         ? props.mode === 'first'
-          ? 'Pick copy 2…'
-          : 'Pick end…'
+          ? t('hudB.pattern.pickCopy2')
+          : t('hudB.pattern.pickEnd')
         : axis2Done
-          ? 'Axis 2 set'
-          : 'Pick Axis 2';
+          ? t('hudB.pattern.axis2Set')
+          : t('hudB.pattern.pickAxis2');
 
   const d2Num = Number(props.distance2.replace(/mm$/i, ''));
   const showAxis2Qty =
@@ -232,7 +238,7 @@ function PatternRectHudBody(props: {
 
   const selectionRow = (
     <div style={isVertical ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
-      <HudSteps ariaLabel="Objects selection">
+      <HudSteps ariaLabel={t('hudB.patternRect.objectsAria')}>
         <span
           data-step-state={props.objectCount > 0 ? 'done' : props.pick === 'objects' ? 'active' : 'missing'}
           style={hudStepSegmentStateStyle(
@@ -252,8 +258,10 @@ function PatternRectHudBody(props: {
             style={hudStepHitStateBtnStyle('solid', props.pick === 'objects', props.objectCount > 0)}
             title={
               props.objectCount > 0
-                ? `Selection complete (${props.objectCount} selected) — click to add/change`
-                : `Required — Select ${props.type} to pattern`
+                ? t('hudB.patternRect.selectionDone', { count: props.objectCount })
+                : props.type === 'bodies'
+                  ? t('hudB.patternRect.selectBodiesReq')
+                  : t('hudB.patternRect.selectFacesReq')
             }
           >
             <HudStepBadge step={1} active={props.pick === 'objects'} done={props.objectCount > 0} />
@@ -262,8 +270,8 @@ function PatternRectHudBody(props: {
           {props.objectCount > 0 && (
             <button
               type="button"
-              aria-label="Clear selected objects"
-              title="Clear selected objects"
+              aria-label={t('hudB.pattern.clearSelectedObjects')}
+              title={t('hudB.pattern.clearSelectedObjects')}
               onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => {
                 e.preventDefault();
@@ -284,10 +292,10 @@ function PatternRectHudBody(props: {
     <>
       {!isPhoneHorizontal && (
         <HudTabs
-          ariaLabel="Pattern object type"
+          ariaLabel={t('hudB.pattern.objectTypeAria')}
           activeId={props.type}
           onChange={(id) => props.setType(id as PatternObjectType)}
-          tabs={PATTERN_RECT_TYPE_TABS}
+          tabs={typeTabs}
         />
       )}
 
@@ -299,13 +307,13 @@ function PatternRectHudBody(props: {
         selectionRow
       )}
 
-      <HudSection title="Mode" divided={isVertical}>
-        <HudSegmented connected ariaLabel="Pattern mode">
+      <HudSection title={t('hudB.pattern.mode')} divided={isVertical}>
+        <HudSegmented connected ariaLabel={t('hudB.pattern.modeAria')}>
           {(
             [
-              ['distance', 'Distance'],
-              ['points', 'Between Points'],
-              ['first', 'First Point'],
+              ['distance', t('hudB.pattern.distance')],
+              ['points', t('hudB.pattern.betweenPoints')],
+              ['first', t('hudB.pattern.firstPoint')],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -328,14 +336,14 @@ function PatternRectHudBody(props: {
 
       {props.mode === 'distance' ? (
         <>
-          <HudSection title="Axis 1">
+          <HudSection title={t('hudB.pattern.axis1')}>
             <div style={axisRowStyle}>
               <HudQtyStepper
                 value={props.count1}
                 min={1}
                 max={100}
-                ariaLabel="Axis 1 quantity"
-                title="Axis 1 quantity"
+                ariaLabel={t('hudB.pattern.axis1Qty')}
+                title={t('hudB.pattern.axis1Qty')}
                 onChange={props.setCount1}
               />
               <label
@@ -349,7 +357,7 @@ function PatternRectHudBody(props: {
                   ref={props.d1Ref}
                   value={props.distance1.replace(/mm$/i, '')}
                   placeholder="0"
-                  aria-label="Axis 1 distance in millimeters"
+                  aria-label={t('hudB.pattern.axis1DistAria')}
                   inputMode="decimal"
                   autoComplete="off"
                   spellCheck={false}
@@ -363,15 +371,15 @@ function PatternRectHudBody(props: {
             </div>
           </HudSection>
 
-          <HudSection title="Axis 2">
+          <HudSection title={t('hudB.pattern.axis2')}>
             <div style={axisRowStyle}>
               {showAxis2Qty && (
                 <HudQtyStepper
                   value={props.count2}
                   min={1}
                   max={100}
-                  ariaLabel="Axis 2 quantity"
-                  title="Axis 2 quantity"
+                  ariaLabel={t('hudB.pattern.axis2Qty')}
+                  title={t('hudB.pattern.axis2Qty')}
                   onChange={props.setCount2}
                 />
               )}
@@ -386,7 +394,7 @@ function PatternRectHudBody(props: {
                   ref={props.d2Ref}
                   value={props.distance2.replace(/mm$/i, '')}
                   placeholder="0"
-                  aria-label="Axis 2 distance in millimeters"
+                  aria-label={t('hudB.pattern.axis2DistAria')}
                   inputMode="decimal"
                   autoComplete="off"
                   spellCheck={false}
@@ -400,12 +408,12 @@ function PatternRectHudBody(props: {
             </div>
           </HudSection>
 
-          <HudSection title="Step">
-            <HudSegmented connected ariaLabel="Distance step type">
+          <HudSection title={t('hudB.pattern.step')}>
+            <HudSegmented connected ariaLabel={t('hudB.pattern.stepTypeAria')}>
               {(
                 [
-                  ['total', 'Total'],
-                  ['spacing', 'Spacing'],
+                  ['total', t('hudB.pattern.total')],
+                  ['spacing', t('hudB.pattern.spacing')],
                 ] as const
               ).map(([id, label]) => (
                 <button
@@ -424,8 +432,8 @@ function PatternRectHudBody(props: {
         </>
       ) : (
         <>
-          <HudSection title="Axis 1">
-            <HudSteps ariaLabel="Axis 1 points">
+          <HudSection title={t('hudB.pattern.axis1')}>
+            <HudSteps ariaLabel={t('hudB.pattern.axis1PointsAria')}>
               <span
                 data-step-state={axis1Done ? 'done' : axis1Active ? 'active' : 'missing'}
                 style={hudStepSegmentStateStyle('solid', axis1Active, axis1Done, false, isVertical)}
@@ -445,7 +453,7 @@ function PatternRectHudBody(props: {
                 {(props.axis1Start || props.axis1End) && (
                   <button
                     type="button"
-                    aria-label="Clear Axis 1"
+                    aria-label={t('hudB.pattern.clearAxis1')}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={(e) => {
                       e.preventDefault();
@@ -465,8 +473,8 @@ function PatternRectHudBody(props: {
                 value={props.count1}
                 min={1}
                 max={100}
-                ariaLabel="Axis 1 quantity"
-                title="Axis 1 quantity"
+                ariaLabel={t('hudB.pattern.axis1Qty')}
+                title={t('hudB.pattern.axis1Qty')}
                 onChange={props.setCount1}
               />
               {props.mode === 'first' && (
@@ -482,7 +490,7 @@ function PatternRectHudBody(props: {
                     ref={props.d1Ref}
                     value={props.distance1.replace(/mm$/i, '')}
                     placeholder="0"
-                    aria-label="Axis 1 spacing in millimeters"
+                    aria-label={t('hudB.pattern.axis1SpacingAria')}
                     inputMode="decimal"
                     autoComplete="off"
                     spellCheck={false}
@@ -498,8 +506,8 @@ function PatternRectHudBody(props: {
             </div>
           </HudSection>
 
-          <HudSection title="Axis 2">
-            <HudSteps ariaLabel="Axis 2 points">
+          <HudSection title={t('hudB.pattern.axis2')}>
+            <HudSteps ariaLabel={t('hudB.pattern.axis2PointsAria')}>
               <span
                 data-step-state={axis2Done ? 'done' : axis2Active ? 'active' : 'missing'}
                 style={hudStepSegmentStateStyle('solid', axis2Active, axis2Done, false, isVertical)}
@@ -518,7 +526,7 @@ function PatternRectHudBody(props: {
                 {(props.axis2Start || props.axis2End) && (
                   <button
                     type="button"
-                    aria-label="Clear Axis 2"
+                    aria-label={t('hudB.pattern.clearAxis2')}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={(e) => {
                       e.preventDefault();
@@ -539,8 +547,8 @@ function PatternRectHudBody(props: {
                   value={props.count2}
                   min={1}
                   max={100}
-                  ariaLabel="Axis 2 quantity"
-                  title="Axis 2 quantity"
+                  ariaLabel={t('hudB.pattern.axis2Qty')}
+                  title={t('hudB.pattern.axis2Qty')}
                   onChange={props.setCount2}
                 />
               )}
@@ -557,7 +565,7 @@ function PatternRectHudBody(props: {
                     ref={props.d2Ref}
                     value={props.distance2.replace(/mm$/i, '')}
                     placeholder="0"
-                    aria-label="Axis 2 spacing in millimeters"
+                    aria-label={t('hudB.pattern.axis2SpacingAria')}
                     inputMode="decimal"
                     autoComplete="off"
                     spellCheck={false}
@@ -575,12 +583,12 @@ function PatternRectHudBody(props: {
         </>
       )}
 
-      <HudSection title="Operation">
-        <HudSegmented connected ariaLabel="Pattern operation">
+      <HudSection title={t('hudB.prim.operation')}>
+        <HudSegmented connected ariaLabel={t('hudB.pattern.opAria')}>
           {(
             [
-              ['newBody', 'New Body'],
-              ['join', 'Join'],
+              ['newBody', t('hudB.pattern.newBody')],
+              ['join', t('hudB.prim.op.join')],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -604,11 +612,13 @@ function PatternRectHudBody(props: {
           style={{ ...hudCommitBtnStyle('solid', !props.canCommit), height: 26, padding: '0 11px' }}
           title={
             props.canCommit
-              ? 'Apply rectangular pattern (Enter)'
-              : `Select ${props.type} to pattern first`
+              ? t('hudB.patternRect.applyTip')
+              : props.type === 'bodies'
+                ? t('hudB.patternRect.selectBodiesFirst')
+                : t('hudB.patternRect.selectFacesFirst')
           }
         >
-          OK
+          {t('common.ok')}
         </button>
       </HudActions>
     </>

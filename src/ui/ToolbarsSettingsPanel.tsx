@@ -10,8 +10,10 @@ import {
 } from './toolbarStore';
 import { useToolDockStore } from './toolDockStore';
 import { useSettingsStore } from './settingsStore';
+import { useT } from '../i18n';
 
 export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
+  const t = useT();
   const buttonSize = useToolbarStore((s) => s.buttonSize);
   const workflowPreset = useToolbarStore((s) => s.workflowPreset);
   const fusionRibbonStyle = useToolbarStore((s) => s.fusionRibbonStyle);
@@ -96,9 +98,9 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
       <section style={cardStyle}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
           <div>
-            <div style={cardTitleStyle}>Toolbar Size &amp; Arrangement</div>
+            <div style={cardTitleStyle}>{t('settings.toolbars.sizeTitle')}</div>
             <div style={cardSubStyle}>
-              {toolbars.length} {toolbars.length === 1 ? 'toolbar' : 'toolbars'} active · drag any toolbar by its grip handle, or right-click tools to pin &amp; tear off.
+              {t('settings.toolbars.sizeSub', { count: toolbars.length })}
             </div>
           </div>
           <div style={{ display: 'inline-flex', gap: 8 }}>
@@ -111,7 +113,7 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
               style={primaryBtnStyle}
             >
               <SlidersHorizontal size={13} />
-              <span>Customize Toolbars</span>
+              <span>{t('settings.toolbars.customize')}</span>
             </button>
             <button
               type="button"
@@ -122,21 +124,21 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
               style={secondaryBtnStyle}
             >
               <RotateCcw size={13} />
-              <span>Reset</span>
+              <span>{t('common.reset')}</span>
             </button>
           </div>
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12.5 }}>
-            <span style={{ color: cssVar('text'), fontWeight: 500 }}>Button size</span>
+            <span style={{ color: cssVar('text'), fontWeight: 500 }}>{t('settings.toolbars.buttonSize')}</span>
             <span style={{ color: cssVar('text-muted'), fontFamily: 'ui-monospace, monospace', fontSize: 12 }}>
               {buttonSize} px
             </span>
           </div>
           <input
             type="range"
-            aria-label="Toolbar button size"
+            aria-label={t('settings.toolbars.buttonSize')}
             min={MIN_TOOLBAR_BUTTON_SIZE}
             max={MAX_TOOLBAR_BUTTON_SIZE}
             step={1}
@@ -146,14 +148,14 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
           />
           <div style={{ display: 'inline-flex', gap: 6 }}>
             {([
-              ['Compact', 32],
-              ['Standard', 38],
-              ['Large', 46],
+              [t('settings.toolbars.compact'), 32],
+              [t('settings.toolbars.standard'), 38],
+              [t('settings.toolbars.large'), 46],
             ] as const).map(([label, px]) => {
               const active = buttonSize === px;
               return (
                 <button
-                  key={label}
+                  key={px}
                   type="button"
                   onClick={() => setButtonSize(px)}
                   style={{
@@ -176,21 +178,21 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
 
       {/* Workflow Preset */}
       <section style={cardStyle}>
-        <div style={cardTitleStyle}>Workflow Layout Preset</div>
+        <div style={cardTitleStyle}>{t('settings.toolbars.workflowTitle')}</div>
         <div style={cardSubStyle}>
-          Choose between the default minimalist icon toolbars or a Fusion 360-style labeled ribbon.
+          {t('settings.toolbars.workflowSub')}
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10, marginTop: 10 }}>
           {([
             {
               id: 'minimal' as const,
-              title: 'Minimal',
-              desc: 'Compact icon-only toolbars, tear-off strips, magnetic snapping, and clean viewport space.',
+              title: t('settings.toolbars.minimalTitle'),
+              desc: t('settings.toolbars.minimalDesc'),
             },
             {
               id: 'fusion' as const,
-              title: 'Fusion 360 Ribbon',
-              desc: 'Tabbed SOLID / SKETCH / CONSTRUCT / INSPECT ribbon with labeled Create & Modify groups.',
+              title: t('settings.toolbars.fusionTitle'),
+              desc: t('settings.toolbars.fusionDesc'),
             },
           ]).map((preset) => {
             const active = workflowPreset === preset.id;
@@ -222,7 +224,7 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
                         color: cssVar('accent-contrast'),
                       }}
                     >
-                      Active
+                      {t('settings.navPanel.active')}
                     </span>
                   ) : null}
                 </div>
@@ -239,9 +241,9 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
       <section style={cardStyle}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
           <div>
-            <div style={cardTitleStyle}>Fusion Ribbon Appearance</div>
+            <div style={cardTitleStyle}>{t('settings.toolbars.ribbonTitle')}</div>
             <div style={cardSubStyle}>
-              Customize tool labels, text size, icon spacing, and background opacity (also available via right-click on the Fusion ribbon).
+              {t('settings.toolbars.ribbonSub')}
             </div>
           </div>
           <button
@@ -253,7 +255,7 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
             style={secondaryBtnStyle}
           >
             <RotateCcw size={13} />
-            <span>Reset</span>
+            <span>{t('common.reset')}</span>
           </button>
         </div>
 
@@ -268,7 +270,7 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
               cursor: 'pointer',
             }}
           >
-            <span style={{ fontWeight: 500 }}>Show text labels under icons</span>
+            <span style={{ fontWeight: 500 }}>{t('settings.toolbars.showLabels')}</span>
             <input
               type="checkbox"
               checked={fusionRibbonStyle.showLabels}
@@ -278,12 +280,12 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
           </label>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ fontSize: 12.5, fontWeight: 500, color: cssVar('text') }}>Category dropdowns</div>
+            <div style={{ fontSize: 12.5, fontWeight: 500, color: cssVar('text') }}>{t('settings.toolbars.dropdownPlacement')}</div>
             <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}>
               {([
-                ['bottom', 'Below groups'],
-                ['inline', 'Inline with tools'],
-                ['topbar', 'Top bar (compact)'],
+                ['bottom', t('settings.toolbars.placementBottom')],
+                ['inline', t('settings.toolbars.placementInline')],
+                ['topbar', t('settings.toolbars.placementTopbar')],
               ] as const).map(([id, label]) => {
                 const active = fusionRibbonStyle.dropdownPlacement === id;
                 return (
@@ -321,7 +323,7 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
                 cursor: 'pointer',
               }}
             >
-              <span>Group tools by section (drag group edge to expand)</span>
+              <span>{t('settings.toolbars.inlineGrouped')}</span>
               <input
                 type="checkbox"
                 checked={fusionRibbonStyle.inlineGrouped}
@@ -343,7 +345,7 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
                   cursor: 'pointer',
                 }}
               >
-                <span>Show category names in top bar</span>
+                <span>{t('settings.toolbars.topbarShowLabels')}</span>
                 <input
                   type="checkbox"
                   checked={fusionRibbonStyle.topbarShowLabels}
@@ -361,7 +363,7 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
                   cursor: 'pointer',
                 }}
               >
-                <span>Free-move dropdowns across top bar</span>
+                <span>{t('settings.toolbars.topbarFreeMove')}</span>
                 <input
                   type="checkbox"
                   checked={fusionRibbonStyle.topbarFreeMove}
@@ -374,14 +376,14 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12.5 }}>
-              <span style={{ color: cssVar('text'), fontWeight: 500 }}>Icon size</span>
+              <span style={{ color: cssVar('text'), fontWeight: 500 }}>{t('settings.toolbars.iconSize')}</span>
               <span style={{ color: cssVar('text-muted'), fontFamily: 'ui-monospace, monospace', fontSize: 12 }}>
                 {buttonSize} px
               </span>
             </div>
             <input
               type="range"
-              aria-label="Fusion Ribbon icon size"
+              aria-label={t('settings.toolbars.iconSize')}
               min={MIN_TOOLBAR_BUTTON_SIZE}
               max={MAX_TOOLBAR_BUTTON_SIZE}
               step={1}
@@ -393,14 +395,14 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, opacity: fusionRibbonStyle.showLabels ? 1 : 0.45 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12.5 }}>
-              <span style={{ color: cssVar('text'), fontWeight: 500 }}>Text size</span>
+              <span style={{ color: cssVar('text'), fontWeight: 500 }}>{t('settings.toolbars.textSize')}</span>
               <span style={{ color: cssVar('text-muted'), fontFamily: 'ui-monospace, monospace', fontSize: 12 }}>
                 {fusionRibbonStyle.labelSize} px
               </span>
             </div>
             <input
               type="range"
-              aria-label="Fusion Ribbon text size"
+              aria-label={t('settings.toolbars.textSize')}
               min={6}
               max={24}
               step={1}
@@ -413,14 +415,14 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12.5 }}>
-              <span style={{ color: cssVar('text'), fontWeight: 500 }}>Icon spacing</span>
+              <span style={{ color: cssVar('text'), fontWeight: 500 }}>{t('settings.toolbars.iconSpacing')}</span>
               <span style={{ color: cssVar('text-muted'), fontFamily: 'ui-monospace, monospace', fontSize: 12 }}>
                 {fusionRibbonStyle.iconSpacing} px
               </span>
             </div>
             <input
               type="range"
-              aria-label="Fusion Ribbon icon spacing"
+              aria-label={t('settings.toolbars.iconSpacing')}
               min={0}
               max={32}
               step={1}
@@ -432,14 +434,14 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12.5 }}>
-              <span style={{ color: cssVar('text'), fontWeight: 500 }}>Background opacity</span>
+              <span style={{ color: cssVar('text'), fontWeight: 500 }}>{t('settings.toolbars.bgOpacity')}</span>
               <span style={{ color: cssVar('text-muted'), fontFamily: 'ui-monospace, monospace', fontSize: 12 }}>
                 {fusionRibbonStyle.opacity}%
               </span>
             </div>
             <input
               type="range"
-              aria-label="Fusion Ribbon background opacity"
+              aria-label={t('settings.toolbars.bgOpacity')}
               min={0}
               max={100}
               step={5}
@@ -454,9 +456,9 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
       {/* Cloud Layout Profile (opt-in apply) */}
       {CLOUD_SYNC_BUILD_ENABLED ? (
         <section style={cardStyle}>
-          <div style={cardTitleStyle}>Synced Cloud Profile</div>
+          <div style={cardTitleStyle}>{t('settings.toolbars.cloudTitle')}</div>
           <div style={cardSubStyle}>
-            Store your custom toolbar layout, button size, and per-tool window positions &amp; sizes in your cloud account. Synced profiles are never auto-applied on sign-in — apply them explicitly whenever you want.
+            {t('settings.toolbars.cloudSub')}
           </div>
           {cloudUser ? (
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 10 }}>
@@ -467,7 +469,7 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
                 style={secondaryBtnStyle}
               >
                 <CloudUpload size={14} />
-                <span>{cloudBusy ? 'Saving…' : 'Save Layout to Cloud'}</span>
+                <span>{cloudBusy ? t('settings.toolbars.saving') : t('settings.toolbars.saveCloud')}</span>
               </button>
               <button
                 type="button"
@@ -480,21 +482,21 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
                 }}
               >
                 <CloudDownload size={14} />
-                <span>Apply from Synced Profile</span>
+                <span>{t('settings.toolbars.applyCloud')}</span>
               </button>
               {!cloudProfile ? (
                 <span style={{ fontSize: 11.5, color: cssVar('text-faint') }}>
-                  No layout saved to cloud yet.
+                  {t('settings.toolbars.noCloudProfile')}
                 </span>
               ) : (
                 <span style={{ fontSize: 11.5, color: cssVar('text-muted') }}>
-                  Synced profile ready ({cloudProfile.toolbars.length} {cloudProfile.toolbars.length === 1 ? 'toolbar' : 'toolbars'}, {cloudProfile.buttonSize}px)
+                  ({cloudProfile.toolbars.length}, {cloudProfile.buttonSize}px)
                 </span>
               )}
             </div>
           ) : (
             <div style={{ fontSize: 12, color: cssVar('text-faint'), marginTop: 8 }}>
-              Sign in under Cloud &amp; Sync to save or apply layouts from your synced profile.
+              {t('settings.toolbars.signInCloud')}
             </div>
           )}
         </section>
@@ -502,14 +504,14 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
 
       {/* Export / Import Layout JSON */}
       <section style={cardStyle}>
-        <div style={cardTitleStyle}>Export &amp; Import Layout</div>
+        <div style={cardTitleStyle}>{t('settings.toolbars.exportTitle')}</div>
         <div style={cardSubStyle}>
-          Back up or share your toolbar layout, button size, per-tool window positions &amp; sizes ({customizedToolCount} customized), and future custom keybindings as a JSON file.
+          {t('settings.toolbars.exportSub', { count: customizedToolCount })}
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
           <button type="button" onClick={handleExport} style={secondaryBtnStyle}>
             <Download size={14} />
-            <span>Export Layout (.json)</span>
+            <span>{t('settings.toolbars.exportJson')}</span>
           </button>
           <button
             type="button"
@@ -517,7 +519,7 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
             style={secondaryBtnStyle}
           >
             <Upload size={14} />
-            <span>Import Layout (.json)</span>
+            <span>{t('settings.toolbars.importJson')}</span>
           </button>
           <button
             type="button"
@@ -533,7 +535,7 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
             }}
           >
             <RotateCcw size={14} />
-            <span>Reset Tool Windows</span>
+            <span>{t('settings.toolbars.resetWindows')}</span>
           </button>
           <input
             ref={fileInputRef}
@@ -555,10 +557,10 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Keyboard size={15} style={{ color: cssVar('accent') }} />
-              <div style={cardTitleStyle}>Custom Keybindings</div>
+              <div style={cardTitleStyle}>{t('settings.toolbars.keybindingsTitle')}</div>
             </div>
             <div style={{ ...cardSubStyle, marginTop: 4 }}>
-              Customize keyboard shortcuts or load Fusion 360 defaults. All bindings travel with your exported layout file and synced cloud profile.
+              {t('settings.toolbars.keybindingsSub')}
             </div>
           </div>
           <button
@@ -567,7 +569,7 @@ export function ToolbarsSettingsPanel({ onClose }: { onClose: () => void }) {
             style={secondaryBtnStyle}
           >
             <Keyboard size={13} />
-            <span>Open Keybindings</span>
+            <span>{t('settings.toolbars.openKeybindings')}</span>
           </button>
         </div>
       </section>

@@ -3,6 +3,7 @@
  */
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { Check, Copy } from 'lucide-react';
+import { t } from '../i18n';
 import { cssVar } from './theme';
 
 interface AppErrorBoundaryState {
@@ -66,9 +67,9 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, AppErro
         }}
       >
         <div style={{ maxWidth: 520, width: '100%' }}>
-          <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 8 }}>Something went wrong</div>
+          <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 8 }}>{t('ws.errorBoundary.title')}</div>
           <p style={{ fontSize: 12, color: cssVar('text-muted'), margin: '0 0 12px' }}>
-            The interface hit an error. Reload to continue; your designs are saved.
+            {t('ws.errorBoundary.body')}
           </p>
           <div style={{ position: 'relative', margin: '0 0 10px' }}>
             <pre
@@ -93,8 +94,8 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, AppErro
             <button
               type="button"
               onClick={this.handleCopyShort}
-              title={copiedShort ? 'Copied' : 'Copy message'}
-              aria-label={copiedShort ? 'Copied message' : 'Copy message'}
+              title={copiedShort ? t('common.copied') : t('ws.errorBoundary.copyMessage')}
+              aria-label={copiedShort ? t('ws.errorBoundary.copiedMessage') : t('ws.errorBoundary.copyMessage')}
               style={{
                 position: 'absolute',
                 top: 6,
@@ -131,7 +132,7 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, AppErro
                 cursor: 'pointer',
               }}
             >
-              Reload
+              {t('ws.errorBoundary.reload')}
             </button>
             <button
               type="button"
@@ -148,7 +149,7 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, AppErro
                 cursor: 'pointer',
               }}
             >
-              {copied ? 'Copied' : 'Copy full error'}
+              {copied ? t('common.copied') : t('ws.errorBoundary.copyFullError')}
             </button>
             {error.stack ? (
               <button
@@ -165,7 +166,7 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, AppErro
                   cursor: 'pointer',
                 }}
               >
-                {showDetails ? 'Hide details' : 'Show details'}
+                {showDetails ? t('ws.errorBoundary.hideDetails') : t('ws.errorBoundary.showDetails')}
               </button>
             ) : null}
           </div>

@@ -27,6 +27,7 @@ import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
 import { LengthUnitLabel } from './UnitLabel';
+import { useT } from '../i18n';
 
 type OriginPlaneId = 'xy' | 'xz' | 'yz';
 
@@ -48,6 +49,7 @@ function matchingOriginPlane(
 }
 
 export function SectionAnalysisHud() {
+  const t = useT();
   const active = useSectionAnalysisStore((s) => s.active);
   const editingId = useSectionAnalysisStore((s) => s.editingId);
   const origin = useSectionAnalysisStore((s) => s.origin);
@@ -103,7 +105,7 @@ export function SectionAnalysisHud() {
       flipped: cur.flipped,
       arrowAtClick: cur.arrowAtClick,
     };
-    launchQuickPlane(kind, 'Section Analysis', (planeId) => {
+    launchQuickPlane(kind, t('hudB.section.title'), (planeId) => {
       const store = useSectionAnalysisStore.getState();
       store.open();
       if (planeId) {
@@ -131,7 +133,7 @@ export function SectionAnalysisHud() {
     <ToolHudShell
       category="analysis"
       toolId="sectionAnalysis"
-      title={editingId ? 'Edit Section' : 'Section Analysis'}
+      title={editingId ? t('hudB.section.editTitle') : t('hudB.section.title')}
       verticalWidth={286}
       onReset={
         editingId
@@ -140,7 +142,7 @@ export function SectionAnalysisHud() {
       }
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel section analysis"
+      closeLabel={t('hudB.section.cancel')}
       error={error}
     >
       <SectionAnalysisHudBody
@@ -194,20 +196,21 @@ function SectionAnalysisHudBody({
   setOffset: (value: string, source: 'type' | 'drag') => void;
   flip: () => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
 
   const planeLabel = !hasPlane
-    ? 'Pick face or plane'
+    ? t('hudB.section.pickFaceOrPlane')
     : activeOriginPlane
-      ? `${activeOriginPlane.toUpperCase()} Plane`
-      : 'Section Plane';
+      ? t('hudB.section.planeName', { plane: activeOriginPlane.toUpperCase() })
+      : t('hudB.section.sectionPlane');
 
   const stepRow = (
     <HudPair gap={5} fullWidthInVertical>
       <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
-        <HudSteps ariaLabel="Section plane selection">
+        <HudSteps ariaLabel={t('hudB.section.stepsAria')}>
           <span
             data-step-state={hasPlane ? 'done' : 'active'}
             style={hudStepSegmentStateStyle('analysis', !hasPlane, hasPlane, true, isVertical)}
@@ -219,8 +222,8 @@ function SectionAnalysisHudBody({
               style={hudStepHitStateBtnStyle('analysis', !hasPlane, hasPlane)}
               title={
                 hasPlane
-                  ? 'Click any planar face or plane in the viewport to switch'
-                  : 'Click a planar face, construction plane, or origin plane'
+                  ? t('hudB.section.switchTip')
+                  : t('hudB.section.pickTip')
               }
             >
               <HudStepBadge step={1} active={!hasPlane} done={hasPlane} category="analysis" />
@@ -229,8 +232,8 @@ function SectionAnalysisHudBody({
             {hasPlane && !editingId ? (
               <button
                 type="button"
-                aria-label="Clear section plane"
-                title="Clear section plane"
+                aria-label={t('hudB.section.clearPlane')}
+                title={t('hudB.section.clearPlane')}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={clearPlane}
                 style={stepClearBtnStyle}
@@ -243,9 +246,9 @@ function SectionAnalysisHudBody({
       </div>
       {canQuickPlane ? (
         <QuickPlaneButton
-          toolLabel="Section Analysis"
+          toolLabel={t('hudB.section.title')}
           onLaunch={onQuickPlane}
-          title="Create a construction plane and cut along it"
+          title={t('hudB.section.quickPlaneTip')}
         />
       ) : null}
     </HudPair>
@@ -256,12 +259,12 @@ function SectionAnalysisHudBody({
       {isVertical || isPhoneHorizontal ? (
         stepRow
       ) : (
-        <HudField label="Plane" hideLabelInHorizontal>
+        <HudField label={t('hudB.prim.plane')} hideLabelInHorizontal>
           {stepRow}
         </HudField>
       )}
 
-      <HudSegmented connected ariaLabel="Origin plane">
+      <HudSegmented connected ariaLabel={t('hudB.section.originPlaneAria')}>
         {(['xy', 'xz', 'yz'] as const).map((planeId) => {
           const active = activeOriginPlane === planeId;
           return (
@@ -277,7 +280,7 @@ function SectionAnalysisHudBody({
                 padding: '0 8px',
                 fontSize: 11,
               }}
-              title={`Cut along ${planeId.toUpperCase()} origin plane`}
+              title={t('hudB.section.cutAlongTip', { plane: planeId.toUpperCase() })}
             >
               {planeId.toUpperCase()}
             </button>
@@ -286,7 +289,7 @@ function SectionAnalysisHudBody({
       </HudSegmented>
 
       {hasPlane ? (
-        <HudField label="Offset" hideLabelInHorizontal>
+        <HudField label={t('hudB.section.offset')} hideLabelInHorizontal>
           <HudPair gap={5} fullWidthInVertical>
             <label
               style={{
@@ -298,7 +301,7 @@ function SectionAnalysisHudBody({
                 ref={offsetRef}
                 value={offset.replace(/mm$/i, '')}
                 placeholder="0"
-                aria-label="Section plane offset in millimeters"
+                aria-label={t('hudB.section.offsetAria')}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -322,10 +325,10 @@ function SectionAnalysisHudBody({
                 alignItems: 'center',
                 gap: 4,
               }}
-              title="Flip which side of the cut is hidden"
+              title={t('hudB.section.flipTip')}
             >
               <ArrowLeftRight size={13} />
-              <span>Flip</span>
+              <span>{t('hudB.cplane.flip')}</span>
             </button>
           </HudPair>
         </HudField>
@@ -336,9 +339,9 @@ function SectionAnalysisHudBody({
           type="submit"
           disabled={!hasPlane}
           style={hudCommitBtnStyle('analysis', !hasPlane)}
-          title="Save section analysis (Enter)"
+          title={t('hudB.section.saveTip')}
         >
-          {editingId ? 'Save' : 'Apply'}
+          {editingId ? t('common.save') : t('common.apply')}
         </button>
       </HudActions>
     </>

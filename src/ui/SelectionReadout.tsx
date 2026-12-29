@@ -1,6 +1,7 @@
 import React, { useLayoutEffect, useMemo, useState } from 'react';
 import { Check } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
+import { useT } from '../i18n';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
 import { useKernelStore } from '../kernel/client';
 import { useMeasureStore } from '../measure/measureSession';
@@ -20,6 +21,7 @@ export const EdgeReadoutPill: React.FC<{
   summary: EdgeReadoutSummary;
   compact?: boolean;
 }> = ({ summary, compact = false }) => {
+  const t = useT();
   const [copied, setCopied] = useState(false);
 
   const handleCopy = (e: React.MouseEvent) => {
@@ -37,7 +39,7 @@ export const EdgeReadoutPill: React.FC<{
       type="button"
       onClick={handleCopy}
       onMouseDown={(e) => e.preventDefault()}
-      title={`${summary.title} — click to copy`}
+      title={t('ws.readout.clickToCopy', { title: summary.title })}
       data-testid="edge-selection-readout"
       style={{
         display: 'inline-flex',
@@ -63,7 +65,7 @@ export const EdgeReadoutPill: React.FC<{
       {copied ? (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: '#86efac', fontWeight: 600 }}>
           <Check size={10} />
-          <span>Copied</span>
+          <span>{t('common.copied')}</span>
         </span>
       ) : (
         summary.segments.map((seg, idx) => (
@@ -112,6 +114,7 @@ function measureTopCenterToolbarBottom(): number {
     '[role="toolbar"], [data-toolbar-dock="top"]',
   );
   for (const el of candidates) {
+    if (el.hasAttribute('data-quick-actions')) continue;
     const aria = el.getAttribute('aria-label') ?? '';
     if (aria === 'Quick actions' || aria === 'Start sketching') continue;
     const r = el.getBoundingClientRect();

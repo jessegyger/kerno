@@ -20,6 +20,7 @@ import {
 } from './ToolHudShell';
 import { hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
+import { useT } from '../i18n';
 
 function roundAngle(value: number): number {
   const rounded = Math.round(value * 100) / 100;
@@ -27,6 +28,7 @@ function roundAngle(value: number): number {
 }
 
 export const AlignHud: React.FC = () => {
+  const t = useT();
   const active = useAlignStore((s) => s.active);
   const editingId = useAlignStore((s) => s.editingId);
   const pickSlot = useAlignStore((s) => s.pickSlot);
@@ -73,12 +75,12 @@ export const AlignHud: React.FC = () => {
     <ToolHudShell
       category="solid"
       toolId="align"
-      title={editingId ? 'Edit Align' : 'Align'}
+      title={editingId ? t('hud.align.titleEdit') : t('hud.align.title')}
       verticalWidth={292}
       onReset={editingId ? () => useAlignStore.setState({ flip: false, angleDeg: 0, error: null }) : handleReset}
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel align"
+      closeLabel={t('hud.align.cancel')}
       error={error}
     >
       <AlignHudBody
@@ -147,6 +149,7 @@ function AlignHudBody({
   setAngleDeg: (deg: number) => void;
   setCapturePosition: (capture: boolean) => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
@@ -162,7 +165,7 @@ function AlignHudBody({
   };
 
   const stepsStrip = (
-    <HudSteps ariaLabel="Align selection step">
+    <HudSteps ariaLabel={t('hud.align.selectionStepAria')}>
       <span
         data-step-state={hasFrom ? 'done' : pickSlot === 'from' ? 'active' : 'missing'}
         style={hudStepSegmentStateStyle('solid', pickSlot === 'from', hasFrom, false, isVertical)}
@@ -173,16 +176,16 @@ function AlignHudBody({
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => setPickSlot('from')}
           style={hudStepHitStateBtnStyle('solid', pickSlot === 'from', hasFrom)}
-          title={fromLabel ? `From: ${fromLabel}` : 'Click a face, cylinder, edge, or corner on the body to move'}
+          title={fromLabel ? t('hud.align.fromPrefix', { label: fromLabel }) : t('hud.align.fromTip')}
         >
           <HudStepBadge step={1} active={pickSlot === 'from'} done={hasFrom} category="solid" />
-          <span style={hudStepTextStyle}>{fromLabel ?? 'From'}</span>
+          <span style={hudStepTextStyle}>{fromLabel ?? t('hud.align.from')}</span>
         </button>
         {hasFrom ? (
           <button
             type="button"
-            aria-label="Clear From selection"
-            title="Clear From selection"
+            aria-label={t('hud.align.clearFrom')}
+            title={t('hud.align.clearFrom')}
             onMouseDown={(e) => e.preventDefault()}
             onClick={clearFrom}
             style={stepClearBtnStyle}
@@ -202,16 +205,16 @@ function AlignHudBody({
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => setPickSlot('to')}
           style={hudStepHitStateBtnStyle('solid', pickSlot === 'to', hasTo)}
-          title={toLabel ? `To: ${toLabel}` : 'Click a target face, cylinder, edge, or corner to align onto'}
+          title={toLabel ? t('hud.align.toPrefix', { label: toLabel }) : t('hud.align.toTip')}
         >
           <HudStepBadge step={2} active={pickSlot === 'to'} done={hasTo} category="solid" />
-          <span style={hudStepTextStyle}>{toLabel ?? 'To'}</span>
+          <span style={hudStepTextStyle}>{toLabel ?? t('hud.align.to')}</span>
         </button>
         {hasTo ? (
           <button
             type="button"
-            aria-label="Clear To selection"
-            title="Clear To selection"
+            aria-label={t('hud.align.clearTo')}
+            title={t('hud.align.clearTo')}
             onMouseDown={(e) => e.preventDefault()}
             onClick={clearTo}
             style={stepClearBtnStyle}
@@ -228,12 +231,12 @@ function AlignHudBody({
       {isVertical || isPhoneHorizontal ? (
         stepsStrip
       ) : (
-        <HudField label="Select" hideLabelInHorizontal>
+        <HudField label={t('hud.align.select')} hideLabelInHorizontal>
           {stepsStrip}
         </HudField>
       )}
 
-      <HudField label="Angle" hideLabelInHorizontal>
+      <HudField label={t('hud.common.angle')} hideLabelInHorizontal>
         <HudPair gap={5} fullWidthInVertical>
           <label
             style={{
@@ -243,13 +246,13 @@ function AlignHudBody({
               opacity: ready ? 1 : 0.5,
               ...(isVertical ? { flex: '1 1 0%', minWidth: 0 } : null),
             }}
-            title="Rotation angle around the aligned axis"
+            title={t('hud.align.angleTitle')}
           >
             <input
               type="text"
               inputMode="decimal"
               disabled={!ready}
-              aria-label="Align rotation angle in degrees"
+              aria-label={t('hud.align.angleAria')}
               value={angleDraft}
               onFocus={() => setHot(true)}
               onBlur={() => {
@@ -279,7 +282,7 @@ function AlignHudBody({
                 type="button"
                 tabIndex={-1}
                 disabled={!ready}
-                aria-label="Increase align angle by 15 degrees"
+                aria-label={t('hud.align.incAngleAria')}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => stepAngle(15)}
                 style={stepperBtnStyle}
@@ -290,7 +293,7 @@ function AlignHudBody({
                 type="button"
                 tabIndex={-1}
                 disabled={!ready}
-                aria-label="Decrease align angle by 15 degrees"
+                aria-label={t('hud.align.decAngleAria')}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => stepAngle(-15)}
                 style={stepperBtnStyle}
@@ -300,7 +303,7 @@ function AlignHudBody({
             </span>
           </label>
 
-          <HudSegmented connected ariaLabel="Alignment orientation">
+          <HudSegmented connected ariaLabel={t('hud.align.orientationAria')}>
             <button
               type="button"
               disabled={!ready}
@@ -317,10 +320,10 @@ function AlignHudBody({
                 opacity: ready ? 1 : 0.45,
                 cursor: ready ? 'pointer' : 'default',
               }}
-              title="Flip alignment direction 180°"
+              title={t('hud.align.flipTitle')}
             >
               <ArrowLeftRight size={13} />
-              <span>Flip</span>
+              <span>{t('hud.common.flip')}</span>
             </button>
             <button
               type="button"
@@ -338,7 +341,7 @@ function AlignHudBody({
                 opacity: ready ? 1 : 0.45,
                 cursor: ready ? 'pointer' : 'default',
               }}
-              title="Rotate 90° around the aligned axis"
+              title={t('hud.align.rotate90Title')}
             >
               <RotateCw size={13} />
               <span>+90°</span>
@@ -351,8 +354,8 @@ function AlignHudBody({
         <HudCheckbox
           checked={capturePosition}
           onChange={setCapturePosition}
-          label="Capture Position"
-          title="Checked: records a dedicated Align step in the timeline. Unchecked: merges into a preceding Move/Align on the same body when possible."
+          label={t('hud.align.capturePosition')}
+          title={t('hud.align.capturePositionTitle')}
         />
       ) : null}
 
@@ -361,9 +364,9 @@ function AlignHudBody({
           type="submit"
           disabled={!ready}
           style={hudCommitBtnStyle('solid', !ready)}
-          title={editingId ? 'Save Align (Enter)' : 'Apply Align (Enter)'}
+          title={editingId ? t('hud.align.saveEnter') : t('hud.align.applyEnter')}
         >
-          {editingId ? 'Save' : 'OK'}
+          {editingId ? t('common.save') : t('common.ok')}
         </button>
       </HudActions>
     </>

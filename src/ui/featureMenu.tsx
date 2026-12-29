@@ -8,6 +8,7 @@ import { ArrowDownToLine, Check, Crosshair, Download, Focus, Grid3X3, Layers, Or
 import '../core/commands/coreCommands';
 import type { FeatureNode } from '../core/document/types';
 import { useDocumentStore } from '../core/commands/store';
+import { t as i18nT, useT } from '../i18n';
 import { kernelAcceptsModelEdits, useKernelStore } from '../kernel/client';
 import { buildFaceKeyMap, positionsBbox } from '../core/appearance/faceSelect';
 import type { ConstraintKind } from '../sketch/constraints';
@@ -82,7 +83,7 @@ export function toggleFeatureRepresentation(feature: FeatureNode): void {
     });
     if (deps.length > 0) {
       toast(
-        `Switched to Mesh — ${deps.join(', ')} depend on its faces until switched back to B-Rep.`,
+        i18nT('ws.featureMenu.switchedToMeshToast', { deps: deps.join(', ') }),
         { ms: 4200 },
       );
     }
@@ -147,18 +148,18 @@ export function toggleFeatureRepresentation(feature: FeatureNode): void {
 
 export function featureActions(feature: FeatureNode): { id: FeatureActionId; label: string; danger: boolean }[] {
   const actions: { id: FeatureActionId; label: string; danger: boolean }[] = [];
-  if (feature.type === 'sketch') actions.push({ id: 'edit', label: 'Edit Sketch', danger: false });
-  else if (toolForFeature(feature.type)?.edit) actions.push({ id: 'edit', label: 'Edit Feature', danger: false });
+  if (feature.type === 'sketch') actions.push({ id: 'edit', label: i18nT('ws.featureMenu.editSketch'), danger: false });
+  else if (toolForFeature(feature.type)?.edit) actions.push({ id: 'edit', label: i18nT('ws.featureMenu.editFeature'), danger: false });
   if (supportsMeshRepresentation(feature)) {
     actions.push({
       id: 'toggleMesh',
-      label: isMeshRepresentation(feature) ? 'Switch to B-Rep' : 'Switch to Mesh',
+      label: isMeshRepresentation(feature) ? i18nT('ws.featureMenu.switchToBrep') : i18nT('ws.featureMenu.switchToMesh'),
       danger: false,
     });
   }
   actions.push({
     id: 'delete',
-    label: feature.type === 'sketch' ? 'Delete Sketch' : 'Delete',
+    label: feature.type === 'sketch' ? i18nT('ws.featureMenu.deleteSketch') : i18nT('common.delete'),
     danger: true,
   });
   return actions;
@@ -283,6 +284,7 @@ export function FeatureMenu({
   placement?: 'up' | 'down';
   ariaLabel?: string;
 }) {
+  const t = useT();
   const menuRef = useRef<HTMLDivElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const [renaming, setRenaming] = useState(false);
@@ -415,7 +417,7 @@ export function FeatureMenu({
         }}
       >
         <RotateCcw size={14} style={{ flex: 'none', color: cssVar('accent') }} />
-        <span style={{ flex: 1 }}>Repeat {repeatAction.label}</span>
+        <span style={{ flex: 1 }}>{t('ws.featureMenu.repeat', { label: repeatAction.label })}</span>
         <span
           style={{
             marginLeft: 10,
@@ -424,7 +426,7 @@ export function FeatureMenu({
             color: cssVar('text-faint'),
           }}
         >
-          Space
+          {t('ws.featureMenu.space')}
         </span>
       </MenuItem>,
     );
@@ -434,7 +436,7 @@ export function FeatureMenu({
       <div
         key="sketch-quick-tools"
         role="group"
-        aria-label="Quick sketch tools"
+        aria-label={t('ws.featureMenu.quickSketchTools')}
         style={{
           display: 'grid',
           gridTemplateColumns: `repeat(${sketchQuickTools.length}, 1fr)`,
@@ -487,7 +489,7 @@ export function FeatureMenu({
           color: cssVar('text-faint'),
         }}
       >
-        Selection Mode
+        {t('ws.featureMenu.selectionMode')}
       </div>,
       <MenuItem
         key="sel-window"
@@ -512,7 +514,7 @@ export function FeatureMenu({
             strokeDasharray="2.4 1.8"
           />
         </svg>
-        <span style={{ flex: 1 }}>Window Selection</span>
+        <span style={{ flex: 1 }}>{t('ws.featureMenu.windowSelection')}</span>
         {selectionMode.mode === 'window' ? <Check size={13} style={{ flex: 'none' }} /> : null}
       </MenuItem>,
       <MenuItem
@@ -536,7 +538,7 @@ export function FeatureMenu({
           />
           <circle cx="4.2" cy="11.4" r="1.4" fill="none" stroke="currentColor" strokeWidth="1.3" />
         </svg>
-        <span style={{ flex: 1 }}>Freeform Selection</span>
+        <span style={{ flex: 1 }}>{t('ws.featureMenu.freeformSelection')}</span>
         {selectionMode.mode === 'freeform' ? <Check size={13} style={{ flex: 'none' }} /> : null}
       </MenuItem>,
     );
@@ -553,7 +555,7 @@ export function FeatureMenu({
         }}
       >
         <Pencil size={14} style={{ flex: 'none', color: cssVar('palette-sketch') }} />
-        <span>Create Sketch</span>
+        <span>{t('ws.featureMenu.createSketch')}</span>
       </MenuItem>,
     );
   }
@@ -567,7 +569,7 @@ export function FeatureMenu({
         }}
       >
         <ArrowDownToLine size={14} style={{ flex: 'none', color: cssVar('accent') }} />
-        <span>Set as Print Bottom</span>
+        <span>{t('ws.featureMenu.setPrintBottom')}</span>
       </MenuItem>,
     );
   }
@@ -581,7 +583,7 @@ export function FeatureMenu({
         }}
       >
         <Sparkles size={14} style={{ flex: 'none', color: cssVar('accent') }} />
-        <span>Heal Coplanar Faces</span>
+        <span>{t('ws.featureMenu.healFaces')}</span>
       </MenuItem>,
     );
   }
@@ -595,7 +597,7 @@ export function FeatureMenu({
         }}
       >
         <Trash2 size={14} style={{ flex: 'none', color: cssVar('danger') }} />
-        <span>Delete Face</span>
+        <span>{t('ws.featureMenu.deleteFace')}</span>
       </MenuItem>,
     );
   }
@@ -637,7 +639,7 @@ export function FeatureMenu({
           onClose();
         }}
       >
-        <span>Generate Outlines</span>
+        <span>{t('ws.featureMenu.generateOutlines')}</span>
       </MenuItem>,
     );
   }
@@ -669,7 +671,7 @@ export function FeatureMenu({
         }}
       >
         <Crosshair size={14} style={{ flex: 'none', color: orbitColor }} />
-        <span>Center here</span>
+        <span>{t('ws.featureMenu.centerHere')}</span>
       </MenuItem>,
     );
   }
@@ -683,7 +685,7 @@ export function FeatureMenu({
         }}
       >
         <Orbit size={14} style={{ flex: 'none', color: orbitColor }} />
-        <span>Center Orbit</span>
+        <span>{t('ws.featureMenu.centerOrbit')}</span>
       </MenuItem>,
     );
   }
@@ -697,7 +699,7 @@ export function FeatureMenu({
         }}
       >
         <Focus size={14} style={{ flex: 'none', color: orbitColor }} />
-        <span>Reset Orbit</span>
+        <span>{t('ws.featureMenu.resetOrbit')}</span>
       </MenuItem>,
     );
   }
@@ -715,7 +717,7 @@ export function FeatureMenu({
         }}
       >
         <Grid3X3 size={14} style={{ flex: 'none', color: gridToggle.visible ? cssVar('accent') : cssVar('text-muted') }} />
-        <span style={{ flex: 1 }}>Show Grid</span>
+        <span style={{ flex: 1 }}>{t('ws.featureMenu.showGrid')}</span>
         {gridToggle.visible ? <Check size={13} style={{ flex: 'none' }} /> : null}
       </MenuItem>,
     );
@@ -732,7 +734,7 @@ export function FeatureMenu({
         }}
       >
         <Layers size={14} style={{ flex: 'none', opacity: 0.9 }} />
-        <span>Select Faces…</span>
+        <span>{t('ws.featureMenu.selectFaces')}</span>
       </MenuItem>,
     );
   }
@@ -746,7 +748,7 @@ export function FeatureMenu({
         }}
       >
         <Download size={14} style={{ flex: 'none', opacity: 0.9 }} />
-        <span>Export…</span>
+        <span>{t('ws.featureMenu.export')}</span>
       </MenuItem>,
     );
   }
@@ -775,7 +777,7 @@ export function FeatureMenu({
           }}
         >
           <Pencil size={13} style={{ flex: 'none', opacity: 0.9 }} />
-          <span>Rename</span>
+          <span>{t('common.rename')}</span>
         </MenuItem>,
       );
     }
@@ -855,7 +857,7 @@ export function FeatureMenu({
       ref={menuRef}
       role="menu"
       className="gcad-chrome-scroll"
-      aria-label={ariaLabel ?? feature?.name ?? 'Viewport'}
+      aria-label={ariaLabel ?? feature?.name ?? t('ws.featureMenu.viewport')}
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
@@ -882,7 +884,7 @@ export function FeatureMenu({
           <input
             ref={renameInputRef}
             type="text"
-            aria-label="Feature name"
+            aria-label={t('ws.featureMenu.featureNameAria')}
             value={renameDraft}
             onChange={(e) => setRenameDraft(e.target.value)}
             onKeyDown={(e) => {
@@ -907,8 +909,8 @@ export function FeatureMenu({
           />
           <button
             type="submit"
-            title="Save name"
-            aria-label="Save name"
+            title={t('ws.featureMenu.saveName')}
+            aria-label={t('ws.featureMenu.saveName')}
             style={{
               height: 26,
               width: 26,

@@ -33,28 +33,30 @@ import {
 import { QuickPlaneButton, launchQuickPlane, resolveQuickPrimitivePlane } from './QuickPlaneButton';
 import { VariableOfferInput } from './VariableOfferInput';
 import { LengthUnitLabel } from './UnitLabel';
+import { t as translate, useT, type I18nKey } from '../i18n';
 
-const OPERATIONS: { value: PrimitiveOperation; label: string }[] = [
-  { value: 'new_body', label: 'New' },
-  { value: 'join', label: 'Join' },
-  { value: 'cut', label: 'Cut' },
-  { value: 'intersect', label: 'Intersect' },
+const OPERATIONS: { value: PrimitiveOperation; labelKey: I18nKey }[] = [
+  { value: 'new_body', labelKey: 'hud.common.new' },
+  { value: 'join', labelKey: 'hud.common.join' },
+  { value: 'cut', labelKey: 'hud.common.cut' },
+  { value: 'intersect', labelKey: 'hud.common.intersect' },
 ];
 
-const SECTIONS: { value: CoilSection; label: string }[] = [
-  { value: 'circular', label: 'Round' },
-  { value: 'square', label: 'Square' },
-  { value: 'triangular', label: 'Tri' },
+const SECTIONS: { value: CoilSection; labelKey: I18nKey }[] = [
+  { value: 'circular', labelKey: 'hud.common.round' },
+  { value: 'square', labelKey: 'hud.common.square' },
+  { value: 'triangular', labelKey: 'hud.common.tri' },
 ];
 
 function planeLabel(plane: PrimitivePlane | null): string {
-  if (!plane) return 'Pick plane';
+  if (!plane) return translate('hud.common.pickPlane');
   if (plane.kind === 'datum') return `${(plane.datum ?? 'xy').toUpperCase()}`;
-  if (plane.kind === 'construction') return 'Plane';
-  return 'Face';
+  if (plane.kind === 'construction') return translate('hud.coil.plane');
+  return translate('hud.common.face');
 }
 
 export function CoilHud() {
+  const t = useT();
   const active = useCoilStore((s) => s.active);
   const editingId = useCoilStore((s) => s.editingId);
   const step = useCoilStore((s) => s.step);
@@ -116,7 +118,7 @@ export function CoilHud() {
 
   const handleQuickPlane = (kind: Parameters<typeof launchQuickPlane>[0]) => {
     const prevPlane = useCoilStore.getState().plane;
-    launchQuickPlane(kind, 'Coil', (planeId) => {
+    launchQuickPlane(kind, t('hud.coil.title'), (planeId) => {
       const store = useCoilStore.getState();
       store.open();
       const nextPlane = resolveQuickPrimitivePlane(planeId) ?? prevPlane;
@@ -128,10 +130,10 @@ export function CoilHud() {
     <ToolHudShell
       category="primitives"
       toolId="coil"
-      title={editingId ? 'Edit Coil' : 'Coil'}
+      title={editingId ? t('hud.coil.titleEdit') : t('hud.coil.title')}
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel coil"
+      closeLabel={t('hud.coil.cancel')}
       error={error}
     >
       <CoilHudBody
@@ -226,6 +228,7 @@ function CoilHudBody({
   setOperation,
   onQuickPlane,
 }: CoilHudBodyProps) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
@@ -258,12 +261,12 @@ function CoilHudBody({
     ? `${formatSketchMm(centerUv[0])}, ${formatSketchMm(centerUv[1])}`
     : center
       ? `${formatSketchMm(center[0])}, ${formatSketchMm(center[1])}, ${formatSketchMm(center[2])}`
-      : 'Pick center';
+      : t('hud.coil.pickCenter');
 
   const stepsRow = (
     <HudPair gap={5} fullWidthInVertical>
       <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
-        <HudSteps ariaLabel="Coil placement step">
+        <HudSteps ariaLabel={t('hud.coil.placementStepAria')}>
           <span
             data-step-state={hasPlane ? 'done' : 'active'}
             style={hudStepSegmentStateStyle('primitives', planeActive, hasPlane, false, isVertical)}
@@ -276,8 +279,8 @@ function CoilHudBody({
               aria-required={!hasPlane ? true : undefined}
               title={
                 hasPlane
-                  ? 'Step 1 complete — click to choose a different plane or planar face'
-                  : 'Required — Step 1: Click a datum plane, construction plane, or flat face'
+                  ? t('hud.coil.step1Done')
+                  : t('hud.coil.step1Req')
               }
               style={hudStepHitStateBtnStyle('primitives', planeActive, hasPlane)}
             >
@@ -287,8 +290,8 @@ function CoilHudBody({
             {hasPlane ? (
               <button
                 type="button"
-                aria-label="Clear plane"
-                title="Choose a different plane"
+                aria-label={t('hud.coil.clearPlaneAria')}
+                title={t('hud.coil.clearPlaneTitle')}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={repickPlane}
                 style={clearBtnStyle}
@@ -310,10 +313,10 @@ function CoilHudBody({
               aria-required={!hasCenter ? true : undefined}
               title={
                 hasCenter
-                  ? 'Step 2 complete — click to reposition the coil center'
+                  ? t('hud.coil.step2Done')
                   : hasPlane
-                    ? 'Required — Step 2: Click or drag the coil base circle on the plane'
-                    : 'Pick a plane first'
+                    ? t('hud.coil.step2Req')
+                    : t('hud.coil.pickPlaneFirst')
               }
               style={{
                 ...hudStepHitStateBtnStyle('primitives', centerActive, hasCenter),
@@ -326,8 +329,8 @@ function CoilHudBody({
             {hasCenter ? (
               <button
                 type="button"
-                aria-label="Clear center"
-                title="Reposition coil center"
+                aria-label={t('hud.coil.clearCenterAria')}
+                title={t('hud.coil.clearCenterTitle')}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={repickCenter}
                 style={clearBtnStyle}
@@ -338,7 +341,7 @@ function CoilHudBody({
           </span>
         </HudSteps>
       </div>
-      {onQuickPlane ? <QuickPlaneButton toolLabel="Coil" onLaunch={onQuickPlane} /> : null}
+      {onQuickPlane ? <QuickPlaneButton toolLabel={t('hud.coil.title')} onLaunch={onQuickPlane} /> : null}
     </HudPair>
   );
 
@@ -353,12 +356,12 @@ function CoilHudBody({
       )}
 
       {step === 'pick-diameter' || step === 'size' ? (
-        <HudSection title="Size">
-          <HudField label="Diameter">
+        <HudSection title={t('hud.common.size')}>
+          <HudField label={t('hud.common.diameter')}>
             <label style={adaptiveFieldBoxStyle('primitives', hotField === 'diameter', layout)}>
               <VariableOfferInput
                 ref={diameterRef}
-                aria-label="Coil diameter"
+                aria-label={t('hud.coil.diameterAria')}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -374,11 +377,11 @@ function CoilHudBody({
           </HudField>
           {step === 'size' ? (
             <>
-              <HudField label="Height">
+              <HudField label={t('hud.common.height')}>
                 <label style={adaptiveFieldBoxStyle('primitives', hotField === 'height', layout)}>
                   <VariableOfferInput
                     ref={heightRef}
-                    aria-label="Coil height"
+                    aria-label={t('hud.coil.heightAria')}
                     inputMode="decimal"
                     autoComplete="off"
                     spellCheck={false}
@@ -392,10 +395,10 @@ function CoilHudBody({
                   <LengthUnitLabel style={hudUnitStyle} />
                 </label>
               </HudField>
-              <HudField label="Turns">
+              <HudField label={t('hud.coil.turns')}>
                 <label style={adaptiveFieldBoxStyle('primitives', hotField === 'rev', layout)}>
                   <input
-                    aria-label="Coil revolutions"
+                    aria-label={t('hud.coil.turnsAria')}
                     inputMode="decimal"
                     autoComplete="off"
                     spellCheck={false}
@@ -409,8 +412,8 @@ function CoilHudBody({
                   <span style={turnsStepperWrapStyle}>
                     <button
                       type="button"
-                      aria-label="Increase turns"
-                      title="Increase turns"
+                      aria-label={t('hud.coil.incTurns')}
+                      title={t('hud.coil.incTurns')}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={(e) => stepTurns(e.shiftKey ? 0.5 : 1)}
                       style={turnsStepperBtnStyle}
@@ -419,8 +422,8 @@ function CoilHudBody({
                     </button>
                     <button
                       type="button"
-                      aria-label="Decrease turns"
-                      title="Decrease turns"
+                      aria-label={t('hud.coil.decTurns')}
+                      title={t('hud.coil.decTurns')}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={(e) => stepTurns(e.shiftKey ? -0.5 : -1)}
                       style={turnsStepperBtnStyle}
@@ -430,11 +433,11 @@ function CoilHudBody({
                   </span>
                 </label>
               </HudField>
-              <HudField label="Wire">
+              <HudField label={t('hud.coil.wire')}>
                 <label style={adaptiveFieldBoxStyle('primitives', hotField === 'section', layout)}>
                   <VariableOfferInput
                     ref={sectionRef}
-                    aria-label="Coil section size"
+                    aria-label={t('hud.coil.sectionSizeAria')}
                     inputMode="decimal"
                     autoComplete="off"
                     spellCheck={false}
@@ -448,11 +451,11 @@ function CoilHudBody({
                   <LengthUnitLabel style={hudUnitStyle} />
                 </label>
               </HudField>
-              <HudField label="Angle">
+              <HudField label={t('hud.common.angle')}>
                 <label style={adaptiveFieldBoxStyle('primitives', hotField === 'angle', layout)}>
                   <input
                     ref={angleRef}
-                    aria-label="Coil taper angle"
+                    aria-label={t('hud.coil.taperAria')}
                     inputMode="decimal"
                     autoComplete="off"
                     spellCheck={false}
@@ -473,8 +476,8 @@ function CoilHudBody({
 
       {step === 'size' ? (
         <>
-          <HudSection title="Section">
-            <HudSegmented connected ariaLabel="Coil section shape">
+          <HudSection title={t('hud.common.section')}>
+            <HudSegmented connected ariaLabel={t('hud.coil.sectionShapeAria')}>
               {SECTIONS.map((opt) => (
                 <button
                   key={opt.value}
@@ -489,14 +492,14 @@ function CoilHudBody({
                     fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
                   }}
                 >
-                  {opt.label}
+                  {t(opt.labelKey)}
                 </button>
               ))}
             </HudSegmented>
           </HudSection>
 
-          <HudSection title="Operation">
-            <HudSegmented connected ariaLabel="Coil operation">
+          <HudSection title={t('hud.common.operation')}>
+            <HudSegmented connected ariaLabel={t('hud.coil.opAria')}>
               {OPERATIONS.map((opt) => (
                 <button
                   key={opt.value}
@@ -511,7 +514,7 @@ function CoilHudBody({
                     fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
                   }}
                 >
-                  {opt.label}
+                  {t(opt.labelKey)}
                 </button>
               ))}
             </HudSegmented>
@@ -526,15 +529,15 @@ function CoilHudBody({
           style={hudCommitBtnStyle('primitives', !canCommit)}
           title={
             !hasPlane
-              ? 'Select a plane first'
+              ? t('hud.coil.selectPlaneFirst')
               : !hasCenter
-                ? 'Pick a center point on the plane first'
+                ? t('hud.coil.pickCenterFirst')
                 : step === 'pick-diameter'
-                  ? 'Set diameter (Enter)'
-                  : 'Create coil (Enter)'
+                  ? t('hud.coil.setDiameterEnter')
+                  : t('hud.coil.createEnter')
           }
         >
-          {step === 'pick-diameter' ? 'Next' : 'OK'}
+          {step === 'pick-diameter' ? t('hud.common.next') : t('common.ok')}
         </button>
       </HudActions>
     </>

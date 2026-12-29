@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Redo2, Undo2 } from 'lucide-react';
 import type { UndoRedoStep } from '../core/commands/store';
+import { useT } from '../i18n';
 import { menuDividerStyle, menuPanelStyle } from './Menu';
 import { cssVar } from './theme';
 import { Z_MENU } from './windowFocus';
@@ -32,6 +33,7 @@ export function HistoryMenu({
   onRedoSteps,
   onClose,
 }: HistoryMenuProps) {
+  const t = useT();
   const menuRef = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<HoverTarget>(null);
 
@@ -71,15 +73,15 @@ export function HistoryMenu({
 
   const statusText = hover
     ? hover.dir === 'undo'
-      ? `Undo ${hover.count} ${hover.count === 1 ? 'step' : 'steps'}`
-      : `Redo ${hover.count} ${hover.count === 1 ? 'step' : 'steps'}`
-    : `${undoStack.length} undo · ${redoStack.length} redo`;
+      ? t(hover.count === 1 ? 'ws.history.undoStep' : 'ws.history.undoSteps', { count: hover.count })
+      : t(hover.count === 1 ? 'ws.history.redoStep' : 'ws.history.redoSteps', { count: hover.count })
+    : t('ws.history.summary', { undo: undoStack.length, redo: redoStack.length });
 
   const panel = (
     <div
       ref={menuRef}
       role="menu"
-      aria-label="Undo / Redo History"
+      aria-label={t('ws.history.ariaLabel')}
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
@@ -150,7 +152,7 @@ export function HistoryMenu({
                   whiteSpace: 'nowrap',
                 }}
               >
-                {step.label || 'Action'}
+                {step.label || t('ws.history.action')}
               </span>
               {isTarget && (
                 <span style={{ flex: 'none', fontSize: 10, opacity: 0.85 }}>+{count}</span>
@@ -171,7 +173,7 @@ export function HistoryMenu({
           >
             <div style={{ flex: 1, height: 1, background: cssVar('border') }} />
             <span style={{ fontSize: 10, color: cssVar('text-faint'), letterSpacing: '0.04em' }}>
-              Current
+              {t('ws.history.current')}
             </span>
             <div style={{ flex: 1, height: 1, background: cssVar('border') }} />
           </div>
@@ -220,7 +222,7 @@ export function HistoryMenu({
                   whiteSpace: 'nowrap',
                 }}
               >
-                {step.label || 'Action'}
+                {step.label || t('ws.history.action')}
               </span>
               {isTarget && (
                 <span style={{ flex: 'none', fontSize: 10, opacity: 0.85 }}>-{count}</span>

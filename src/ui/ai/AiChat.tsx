@@ -16,6 +16,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { Brain, Camera, Check, ChevronDown, ChevronUp, CircleStop, Copy, Crosshair, Eraser, ImagePlus, Minus, Settings2, Sparkles, X } from 'lucide-react';
+import { useT } from '../../i18n';
 import { useDocumentStore } from '../../core/commands/store';
 import { useKernelStore } from '../../kernel/client';
 import { useDesignStore } from '../../session/designStore';
@@ -40,13 +41,21 @@ import {
 import { AI_PROVIDER_IDS, PROVIDER_LABEL, type AiProviderId } from './providers';
 import { AI_THINKING_LEVELS, chatTarget, type AiThinkingLevel } from './settings';
 
-const SHORT_THINKING_LABEL: Record<AiThinkingLevel, string> = {
-  off: 'Off',
-  minimal: 'Min',
-  low: 'Low',
-  medium: 'Med',
-  high: 'High',
-  xhigh: 'Max',
+const SHORT_THINKING_KEY: Record<
+  AiThinkingLevel,
+  | 'paf.aiChat.shortThinking.off'
+  | 'paf.aiChat.shortThinking.minimal'
+  | 'paf.aiChat.shortThinking.low'
+  | 'paf.aiChat.shortThinking.medium'
+  | 'paf.aiChat.shortThinking.high'
+  | 'paf.aiChat.shortThinking.xhigh'
+> = {
+  off: 'paf.aiChat.shortThinking.off',
+  minimal: 'paf.aiChat.shortThinking.minimal',
+  low: 'paf.aiChat.shortThinking.low',
+  medium: 'paf.aiChat.shortThinking.medium',
+  high: 'paf.aiChat.shortThinking.high',
+  xhigh: 'paf.aiChat.shortThinking.xhigh',
 };
 import {
   chatSticks,
@@ -81,6 +90,7 @@ function measureChrome(): { width: number; height: number; timelineTop: number; 
 }
 
 export function AiChat() {
+  const t = useT();
   const open = useAiStore((s) => s.open);
   const surfaceId = 'window:ai-chat';
   const surfaceZ = useSurfaceZIndex(surfaceId, Z_SURFACE_BASE + 20);
@@ -172,7 +182,7 @@ export function AiChat() {
   const visionSupported = usingMcp || providerSupportsImages(activeProvider);
   const anyRunning = running || mcpBusy;
   const effectiveStartedAt = startedAt ?? mcpBusySince;
-  const effectiveActivity = activity || mcpActivity || (mcpWaiting ? 'Waiting for MCP agent…' : null);
+  const effectiveActivity = activity || mcpActivity || (mcpWaiting ? t('paf.aiChat.waitingMcp') : null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
   const [dragOver, setDragOver] = useState(false);
@@ -462,7 +472,7 @@ export function AiChat() {
     const currentCount = useAiStore.getState().draftImages.length;
     const remaining = Math.max(0, MAX_AI_IMAGES - currentCount);
     if (remaining <= 0) {
-      setAttachNote(`Up to ${MAX_AI_IMAGES} images per message.`);
+      setAttachNote(t('paf.aiChat.upToImages', { max: MAX_AI_IMAGES }));
       return;
     }
     const batch = blobs.slice(0, remaining);
@@ -472,13 +482,13 @@ export function AiChat() {
         const name = blob instanceof File ? blob.name : undefined;
         prepared.push(await prepareImageBlob(blob, name));
       } catch {
-        setAttachNote('Could not read one of the attached images.');
+        setAttachNote(t('paf.aiChat.readImageErr'));
       }
     }
     if (prepared.length > 0) {
       addDraftImages(prepared);
       if (blobs.length > remaining) {
-        setAttachNote(`Kept ${prepared.length} image(s) (limit ${MAX_AI_IMAGES}).`);
+        setAttachNote(t('paf.aiChat.keptImages', { count: prepared.length, max: MAX_AI_IMAGES }));
       }
       inputRef.current?.focus();
     }
@@ -526,7 +536,7 @@ export function AiChat() {
     setDragOver(false);
     const files = extractImageFiles(event.dataTransfer.items ?? event.dataTransfer.files);
     if (files.length === 0) {
-      setAttachNote('Drop an image file (PNG, JPG, WebP, or GIF).');
+      setAttachNote(t('paf.aiChat.dropImageErr'));
       return;
     }
     void attachImageBlobs(files);
@@ -535,14 +545,14 @@ export function AiChat() {
   const captureCurrentViewport = async () => {
     if (capturingView || running) return;
     if (useAiStore.getState().draftImages.length >= MAX_AI_IMAGES) {
-      setAttachNote(`Up to ${MAX_AI_IMAGES} images per message.`);
+      setAttachNote(t('paf.aiChat.upToImages', { max: MAX_AI_IMAGES }));
       return;
     }
     setCapturingView(true);
     try {
       const snap = await captureAiViewport('current');
       if (!snap) {
-        setAttachNote('Viewport capture is unavailable right now.');
+        setAttachNote(t('paf.aiChat.viewportCaptureUnavail'));
         return;
       }
       addDraftImages([
@@ -602,29 +612,29 @@ export function AiChat() {
         </div>
       )}
       {!open && anyRunning && closed?.timer && (
-        <div role="timer" aria-label={`Elapsed ${elapsed}`} style={closedChip(closed.timer)}>
+        <div role="timer" aria-label={t('paf.aiChat.elapsedAria', { elapsed })} style={closedChip(closed.timer)}>
           {elapsed}
         </div>
       )}
       {!open && (running || mcpWaiting) && closed?.stop && (
-        <button type="button" aria-label="Stop" title="Stop" onClick={() => stop()} style={closedStop(closed.stop)}>
+        <button type="button" aria-label={t('paf.aiChat.stop')} title={t('paf.aiChat.stop')} onClick={() => stop()} style={closedStop(closed.stop)}>
           <CircleStop size={15} />
         </button>
       )}
       {!open && (
         <button
           type="button"
-          aria-label={mcpAgentLive ? 'AI chat (MCP agent listening)' : 'AI chat'}
+          aria-label={mcpAgentLive ? t('paf.aiChat.chatAriaMcp') : t('paf.aiChat.chatAria')}
           title={
             mcpBusy
-              ? effectiveActivity ?? 'MCP agent working…'
+              ? effectiveActivity ?? t('paf.aiChat.mcpWorkingTitle')
               : mcpAgentLive
                 ? mcpAgentName
-                  ? `AI chat · MCP agent listening (${mcpAgentName})`
-                  : 'AI chat · MCP agent listening'
+                  ? t('paf.aiChat.mcpListeningNamedTitle', { name: mcpAgentName })
+                  : t('paf.aiChat.mcpListeningTitle')
                 : mcpRelayConnected
-                  ? 'AI chat · MCP Bridge ready (no agent listening)'
-                  : 'AI chat'
+                  ? t('paf.aiChat.mcpReadyTitle')
+                  : t('paf.aiChat.chatAria')
           }
           onClick={() => {
             setDismissedPeek(false);
@@ -660,7 +670,7 @@ export function AiChat() {
       )}
       {open && (
         <section
-          aria-label="AI chat"
+          aria-label={t('paf.aiChat.chatAria')}
           onKeyDown={onPanelKey}
           onPaste={handlePaste}
           onDragEnter={handleDragEnter}
@@ -678,14 +688,14 @@ export function AiChat() {
             <div aria-hidden style={dropOverlay}>
               <div style={dropBadge}>
                 <ImagePlus size={16} />
-                <span>Drop reference image (up to {MAX_AI_IMAGES})</span>
+                <span>{t('paf.aiChat.dropBadge', { max: MAX_AI_IMAGES })}</span>
               </div>
             </div>
           )}
           <header
             onPointerDown={(event) => dragFrame(event, 'move')}
             style={headerStyle}
-            title="Drag to move"
+            title={t('paf.aiChat.dragToMove')}
           >
             <span
               style={{
@@ -701,17 +711,17 @@ export function AiChat() {
                 style={mcpHeaderBanner}
                 title={
                   mcpBusy
-                    ? effectiveActivity ?? 'MCP agent working…'
+                    ? effectiveActivity ?? t('paf.aiChat.mcpWorkingTitle')
                     : mcpAgentLive
                       ? mcpAgentName
-                        ? `MCP agent listening (${mcpAgentName}) — API mode disabled`
-                        : 'MCP agent actively listening — API mode disabled'
+                        ? t('paf.aiChat.mcpBannerNamedTitle', { name: mcpAgentName })
+                        : t('paf.aiChat.mcpBannerListeningTitle')
                       : mcpRelayConnected
-                        ? 'Relay ready, waiting for an MCP agent to connect and listen — API mode disabled'
-                        : 'Connecting to Live MCP relay…'
+                        ? t('paf.aiChat.mcpBannerReadyTitle')
+                        : t('paf.aiChat.mcpBannerConnectingTitle')
                 }
               >
-                <span style={mcpHeaderTitle}>MCP Live</span>
+                <span style={mcpHeaderTitle}>{t('paf.aiChat.mcpLive')}</span>
                 <span
                   style={{
                     ...mcpStatusPill,
@@ -744,14 +754,14 @@ export function AiChat() {
                     }}
                   />
                   {mcpBusy
-                    ? 'Working…'
+                    ? t('paf.aiChat.working')
                     : mcpAgentLive
-                      ? 'Listening'
+                      ? t('paf.aiChat.listening')
                       : mcpStatus === 'error'
-                        ? 'Attention'
+                        ? t('paf.aiChat.attention')
                         : mcpRelayConnected
-                          ? 'No agent'
-                          : 'Connecting…'}
+                          ? t('paf.aiChat.noAgent')
+                          : t('paf.aiChat.connecting')}
                 </span>
               </div>
             ) : (
@@ -773,11 +783,11 @@ export function AiChat() {
                     : activeModel || activeOpts[0] || '';
                   return (
                     <select
-                      aria-label="AI model"
+                      aria-label={t('paf.aiChat.aiModelAria')}
                       title={
                         activeModel
                           ? `${PROVIDER_LABEL[activeProvider]} · ${activeModel}`
-                          : `Select ${PROVIDER_LABEL[activeProvider]} model`
+                          : t('paf.aiChat.selectProviderModel', { provider: PROVIDER_LABEL[activeProvider] })
                       }
                       disabled={running || !hasAnyOption}
                       value={selectValue}
@@ -800,12 +810,18 @@ export function AiChat() {
                       style={headerModelSelect}
                     >
                       {!hasAnyOption ? (
-                        <option value="">{isLoading ? 'Loading models…' : `${PROVIDER_LABEL[activeProvider]} (no model)`}</option>
+                        <option value="">
+                          {isLoading
+                            ? t('paf.aiChat.loadingModels')
+                            : t('paf.aiChat.providerNoModel', { provider: PROVIDER_LABEL[activeProvider] })}
+                        </option>
                       ) : multi ? (
                         <>
                           {activeOpts.length === 0 && (
                             <option value={`${activeProvider}::`} disabled>
-                              {isLoading ? `Loading ${PROVIDER_LABEL[activeProvider]}…` : `${PROVIDER_LABEL[activeProvider]} (no model)`}
+                              {isLoading
+                                ? t('paf.aiChat.loadingProvider', { provider: PROVIDER_LABEL[activeProvider] })
+                                : t('paf.aiChat.providerNoModel', { provider: PROVIDER_LABEL[activeProvider] })}
                             </option>
                           )}
                           {providersToShow.map((pid) => {
@@ -833,8 +849,8 @@ export function AiChat() {
                   );
                 })()}
                 <select
-                  aria-label="Thinking level"
-                  title="Thinking level"
+                  aria-label={t('paf.ai.thinkingLevel')}
+                  title={t('paf.ai.thinkingLevel')}
                   value={settings.thinkingLevel}
                   onPointerDown={(event) => event.stopPropagation()}
                   onChange={(event) => setThinkingLevel(event.target.value as AiThinkingLevel)}
@@ -846,24 +862,24 @@ export function AiChat() {
                 >
                   {AI_THINKING_LEVELS.map((level) => (
                     <option key={level} value={level}>
-                      {SHORT_THINKING_LABEL[level]}
+                      {t(SHORT_THINKING_KEY[level])}
                     </option>
                   ))}
                 </select>
               </>
             )}
             {elapsed && (
-              <span role="timer" aria-label={`Elapsed ${elapsed}`} style={headerElapsed}>
+              <span role="timer" aria-label={t('paf.aiChat.elapsedAria', { elapsed })} style={headerElapsed}>
                 {elapsed}
               </span>
             )}
             <button
               ref={menuBtnRef}
               type="button"
-              aria-label="AI options"
+              aria-label={t('paf.aiChat.optionsAria')}
               aria-expanded={menuOpen}
               aria-haspopup="menu"
-              title="Options (Pick, Thinking, Clear, Settings)"
+              title={t('paf.aiChat.optionsTitle')}
               onClick={() => setMenuOpen((v) => !v)}
               style={{
                 ...iconBtn,
@@ -875,8 +891,8 @@ export function AiChat() {
             </button>
             <button
               type="button"
-              aria-label="Minimize AI chat"
-              title="Minimize (keep reply preview beside AI button)"
+              aria-label={t('paf.aiChat.minimizeAria')}
+              title={t('paf.aiChat.minimizeTitle')}
               onPointerDown={(e) => e.stopPropagation()}
               onClick={() => {
                 setMenuOpen(false);
@@ -889,8 +905,8 @@ export function AiChat() {
             </button>
             <button
               type="button"
-              aria-label="Close AI chat"
-              title="Close"
+              aria-label={t('paf.aiChat.closeAria')}
+              title={t('common.close')}
               onPointerDown={(e) => e.stopPropagation()}
               onClick={() => {
                 setMenuOpen(false);
@@ -903,7 +919,7 @@ export function AiChat() {
             </button>
           </header>
           {menuOpen && (
-            <div ref={menuRef} role="menu" aria-label="AI options" style={headerMenu}>
+            <div ref={menuRef} role="menu" aria-label={t('paf.aiChat.optionsAria')} style={headerMenu}>
               <button
                 type="button"
                 role="menuitemcheckbox"
@@ -912,8 +928,8 @@ export function AiChat() {
                 style={menuRowBtn}
               >
                 <Crosshair size={13} style={{ color: picking ? cssVar('accent') : cssVar('text-muted'), flexShrink: 0 }} />
-                <span style={{ flex: 1, textAlign: 'left' }}>Pick objects</span>
-                <span style={menuBadge(picking)}>{picking ? 'On' : 'Off'}</span>
+                <span style={{ flex: 1, textAlign: 'left' }}>{t('paf.aiChat.pickObjects')}</span>
+                <span style={menuBadge(picking)}>{picking ? t('common.on') : t('common.off')}</span>
               </button>
               {!usingMcp && (
                 <button
@@ -924,8 +940,8 @@ export function AiChat() {
                   style={menuRowBtn}
                 >
                   <Brain size={13} style={{ color: settings.thinking ? cssVar('accent') : cssVar('text-muted'), flexShrink: 0 }} />
-                  <span style={{ flex: 1, textAlign: 'left' }}>Thinking</span>
-                  <span style={menuBadge(settings.thinking)}>{settings.thinking ? 'On' : 'Off'}</span>
+                  <span style={{ flex: 1, textAlign: 'left' }}>{t('paf.aiChat.thinking')}</span>
+                  <span style={menuBadge(settings.thinking)}>{settings.thinking ? t('common.on') : t('common.off')}</span>
                 </button>
               )}
               <button
@@ -940,7 +956,7 @@ export function AiChat() {
                 style={{ ...menuRowBtn, opacity: running ? 0.45 : 1 }}
               >
                 <Eraser size={13} style={{ color: cssVar('text-muted'), flexShrink: 0 }} />
-                <span style={{ flex: 1, textAlign: 'left' }}>Clear chat</span>
+                <span style={{ flex: 1, textAlign: 'left' }}>{t('paf.aiChat.clearChat')}</span>
               </button>
               <div style={menuDivider} />
               <button
@@ -953,7 +969,7 @@ export function AiChat() {
                 style={menuRowBtn}
               >
                 <Settings2 size={13} style={{ color: cssVar('text-muted'), flexShrink: 0 }} />
-                <span style={{ flex: 1, textAlign: 'left' }}>AI Settings…</span>
+                <span style={{ flex: 1, textAlign: 'left' }}>{t('paf.aiChat.aiSettings')}</span>
               </button>
             </div>
           )}
@@ -989,11 +1005,19 @@ export function AiChat() {
                           <button
                             key={img.id}
                             type="button"
-                            title={img.name ? `${img.name} (${img.width}×${img.height}) — click to enlarge` : 'Click to enlarge'}
+                            title={
+                              img.name
+                                ? t('paf.aiChat.imgEnlargeNamed', {
+                                    name: img.name,
+                                    w: img.width ?? '',
+                                    h: img.height ?? '',
+                                  })
+                                : t('paf.aiChat.clickEnlarge')
+                            }
                             onClick={() => setLightboxImage(img)}
                             style={bubbleImageBtn}
                           >
-                            <img src={toImageDataUrl(img)} alt={img.name ?? 'Attached reference'} style={bubbleImageImg} />
+                            <img src={toImageDataUrl(img)} alt={img.name ?? t('paf.aiChat.attachedRefAlt')} style={bubbleImageImg} />
                           </button>
                         ))}
                       </div>
@@ -1013,7 +1037,7 @@ export function AiChat() {
               if (!waitingForReply) return null;
               return (
                 <div style={assistantRow}>
-                  <div role="status" aria-label="Waiting for the model" style={activityBubble}>
+                  <div role="status" aria-label={t('paf.aiChat.waitingModelAria')} style={activityBubble}>
                     <span style={spinner} />
                   </div>
                 </div>
@@ -1050,7 +1074,7 @@ export function AiChat() {
                     {displayPill(pill)}
                     <button
                       type="button"
-                      aria-label={`Remove ${displayPill(pill)}`}
+                      aria-label={t('paf.aiChat.removeItem', { name: displayPill(pill) })}
                       onClick={() => removePill(pill)}
                       style={pillRemove}
                     >
@@ -1066,16 +1090,24 @@ export function AiChat() {
                   <div key={img.id} style={draftImageThumb}>
                     <button
                       type="button"
-                      title={img.name ? `${img.name} (${img.width}×${img.height}) — click to preview` : 'Click to preview'}
+                      title={
+                        img.name
+                          ? t('paf.aiChat.imgPreviewNamed', {
+                              name: img.name,
+                              w: img.width ?? '',
+                              h: img.height ?? '',
+                            })
+                          : t('paf.aiChat.clickPreview')
+                      }
                       onClick={() => setLightboxImage(img)}
                       style={draftImagePreviewBtn}
                     >
-                      <img src={toImageDataUrl(img)} alt={img.name ?? 'Reference image'} style={draftImageImg} />
+                      <img src={toImageDataUrl(img)} alt={img.name ?? t('paf.aiChat.refImageAlt')} style={draftImageImg} />
                     </button>
                     <button
                       type="button"
-                      aria-label={`Remove ${img.name ?? 'image'}`}
-                      title="Remove image"
+                      aria-label={t('paf.aiChat.removeItem', { name: img.name ?? 'image' })}
+                      title={t('paf.aiChat.removeImage')}
                       onClick={() => removeDraftImage(img.id)}
                       style={draftImageRemove}
                     >
@@ -1087,28 +1119,28 @@ export function AiChat() {
             )}
             {draftImages.length > 0 && !visionSupported && (
               <div role="status" style={visionWarning}>
-                {PROVIDER_LABEL[activeProvider]} is text-only — switch to Claude, Gemini, ChatGPT, or Grok to send images.
+                {t('paf.aiChat.textOnlyWarn', { provider: PROVIDER_LABEL[activeProvider] })}
               </div>
             )}
             {usingMcp && !mcpAgentLive && (
               <div role="status" style={mcpStatusBox}>
                 <div style={{ ...visionWarning, flex: 1, minWidth: 0 }}>
                   {mcpStatus === 'error'
-                    ? mcpLastError ?? 'MCP Bridge error — check AI Settings.'
+                    ? mcpLastError ?? t('paf.aiChat.mcpErrFallback')
                     : mcpRelayConnected
-                      ? 'No MCP agent connected.'
-                      : 'Connecting to MCP relay…'}
+                      ? t('paf.aiChat.mcpNoAgent')
+                      : t('paf.aiChat.mcpConnectingRelay')}
                 </div>
                 {mcpUrl && (
                   <button
                     type="button"
                     onClick={copyMcpUrl}
-                    title="Copy MCP URL with secret token"
-                    aria-label="Copy MCP token"
+                    title={t('paf.aiChat.copyMcpUrlTitle')}
+                    aria-label={t('paf.aiChat.copyMcpToken')}
                     style={mcpCopyBtn(copiedMcpUrl)}
                   >
                     {copiedMcpUrl ? <Check size={11} /> : <Copy size={11} />}
-                    <span>{copiedMcpUrl ? 'Copied' : 'Copy MCP Token'}</span>
+                    <span>{copiedMcpUrl ? t('common.copied') : t('paf.aiChat.copyMcpToken')}</span>
                   </button>
                 )}
               </div>
@@ -1121,8 +1153,12 @@ export function AiChat() {
             <div style={composerRow}>
               <button
                 type="button"
-                aria-label="Attach image"
-                title={imagesFull ? `Limit ${MAX_AI_IMAGES} images per message` : 'Attach reference image (or paste / drop)'}
+                aria-label={t('paf.aiChat.attachImageAria')}
+                title={
+                  imagesFull
+                    ? t('paf.aiChat.limitImagesTitle', { max: MAX_AI_IMAGES })
+                    : t('paf.aiChat.attachImageTitle')
+                }
                 disabled={running || imagesFull}
                 onClick={() => fileInputRef.current?.click()}
                 style={{ ...composerIconBtn, opacity: running || imagesFull ? 0.45 : 1 }}
@@ -1131,8 +1167,12 @@ export function AiChat() {
               </button>
               <button
                 type="button"
-                aria-label="Capture viewport"
-                title={imagesFull ? `Limit ${MAX_AI_IMAGES} images per message` : 'Attach current 3D viewport view'}
+                aria-label={t('paf.aiChat.captureViewportAria')}
+                title={
+                  imagesFull
+                    ? t('paf.aiChat.limitImagesTitle', { max: MAX_AI_IMAGES })
+                    : t('paf.aiChat.captureViewportTitle')
+                }
                 disabled={running || capturingView || imagesFull}
                 onClick={() => void captureCurrentViewport()}
                 style={{ ...composerIconBtn, opacity: running || capturingView || imagesFull ? 0.45 : 1 }}
@@ -1142,15 +1182,15 @@ export function AiChat() {
               <textarea
                 ref={inputRef}
                 className="gcad-scroll"
-                aria-label="Message"
+                aria-label={t('paf.aiChat.messageAria')}
                 rows={1}
                 value={draft}
                 placeholder={
                   usingMcp
                     ? mcpAgentLive
-                      ? 'Message MCP agent, or paste/drop an image'
-                      : 'Waiting for an MCP agent to listen…'
-                    : 'Ask for a design, or paste/drop an image'
+                      ? t('paf.aiChat.placeholderMcpLive')
+                      : t('paf.aiChat.placeholderMcpWait')
+                    : t('paf.aiChat.placeholderAsk')
                 }
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={(event) => {
@@ -1162,17 +1202,17 @@ export function AiChat() {
                 style={textareaStyle}
               />
               {running || mcpWaiting ? (
-                <button type="button" aria-label="Stop" title="Stop" onClick={() => stop()} style={stopActionBtn}>
+                <button type="button" aria-label={t('paf.aiChat.stop')} title={t('paf.aiChat.stop')} onClick={() => stop()} style={stopActionBtn}>
                   <CircleStop size={14} />
                 </button>
               ) : (
                 <button
                   type="submit"
-                  aria-label="Send"
+                  aria-label={t('paf.aiChat.send')}
                   disabled={!canSend}
                   style={{ ...sendBtn, opacity: canSend ? 1 : 0.45, cursor: canSend ? 'pointer' : 'default' }}
                 >
-                  Send
+                  {t('paf.aiChat.send')}
                 </button>
               )}
             </div>
@@ -1189,8 +1229,8 @@ export function AiChat() {
           />
           <div
             role="separator"
-            aria-label="Resize AI chat"
-            title="Drag to resize"
+            aria-label={t('paf.aiChat.resizeAria')}
+            title={t('paf.aiChat.dragResizeTitle')}
             onPointerDown={(event) => dragFrame(event, 'resize', { right: true, bottom: true })}
             style={resizeHandle}
           >
@@ -1204,18 +1244,18 @@ export function AiChat() {
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Image preview"
+          aria-label={t('paf.aiChat.imagePreviewAria')}
           onClick={() => setLightboxImage(null)}
           style={lightboxBackdrop}
         >
           <div onClick={(event) => event.stopPropagation()} style={lightboxCard}>
             <div style={lightboxHeader}>
               <span style={lightboxTitle}>
-                {lightboxImage.name ?? 'Reference image'} · {lightboxImage.width}×{lightboxImage.height}
+                {lightboxImage.name ?? t('paf.aiChat.refImageAlt')} · {lightboxImage.width}×{lightboxImage.height}
               </span>
               <button
                 type="button"
-                aria-label="Close preview"
+                aria-label={t('paf.aiChat.closePreviewAria')}
                 onClick={() => setLightboxImage(null)}
                 style={iconBtn}
               >
@@ -1224,7 +1264,7 @@ export function AiChat() {
             </div>
             <img
               src={toImageDataUrl(lightboxImage)}
-              alt={lightboxImage.name ?? 'Reference image'}
+              alt={lightboxImage.name ?? t('paf.aiChat.refImageAlt')}
               style={lightboxImg}
             />
           </div>
@@ -1245,6 +1285,7 @@ function liveThinkingLine(lines: Array<{ id: string; role: string; text: string;
 }
 
 function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -1283,13 +1324,13 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
         {live && <span aria-hidden className="gcad-think-swipe" />}
         <span style={thinkingTitle}>
           {live && <span aria-hidden style={thinkingSpinner} />}
-          {live ? 'Thinking…' : 'Thinking'}
+          {live ? t('paf.aiChat.thinkingLive') : t('paf.aiChat.thinking')}
         </span>
         {long && (
           <button
             type="button"
             aria-expanded={open}
-            aria-label={open ? 'Collapse thinking' : 'Expand thinking'}
+            aria-label={open ? t('paf.aiChat.collapseThinking') : t('paf.aiChat.expandThinking')}
             onClick={() => setOpen((value) => !value)}
             style={thinkingToggle}
           >
@@ -1306,7 +1347,7 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
         <div>{text}</div>
       </div>
       {open && long && atBottom && (
-        <button type="button" aria-label="Collapse thinking" onClick={() => setOpen(false)} style={thinkingFooter}>
+        <button type="button" aria-label={t('paf.aiChat.collapseThinking')} onClick={() => setOpen(false)} style={thinkingFooter}>
           <ChevronUp size={14} />
         </button>
       )}

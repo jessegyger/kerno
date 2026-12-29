@@ -8,6 +8,7 @@
 import React, { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
+import { t as i18nT, useT } from '../i18n';
 import { useKernelStore } from '../kernel/client';
 import type { CheckpointStaleInfo } from '../kernel/worker';
 import { cssVar } from './theme';
@@ -28,7 +29,7 @@ export function rebuildButtonState(input: {
     input.status === 'loading_worker' ||
     input.status === 'loading_model';
   if (input.rebuilding && busy) {
-    return { mode: 'busy', disabled: true, title: 'Updating geometry…' };
+    return { mode: 'busy', disabled: true, title: i18nT('ws.rebuild.updating') };
   }
   const stale = input.stale && input.stale.docId === input.docId ? input.stale : null;
   const disabled = busy || input.waiting;
@@ -38,19 +39,24 @@ export function rebuildButtonState(input: {
   return {
     mode: 'idle',
     disabled,
-    title: disabled ? 'Waiting for the model' : 'Rebuild design',
+    title: disabled ? i18nT('ws.rebuild.waiting') : i18nT('ws.rebuild.rebuildDesign'),
   };
 }
 
 function staleTitle(stale: CheckpointStaleInfo): string {
-  const lines = ['Update geometry'];
+  const lines = [i18nT('ws.rebuild.updateGeometry')];
   if (stale.storedVersion && stale.storedVersion !== stale.currentVersion) {
-    lines.push(`This design was last built with Kernos ${stale.storedVersion} (now ${stale.currentVersion}).`);
+    lines.push(
+      i18nT('ws.rebuild.builtWith', {
+        stored: stale.storedVersion,
+        current: stale.currentVersion,
+      }),
+    );
   }
   if (stale.reasons.length > 0) {
-    lines.push(`Changed since: ${stale.reasons.join(', ')}.`);
+    lines.push(i18nT('ws.rebuild.changedSince', { reasons: stale.reasons.join(', ') }));
   }
-  lines.push('Click to rebuild with the latest engine.');
+  lines.push(i18nT('ws.rebuild.clickToRebuild'));
   return lines.join('\n');
 }
 
@@ -73,6 +79,7 @@ const PULSE_CSS = `
 `;
 
 export const RebuildButton: React.FC = () => {
+  const t = useT();
   const docId = useDocumentStore((s) => s.document.id);
   const stale = useKernelStore((s) => s.geometryStale);
   const status = useKernelStore((s) => s.status);
@@ -100,7 +107,7 @@ export const RebuildButton: React.FC = () => {
         type="button"
         className="gcad-rebuild-btn"
         data-mode={state.mode}
-        aria-label={state.mode === 'stale' ? 'Update geometry' : 'Rebuild design'}
+        aria-label={state.mode === 'stale' ? t('ws.rebuild.updateGeometry') : t('ws.rebuild.rebuildDesign')}
         title={state.title}
         onClick={onClick}
         disabled={state.disabled}

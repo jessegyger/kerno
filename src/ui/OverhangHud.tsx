@@ -16,6 +16,7 @@ import {
 } from './ToolHudShell';
 import { hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
+import { useT } from '../i18n';
 
 const OVERHANG_PRESETS = [35, 45, 55, 65] as const;
 
@@ -35,6 +36,7 @@ registerSketchTool({
 });
 
 export function OverhangHud() {
+  const t = useT();
   const active = useOverhangStore((s) => s.active);
   const thresholdOverrideDeg = useOverhangStore((s) => s.thresholdOverrideDeg);
   const stats = useOverhangStore((s) => s.stats);
@@ -55,12 +57,12 @@ export function OverhangHud() {
     <ToolHudShell
       category="analysis"
       toolId="overhangAnalysis"
-      title="Overhang Analysis"
+      title={t('hudB.overhang.title')}
       verticalWidth={286}
       onReset={thresholdOverrideDeg !== null ? () => setThresholdOverrideDeg(null) : undefined}
       onSubmit={close}
       onClose={close}
-      closeLabel="Close Overhang Analysis"
+      closeLabel={t('hudB.overhang.close')}
     >
       <OverhangHudBody
         effectiveDeg={effectiveDeg}
@@ -98,6 +100,7 @@ function OverhangHudBody({
   setThresholdOverrideDeg: (deg: number | null) => void;
   onDone: () => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const totalArea = (stats?.marginalAreaMm2 ?? 0) + (stats?.criticalAreaMm2 ?? 0);
@@ -129,12 +132,12 @@ function OverhangHudBody({
           }}
         >
           {hasOverhangs
-            ? `${totalArea.toFixed(1)} mm² overhangs · max ${Math.round(stats?.maxAngleDeg ?? 0)}°`
-            : '✓ No unsupported overhangs'}
+            ? t('hudB.overhang.summary', { area: totalArea.toFixed(1), max: Math.round(stats?.maxAngleDeg ?? 0) })
+            : t('hudB.overhang.none')}
         </span>
       </HudStatusPill>
 
-      <HudField label="Limit" hideLabelInHorizontal>
+      <HudField label={t('hudB.overhang.limit')} hideLabelInHorizontal>
         <HudPair gap={5} fullWidthInVertical>
           <label
             style={{
@@ -143,12 +146,12 @@ function OverhangHudBody({
               paddingRight: 3,
               ...(isVertical ? { flex: '1 1 0%', minWidth: 0 } : null),
             }}
-            title="Maximum support-free overhang angle from vertical (15°–80°)"
+            title={t('hudB.overhang.limitTip')}
           >
             <input
               type="text"
               inputMode="decimal"
-              aria-label="Overhang angle limit in degrees"
+              aria-label={t('hudB.overhang.limitAria')}
               value={draft}
               onFocus={() => setHot(true)}
               onBlur={() => {
@@ -170,7 +173,7 @@ function OverhangHudBody({
               <button
                 type="button"
                 tabIndex={-1}
-                aria-label="Increase overhang limit by 1 degree"
+                aria-label={t('hudB.overhang.increaseAria')}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setThresholdOverrideDeg(effectiveDeg + 1)}
                 style={stepperBtnStyle}
@@ -180,7 +183,7 @@ function OverhangHudBody({
               <button
                 type="button"
                 tabIndex={-1}
-                aria-label="Decrease overhang limit by 1 degree"
+                aria-label={t('hudB.overhang.decreaseAria')}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setThresholdOverrideDeg(effectiveDeg - 1)}
                 style={stepperBtnStyle}
@@ -202,15 +205,15 @@ function OverhangHudBody({
               alignItems: 'center',
               gap: 4,
             }}
-            title="Use printer profile overhang limit automatically"
+            title={t('hudB.overhang.autoTip')}
           >
             {!isAuto ? <RotateCcw size={11} /> : null}
-            <span>Auto</span>
+            <span>{t('common.auto')}</span>
           </button>
         </HudPair>
       </HudField>
 
-      <HudSegmented connected ariaLabel="Overhang limit presets">
+      <HudSegmented connected ariaLabel={t('hudB.overhang.presetsAria')}>
         {OVERHANG_PRESETS.map((deg) => {
           const active = !isAuto && effectiveDeg === deg;
           return (
@@ -227,7 +230,7 @@ function OverhangHudBody({
                 fontSize: 11,
                 fontVariantNumeric: 'tabular-nums',
               }}
-              title={`Set overhang limit to ${deg}°`}
+              title={t('hudB.overhang.presetTip', { deg })}
             >
               {deg}°
             </button>
@@ -247,17 +250,17 @@ function OverhangHudBody({
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
           <span style={{ width: 8, height: 8, borderRadius: 2, background: '#f59e0b' }} />
-          Marginal ({effectiveDeg}°–{Math.min(85, effectiveDeg + 10)}°)
+          {t('hudB.overhang.marginal', { min: effectiveDeg, max: Math.min(85, effectiveDeg + 10) })}
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
           <span style={{ width: 8, height: 8, borderRadius: 2, background: '#ef4444' }} />
-          Supports (&gt;{Math.min(85, effectiveDeg + 10)}°)
+          {t('hudB.overhang.supports', { max: Math.min(85, effectiveDeg + 10) })}
         </span>
       </div>
 
       <HudActions>
         <button type="button" onClick={onDone} style={hudCommitBtnStyle('analysis')}>
-          Done
+          {t('common.done')}
         </button>
       </HudActions>
     </>

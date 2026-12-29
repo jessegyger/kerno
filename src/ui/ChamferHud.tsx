@@ -42,13 +42,10 @@ import { hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
 import { LengthUnitLabel, useDisplayLengthUnit } from './UnitLabel';
 import { useToolDockStore } from './toolDockStore';
-
-const CHAMFER_OP_TABS = [
-  { id: 'fillet', label: 'Fillet', title: 'Switch to fillet round mode' },
-  { id: 'chamfer', label: 'Chamfer', title: 'Bevel edges or corners' },
-] as const;
+import { useT } from '../i18n';
 
 export function ChamferHud() {
+  const t = useT();
   const active = useChamferStore((s) => s.active);
   const mode = useChamferStore((s) => s.mode);
   const distance1 = useChamferStore((s) => s.distance1);
@@ -143,25 +140,30 @@ export function ChamferHud() {
 
   if (!active) return null;
 
+  const opTabs = [
+    { id: 'fillet', label: t('hud.fillet.title'), title: t('hud.chamfer.tabFilletTitle') },
+    { id: 'chamfer', label: t('hud.chamfer.title'), title: t('hud.chamfer.tabChamferTitle') },
+  ] as const;
+
   return (
     <ToolHudShell
       category="solid"
       toolId="chamfer3d"
-      title={isVertexMode ? 'Chamfer Vertex' : 'Chamfer'}
+      title={isVertexMode ? t('hud.chamfer.titleVertex') : t('hud.chamfer.title')}
       verticalWidth={isVertexMode ? 248 : undefined}
       phoneHeaderSlot={
         <HudTabs
-          ariaLabel="Edge operation"
+          ariaLabel={t('hud.common.edgeOperationAria')}
           activeId="chamfer"
           onChange={(id) => {
             if (id === 'fillet') switchChamferToFillet();
           }}
-          tabs={CHAMFER_OP_TABS}
+          tabs={opTabs}
         />
       }
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel chamfer"
+      closeLabel={t('hud.chamfer.cancel')}
       error={error}
     >
       <ChamferHudBody
@@ -263,6 +265,7 @@ function ChamferHudBody({
   toggleVertexSnap: () => void;
   clearSelection: () => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
@@ -278,20 +281,22 @@ function ChamferHudBody({
   const baseD1Mm = Number.isFinite(parsedD1) && parsedD1 > 0 ? parsedD1 : 0;
   const parsedD2 = Number.parseFloat(distance2.replace(/mm$/i, '').trim());
   const baseD2Mm = effectiveMode === 'twoDistance' ? (Number.isFinite(parsedD2) && parsedD2 > 0 ? parsedD2 : 0) : baseD1Mm;
+  const edgeText = edgesCount === 1 ? t('hud.fillet.edgeOne', { count: edgesCount }) : t('hud.fillet.edgeMany', { count: edgesCount });
+  const cornerText = verticesCount === 1 ? t('hud.fillet.cornerOne', { count: verticesCount }) : t('hud.fillet.cornerMany', { count: verticesCount });
   const selectionLabel =
     totalSelected === 0
-      ? 'Select edges or corners'
+      ? t('hud.fillet.selectEdgesOrCorners')
       : edgesCount > 0 && verticesCount > 0
-        ? `${edgesCount} edge${edgesCount === 1 ? '' : 's'}, ${verticesCount} corner${verticesCount === 1 ? '' : 's'}`
+        ? `${edgeText}, ${cornerText}`
         : verticesCount > 0
-          ? `${verticesCount} corner${verticesCount === 1 ? '' : 's'}`
-          : `${edgesCount} edge${edgesCount === 1 ? '' : 's'}`;
+          ? cornerText
+          : edgeText;
 
   const swapButton = (
     <button
       type="button"
-      aria-label="Swap distances"
-      title="Swap all D1 and D2 distances"
+      aria-label={t('hud.chamfer.swapAria')}
+      title={t('hud.chamfer.swapTitle')}
       onPointerDown={(event) => event.preventDefault()}
       onMouseDown={(event) => event.preventDefault()}
       onClick={(event) => {
@@ -315,7 +320,7 @@ function ChamferHudBody({
 
   const selectionRow = (
     <div style={isVertical ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
-      <HudSteps ariaLabel="Chamfer selection step">
+      <HudSteps ariaLabel={t('hud.chamfer.selectionStepAria')}>
         <span
           data-step-state={totalSelected > 0 ? 'done' : 'active'}
           style={hudStepSegmentStateStyle('solid', totalSelected === 0, totalSelected > 0, false, isVertical)}
@@ -328,8 +333,8 @@ function ChamferHudBody({
             }}
             title={
               totalSelected > 0
-                ? 'Click more edges or corners to add, or press × to clear'
-                : 'Required — Click edges or corners to chamfer'
+                ? t('hud.fillet.stepDoneTip')
+                : t('hud.chamfer.stepReqTip')
             }
           >
             <HudStepBadge step={1} active={totalSelected === 0} done={totalSelected > 0} />
@@ -338,8 +343,8 @@ function ChamferHudBody({
           {totalSelected > 0 ? (
             <button
               type="button"
-              aria-label="Clear selection"
-              title="Clear selection"
+              aria-label={t('hud.common.clearSelection')}
+              title={t('hud.common.clearSelection')}
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 event.preventDefault();
@@ -356,16 +361,21 @@ function ChamferHudBody({
     </div>
   );
 
+  const opTabs = [
+    { id: 'fillet', label: t('hud.fillet.title'), title: t('hud.chamfer.tabFilletTitle') },
+    { id: 'chamfer', label: t('hud.chamfer.title'), title: t('hud.chamfer.tabChamferTitle') },
+  ] as const;
+
   return (
     <>
       {!isPhoneHorizontal && (
         <HudTabs
-          ariaLabel="Edge operation"
+          ariaLabel={t('hud.common.edgeOperationAria')}
           activeId="chamfer"
           onChange={(id) => {
             if (id === 'fillet') switchChamferToFillet();
           }}
-          tabs={CHAMFER_OP_TABS}
+          tabs={opTabs}
         />
       )}
 
@@ -378,8 +388,8 @@ function ChamferHudBody({
       )}
 
       {!vertexOnly && (
-        <HudSection title="Type" divided={isVertical}>
-          <HudSegmented connected ariaLabel="Chamfer mode">
+        <HudSection title={t('hud.common.type')} divided={isVertical}>
+          <HudSegmented connected ariaLabel={t('hud.chamfer.modeAria')}>
             <button
               type="button"
               aria-pressed={mode === 'equal'}
@@ -387,7 +397,7 @@ function ChamferHudBody({
               onClick={() => setMode('equal')}
               style={adaptiveModeBtnStyle('solid', mode === 'equal', layout, { height: 26 })}
             >
-              Equal
+              {t('hud.chamfer.equal')}
             </button>
             <button
               type="button"
@@ -396,20 +406,20 @@ function ChamferHudBody({
               onClick={() => setMode('twoDistance')}
               style={adaptiveModeBtnStyle('solid', mode === 'twoDistance', layout, { height: 26 })}
             >
-              Two Distances
+              {t('hud.chamfer.twoDistances')}
             </button>
           </HudSegmented>
         </HudSection>
       )}
 
-      <HudField label={effectiveMode === 'equal' ? 'Distance' : 'Dist 1'} hideLabelInHorizontal>
+      <HudField label={effectiveMode === 'equal' ? t('hud.common.distance') : t('hud.common.dist1')} hideLabelInHorizontal>
         <HudPair>
           <label style={adaptiveFieldBoxStyle('solid', hot === 'd1', layout)}>
             <VariableOfferInput
               ref={d1Ref}
               value={distance1.replace(/mm$/i, '')}
               placeholder="0"
-              aria-label={effectiveMode === 'equal' ? 'Chamfer distance in millimeters' : 'Chamfer distance 1 in millimeters'}
+              aria-label={effectiveMode === 'equal' ? t('hud.chamfer.distAria') : t('hud.chamfer.dist1Aria')}
               inputMode="decimal"
               autoComplete="off"
               spellCheck={false}
@@ -431,8 +441,8 @@ function ChamferHudBody({
                 onClick={() => setDistance1(String(Math.round(faceSetbackLimitMm * 100) / 100), 'type')}
                 title={
                   isAtLimit
-                    ? `At clean face setback limit (${formatLength(faceSetbackLimitMm, displayUnit)})`
-                    : `Click to snap to max (${formatLength(faceSetbackLimitMm, displayUnit)})`
+                    ? t('hud.chamfer.atFaceLimit', { max: formatLength(faceSetbackLimitMm, displayUnit) })
+                    : t('hud.common.clickSnapMax', { max: formatLength(faceSetbackLimitMm, displayUnit) })
                 }
                 style={{
                   display: 'inline-flex',
@@ -454,7 +464,7 @@ function ChamferHudBody({
                 }}
               >
                 <span style={{ fontSize: 9.5, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{limitNum}</span>
-                <span style={{ fontSize: 7.5, fontWeight: 700, letterSpacing: '0.06em' }}>MAX</span>
+                <span style={{ fontSize: 7.5, fontWeight: 700, letterSpacing: '0.06em' }}>{t('hud.common.maxBadge')}</span>
               </button>
             );
           })() : null}
@@ -462,14 +472,14 @@ function ChamferHudBody({
       </HudField>
 
       {effectiveMode === 'twoDistance' ? (
-        <HudField label="Dist 2" hideLabelInHorizontal>
+        <HudField label={t('hud.common.dist2')} hideLabelInHorizontal>
           <HudPair>
             <label style={adaptiveFieldBoxStyle('solid', hot === 'd2', layout)}>
               <VariableOfferInput
                 ref={d2Ref}
                 value={distance2.replace(/mm$/i, '')}
                 placeholder="0"
-                aria-label="Chamfer distance 2 in millimeters"
+                aria-label={t('hud.chamfer.dist2Aria')}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -488,13 +498,13 @@ function ChamferHudBody({
       ) : null}
 
       {!(edgesCount === 0 && vertices.length > 0) && (
-        <HudSection title="Corner" divided={isVertical}>
-          <HudSegmented connected ariaLabel="Chamfer corner flavor">
+        <HudSection title={t('hud.common.corner')} divided={isVertical}>
+          <HudSegmented connected ariaLabel={t('hud.chamfer.cornerAria')}>
             {(
               [
-                ['patch', 'Patch'],
-                ['mitre', 'Mitre'],
-                ['setback', 'Blend'],
+                ['patch', t('hud.common.patch')],
+                ['mitre', t('hud.common.mitre')],
+                ['setback', t('hud.chamfer.blend')],
               ] as const
             ).map(([id, label]) => {
               const disabled =
@@ -508,16 +518,16 @@ function ChamferHudBody({
                   aria-pressed={cornerFlavor === id}
                   title={
                     id === 'patch'
-                      ? 'Standard bevel corner patch'
+                      ? t('hud.chamfer.cornerPatchTip')
                       : id === 'mitre'
                         ? canMitre
-                          ? 'Sharp mitred seams (3 convex or 3 concave edges meeting at a corner)'
-                          : 'Select all 3 edges meeting at a corner to use Mitre'
+                          ? t('hud.chamfer.cornerMitreTip')
+                          : t('hud.fillet.cornerMitreDisabled')
                         : effectiveMode === 'twoDistance'
-                          ? 'Two Distances does not support Blend'
+                          ? t('hud.chamfer.cornerBlendTwoDistDisabled')
                           : canSetback
-                            ? 'Smooth blended setback corner (3+ edges meeting at a corner)'
-                            : 'Select all 3+ edges meeting at a corner to use Blend'
+                            ? t('hud.chamfer.cornerBlendTip')
+                            : t('hud.chamfer.cornerBlendDisabled')
                   }
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => setCornerFlavor(id)}
@@ -536,32 +546,32 @@ function ChamferHudBody({
       )}
 
       {!(edgesCount === 0 && vertices.length > 0) && wallInfo.pairCount > 0 && (
-        <HudSection title="Wall" divided={isVertical}>
-          <HudSegmented connected ariaLabel="Uniform wall thickness chamfer">
+        <HudSection title={t('hud.common.wall')} divided={isVertical}>
+          <HudSegmented connected ariaLabel={t('hud.chamfer.wallAria')}>
             {concentricWall && (
               <button
                 type="button"
                 title={
                   concentricWallRef === 'outer'
-                    ? 'Distance controls Outer corner — click to swap so Distance controls Inner corner'
-                    : 'Distance controls Inner corner — click to swap so Distance controls Outer corner'
+                    ? t('hud.chamfer.wallSwapOuterTip')
+                    : t('hud.chamfer.wallSwapInnerTip')
                 }
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => swapConcentricWallRef()}
                 style={adaptiveModeBtnStyle('solid', false, layout, { height: 26 })}
               >
-                {concentricWallRef === 'outer' ? 'Outer ⇄' : 'Inner ⇄'}
+                {concentricWallRef === 'outer' ? t('hud.common.outerSwap') : t('hud.common.innerSwap')}
               </button>
             )}
             <button
               type="button"
               aria-pressed={concentricWall}
-              title="Keep uniform wall thickness across paired outer/inner corners"
+              title={t('hud.chamfer.wallUniformTip')}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => setConcentricWall(!concentricWall)}
               style={adaptiveModeBtnStyle('solid', concentricWall, layout, { height: 26 })}
             >
-              Uniform
+              {t('hud.common.uniform')}
             </button>
           </HudSegmented>
           {concentricWall && layout === 'vertical' && (
@@ -586,41 +596,72 @@ function ChamferHudBody({
                       const in2 = baseD2Mm - d2Delta;
                       return in1 >= 0.05 && in2 >= 0.05 ? (
                         <>
-                          Out {formatLength(baseD1Mm, displayUnit)}×{formatLength(baseD2Mm, displayUnit)} · In{' '}
-                          {formatLength(in1, displayUnit)}×{formatLength(in2, displayUnit)}
+                          {t('hud.chamfer.wallOutIn2d', {
+                            out1: formatLength(baseD1Mm, displayUnit),
+                            out2: formatLength(baseD2Mm, displayUnit),
+                            in1: formatLength(in1, displayUnit),
+                            in2: formatLength(in2, displayUnit),
+                          })}
                         </>
                       ) : (
                         <>
-                          Out {formatLength(baseD1Mm, displayUnit)}×{formatLength(baseD2Mm, displayUnit)} · In sharp
+                          {t('hud.chamfer.wallOutSharp2d', {
+                            out1: formatLength(baseD1Mm, displayUnit),
+                            out2: formatLength(baseD2Mm, displayUnit),
+                          })}
                         </>
                       );
                     }
                     return (
                       <>
-                        Out {formatLength(baseD1Mm + d1Delta, displayUnit)}×{formatLength(baseD2Mm + d2Delta, displayUnit)} · In{' '}
-                        {formatLength(baseD1Mm, displayUnit)}×{formatLength(baseD2Mm, displayUnit)}
+                        {t('hud.chamfer.wallOutIn2d', {
+                          out1: formatLength(baseD1Mm + d1Delta, displayUnit),
+                          out2: formatLength(baseD2Mm + d2Delta, displayUnit),
+                          in1: formatLength(baseD1Mm, displayUnit),
+                          in2: formatLength(baseD2Mm, displayUnit),
+                        })}
                       </>
                     );
                   })()
                 ) : concentricWallRef === 'outer' ? (
                   baseD1Mm - kUniform * wallInfo.wallThicknessMm >= 0.05 ? (
                     <>
-                      Out {formatLength(baseD1Mm, displayUnit)} · In{' '}
-                      {formatLength(baseD1Mm - kUniform * wallInfo.wallThicknessMm, displayUnit)}
+                      {t('hud.fillet.wallOutIn', {
+                        out: formatLength(baseD1Mm, displayUnit),
+                        inVal: formatLength(baseD1Mm - kUniform * wallInfo.wallThicknessMm, displayUnit),
+                      })}
                     </>
                   ) : (
-                    <>Out {formatLength(baseD1Mm, displayUnit)} · In sharp</>
+                    <>{t('hud.fillet.wallOutSharp', { out: formatLength(baseD1Mm, displayUnit) })}</>
                   )
                 ) : (
                   <>
-                    Out {formatLength(baseD1Mm + kUniform * wallInfo.wallThicknessMm, displayUnit)} · In{' '}
-                    {formatLength(baseD1Mm, displayUnit)}
+                    {t('hud.fillet.wallOutIn', {
+                      out: formatLength(baseD1Mm + kUniform * wallInfo.wallThicknessMm, displayUnit),
+                      inVal: formatLength(baseD1Mm, displayUnit),
+                    })}
                   </>
                 )
               ) : wallInfo.wallThicknessMm !== null ? (
-                <>Wall {formatLength(wallInfo.wallThicknessMm, displayUnit)} ({wallInfo.pairCount} {wallInfo.pairCount === 1 ? 'pair' : 'pairs'})</>
+                <>
+                  {wallInfo.pairCount === 1
+                    ? t('hud.common.wallPairsSingle', {
+                        thickness: formatLength(wallInfo.wallThicknessMm, displayUnit),
+                        count: wallInfo.pairCount,
+                      })
+                    : t('hud.common.wallPairsPlural', {
+                        thickness: formatLength(wallInfo.wallThicknessMm, displayUnit),
+                        count: wallInfo.pairCount,
+                      })}
+                </>
               ) : (
-                <>{wallInfo.pairCount} wall pairs ({formatLength(wallInfo.minWallThicknessMm ?? 0, displayUnit)}–{formatLength(wallInfo.maxWallThicknessMm ?? 0, displayUnit)})</>
+                <>
+                  {t('hud.common.wallPairsRange', {
+                    count: wallInfo.pairCount,
+                    min: formatLength(wallInfo.minWallThicknessMm ?? 0, displayUnit),
+                    max: formatLength(wallInfo.maxWallThicknessMm ?? 0, displayUnit),
+                  })}
+                </>
               )}
             </div>
           )}
@@ -631,8 +672,8 @@ function ChamferHudBody({
         <HudCheckbox
           checked={tangentChain}
           onChange={setTangentChain}
-          label="Tangent Chain"
-          title="Automatically follow smooth tangent-connected edges when clicking an edge"
+          label={t('hud.common.tangentChain')}
+          title={t('hud.fillet.tangentChainTip')}
         />
       )}
 
@@ -658,11 +699,11 @@ function ChamferHudBody({
             padding: '0 2px',
           }}
         >
-          <span>Angle: <strong style={{ color: cssVar('text'), fontVariantNumeric: 'tabular-nums' }}>{chamferAngleLabel}</strong></span>
+          <span>{t('hud.chamfer.anglePrefix')} <strong style={{ color: cssVar('text'), fontVariantNumeric: 'tabular-nums' }}>{chamferAngleLabel}</strong></span>
           {overhangWarn ? (
             <span
               role="status"
-              title={`Chamfer creates a ${overhangWarn.maxDeg}° overhang (printer limit ${overhangWarn.limitDeg}°)`}
+              title={t('hud.chamfer.overhangTitle', { maxDeg: overhangWarn.maxDeg, limitDeg: overhangWarn.limitDeg })}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -678,7 +719,7 @@ function ChamferHudBody({
               }}
             >
               <AlertTriangle size={11} />
-              <span>{overhangWarn.maxDeg}° overhang</span>
+              <span>{t('hud.common.overhangShort', { deg: overhangWarn.maxDeg })}</span>
             </span>
           ) : null}
         </div>
@@ -689,9 +730,9 @@ function ChamferHudBody({
           type="submit"
           disabled={totalSelected === 0}
           style={{ ...hudCommitBtnStyle('solid', totalSelected === 0), height: 26, padding: '0 11px' }}
-          title={totalSelected === 0 ? 'Select edges or corners first' : 'Apply chamfer (Enter)'}
+          title={totalSelected === 0 ? t('hud.fillet.selectFirst') : t('hud.chamfer.applyEnter')}
         >
-          OK
+          {t('common.ok')}
         </button>
       </HudActions>
     </>

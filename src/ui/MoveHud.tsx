@@ -25,6 +25,7 @@ import { VariableOfferInput } from './VariableOfferInput';
 import { hudAccent, hudCommitBtnStyle } from './hudStyles';
 import { cssVar } from './theme';
 import { useDisplayLengthUnit } from './UnitLabel';
+import { useT } from '../i18n';
 
 const ALL_INPUT_IDS: readonly MoveDragInputId[] = [
   'move-active',
@@ -36,12 +37,8 @@ const ALL_INPUT_IDS: readonly MoveDragInputId[] = [
   'move-rz',
 ];
 
-const MOVE_MODE_TABS = [
-  { id: 'body', label: 'Bodies', title: 'Move or rotate whole bodies' },
-  { id: 'faces', label: 'Faces', title: 'Move or rotate selected faces' },
-] as const;
-
 export function MoveHud() {
+  const t = useT();
   const active = useMoveStore((s) => s.active);
   const target = useMoveStore((s) => s.target);
   const moveType = useMoveStore((s) => s.moveType);
@@ -88,24 +85,28 @@ export function MoveHud() {
 
   const hasPick = target === 'faces' ? faces.length > 0 : bodyIds.length > 0;
   const displayError = error ?? (target === 'faces' ? previewError : null);
+  const modeTabs = [
+    { id: 'body', label: t('hud.common.bodies'), title: t('hud.move.tabBodiesTitle') },
+    { id: 'faces', label: t('hud.common.faces'), title: t('hud.move.tabFacesTitle') },
+  ] as const;
 
   return (
     <ToolHudShell
       category="solid"
       toolId="move"
-      title="Move"
+      title={t('hud.move.title')}
       autoHeight
       phoneHeaderSlot={
         <HudTabs
-          ariaLabel="Move target"
+          ariaLabel={t('hud.move.targetAria')}
           activeId={target}
           onChange={(id) => setTarget(id as typeof target)}
-          tabs={MOVE_MODE_TABS}
+          tabs={modeTabs}
         />
       }
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel move"
+      closeLabel={t('hud.move.cancel')}
       error={displayError}
     >
       <MoveHudBody
@@ -177,6 +178,7 @@ function MoveHudBody({
   setCopy: (copy: boolean) => void;
   setEditText: (text: string) => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const displayUnit = useDisplayLengthUnit();
   const isVertical = layout === 'vertical';
@@ -185,15 +187,15 @@ function MoveHudBody({
   const pickLabel =
     target === 'faces'
       ? faceCount > 0
-        ? `Faces (${faceCount})`
-        : 'Select faces'
+        ? t('hud.common.facesCount', { count: faceCount })
+        : t('hud.common.selectFaces')
       : bodyCount > 0
-        ? `Bodies (${bodyCount})`
-        : 'Select bodies';
+        ? t('hud.common.bodiesCount', { count: bodyCount })
+        : t('hud.common.selectBodies');
 
   const selectionRow = (
     <div style={isVertical ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
-      <HudSteps ariaLabel="Move selection step">
+      <HudSteps ariaLabel={t('hud.move.selectionStepAria')}>
         <span
           data-step-state={hasPick ? 'done' : 'active'}
           style={hudStepSegmentStateStyle('solid', !hasPick, hasPick, false, isVertical)}
@@ -206,10 +208,10 @@ function MoveHudBody({
             }}
             title={
               hasPick
-                ? `Selection complete (${target === 'faces' ? faceCount : bodyCount} selected)`
+                ? t('hud.move.selectionComplete', { count: target === 'faces' ? faceCount : bodyCount })
                 : target === 'faces'
-                  ? 'Required — Click faces in the viewport to move'
-                  : 'Required — Click bodies in the viewport to move'
+                  ? t('hud.move.reqFaces')
+                  : t('hud.move.reqBodies')
             }
           >
             <HudStepBadge step={1} active={!hasPick} done={hasPick} />
@@ -218,7 +220,7 @@ function MoveHudBody({
           {hasPick && (
             <button
               type="button"
-              aria-label={target === 'faces' ? 'Clear faces' : 'Clear bodies'}
+              aria-label={target === 'faces' ? t('hud.move.clearFaces') : t('hud.move.clearBodies')}
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 event.preventDefault();
@@ -226,7 +228,7 @@ function MoveHudBody({
                 clearPicks();
               }}
               style={clearBtnStyle}
-              title={target === 'faces' ? 'Clear selected faces' : 'Clear selected bodies'}
+              title={target === 'faces' ? t('hud.common.clearSelectedFaces') : t('hud.common.clearSelectedBodies')}
             >
               ×
             </button>
@@ -236,14 +238,19 @@ function MoveHudBody({
     </div>
   );
 
+  const modeTabs = [
+    { id: 'body', label: t('hud.common.bodies'), title: t('hud.move.tabBodiesTitle') },
+    { id: 'faces', label: t('hud.common.faces'), title: t('hud.move.tabFacesTitle') },
+  ] as const;
+
   return (
     <>
       {!isPhoneHorizontal && (
         <HudTabs
-          ariaLabel="Move target"
+          ariaLabel={t('hud.move.targetAria')}
           activeId={target}
           onChange={(id) => setTarget(id as typeof target)}
-          tabs={MOVE_MODE_TABS}
+          tabs={modeTabs}
         />
       )}
 
@@ -256,8 +263,8 @@ function MoveHudBody({
       )}
 
       {target === 'body' && (
-        <HudSection title="Mode" divided={isVertical}>
-          <HudSegmented connected ariaLabel="Move type">
+        <HudSection title={t('hud.common.mode')} divided={isVertical}>
+          <HudSegmented connected ariaLabel={t('hud.move.typeAria')}>
             <button
               type="button"
               aria-pressed={moveType === 'free'}
@@ -265,7 +272,7 @@ function MoveHudBody({
               onClick={() => setMoveType('free')}
               style={adaptiveModeBtnStyle('solid', moveType === 'free', layout, { height: 26 })}
             >
-              Free Move
+              {t('hud.move.freeMove')}
             </button>
             <button
               type="button"
@@ -274,7 +281,7 @@ function MoveHudBody({
               onClick={() => setMoveType('pointToPoint')}
               style={adaptiveModeBtnStyle('solid', moveType === 'pointToPoint', layout, { height: 26 })}
             >
-              Point to Point
+              {t('hud.move.pointToPoint')}
             </button>
           </HudSegmented>
         </HudSection>
@@ -292,13 +299,13 @@ function MoveHudBody({
                   color: p2pOrigin ? cssVar('text') : hasPick ? hudAccent('solid') : cssVar('text-muted'),
                 }}
               >
-                {p2pOrigin ? 'Start point set' : 'Click start point'}
+                {p2pOrigin ? t('hud.move.startPointSet') : t('hud.move.clickStartPoint')}
               </span>
             </span>
             {p2pOrigin && (
               <button
                 type="button"
-                aria-label="Clear origin point"
+                aria-label={t('hud.move.clearOriginPoint')}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={clearP2pOrigin}
                 style={clearBtnStyle}
@@ -318,13 +325,13 @@ function MoveHudBody({
                     color: p2pTargetLocked ? cssVar('text') : hudAccent('solid'),
                   }}
                 >
-                  {p2pTargetLocked ? 'Moved (Enter to apply)' : 'Click target point'}
+                  {p2pTargetLocked ? t('hud.move.movedEnter') : t('hud.move.clickTargetPoint')}
                 </span>
               </span>
               {p2pTargetLocked && (
                 <button
                   type="button"
-                  aria-label="Re-pick target point"
+                  aria-label={t('hud.move.repickTargetPoint')}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={clearP2pTarget}
                   style={clearBtnStyle}
@@ -337,7 +344,7 @@ function MoveHudBody({
         </div>
       ) : isVertical ? (
         activeEdit ? (
-          <HudField label={activeEdit.kind === 'translate' ? 'Distance' : 'Angle'}>
+          <HudField label={activeEdit.kind === 'translate' ? t('hud.common.distance') : t('hud.common.angle')}>
             <HudPair>
               <VariableOfferInput
                 ref={inputRef}
@@ -346,7 +353,7 @@ function MoveHudBody({
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
-                aria-label={activeEdit.kind === 'translate' ? 'Move distance' : 'Move rotation degrees'}
+                aria-label={activeEdit.kind === 'translate' ? t('hud.move.distanceAria') : t('hud.move.rotationAria')}
                 onFocus={() => setFieldHot(true)}
                 onBlur={() => setFieldHot(false)}
                 onChange={(event) => setEditText(event.target.value)}
@@ -361,10 +368,10 @@ function MoveHudBody({
         ) : (
           <div style={{ fontSize: 11, color: cssVar('text-muted') }}>
             {hasPick
-              ? 'Drag triad arrow or ring'
+              ? t('hud.move.dragTriad')
               : target === 'faces'
-                ? 'Select faces to move'
-                : 'Select bodies to move'}
+                ? t('hud.move.selectFacesToMove')
+                : t('hud.move.selectBodiesToMove')}
           </div>
         )
       ) : (
@@ -378,7 +385,7 @@ function MoveHudBody({
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
-                aria-label={activeEdit.kind === 'translate' ? 'Move distance' : 'Move rotation degrees'}
+                aria-label={activeEdit.kind === 'translate' ? t('hud.move.distanceAria') : t('hud.move.rotationAria')}
                 onFocus={() => setFieldHot(true)}
                 onBlur={() => setFieldHot(false)}
                 onChange={(event) => setEditText(event.target.value)}
@@ -394,8 +401,8 @@ function MoveHudBody({
         <HudCheckbox
           checked={copy}
           onChange={setCopy}
-          label="Copy body"
-          title="Keep original body and create a moved copy on Enter/OK"
+          label={t('hud.move.copyBody')}
+          title={t('hud.move.copyBodyTitle')}
         />
       )}
 
@@ -406,13 +413,13 @@ function MoveHudBody({
           style={commitBtnStyle(!hasPick)}
           title={
             hasPick
-              ? 'Apply move (Enter)'
+              ? t('hud.move.applyEnter')
               : target === 'faces'
-                ? 'Select faces to move first'
-                : 'Select bodies to move first'
+                ? t('hud.move.selectFacesFirst')
+                : t('hud.move.selectBodiesFirst')
           }
         >
-          OK
+          {t('common.ok')}
         </button>
       </HudActions>
     </>

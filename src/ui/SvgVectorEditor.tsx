@@ -25,6 +25,7 @@ import {
   type SvgPolyline,
   type Vec2,
 } from '../core/io/svgImport';
+import { useT } from '../i18n';
 import { cssVar } from './theme';
 
 export type VectorTool = 'select' | 'line' | 'curve' | 'delete' | 'pan';
@@ -125,6 +126,7 @@ export function SvgVectorEditor({
   onCommitPaths: (nextPaths: SvgPolyline[]) => void;
   fillHeight?: boolean;
 }) {
+  const t = useT();
   const svgRef = useRef<SVGSVGElement | null>(null);
   const baseVb = useMemo(() => defaultViewBox(widthMm, heightMm), [widthMm, heightMm]);
   const [vb, setVb] = useState<ViewBoxRect>(baseVb);
@@ -837,38 +839,38 @@ export function SvgVectorEditor({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-          <ToolBtn active={tool === 'select'} onClick={() => { setTool('select'); setDraftChain([]); }} title="Select / Drag Nodes / Marquee (V)">
+          <ToolBtn active={tool === 'select'} onClick={() => { setTool('select'); setDraftChain([]); }} title={t('paf.svg.selectTitle')}>
             <MousePointer size={13} />
-            <span>Select / Drag</span>
+            <span>{t('paf.svg.selectDrag')}</span>
           </ToolBtn>
-          <ToolBtn active={tool === 'line'} onClick={() => { setTool('line'); setDraftChain([]); }} title="Add Line with Snap (L)">
+          <ToolBtn active={tool === 'line'} onClick={() => { setTool('line'); setDraftChain([]); }} title={t('paf.svg.lineTitle')}>
             <PenLine size={13} />
-            <span>Line</span>
+            <span>{t('paf.svg.line')}</span>
           </ToolBtn>
-          <ToolBtn active={tool === 'curve'} onClick={() => { setTool('curve'); setDraftChain([]); }} title="Add Spline / Curve (C) — Double-click or Enter to finish">
+          <ToolBtn active={tool === 'curve'} onClick={() => { setTool('curve'); setDraftChain([]); }} title={t('paf.svg.curveTitle')}>
             <Spline size={13} />
-            <span>Curve</span>
+            <span>{t('paf.svg.curve')}</span>
           </ToolBtn>
-          <ToolBtn active={tool === 'delete'} danger onClick={() => { setTool('delete'); setDraftChain([]); }} title="Delete Segment (D)">
+          <ToolBtn active={tool === 'delete'} danger onClick={() => { setTool('delete'); setDraftChain([]); }} title={t('paf.svg.deleteTitle')}>
             <Trash2 size={13} />
-            <span>Delete</span>
+            <span>{t('common.delete')}</span>
           </ToolBtn>
-          <ToolBtn active={tool === 'pan'} onClick={() => setTool('pan')} title="Pan View (H or Space+Drag / Middle-Drag)">
+          <ToolBtn active={tool === 'pan'} onClick={() => setTool('pan')} title={t('paf.svg.panTitle')}>
             <Hand size={13} />
           </ToolBtn>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-          <ToolBtn active={snapEnabled} onClick={() => setSnapEnabled((s) => !s)} title="Snap to Endpoints & Vertices">
+          <ToolBtn active={snapEnabled} onClick={() => setSnapEnabled((s) => !s)} title={t('paf.svg.snapTitle')}>
             <Magnet size={13} />
-            <span>Snap</span>
+            <span>{t('paf.svg.snap')}</span>
           </ToolBtn>
           <ToolBtn
             active={showOpenGaps}
             onClick={() => setShowOpenGaps((g) => !g)}
-            title="Highlight unclosed open-loop endpoints in amber"
+            title={t('paf.svg.gapsTitle')}
           >
-            <span>Gaps ({openEndpoints.length})</span>
+            <span>{t('paf.svg.gapsCount', { count: openEndpoints.length })}</span>
           </ToolBtn>
 
           {selectedSegs.length > 0 ? (
@@ -886,7 +888,11 @@ export function SvgVectorEditor({
                 onCommitPaths(next);
               }}
               style={toolbarMiniBtnStyle(true)}
-              title={`Delete ${selectedSegs.length} selected segment${selectedSegs.length === 1 ? '' : 's'} (Del)`}
+              title={
+                selectedSegs.length === 1
+                  ? t('paf.svg.deleteSegOne')
+                  : t('paf.svg.deleteSegMany', { count: selectedSegs.length })
+              }
             >
               <Trash2 size={12} />
               {selectedSegs.length > 1 ? <span style={{ marginLeft: 3 }}>{selectedSegs.length}</span> : null}
@@ -898,7 +904,7 @@ export function SvgVectorEditor({
             disabled={!canUndo}
             onClick={onUndo}
             style={{ ...toolbarMiniBtnStyle(false), opacity: canUndo ? 1 : 0.38 }}
-            title="Undo (Ctrl+Z)"
+            title={t('paf.svg.undoTitle')}
           >
             <Undo2 size={13} />
           </button>
@@ -907,21 +913,21 @@ export function SvgVectorEditor({
             disabled={!canRedo}
             onClick={onRedo}
             style={{ ...toolbarMiniBtnStyle(false), opacity: canRedo ? 1 : 0.38 }}
-            title="Redo (Ctrl+Shift+Z)"
+            title={t('paf.svg.redoTitle')}
           >
             <Redo2 size={13} />
           </button>
 
-          <button type="button" onClick={() => zoomBy(1 / 1.35)} style={toolbarMiniBtnStyle(false)} title="Zoom in">
+          <button type="button" onClick={() => zoomBy(1 / 1.35)} style={toolbarMiniBtnStyle(false)} title={t('paf.svg.zoomIn')}>
             <ZoomIn size={13} />
           </button>
           <span style={{ fontSize: 11, color: cssVar('text-muted'), minWidth: 36, textAlign: 'center' }}>
             {zoomPct}%
           </span>
-          <button type="button" onClick={() => zoomBy(1.35)} style={toolbarMiniBtnStyle(false)} title="Zoom out">
+          <button type="button" onClick={() => zoomBy(1.35)} style={toolbarMiniBtnStyle(false)} title={t('paf.svg.zoomOut')}>
             <ZoomOut size={13} />
           </button>
-          <button type="button" onClick={() => setVb(baseVb)} style={toolbarMiniBtnStyle(false)} title="Fit to screen">
+          <button type="button" onClick={() => setVb(baseVb)} style={toolbarMiniBtnStyle(false)} title={t('paf.svg.fitScreen')}>
             <Maximize2 size={12} />
           </button>
         </div>
@@ -1119,16 +1125,16 @@ export function SvgVectorEditor({
       >
         <span>
           {tool === 'select'
-            ? 'Drag box L→R (inside) or R→L (touching) · Drag nodes to snap · Del removes selected'
+            ? t('paf.svg.hintSelect')
             : tool === 'line'
-              ? 'Click start & end points to draw lines (snaps to endpoints; right-click/Esc stops)'
+              ? t('paf.svg.hintLine')
               : tool === 'curve'
-                ? 'Click points along curve, double-click or Enter to finish'
+                ? t('paf.svg.hintCurve')
                 : tool === 'delete'
-                  ? 'Click any segment to delete it'
-                  : 'Drag to pan'}
+                  ? t('paf.svg.hintDelete')
+                  : t('paf.svg.hintPan')}
         </span>
-        <span>Pinch / Wheel = Zoom · Two-finger / Space+Drag = Pan</span>
+        <span>{t('paf.svg.hintNav')}</span>
       </div>
     </div>
   );

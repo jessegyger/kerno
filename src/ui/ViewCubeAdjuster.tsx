@@ -4,6 +4,7 @@ import { BookmarkCheck, Check, Home, RotateCcw, SlidersHorizontal } from 'lucide
 import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
 import { Z_MENU } from './windowFocus';
+import { useT } from '../i18n';
 
 export interface ViewCubeAdjustAnchor {
   x: number;
@@ -41,6 +42,7 @@ export function ViewCubeAdjuster({
   onSetHome,
   onResetHome,
 }: ViewCubeAdjusterProps) {
+  const t = useT();
   const viewCube = useSettingsStore((s) => s.viewCube);
   const resetViewCube = useSettingsStore((s) => s.resetViewCube);
   const homeView = useSettingsStore((s) => (designId ? s.homeViewsByDesign[designId] ?? null : null));
@@ -105,7 +107,7 @@ export function ViewCubeAdjuster({
     <div
       ref={menuRef}
       role="menu"
-      aria-label="ViewCube menu"
+      aria-label={t('hudB.viewCube.menuAria')}
       style={{ ...menuBox, left: menuLeft, top: menuTop, zIndex: Z_MENU }}
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
@@ -122,7 +124,7 @@ export function ViewCubeAdjuster({
             style={menuItemBtn}
           >
             <Home size={13} style={{ color: cssVar('accent'), flexShrink: 0 }} />
-            <span>Go to Home View</span>
+            <span>{t('hudB.viewCube.goHome')}</span>
           </button>
           <button
             type="button"
@@ -134,7 +136,7 @@ export function ViewCubeAdjuster({
             style={menuItemBtn}
           >
             <BookmarkCheck size={13} style={{ color: cssVar('text-muted'), flexShrink: 0 }} />
-            <span>Set Current View as Home</span>
+            <span>{t('hudB.viewCube.setHome')}</span>
           </button>
           <button
             type="button"
@@ -147,7 +149,7 @@ export function ViewCubeAdjuster({
             style={{ ...menuItemBtn, opacity: homeView ? 1 : 0.42, cursor: homeView ? 'pointer' : 'default' }}
           >
             <RotateCcw size={13} style={{ color: cssVar('text-muted'), flexShrink: 0 }} />
-            <span>Reset Home View</span>
+            <span>{t('hudB.viewCube.resetHome')}</span>
           </button>
           <div style={menuDivider} />
           <button
@@ -167,14 +169,14 @@ export function ViewCubeAdjuster({
                 flexShrink: 0,
               }}
             />
-            <span>Show Home Icon on Hover</span>
+            <span>{t('hudB.viewCube.showHomeOnHover')}</span>
           </button>
           <div style={menuDivider} />
           {(
             [
-              ['isometric', 'Orthographic'],
-              ['perspective', 'Perspective'],
-              ['perspective-ortho', 'Perspective with Ortho Faces'],
+              ['isometric', t('hudB.viewCube.orthographic')],
+              ['perspective', t('hudB.viewCube.perspective')],
+              ['perspective-ortho', t('hudB.viewCube.perspectiveOrtho')],
             ] as const
           ).map(([mode, label]) => (
             <button
@@ -209,7 +211,7 @@ export function ViewCubeAdjuster({
             style={menuItemBtn}
           >
             <SlidersHorizontal size={13} style={{ color: cssVar('accent'), flexShrink: 0 }} />
-            <span>Adjust Cube…</span>
+            <span>{t('hudB.viewCube.adjustCube')}</span>
           </button>
           <button
             type="button"
@@ -222,7 +224,7 @@ export function ViewCubeAdjuster({
             style={{ ...menuItemBtn, opacity: isCustomized ? 1 : 0.42, cursor: isCustomized ? 'pointer' : 'default' }}
           >
             <RotateCcw size={13} style={{ color: cssVar('text-muted'), flexShrink: 0 }} />
-            <span>Reset Cube</span>
+            <span>{t('hudB.viewCube.resetCube')}</span>
           </button>
     </div>
   ) : null;
@@ -233,7 +235,7 @@ export function ViewCubeAdjuster({
       {adjustOpen && anchor && (
         <div
           role="toolbar"
-          aria-label="Adjust ViewCube"
+          aria-label={t('hudB.viewCube.adjustAria')}
           style={{ ...attachedBar, left: pillLeft, top: pillTop }}
           onPointerDown={(e) => e.stopPropagation()}
         >
@@ -241,15 +243,15 @@ export function ViewCubeAdjuster({
           <button
             type="button"
             disabled={!isCustomized}
-            title="Reset size and position"
+            title={t('hudB.viewCube.resetTip')}
             onClick={() => resetViewCube(activeMobile ? 'mobile' : 'desktop')}
             style={{ ...secondaryBtn, opacity: isCustomized ? 1 : 0.45, cursor: isCustomized ? 'pointer' : 'default' }}
           >
             <RotateCcw size={11} />
-            Reset
+            {t('common.reset')}
           </button>
           <button type="button" onClick={onCloseAdjust} style={primaryBtn}>
-            Done
+            {t('common.done')}
           </button>
         </div>
       )}

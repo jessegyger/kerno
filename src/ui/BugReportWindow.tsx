@@ -55,6 +55,7 @@ import {
 } from '../core/diagnostics/bugLogs';
 import { serializeGcad } from '../core/document/format';
 import { sanitizeFileName } from '../core/io/fileActions';
+import { t as i18nT, useT } from '../i18n';
 import { useKernelStore } from '../kernel/client';
 import { GEOMETRY_EPOCH } from '../kernel/geometryVersion';
 import { usePerfLogStore } from '../session/perfLogStore';
@@ -456,23 +457,23 @@ function downloadJsonFile(obj: unknown, filename: string): void {
 }
 
 function sourceLabel(src: CapturedScreenshot['source']): string {
-  if (src === 'screen') return 'Full screen';
-  if (src === 'viewport') return '3D only';
-  if (src === 'paste') return 'Pasted';
-  return 'Uploaded';
+  if (src === 'screen') return i18nT('ws.bug.sourceScreen');
+  if (src === 'viewport') return i18nT('ws.bug.sourceViewport');
+  if (src === 'paste') return i18nT('ws.bug.sourcePaste');
+  return i18nT('ws.bug.sourceUpload');
 }
 
 function formatReportAge(iso: string): string {
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return iso.slice(0, 10);
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return 'just now';
+  if (diffSec < 60) return i18nT('ws.bug.ageJustNow');
   const min = Math.floor(diffSec / 60);
-  if (min < 60) return `${min}m ago`;
+  if (min < 60) return i18nT('ws.bug.ageMin', { n: min });
   const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr}h ago`;
+  if (hr < 24) return i18nT('ws.bug.ageHr', { n: hr });
   const days = Math.floor(hr / 24);
-  if (days < 14) return `${days}d ago`;
+  if (days < 14) return i18nT('ws.bug.ageDay', { n: days });
   try {
     return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   } catch {
@@ -481,6 +482,7 @@ function formatReportAge(iso: string): string {
 }
 
 export const BugReportWindow: React.FC = () => {
+  const t = useT();
   const open = useBugReportStore((s) => s.open);
   const activeTab = useBugReportStore((s) => s.activeTab);
   const setActiveTab = useBugReportStore((s) => s.setActiveTab);
@@ -601,7 +603,7 @@ export const BugReportWindow: React.FC = () => {
     setVideos((prev) => {
       if (prev.length >= BUG_MAX_VIDEOS) {
         URL.revokeObjectURL(next.objectUrl);
-        setSubmitError(`Maximum of ${BUG_MAX_VIDEOS} video clips reached. Remove one to add another.`);
+        setSubmitError(i18nT('ws.bug.maxVideosError', { max: BUG_MAX_VIDEOS }));
         return prev;
       }
       return [...prev, next];
@@ -685,7 +687,7 @@ export const BugReportWindow: React.FC = () => {
     (shot: CapturedScreenshot) => {
       setScreenshots((prev) => {
         if (prev.length >= BUG_MAX_SCREENSHOTS) {
-          setSubmitError(`Maximum of ${BUG_MAX_SCREENSHOTS} screenshots reached. Remove one to add another.`);
+          setSubmitError(i18nT('ws.bug.maxShotsError', { max: BUG_MAX_SCREENSHOTS }));
           return prev;
         }
         return [...prev, shot];
@@ -710,13 +712,13 @@ export const BugReportWindow: React.FC = () => {
               if (shot) {
                 appendScreenshot(shot);
                 setSubmitError(null);
-                showToast('Screenshot pasted');
+                showToast(i18nT('ws.bug.screenshotPasted'));
               } else {
-                setSubmitError('Pasted image is too large (max 2 MB).');
+                setSubmitError(i18nT('ws.bug.pastedTooLarge'));
               }
             })
             .catch(() => {
-              setSubmitError('Could not read pasted image.');
+              setSubmitError(i18nT('ws.bug.pastedReadError'));
             });
           return;
         }
@@ -753,8 +755,8 @@ export const BugReportWindow: React.FC = () => {
         if (!canvas) return;
         const encoded = encodeCanvasToScreenshot(canvas, target.source);
         if (!encoded) {
-          if (list === 'followup') setFollowupError('Annotated screenshot exceeded the 2 MB limit.');
-          else setSubmitError('Annotated screenshot exceeded the 2 MB limit.');
+          if (list === 'followup') setFollowupError(i18nT('ws.bug.annotatedTooLarge'));
+          else setSubmitError(i18nT('ws.bug.annotatedTooLarge'));
           return;
         }
         setList((prev) =>
@@ -778,7 +780,7 @@ export const BugReportWindow: React.FC = () => {
 
   const handleCaptureFullScreen = useCallback(async () => {
     if (screenshots.length >= BUG_MAX_SCREENSHOTS) {
-      setSubmitError(`Maximum of ${BUG_MAX_SCREENSHOTS} screenshots reached. Remove one first.`);
+      setSubmitError(i18nT('ws.bug.maxShotsFirstError', { max: BUG_MAX_SCREENSHOTS }));
       return;
     }
     setCapturing('screen');
@@ -790,12 +792,12 @@ export const BugReportWindow: React.FC = () => {
       const shot = await captureFullAppScreenshot();
       if (shot) {
         appendScreenshot(shot);
-        showToast('Captured full screen (3D + tools & HUDs)');
+        showToast(i18nT('ws.bug.capturedFullScreen'));
       } else {
-        setSubmitError('Could not capture screen. Try Upload or Ctrl+V to paste a screenshot.');
+        setSubmitError(i18nT('ws.bug.captureScreenFailed'));
       }
     } catch {
-      setSubmitError('Screen capture failed. Try Upload or paste a screenshot (Ctrl+V).');
+      setSubmitError(i18nT('ws.bug.captureScreenError'));
     } finally {
       setHiddenForCapture(false);
       setCapturing(null);
@@ -804,7 +806,7 @@ export const BugReportWindow: React.FC = () => {
 
   const handleCaptureViewport = useCallback(async () => {
     if (screenshots.length >= BUG_MAX_SCREENSHOTS) {
-      setSubmitError(`Maximum of ${BUG_MAX_SCREENSHOTS} screenshots reached. Remove one first.`);
+      setSubmitError(i18nT('ws.bug.maxShotsFirstError', { max: BUG_MAX_SCREENSHOTS }));
       return;
     }
     setCapturing('viewport');
@@ -814,7 +816,7 @@ export const BugReportWindow: React.FC = () => {
         (await captureLiveViewport({ includeOverlays: false, maxDim: MAX_SCREENSHOT_DIM })) ??
         (await captureAiViewport('current'));
       if (!snap) {
-        setSubmitError('3D viewport snapshot is not available right now.');
+        setSubmitError(i18nT('ws.bug.viewportUnavailable'));
         return;
       }
       const dataUrl = `data:${snap.mimeType};base64,${snap.data}`;
@@ -823,7 +825,7 @@ export const BugReportWindow: React.FC = () => {
         const res = await fetch(dataUrl);
         const reencoded = await captureImageBlobToScreenshot(await res.blob(), 'viewport');
         if (!reencoded) {
-          setSubmitError('Captured viewport image exceeded 2 MB limit.');
+          setSubmitError(i18nT('ws.bug.viewportTooLarge'));
           return;
         }
         appendScreenshot(reencoded);
@@ -841,9 +843,9 @@ export const BugReportWindow: React.FC = () => {
           source: 'viewport',
         });
       }
-      showToast('Captured 3D viewport');
+      showToast(i18nT('ws.bug.capturedViewport'));
     } catch {
-      setSubmitError('Could not capture 3D viewport.');
+      setSubmitError(i18nT('ws.bug.captureViewportError'));
     } finally {
       setCapturing(null);
     }
@@ -876,12 +878,12 @@ export const BugReportWindow: React.FC = () => {
 
   const handleStartRecording = useCallback(async () => {
     if (videos.length >= BUG_MAX_VIDEOS) {
-      setSubmitError(`Maximum of ${BUG_MAX_VIDEOS} video clips reached. Remove one first.`);
+      setSubmitError(i18nT('ws.bug.maxVideosFirstError', { max: BUG_MAX_VIDEOS }));
       return;
     }
     const codec = pickSupportedVideoMime();
     if (!codec) {
-      setSubmitError('In-browser video recording is not supported here. Use Upload to attach a short screen recording.');
+      setSubmitError(i18nT('ws.bug.recordingUnsupported'));
       return;
     }
 
@@ -913,23 +915,23 @@ export const BugReportWindow: React.FC = () => {
         if (glCanvas && typeof glCanvas.captureStream === 'function') {
           stream = glCanvas.captureStream(20);
           source = 'canvas';
-          showToast('Recording 3D viewport (or use Upload for a full iOS screen recording)', 3200);
+          showToast(i18nT('ws.bug.recordingCanvasToast'), 3200);
         }
       }
     } catch (err) {
       setHiddenForCapture(false);
       const name = err instanceof Error ? err.name : '';
       if (name === 'NotAllowedError' || name === 'AbortError') {
-        setSubmitError('Screen recording was cancelled.');
+        setSubmitError(i18nT('ws.bug.recordingCancelled'));
       } else {
-        setSubmitError('Could not start screen recording. You can also Upload a short video clip.');
+        setSubmitError(i18nT('ws.bug.recordingStartError'));
       }
       return;
     }
 
     if (!stream) {
       setHiddenForCapture(false);
-      setSubmitError('Screen recording is unavailable in this browser. Use Upload to attach a short video.');
+      setSubmitError(i18nT('ws.bug.recordingUnavailable'));
       return;
     }
 
@@ -948,7 +950,7 @@ export const BugReportWindow: React.FC = () => {
         for (const t of stream.getTracks()) t.stop();
         recordingStreamRef.current = null;
         setHiddenForCapture(false);
-        setSubmitError('Could not initialize video recorder in this browser.');
+        setSubmitError(i18nT('ws.bug.recorderInitError'));
         return;
       }
     }
@@ -987,11 +989,11 @@ export const BugReportWindow: React.FC = () => {
       finish();
       const blob = new Blob(chunks, { type: codec.uploadMime });
       if (blob.size === 0) {
-        setSubmitError('Recording was empty. Please try again.');
+        setSubmitError(i18nT('ws.bug.recordingEmpty'));
         return;
       }
       if (blob.size > BUG_VIDEO_MAX_BYTES) {
-        setSubmitError(`Recorded clip (${formatBytes(blob.size)}) exceeded the 8 MB limit. Try a shorter clip.`);
+        setSubmitError(i18nT('ws.bug.recordingTooLarge', { size: formatBytes(blob.size) }));
         return;
       }
       void blobToBase64(blob)
@@ -1005,10 +1007,10 @@ export const BugReportWindow: React.FC = () => {
             durationSec,
             source,
           });
-          showToast(`Attached ${durationSec}s video clip (${formatBytes(blob.size)})`);
+          showToast(i18nT('ws.bug.attachedClipToast', { sec: durationSec, size: formatBytes(blob.size) }));
         })
         .catch(() => {
-          setSubmitError('Could not encode recorded video.');
+          setSubmitError(i18nT('ws.bug.encodeVideoError'));
         });
     };
 
@@ -1038,7 +1040,7 @@ export const BugReportWindow: React.FC = () => {
       for (const file of Array.from(fileList)) {
         if (file.type.startsWith('image/')) {
           if (remainingSlots <= 0) {
-            setSubmitError(`Maximum of ${BUG_MAX_SCREENSHOTS} screenshots reached.`);
+            setSubmitError(i18nT('ws.bug.maxShotsSimpleError', { max: BUG_MAX_SCREENSHOTS }));
             continue;
           }
           try {
@@ -1048,10 +1050,10 @@ export const BugReportWindow: React.FC = () => {
               addedImages += 1;
               remainingSlots -= 1;
             } else {
-              setSubmitError(`"${file.name}" is too large (max 2 MB per image).`);
+              setSubmitError(i18nT('ws.bug.imageTooLarge', { name: file.name }));
             }
           } catch {
-            setSubmitError(`Could not read image "${file.name}".`);
+            setSubmitError(i18nT('ws.bug.imageReadError', { name: file.name }));
           }
         } else if (
           file.type === 'video/mp4' ||
@@ -1060,11 +1062,11 @@ export const BugReportWindow: React.FC = () => {
           /\.(mp4|webm|mov)$/i.test(file.name)
         ) {
           if (remainingVideoSlots <= 0) {
-            setSubmitError(`Maximum of ${BUG_MAX_VIDEOS} video clips reached.`);
+            setSubmitError(i18nT('ws.bug.maxVideosSimpleError', { max: BUG_MAX_VIDEOS }));
             continue;
           }
           if (file.size > BUG_VIDEO_MAX_BYTES) {
-            setSubmitError(`Video "${file.name}" (${formatBytes(file.size)}) exceeds the 8 MB limit.`);
+            setSubmitError(i18nT('ws.bug.videoTooLarge', { name: file.name, size: formatBytes(file.size) }));
             continue;
           }
           const mimeType: CapturedVideo['mimeType'] =
@@ -1087,20 +1089,22 @@ export const BugReportWindow: React.FC = () => {
             addedVideos += 1;
             remainingVideoSlots -= 1;
           } catch {
-            setSubmitError(`Could not read video "${file.name}".`);
+            setSubmitError(i18nT('ws.bug.videoReadError', { name: file.name }));
           }
         } else {
-          setSubmitError(`Unsupported file "${file.name}". Attach images (PNG/JPG/WebP) or short MP4/WebM/MOV videos.`);
+          setSubmitError(i18nT('ws.bug.unsupportedFile', { name: file.name }));
         }
       }
       if (addedImages > 0 && addedVideos > 0) {
-        showToast(
-          `Attached ${addedImages} screenshot${addedImages === 1 ? '' : 's'} & ${addedVideos} video${addedVideos === 1 ? '' : 's'}`,
-        );
+        const img = i18nT(addedImages === 1 ? 'ws.bug.shotOne' : 'ws.bug.shotMany', { n: addedImages });
+        const vid = i18nT(addedVideos === 1 ? 'ws.bug.vidOne' : 'ws.bug.vidMany', { n: addedVideos });
+        showToast(i18nT('ws.bug.attachedBothToast', { img, vid }));
       } else if (addedImages > 0) {
-        showToast(`Attached ${addedImages} screenshot${addedImages === 1 ? '' : 's'}`);
+        const shots = i18nT(addedImages === 1 ? 'ws.bug.shotOne' : 'ws.bug.shotMany', { n: addedImages });
+        showToast(i18nT('ws.bug.attachedShotsToast', { shots }));
       } else if (addedVideos > 0) {
-        showToast(`Attached ${addedVideos} video clip${addedVideos === 1 ? '' : 's'}`);
+        const clips = i18nT(addedVideos === 1 ? 'ws.bug.clipOne' : 'ws.bug.clipMany', { n: addedVideos });
+        showToast(i18nT('ws.bug.attachedClipsToast', { clips }));
       }
     },
     [screenshots.length, videos.length, appendScreenshot, appendVideo, showToast],
@@ -1110,21 +1114,21 @@ export const BugReportWindow: React.FC = () => {
     async (includeKrno: boolean) => {
       const trimmed = description.trim();
       if (!trimmed) {
-        setSubmitError('Please describe what went wrong before submitting.');
+        setSubmitError(i18nT('ws.bug.describeBugError'));
         textareaRef.current?.focus();
         return;
       }
       if (trimmed.length > BUG_DESCRIPTION_MAX_CHARS) {
-        setSubmitError(`Description must be ${BUG_DESCRIPTION_MAX_CHARS} characters or fewer.`);
+        setSubmitError(i18nT('ws.bug.maxCharsError', { max: BUG_DESCRIPTION_MAX_CHARS }));
         return;
       }
       const trimmedEmail = contactEmail.trim();
       if (!user && trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
-        setSubmitError('Please enter a valid email address or leave it blank.');
+        setSubmitError(i18nT('ws.bug.invalidEmailError'));
         return;
       }
       if (includeKrno && krnoInfo.tooLarge) {
-        setSubmitError(`This .krno file (${formatBytes(krnoInfo.bytes)}) exceeds the 5 MB attachment limit.`);
+        setSubmitError(i18nT('ws.bug.krnoTooLargeError', { size: formatBytes(krnoInfo.bytes) }));
         return;
       }
 
@@ -1154,15 +1158,15 @@ export const BugReportWindow: React.FC = () => {
           allowPublicTest: includeKrno ? allowPublicTest : false,
         });
         if (!res.ok) {
-          setSubmitError(res.error || 'Could not submit report. Please try again.');
+          setSubmitError(res.error || i18nT('ws.bug.submitFailedError'));
           return;
         }
         setSubmittedId(res.id ?? 'submitted');
         notifyBugReportSubmitted();
         void loadMyReports(false);
-        showToast(kind === 'feature' ? 'Feature request submitted — thank you!' : 'Bug report submitted — thank you!');
+        showToast(kind === 'feature' ? i18nT('ws.bug.featureSubmittedToast') : i18nT('ws.bug.bugSubmittedToast'));
       } catch {
-        setSubmitError('Network error while submitting report.');
+        setSubmitError(i18nT('ws.bug.networkError'));
       } finally {
         setSubmitting(false);
       }
@@ -1175,8 +1179,8 @@ export const BugReportWindow: React.FC = () => {
     if (!trimmed) {
       setSubmitError(
         kind === 'feature'
-          ? 'Please describe your feature request before submitting.'
-          : 'Please describe what went wrong before submitting.',
+          ? t('ws.bug.describeFeatureError')
+          : t('ws.bug.describeBugError'),
       );
       textareaRef.current?.focus();
       return;
@@ -1205,7 +1209,7 @@ export const BugReportWindow: React.FC = () => {
   const handleFollowupCapture = useCallback(
     async (mode: 'screen' | 'viewport', remainingShots: number) => {
       if (remainingShots <= 0) {
-        setFollowupError(`Maximum of ${BUG_MAX_SCREENSHOTS} screenshots per report reached.`);
+        setFollowupError(i18nT('ws.bug.maxShotsPerReport', { max: BUG_MAX_SCREENSHOTS }));
         return;
       }
       setFollowupError(null);
@@ -1243,10 +1247,10 @@ export const BugReportWindow: React.FC = () => {
         if (shot) {
           setFollowupShots((prev) => [...prev, shot!]);
         } else {
-          setFollowupError('Could not capture screenshot.');
+          setFollowupError(i18nT('ws.bug.captureFailed'));
         }
       } catch {
-        setFollowupError('Screenshot capture failed.');
+        setFollowupError(i18nT('ws.bug.captureFailedAlt'));
       } finally {
         if (mode === 'screen') setHiddenForCapture(false);
         setCapturing(null);
@@ -1264,7 +1268,7 @@ export const BugReportWindow: React.FC = () => {
       for (const file of Array.from(fileList)) {
         if (file.type.startsWith('image/')) {
           if (remShots <= 0) {
-            setFollowupError(`At most ${BUG_MAX_SCREENSHOTS} screenshots total per report.`);
+            setFollowupError(i18nT('ws.bug.atMostShots', { max: BUG_MAX_SCREENSHOTS }));
             continue;
           }
           try {
@@ -1273,10 +1277,10 @@ export const BugReportWindow: React.FC = () => {
               setFollowupShots((prev) => [...prev, shot]);
               remShots -= 1;
             } else {
-              setFollowupError(`"${file.name}" exceeds 2 MB limit.`);
+              setFollowupError(i18nT('ws.bug.fileExceeds2mb', { name: file.name }));
             }
           } catch {
-            setFollowupError(`Could not read "${file.name}".`);
+            setFollowupError(i18nT('ws.bug.couldNotReadFile', { name: file.name }));
           }
         } else if (
           file.type === 'video/mp4' ||
@@ -1285,11 +1289,11 @@ export const BugReportWindow: React.FC = () => {
           /\.(mp4|webm|mov)$/i.test(file.name)
         ) {
           if (remVids <= 0) {
-            setFollowupError(`At most ${BUG_MAX_VIDEOS} video clips total per report.`);
+            setFollowupError(i18nT('ws.bug.atMostVideos', { max: BUG_MAX_VIDEOS }));
             continue;
           }
           if (file.size > BUG_VIDEO_MAX_BYTES) {
-            setFollowupError(`"${file.name}" exceeds 8 MB limit.`);
+            setFollowupError(i18nT('ws.bug.fileExceeds8mb', { name: file.name }));
             continue;
           }
           const mimeType: CapturedVideo['mimeType'] =
@@ -1314,7 +1318,7 @@ export const BugReportWindow: React.FC = () => {
             ]);
             remVids -= 1;
           } catch {
-            setFollowupError(`Could not read video "${file.name}".`);
+            setFollowupError(i18nT('ws.bug.videoReadError', { name: file.name }));
           }
         }
       }
@@ -1326,7 +1330,7 @@ export const BugReportWindow: React.FC = () => {
     async (item: MyBugReportItem) => {
       const msg = followupText.trim();
       if (!msg && followupShots.length === 0 && followupVideos.length === 0) {
-        setFollowupError('Add a comment, screenshot, or video clip first.');
+        setFollowupError(i18nT('ws.bug.followupEmptyError'));
         return;
       }
       setSendingFollowup(true);
@@ -1345,7 +1349,7 @@ export const BugReportWindow: React.FC = () => {
           })),
         });
         if (!res.ok) {
-          setFollowupError(res.error || 'Could not send follow-up.');
+          setFollowupError(res.error || i18nT('ws.bug.followupSendError'));
           return;
         }
         if (res.report) {
@@ -1354,7 +1358,7 @@ export const BugReportWindow: React.FC = () => {
           void loadMyReports(false);
         }
         resetFollowupComposer();
-        showToast('Follow-up added to report');
+        showToast(i18nT('ws.bug.followupAddedToast'));
       } finally {
         setSendingFollowup(false);
       }
@@ -1389,7 +1393,7 @@ export const BugReportWindow: React.FC = () => {
       },
       `kerno-bug-report-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`,
     );
-    showToast('Downloaded diagnostic bundle');
+    showToast(t('ws.bug.downloadedBundleToast'));
   };
 
   const handleOpenGithubIssue = () => {
@@ -1443,15 +1447,17 @@ export const BugReportWindow: React.FC = () => {
   const activeLightboxList = lightbox?.list === 'followup' ? followupShots : screenshots;
   const activeLightboxShot = lightbox !== null ? activeLightboxList[lightbox.index] ?? null : null;
   const mediaSummary = submittedId
-    ? 'Sent'
+    ? t('ws.bug.sent')
     : screenshots.length > 0 || videos.length > 0
       ? [
-          screenshots.length > 0 ? `${screenshots.length} img` : null,
-          videos.length > 0 ? `${videos.length} clip${videos.length === 1 ? '' : 's'}` : null,
+          screenshots.length > 0 ? t('ws.bug.imgCount', { n: screenshots.length }) : null,
+          videos.length > 0
+            ? t(videos.length === 1 ? 'ws.bug.clipCountOne' : 'ws.bug.clipCountMany', { n: videos.length })
+            : null,
         ]
           .filter(Boolean)
           .join(' · ')
-      : 'Draft';
+      : t('ws.bug.draft');
 
   return (
     <>
@@ -1510,7 +1516,7 @@ export const BugReportWindow: React.FC = () => {
             }}
           >
             <Square size={10} fill="currentColor" />
-            <span>Stop</span>
+            <span>{t('ws.bug.recStop')}</span>
           </button>
         </div>
       ) : null}
@@ -1523,10 +1529,10 @@ export const BugReportWindow: React.FC = () => {
           category="solid"
           title={
             activeTab === 'mine' && BUG_REPORT_CLOUD_ENABLED
-              ? 'My Reports'
+              ? t('ws.bug.myReports')
               : kind === 'feature'
-                ? 'Feature Request'
-                : 'Report a Bug'
+                ? t('ws.bug.featureRequest')
+                : t('gear.reportBug')
           }
           toolId="bug-report"
           icon={kind === 'feature' && activeTab === 'new' ? <Sparkles size={13} /> : <Bug size={13} />}
@@ -1539,8 +1545,8 @@ export const BugReportWindow: React.FC = () => {
           hideNumpad
           minimizedSummary={mediaSummary}
           onClose={closeBugReport}
-          closeLabel="Close bug reporter"
-          closeTitle="Close bug reporter"
+          closeLabel={t('ws.bug.closeReporter')}
+          closeTitle={t('ws.bug.closeReporter')}
           dataTestId="bug-report-window"
         >
           <div
@@ -1591,7 +1597,7 @@ export const BugReportWindow: React.FC = () => {
               }}
             >
               <Bug size={11} />
-              <span>Report a Bug</span>
+              <span>{t('gear.reportBug')}</span>
             </button>
             <button
               type="button"
@@ -1629,7 +1635,7 @@ export const BugReportWindow: React.FC = () => {
               }}
             >
               <Sparkles size={11} />
-              <span>Feature Request</span>
+              <span>{t('ws.bug.featureRequest')}</span>
             </button>
             {BUG_REPORT_CLOUD_ENABLED ? (
               <button
@@ -1654,7 +1660,7 @@ export const BugReportWindow: React.FC = () => {
                 }}
               >
                 <Inbox size={11} />
-                <span>My Reports{myReports.length > 0 ? ` (${myReports.length})` : ''}</span>
+                <span>{t('ws.bug.myReports')}{myReports.length > 0 ? ` (${myReports.length})` : ''}</span>
                 {myUnreadCount > 0 ? (
                   <span
                     style={{
@@ -1740,9 +1746,9 @@ export const BugReportWindow: React.FC = () => {
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                     {(
                       [
-                        { id: 'all', label: `All (${myReports.length})` },
-                        { id: 'open', label: `Open (${openCnt})` },
-                        { id: 'resolved', label: `Resolved (${resolvedCnt})` },
+                        { id: 'all', label: t('ws.bug.filterAll', { count: myReports.length }) },
+                        { id: 'open', label: t('ws.bug.filterOpen', { count: openCnt }) },
+                        { id: 'resolved', label: t('ws.bug.filterResolved', { count: resolvedCnt }) },
                       ] as const
                     ).map((f) => {
                       const active = myFilter === f.id;
@@ -1772,7 +1778,7 @@ export const BugReportWindow: React.FC = () => {
                     type="button"
                     disabled={loadingMine}
                     onClick={() => void loadMyReports(true)}
-                    title="Refresh your bug reports"
+                    title={t('ws.bug.refreshReportsTitle')}
                     style={secondaryBtnStyle(loadingMine)}
                   >
                     <RefreshCw size={11} />
@@ -1782,7 +1788,7 @@ export const BugReportWindow: React.FC = () => {
                 {loadingMine && myReports.length === 0 ? (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: 14, fontSize: 12, color: cssVar('text-muted') }}>
                     <Loader2 size={14} />
-                    <span>Loading your reports…</span>
+                    <span>{t('ws.bug.loadingReports')}</span>
                   </div>
                 ) : visibleReports.length === 0 ? (
                   <div
@@ -1801,15 +1807,17 @@ export const BugReportWindow: React.FC = () => {
                     <Inbox size={24} style={{ color: cssVar('text-faint') }} />
                     <div style={{ fontSize: 12.5, fontWeight: 600, color: cssVar('text') }}>
                       {myReports.length > 0
-                        ? `No ${myFilter} reports`
-                        : 'No bug reports yet'}
+                        ? t('ws.bug.noFilteredReports', {
+                            filter: myFilter === 'open' ? t('ws.bug.filterOpenWord') : t('ws.bug.filterResolvedWord'),
+                          })
+                        : t('ws.bug.noReportsYet')}
                     </div>
                     <div style={{ fontSize: 11.5, color: cssVar('text-muted'), lineHeight: 1.45 }}>
                       {myReports.length > 0
-                        ? 'Switch the filter above to view your other reports.'
+                        ? t('ws.bug.switchFilterHint')
                         : user
-                          ? 'Any bugs or feature requests you submit appear here so you get notified when they are updated.'
-                          : 'Reports you submit from this browser (or while signed in) appear here so you get notified when they are updated.'}
+                          ? t('ws.bug.signedInEmptyHint')
+                          : t('ws.bug.signedOutEmptyHint')}
                     </div>
                     <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
                       {!user && CLOUD_SYNC_BUILD_ENABLED && myReports.length === 0 ? (
@@ -1819,7 +1827,7 @@ export const BugReportWindow: React.FC = () => {
                           style={secondaryBtnStyle()}
                         >
                           <LogIn size={11.5} />
-                          <span>Sign in</span>
+                          <span>{t('ws.bug.signIn')}</span>
                         </button>
                       ) : null}
                       {myReports.length === 0 ? (
@@ -1829,7 +1837,7 @@ export const BugReportWindow: React.FC = () => {
                           style={primaryBtnStyle()}
                         >
                           <Bug size={11.5} />
-                          <span>Report a Bug</span>
+                          <span>{t('gear.reportBug')}</span>
                         </button>
                       ) : null}
                     </div>
@@ -1841,20 +1849,20 @@ export const BugReportWindow: React.FC = () => {
                     const statusBadge =
                       item.status === 'fixed'
                         ? {
-                            label: 'Fixed',
+                            label: t('ws.bug.statusFixed'),
                             bg: 'rgba(34, 197, 94, 0.18)',
                             color: '#86efac',
                             border: 'rgba(74, 222, 128, 0.42)',
                           }
                         : item.status === 'closed'
                           ? {
-                              label: 'Closed',
+                              label: t('ws.bug.statusClosed'),
                               bg: 'rgba(148, 163, 184, 0.16)',
                               color: '#cbd5e1',
                               border: 'rgba(148, 163, 184, 0.32)',
                             }
                           : {
-                              label: 'Open',
+                              label: t('ws.bug.statusOpen'),
                               bg: 'rgba(251, 191, 36, 0.15)',
                               color: '#fde68a',
                               border: 'rgba(251, 191, 36, 0.35)',
@@ -1899,7 +1907,7 @@ export const BugReportWindow: React.FC = () => {
                                     : '1px solid rgba(248, 113, 113, 0.35)',
                               }}
                             >
-                              {item.kind === 'feature' ? 'Feature' : 'Bug'}
+                              {item.kind === 'feature' ? t('ws.bug.badgeFeature') : t('ws.bug.badgeBug')}
                             </span>
                             <span
                               style={{
@@ -1925,7 +1933,7 @@ export const BugReportWindow: React.FC = () => {
                                   color: '#052e16',
                                 }}
                               >
-                                UPDATED
+                                {t('ws.bug.badgeUpdated')}
                               </span>
                             ) : null}
                             <span
@@ -1945,7 +1953,7 @@ export const BugReportWindow: React.FC = () => {
 
                         <div
                           onClick={() => setExpandedReportId(isExpanded ? null : item.id)}
-                          title={isExpanded ? 'Click to collapse' : 'Click to expand'}
+                          title={isExpanded ? t('ws.bug.clickCollapse') : t('ws.bug.clickExpand')}
                           style={{
                             fontSize: 11.5,
                             lineHeight: 1.4,
@@ -1966,12 +1974,16 @@ export const BugReportWindow: React.FC = () => {
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, fontSize: 10, color: cssVar('text-faint') }}>
                             {item.screenshotCount > 0 ? (
                               <span style={diagChipStyle()}>
-                                {item.screenshotCount} screenshot{item.screenshotCount === 1 ? '' : 's'}
+                                {t(item.screenshotCount === 1 ? 'ws.bug.shotOne' : 'ws.bug.shotMany', {
+                                  n: item.screenshotCount,
+                                })}
                               </span>
                             ) : null}
                             {item.hasVideo ? (
                               <span style={diagChipStyle()}>
-                                {(item.videoCount ?? 1) > 1 ? `${item.videoCount} video clips` : 'Video clip'}
+                                {(item.videoCount ?? 1) > 1
+                                  ? t('ws.bug.videoClipsCount', { count: item.videoCount ?? 1 })
+                                  : t('ws.bug.videoClipSingle')}
                               </span>
                             ) : null}
                             {item.hasKrno ? (
@@ -2012,7 +2024,7 @@ export const BugReportWindow: React.FC = () => {
                             >
                               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                                 <MessageSquare size={11} />
-                                <span>Reply from Kerno</span>
+                                <span>{t('ws.bug.replyFromKerno')}</span>
                               </span>
                               {item.publicUpdatedAt ? (
                                 <span style={{ fontWeight: 500, fontSize: 9.5, opacity: 0.8 }}>
@@ -2048,7 +2060,7 @@ export const BugReportWindow: React.FC = () => {
                             }}
                           >
                             <CheckCircle2 size={12.5} style={{ flexShrink: 0 }} />
-                            <span>Marked fixed — refresh your tab to make sure you have the latest build!</span>
+                            <span>{t('ws.bug.markedFixedNote')}</span>
                           </div>
                         ) : null}
 
@@ -2071,7 +2083,7 @@ export const BugReportWindow: React.FC = () => {
                                 }}
                               >
                                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 9.5, color: cssVar('text-faint') }}>
-                                  <span>Follow-up</span>
+                                  <span>{t('ws.bug.followupLabel')}</span>
                                   <span>{formatReportAge(fu.createdAt)}</span>
                                 </div>
                                 {fu.message ? (
@@ -2080,8 +2092,12 @@ export const BugReportWindow: React.FC = () => {
                                 {(fu.addedScreenshots ?? 0) > 0 || (fu.addedVideos ?? 0) > 0 ? (
                                   <div style={{ fontSize: 10, color: cssVar('text-muted') }}>
                                     {[
-                                      fu.addedScreenshots ? `+${fu.addedScreenshots} screenshot${fu.addedScreenshots === 1 ? '' : 's'}` : null,
-                                      fu.addedVideos ? `+${fu.addedVideos} clip${fu.addedVideos === 1 ? '' : 's'}` : null,
+                                      fu.addedScreenshots
+                                        ? `+${t(fu.addedScreenshots === 1 ? 'ws.bug.shotOne' : 'ws.bug.shotMany', { n: fu.addedScreenshots })}`
+                                        : null,
+                                      fu.addedVideos
+                                        ? `+${t(fu.addedVideos === 1 ? 'ws.bug.clipCountOne' : 'ws.bug.clipCountMany', { n: fu.addedVideos })}`
+                                        : null,
                                     ]
                                       .filter(Boolean)
                                       .join(' · ')}
@@ -2125,7 +2141,7 @@ export const BugReportWindow: React.FC = () => {
                                 maxLength={2000}
                                 value={followupText}
                                 onChange={(e) => setFollowupText(e.target.value)}
-                                placeholder="Add more details, steps, or attach extra screenshots/clips..."
+                                placeholder={t('ws.bug.followupPlaceholder')}
                                 style={{
                                   width: '100%',
                                   boxSizing: 'border-box',
@@ -2148,7 +2164,7 @@ export const BugReportWindow: React.FC = () => {
                                   style={{ ...secondaryBtnStyle(Boolean(capturing) || remShots <= 0), padding: '3px 6px', fontSize: 10 }}
                                 >
                                   <Monitor size={10.5} />
-                                  <span>Screen</span>
+                                  <span>{t('ws.bug.btnScreen')}</span>
                                 </button>
                                 <button
                                   type="button"
@@ -2157,7 +2173,7 @@ export const BugReportWindow: React.FC = () => {
                                   style={{ ...secondaryBtnStyle(Boolean(capturing) || remShots <= 0), padding: '3px 6px', fontSize: 10 }}
                                 >
                                   <Camera size={10.5} />
-                                  <span>3D</span>
+                                  <span>{t('ws.bug.btn3d')}</span>
                                 </button>
                                 <button
                                   type="button"
@@ -2166,7 +2182,7 @@ export const BugReportWindow: React.FC = () => {
                                   style={{ ...secondaryBtnStyle(Boolean(capturing) || (remShots <= 0 && remVids <= 0)), padding: '3px 6px', fontSize: 10 }}
                                 >
                                   <Upload size={10.5} />
-                                  <span>Upload</span>
+                                  <span>{t('ws.bug.btnUpload')}</span>
                                 </button>
                               </div>
                               {followupShots.length > 0 ? (
@@ -2198,7 +2214,12 @@ export const BugReportWindow: React.FC = () => {
                                       <button
                                         type="button"
                                         onClick={() => setLightbox({ list: 'followup', index: idx })}
-                                        title={`${sourceLabel(shot.source)} · ${shot.width}×${shot.height} · ${formatBytes(shot.bytes)} — tap to zoom / draw`}
+                                        title={t('ws.bug.tapToDraw', {
+                                          source: sourceLabel(shot.source),
+                                          w: shot.width,
+                                          h: shot.height,
+                                          size: formatBytes(shot.bytes),
+                                        })}
                                         style={{
                                           position: 'relative',
                                           padding: 0,
@@ -2211,7 +2232,7 @@ export const BugReportWindow: React.FC = () => {
                                       >
                                         <img
                                           src={shot.dataUrl}
-                                          alt={`Follow-up screenshot ${idx + 1}`}
+                                          alt={t('ws.bug.followupShotAlt', { n: idx + 1 })}
                                           style={{ display: 'block', width: 92, height: 58, objectFit: 'cover' }}
                                         />
                                         <span
@@ -2232,7 +2253,7 @@ export const BugReportWindow: React.FC = () => {
                                           }}
                                         >
                                           <Pen size={8.5} />
-                                          <span>{shot.strokes.length > 0 ? shot.strokes.length : 'Draw'}</span>
+                                          <span>{shot.strokes.length > 0 ? shot.strokes.length : t('ws.bug.draw')}</span>
                                         </span>
                                       </button>
                                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
@@ -2251,8 +2272,8 @@ export const BugReportWindow: React.FC = () => {
                                                   : cur,
                                             );
                                           }}
-                                          title="Remove screenshot"
-                                          aria-label="Remove screenshot"
+                                          title={t('ws.bug.removeScreenshot')}
+                                          aria-label={t('ws.bug.removeScreenshot')}
                                           style={{
                                             display: 'inline-flex',
                                             alignItems: 'center',
@@ -2278,7 +2299,7 @@ export const BugReportWindow: React.FC = () => {
                                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, fontSize: 10, color: cssVar('text-muted') }}>
                                   {followupVideos.map((v, idx) => (
                                     <span key={v.id} style={{ ...diagChipStyle(), display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                      <span>Clip {idx + 1} · {formatBytes(v.bytes)}</span>
+                                      <span>{t('ws.bug.clipNumber', { n: idx + 1 })} · {formatBytes(v.bytes)}</span>
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -2306,7 +2327,7 @@ export const BugReportWindow: React.FC = () => {
                                   onClick={resetFollowupComposer}
                                   style={{ ...secondaryBtnStyle(sendingFollowup), padding: '3px 7px', fontSize: 10.5 }}
                                 >
-                                  Cancel
+                                  {t('common.cancel')}
                                 </button>
                                 <button
                                   type="button"
@@ -2315,7 +2336,7 @@ export const BugReportWindow: React.FC = () => {
                                   style={{ ...primaryBtnStyle(sendingFollowup), padding: '3px 9px', fontSize: 10.5 }}
                                 >
                                   {sendingFollowup ? <Loader2 size={10.5} /> : <Send size={10.5} />}
-                                  <span>{sendingFollowup ? 'Sending…' : 'Send'}</span>
+                                  <span>{sendingFollowup ? t('ws.bug.sending') : t('ws.bug.send')}</span>
                                 </button>
                               </div>
                             </div>
@@ -2331,7 +2352,7 @@ export const BugReportWindow: React.FC = () => {
                               style={{ ...secondaryBtnStyle(), padding: '2.5px 7px', fontSize: 10 }}
                             >
                               <Plus size={10} />
-                              <span>Add info / media</span>
+                              <span>{t('ws.bug.addInfoMedia')}</span>
                             </button>
                           </div>
                         )}
@@ -2356,11 +2377,10 @@ export const BugReportWindow: React.FC = () => {
               >
                 <CheckCircle2 size={32} style={{ color: '#4ade80' }} />
                 <div style={{ fontSize: 14, fontWeight: 700, color: cssVar('text') }}>
-                  {kind === 'feature' ? 'Feature request submitted' : 'Bug report submitted'}
+                  {kind === 'feature' ? t('ws.bug.submittedFeatureTitle') : t('ws.bug.submittedBugTitle')}
                 </div>
                 <div style={{ fontSize: 12, color: cssVar('text-muted'), lineHeight: 1.45 }}>
-                  Thanks for helping improve Kerno! You&apos;ll see a green notification dot here when
-                  it&apos;s fixed or replied to.
+                  {t('ws.bug.submittedThanks')}
                 </div>
                 <div
                   style={{
@@ -2386,14 +2406,14 @@ export const BugReportWindow: React.FC = () => {
                       style={secondaryBtnStyle()}
                     >
                       <Inbox size={12} />
-                      <span>My Reports</span>
+                      <span>{t('ws.bug.myReports')}</span>
                     </button>
                   ) : null}
                   <button type="button" onClick={handleReset} style={secondaryBtnStyle()}>
-                    Report Another
+                    {t('ws.bug.reportAnother')}
                   </button>
                   <button type="button" onClick={closeBugReport} style={primaryBtnStyle()}>
-                    Done
+                    {t('common.done')}
                   </button>
                 </div>
               </div>
@@ -2413,7 +2433,7 @@ export const BugReportWindow: React.FC = () => {
                 >
                   {user ? (
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                      <span style={{ fontSize: 11, color: cssVar('text-muted') }}>Reporting as</span>
+                      <span style={{ fontSize: 11, color: cssVar('text-muted') }}>{t('ws.bug.reportingAs')}</span>
                       <span
                         style={{
                           fontSize: 11.5,
@@ -2433,7 +2453,7 @@ export const BugReportWindow: React.FC = () => {
                     <>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                         <span style={{ fontSize: 11, fontWeight: 600, color: cssVar('text-muted') }}>
-                          Not signed in
+                          {t('ws.bug.notSignedIn')}
                         </span>
                         {CLOUD_SYNC_BUILD_ENABLED ? (
                           <button
@@ -2455,11 +2475,11 @@ export const BugReportWindow: React.FC = () => {
                             }}
                           >
                             <LogIn size={11} />
-                            <span>Sign in</span>
+                            <span>{t('ws.bug.signIn')}</span>
                           </button>
                         ) : (
                           <span style={{ fontSize: 10.5, color: cssVar('text-faint') }}>
-                            Anonymous reports welcome
+                            {t('ws.bug.anonymousWelcome')}
                           </span>
                         )}
                       </div>
@@ -2467,7 +2487,7 @@ export const BugReportWindow: React.FC = () => {
                         type="email"
                         value={contactEmail}
                         onChange={(e) => setContactEmail(e.target.value)}
-                        placeholder="Email for follow-up (optional)"
+                        placeholder={t('ws.bug.emailPlaceholder')}
                         maxLength={254}
                         style={{
                           width: '100%',
@@ -2493,7 +2513,7 @@ export const BugReportWindow: React.FC = () => {
                       htmlFor="kerno-bug-description"
                       style={{ fontSize: 11.5, fontWeight: 600, color: cssVar('text') }}
                     >
-                      {kind === 'feature' ? 'What would you like to see?' : 'What went wrong?'}
+                      {kind === 'feature' ? t('ws.bug.featurePrompt') : t('ws.bug.bugPrompt')}
                     </label>
                     <span
                       style={{
@@ -2520,8 +2540,8 @@ export const BugReportWindow: React.FC = () => {
                     }}
                     placeholder={
                       kind === 'feature'
-                        ? 'Describe the feature, tool, or workflow improvement you would like...'
-                        : 'Steps to reproduce, what you expected, and what actually happened...'
+                        ? t('ws.bug.featurePlaceholder')
+                        : t('ws.bug.bugPlaceholder')
                     }
                     style={{
                       width: '100%',
@@ -2558,11 +2578,16 @@ export const BugReportWindow: React.FC = () => {
                 >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                     <span style={{ fontSize: 11.5, fontWeight: 600, color: cssVar('text') }}>
-                      Screenshots ({screenshots.length}/{BUG_MAX_SCREENSHOTS}) &amp; Clips ({videos.length}/{BUG_MAX_VIDEOS})
+                      {t('ws.bug.mediaHeader', {
+                        shots: screenshots.length,
+                        maxShots: BUG_MAX_SCREENSHOTS,
+                        clips: videos.length,
+                        maxClips: BUG_MAX_VIDEOS,
+                      })}
                     </span>
                     <span style={{ fontSize: 10, color: cssVar('text-faint'), display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                       <ClipboardPaste size={10} />
-                      Ctrl+V pastes
+                      {t('ws.bug.ctrlVPastes')}
                     </span>
                   </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
@@ -2570,41 +2595,41 @@ export const BugReportWindow: React.FC = () => {
                       type="button"
                       disabled={Boolean(capturing) || recording || screenshots.length >= BUG_MAX_SCREENSHOTS}
                       onClick={() => void handleCaptureFullScreen()}
-                      title="Captures the entire Kerno screen: 3D model, gizmos, toolbars, HUDs, distance inputs, timeline, and errors"
+                      title={t('ws.bug.fullScreenTitle')}
                       style={secondaryBtnStyle(Boolean(capturing) || recording || screenshots.length >= BUG_MAX_SCREENSHOTS)}
                     >
                       {capturing === 'screen' ? <Loader2 size={12} /> : <Monitor size={12} />}
-                      <span>Full Screen</span>
+                      <span>{t('ws.bug.fullScreen')}</span>
                     </button>
                     <button
                       type="button"
                       disabled={Boolean(capturing) || recording || screenshots.length >= BUG_MAX_SCREENSHOTS}
                       onClick={() => void handleCaptureViewport()}
-                      title="Captures just the clean 3D viewport without HUDs"
+                      title={t('ws.bug.3dOnlyTitle')}
                       style={secondaryBtnStyle(Boolean(capturing) || recording || screenshots.length >= BUG_MAX_SCREENSHOTS)}
                     >
                       {capturing === 'viewport' ? <Loader2 size={12} /> : <Camera size={12} />}
-                      <span>3D Only</span>
+                      <span>{t('ws.bug.3dOnly')}</span>
                     </button>
                     <button
                       type="button"
                       disabled={Boolean(capturing) || recording || videos.length >= BUG_MAX_VIDEOS}
                       onClick={() => void handleStartRecording()}
-                      title={`Record a short screen clip (up to ${MAX_VIDEO_SECONDS}s, max 8 MB each, up to ${BUG_MAX_VIDEOS} clips)`}
+                      title={t('ws.bug.recordClipTitle', { sec: MAX_VIDEO_SECONDS, max: BUG_MAX_VIDEOS })}
                       style={secondaryBtnStyle(Boolean(capturing) || recording || videos.length >= BUG_MAX_VIDEOS)}
                     >
                       <Film size={12} />
-                      <span>{videos.length > 0 ? 'Add Clip' : 'Record Clip'}</span>
+                      <span>{videos.length > 0 ? t('ws.bug.addClip') : t('ws.bug.recordClip')}</span>
                     </button>
                     <button
                       type="button"
                       disabled={Boolean(capturing) || recording}
                       onClick={() => fileInputRef.current?.click()}
-                      title={`Attach screenshots (up to ${BUG_MAX_SCREENSHOTS}) or short screen recordings (MP4/WebM/MOV, max 8 MB each, up to ${BUG_MAX_VIDEOS})`}
+                      title={t('ws.bug.uploadTitle', { maxShots: BUG_MAX_SCREENSHOTS, maxClips: BUG_MAX_VIDEOS })}
                       style={secondaryBtnStyle(Boolean(capturing) || recording)}
                     >
                       <Upload size={12} />
-                      <span>Upload</span>
+                      <span>{t('ws.bug.btnUpload')}</span>
                     </button>
                   </div>
 
@@ -2638,7 +2663,12 @@ export const BugReportWindow: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => setLightbox({ list: 'main', index: idx })}
-                            title={`${sourceLabel(shot.source)} · ${shot.width}×${shot.height} · ${formatBytes(shot.bytes)} — click to draw / annotate`}
+                            title={t('ws.bug.clickToDraw', {
+                              source: sourceLabel(shot.source),
+                              w: shot.width,
+                              h: shot.height,
+                              size: formatBytes(shot.bytes),
+                            })}
                             style={{
                               position: 'relative',
                               padding: 0,
@@ -2651,7 +2681,7 @@ export const BugReportWindow: React.FC = () => {
                           >
                             <img
                               src={shot.dataUrl}
-                              alt={`Screenshot ${idx + 1}`}
+                              alt={t('ws.bug.shotAlt', { n: idx + 1 })}
                               style={{ display: 'block', width: 92, height: 58, objectFit: 'cover' }}
                             />
                             <span
@@ -2672,7 +2702,7 @@ export const BugReportWindow: React.FC = () => {
                               }}
                             >
                               <Pen size={8.5} />
-                              <span>{shot.strokes.length > 0 ? shot.strokes.length : 'Draw'}</span>
+                              <span>{shot.strokes.length > 0 ? shot.strokes.length : t('ws.bug.draw')}</span>
                             </span>
                           </button>
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
@@ -2691,8 +2721,8 @@ export const BugReportWindow: React.FC = () => {
                                       : cur,
                                 );
                               }}
-                              title="Remove screenshot"
-                              aria-label="Remove screenshot"
+                              title={t('ws.bug.removeScreenshot')}
+                              aria-label={t('ws.bug.removeScreenshot')}
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
@@ -2747,7 +2777,7 @@ export const BugReportWindow: React.FC = () => {
                           />
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                             <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>
-                              Clip {idx + 1}
+                              {t('ws.bug.clipNumber', { n: idx + 1 })}
                               {clip.durationSec ? ` (${clip.durationSec}s)` : ''} · {formatBytes(clip.bytes)}
                             </span>
                             <button
@@ -2760,7 +2790,7 @@ export const BugReportWindow: React.FC = () => {
                               }}
                             >
                               <Trash2 size={10.5} />
-                              <span>Remove</span>
+                              <span>{t('ws.bug.remove')}</span>
                             </button>
                           </div>
                         </div>
@@ -2821,7 +2851,7 @@ export const BugReportWindow: React.FC = () => {
                             whiteSpace: 'nowrap',
                           }}
                         >
-                          Attach {krnoInfo.filename}
+                          {t('ws.bug.attachFile', { filename: krnoInfo.filename })}
                         </span>
                         <span style={{ fontSize: 10.5, fontWeight: 500, color: cssVar('text-muted'), flexShrink: 0 }}>
                           ({formatBytes(krnoInfo.bytes)})
@@ -2839,11 +2869,11 @@ export const BugReportWindow: React.FC = () => {
                         }}
                       >
                         {krnoInfo.tooLarge ? (
-                          'Exceeds the 5 MB limit — please simplify or share a smaller repro.'
+                          t('ws.bug.krnoTooLargeHint')
                         ) : (
                           <>
                             <Lock size={10} style={{ flexShrink: 0, color: cssVar('text-faint') }} />
-                            <span>Kept private — used only by the Kerno team to reproduce and fix your bug.</span>
+                            <span>{t('ws.bug.krnoPrivateHint')}</span>
                           </>
                         )}
                       </div>
@@ -2883,15 +2913,13 @@ export const BugReportWindow: React.FC = () => {
                             size={11}
                             style={{ color: allowPublicTest ? '#4ade80' : cssVar('text-muted'), flexShrink: 0 }}
                           />
-                          <span>Allow anonymous use in public regression tests</span>
+                          <span>{t('ws.bug.allowPublicTest')}</span>
                           <span style={{ fontSize: 9.5, fontWeight: 500, color: cssVar('text-faint') }}>
-                            (optional)
+                            {t('ws.bug.optional')}
                           </span>
                         </div>
                         <div style={{ fontSize: 10, color: cssVar('text-muted'), marginTop: 2, lineHeight: 1.38 }}>
-                          Helps Kerno&apos;s automated test suite verify this fix never breaks in future updates. We strip
-                          personal/file metadata before adding it to open-source tests. Leave unchecked to keep your
-                          design strictly private.
+                          {t('ws.bug.allowPublicTestDesc')}
                         </div>
                       </div>
                     </label>
@@ -2931,7 +2959,7 @@ export const BugReportWindow: React.FC = () => {
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
                       {showDiagnostics ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                       <FileCode2 size={11.5} />
-                      <span style={{ fontWeight: 600, color: cssVar('text') }}>Diagnostics &amp; logs</span>
+                      <span style={{ fontWeight: 600, color: cssVar('text') }}>{t('ws.bug.diagLogs')}</span>
                     </span>
                     <span
                       style={{
@@ -2943,8 +2971,8 @@ export const BugReportWindow: React.FC = () => {
                       }}
                     >
                       {diag
-                        ? `${diag.os} · ${diag.browser.split(' ')[0]} · ${timelineDiagSummary} · ${logCount} logs`
-                        : 'Auto-attached'}
+                        ? `${diag.os} · ${diag.browser.split(' ')[0]} · ${timelineDiagSummary} · ${t('ws.bug.diagLogsCount', { n: logCount })}`
+                        : t('ws.bug.autoAttached')}
                     </span>
                   </button>
                   {showDiagnostics && diag ? (
@@ -3001,7 +3029,7 @@ export const BugReportWindow: React.FC = () => {
                           }}
                         >
                           <Copy size={10.5} />
-                          <span>{copiedDiag ? 'Copied' : 'Copy JSON'}</span>
+                          <span>{copiedDiag ? t('common.copied') : t('ws.bug.copyJson')}</span>
                         </button>
                       </div>
                       <pre
@@ -3046,9 +3074,8 @@ export const BugReportWindow: React.FC = () => {
                     <div style={{ display: 'flex', alignItems: 'flex-start', gap: 7 }}>
                       <AlertTriangle size={14} style={{ color: '#fbbf24', flexShrink: 0, marginTop: 1 }} />
                       <div style={{ fontSize: 11.5, color: cssVar('text'), lineHeight: 1.4 }}>
-                        <strong>Attach {krnoInfo.filename}?</strong> Including your design (
-                        {formatBytes(krnoInfo.bytes)}) makes bugs much faster to reproduce and fix.
-                        Kept private — used only to reproduce your bug.
+                        <strong>{t('ws.bug.attachConfirmTitle', { filename: krnoInfo.filename })}</strong>{' '}
+                        {t('ws.bug.attachConfirmBody', { size: formatBytes(krnoInfo.bytes) })}
                       </div>
                     </div>
                     <label
@@ -3070,8 +3097,7 @@ export const BugReportWindow: React.FC = () => {
                         style={{ marginTop: 2, accentColor: '#22c55e' }}
                       />
                       <span>
-                        Also allow anonymous use in Kerno&apos;s public regression tests (optional — metadata stripped;
-                        leave unchecked to keep strictly private).
+                        {t('ws.bug.attachConfirmPublic')}
                       </span>
                     </label>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, justifyContent: 'flex-end' }}>
@@ -3081,7 +3107,7 @@ export const BugReportWindow: React.FC = () => {
                         onClick={() => setConfirmNoKrno(false)}
                         style={secondaryBtnStyle(submitting)}
                       >
-                        Back
+                        {t('ws.bug.back')}
                       </button>
                       <button
                         type="button"
@@ -3089,7 +3115,7 @@ export const BugReportWindow: React.FC = () => {
                         onClick={() => void executeSubmit(false)}
                         style={secondaryBtnStyle(submitting)}
                       >
-                        Submit Without File
+                        {t('ws.bug.submitWithoutFile')}
                       </button>
                       <button
                         type="button"
@@ -3101,7 +3127,7 @@ export const BugReportWindow: React.FC = () => {
                         style={primaryBtnStyle(submitting)}
                       >
                         <Paperclip size={12} />
-                        <span>Attach &amp; Submit</span>
+                        <span>{t('ws.bug.attachAndSubmit')}</span>
                       </button>
                     </div>
                   </div>
@@ -3140,11 +3166,11 @@ export const BugReportWindow: React.FC = () => {
                         <button
                           type="button"
                           onClick={handleDownloadBundle}
-                          title="Save a local copy of this diagnostic report"
+                          title={t('ws.bug.saveJsonTitle')}
                           style={secondaryBtnStyle(submitting)}
                         >
                           <Download size={12} />
-                          <span>Save JSON</span>
+                          <span>{t('ws.bug.saveJson')}</span>
                         </button>
                         <button
                           type="button"
@@ -3164,10 +3190,10 @@ export const BugReportWindow: React.FC = () => {
                           {submitting ? <Loader2 size={12} /> : <Send size={12} />}
                           <span>
                             {submitting
-                              ? 'Submitting…'
+                              ? t('ws.bug.submitting')
                               : kind === 'feature'
-                                ? 'Submit Feature Request'
-                                : 'Submit Bug Report'}
+                                ? t('ws.bug.submitFeature')
+                                : t('ws.bug.submitBug')}
                           </span>
                         </button>
                       </>
@@ -3175,11 +3201,11 @@ export const BugReportWindow: React.FC = () => {
                       <>
                         <button type="button" onClick={handleDownloadBundle} style={secondaryBtnStyle()}>
                           <Download size={12} />
-                          <span>Download Bundle</span>
+                          <span>{t('ws.bug.downloadBundle')}</span>
                         </button>
                         <button type="button" onClick={handleOpenGithubIssue} style={primaryBtnStyle()}>
                           <ExternalLink size={12} />
-                          <span>Open GitHub Issue</span>
+                          <span>{t('ws.bug.openGithubIssue')}</span>
                         </button>
                       </>
                     )}

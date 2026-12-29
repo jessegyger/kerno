@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { MoreHorizontal, Pencil } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
+import { t as i18nT, tTool, useT } from '../i18n';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
 import { useKernelStore } from '../kernel/client';
 import { useMeasureStore } from '../measure/measureSession';
@@ -68,7 +69,7 @@ function buildEntry(id: string, byId: Map<string, SketchToolDef>): QuickActionEn
   if (id === 'createSketch') {
     return {
       id: 'createSketch',
-      label: SHORT_LABELS.createSketch,
+      label: i18nT('ws.qa.createSketch'),
       icon: <SketchMark size={15} />,
       color: cssVar('palette-sketch'),
       run: () => {
@@ -83,9 +84,13 @@ function buildEntry(id: string, byId: Map<string, SketchToolDef>): QuickActionEn
   }
   const tool = byId.get(id);
   if (!tool) return null;
+  const label =
+    tool.id === 'pushPull'
+      ? i18nT('ws.qa.pushPull')
+      : tTool(tool.id, SHORT_LABELS[tool.id] ?? tool.label);
   return {
     id: tool.id,
-    label: SHORT_LABELS[tool.id] ?? tool.label,
+    label,
     icon: tool.icon,
     color: toolTint(tool),
     run: () => startRegisteredTool(tool.id),
@@ -93,6 +98,7 @@ function buildEntry(id: string, byId: Map<string, SketchToolDef>): QuickActionEn
 }
 
 export function QuickActionsPopup() {
+  const t = useT();
   const quickActions = useSettingsStore((s) => s.quickActions);
   const edgeReadout = useSettingsStore((s) => s.edgeReadout);
   const displayUnit = useSettingsStore((s) => s.displayUnit);
@@ -246,7 +252,7 @@ export function QuickActionsPopup() {
         if (owned && canEdit) {
           const editEntry: QuickActionEntry = {
             id: 'editFeature',
-            label: owned.name ? `Edit ${owned.name}` : 'Edit Feature',
+            label: owned.name ? t('ws.qa.editNamed', { name: owned.name }) : t('ws.qa.editFeature'),
             icon: <Pencil size={15} />,
             color: cssVar('accent'),
             run: () => runFeatureAction(owned, 'edit'),
@@ -284,7 +290,7 @@ export function QuickActionsPopup() {
         ) {
           const editEntry: QuickActionEntry = {
             id: 'editFeature',
-            label: firstOwner.name ? `Edit ${firstOwner.name}` : 'Edit Fillet',
+            label: firstOwner.name ? t('ws.qa.editNamed', { name: firstOwner.name }) : t('ws.qa.editFillet'),
             icon: <Pencil size={15} />,
             color: cssVar('accent'),
             run: () => runFeatureAction(firstOwner, 'edit'),
@@ -381,7 +387,8 @@ export function QuickActionsPopup() {
         key={anchor.nonce}
         ref={containerRef}
         role="toolbar"
-        aria-label={isBlank ? 'Start sketching' : 'Quick actions'}
+        data-quick-actions="true"
+        aria-label={isBlank ? t('ws.qa.startSketching') : t('ws.qa.quickActions')}
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
         style={{
@@ -440,9 +447,9 @@ export function QuickActionsPopup() {
           >
             <button
               type="button"
-              aria-label="More actions"
+              aria-label={t('ws.qa.moreActions')}
               aria-expanded={expanded}
-              title={isBlank ? 'Primitives (Box, Cylinder, Sphere)' : 'More actions'}
+              title={isBlank ? t('ws.qa.primitivesTitle') : t('ws.qa.moreActions')}
               onMouseEnter={() => setHoveredId('__more')}
               onMouseLeave={() => setHoveredId(null)}
               onClick={(e) => {
@@ -466,7 +473,7 @@ export function QuickActionsPopup() {
             {expanded ? (
               <div
                 role="menu"
-                aria-label="More quick actions"
+                aria-label={t('ws.qa.moreQuickActions')}
                 style={{
                   position: 'absolute',
                   ...(openMenuUp

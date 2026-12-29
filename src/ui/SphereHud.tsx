@@ -28,22 +28,24 @@ import {
 import { QuickPlaneButton, launchQuickPlane, resolveQuickPrimitivePlane } from './QuickPlaneButton';
 import { VariableOfferInput } from './VariableOfferInput';
 import { LengthUnitLabel } from './UnitLabel';
+import { useT, type I18nKey } from '../i18n';
 
-const OPERATIONS: { value: PrimitiveOperation; label: string }[] = [
-  { value: 'new_body', label: 'New' },
-  { value: 'join', label: 'Join' },
-  { value: 'cut', label: 'Cut' },
-  { value: 'intersect', label: 'Intersect' },
+const OPERATIONS: { value: PrimitiveOperation; labelKey: I18nKey }[] = [
+  { value: 'new_body', labelKey: 'hudB.prim.op.new' },
+  { value: 'join', labelKey: 'hudB.prim.op.join' },
+  { value: 'cut', labelKey: 'hudB.prim.op.cut' },
+  { value: 'intersect', labelKey: 'hudB.prim.op.intersect' },
 ];
 
-function planeLabel(plane: PrimitivePlane | null): string {
-  if (!plane) return 'Pick plane';
+function planeLabel(plane: PrimitivePlane | null, t: ReturnType<typeof useT>): string {
+  if (!plane) return t('hudB.prim.pickPlane');
   if (plane.kind === 'datum') return `${(plane.datum ?? 'xy').toUpperCase()}`;
-  if (plane.kind === 'construction') return 'Plane';
-  return 'Face';
+  if (plane.kind === 'construction') return t('hudB.prim.plane');
+  return t('hudB.prim.face');
 }
 
 export function SphereHud() {
+  const t = useT();
   const active = useSphereStore((s) => s.active);
   const editingId = useSphereStore((s) => s.editingId);
   const step = useSphereStore((s) => s.step);
@@ -95,7 +97,7 @@ export function SphereHud() {
 
   const handleQuickPlane = (kind: Parameters<typeof launchQuickPlane>[0]) => {
     const prevPlane = useSphereStore.getState().plane;
-    launchQuickPlane(kind, 'Sphere', (planeId) => {
+    launchQuickPlane(kind, t('hudB.sphere.title'), (planeId) => {
       const store = useSphereStore.getState();
       store.open();
       const nextPlane = resolveQuickPrimitivePlane(planeId) ?? prevPlane;
@@ -107,10 +109,10 @@ export function SphereHud() {
     <ToolHudShell
       category="primitives"
       toolId="sphere"
-      title={editingId ? 'Edit Sphere' : 'Sphere'}
+      title={editingId ? t('hudB.sphere.editTitle') : t('hudB.sphere.title')}
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel sphere"
+      closeLabel={t('hudB.sphere.cancel')}
       error={error}
     >
       <SphereHudBody
@@ -172,6 +174,7 @@ function SphereHudBody({
   onSetBedMax,
   onQuickPlane,
 }: SphereHudBodyProps) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
@@ -185,12 +188,12 @@ function SphereHudBody({
     ? `${formatSketchMm(centerUv[0])}, ${formatSketchMm(centerUv[1])}`
     : center
       ? `${formatSketchMm(center[0])}, ${formatSketchMm(center[1])}, ${formatSketchMm(center[2])}`
-      : 'Pick center';
+      : t('hudB.prim.pickCenter');
 
   const stepsRow = (
     <HudPair gap={5} fullWidthInVertical>
       <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
-        <HudSteps ariaLabel="Sphere placement step">
+        <HudSteps ariaLabel={t('hudB.sphere.stepsAria')}>
           <span
             data-step-state={hasPlane ? 'done' : 'active'}
             style={hudStepSegmentStateStyle('primitives', planeActive, hasPlane, false, isVertical)}
@@ -203,19 +206,19 @@ function SphereHudBody({
               aria-required={!hasPlane ? true : undefined}
               title={
                 hasPlane
-                  ? 'Step 1 complete — click to choose a different plane or planar face'
-                  : 'Required — Step 1: Click a datum plane, construction plane, or flat face'
+                  ? t('hudB.prim.step1Done')
+                  : t('hudB.prim.step1Required')
               }
               style={hudStepHitStateBtnStyle('primitives', planeActive, hasPlane)}
             >
               <HudStepBadge step={1} active={planeActive} done={hasPlane} />
-              <span style={hudStepTextStyle}>{planeLabel(plane)}</span>
+              <span style={hudStepTextStyle}>{planeLabel(plane, t)}</span>
             </button>
             {hasPlane ? (
               <button
                 type="button"
-                aria-label="Clear plane"
-                title="Choose a different plane"
+                aria-label={t('hudB.prim.clearPlane')}
+                title={t('hudB.prim.chooseDifferentPlane')}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={repickPlane}
                 style={clearBtnStyle}
@@ -237,10 +240,10 @@ function SphereHudBody({
               aria-required={!hasCenter ? true : undefined}
               title={
                 hasCenter
-                  ? 'Step 2 complete — click to reposition the sphere center'
+                  ? t('hudB.sphere.step2Done')
                   : hasPlane
-                    ? 'Required — Step 2: Click the sphere center point on the plane'
-                    : 'Pick a plane first'
+                    ? t('hudB.sphere.step2Required')
+                    : t('hudB.prim.pickPlaneFirst')
               }
               style={{
                 ...hudStepHitStateBtnStyle('primitives', centerActive, hasCenter),
@@ -253,8 +256,8 @@ function SphereHudBody({
             {hasCenter ? (
               <button
                 type="button"
-                aria-label="Clear center"
-                title="Reposition sphere center"
+                aria-label={t('hudB.cylinder.clearCenter')}
+                title={t('hudB.sphere.repositionCenter')}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={repickCenter}
                 style={clearBtnStyle}
@@ -265,7 +268,7 @@ function SphereHudBody({
           </span>
         </HudSteps>
       </div>
-      {onQuickPlane ? <QuickPlaneButton toolLabel="Sphere" onLaunch={onQuickPlane} /> : null}
+      {onQuickPlane ? <QuickPlaneButton toolLabel={t('hudB.sphere.title')} onLaunch={onQuickPlane} /> : null}
     </HudPair>
   );
 
@@ -281,12 +284,12 @@ function SphereHudBody({
 
       {step === 'size' ? (
         <>
-          <HudSection title="Size">
-            <HudField label="Diameter">
+          <HudSection title={t('hudB.prim.size')}>
+            <HudField label={t('hudB.prim.diameter')}>
               <label style={adaptiveFieldBoxStyle('primitives', hot, layout)}>
                 <VariableOfferInput
                   ref={diameterRef}
-                  aria-label="Sphere diameter"
+                  aria-label={t('hudB.sphere.diameterAria')}
                   inputMode="decimal"
                   autoComplete="off"
                   spellCheck={false}
@@ -302,8 +305,8 @@ function SphereHudBody({
             </HudField>
           </HudSection>
 
-          <HudSection title="Operation">
-            <HudSegmented connected ariaLabel="Sphere operation">
+          <HudSection title={t('hudB.prim.operation')}>
+            <HudSegmented connected ariaLabel={t('hudB.sphere.opAria')}>
               {OPERATIONS.map((opt) => (
                 <button
                   key={opt.value}
@@ -318,7 +321,7 @@ function SphereHudBody({
                     fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
                   }}
                 >
-                  {opt.label}
+                  {t(opt.labelKey)}
                 </button>
               ))}
             </HudSegmented>
@@ -335,13 +338,13 @@ function SphereHudBody({
           style={hudCommitBtnStyle('primitives', !canCommit)}
           title={
             !hasPlane
-              ? 'Select a plane first'
+              ? t('hudB.prim.selectPlaneFirst')
               : !hasCenter
-                ? 'Pick a center point on the plane first'
-                : 'Create sphere (Enter)'
+                ? t('hudB.prim.pickCenterFirst')
+                : t('hudB.sphere.create')
           }
         >
-          OK
+          {t('common.ok')}
         </button>
       </HudActions>
     </>

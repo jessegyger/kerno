@@ -18,6 +18,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useDocumentStore } from '../core/commands/store';
+import { useT } from '../i18n';
 import {
   acceptVariableName,
   contextForParameters,
@@ -55,6 +56,7 @@ export const VariableOfferInput = forwardRef<HTMLInputElement, OfferProps>(funct
   const numpadOpen = useTouchKeysStore((s) => s.numpadOpen);
   const parameters = useDocumentStore((s) => s.document.parameters);
   const units = useDocumentStore((s) => s.document.units);
+  const t = useT();
   const names = useMemo(() => Object.values(parameters).map((param) => param.name), [parameters]);
   const text = typeof value === 'string' ? value : '';
   const caret = () => inputRef.current?.selectionStart ?? text.length;
@@ -184,7 +186,7 @@ export const VariableOfferInput = forwardRef<HTMLInputElement, OfferProps>(funct
       ? createPortal(
           <div
             role="listbox"
-            aria-label="Variables"
+            aria-label={t('ws.varOffer.variables')}
             onMouseDown={(event) => {
               event.preventDefault();
               event.stopPropagation();

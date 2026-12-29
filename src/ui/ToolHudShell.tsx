@@ -3,6 +3,7 @@ import { AlertTriangle, Calculator, Check, GripHorizontal, Minus, RotateCcw } fr
 import { sketchTools, startRegisteredTool } from '../sketch/registry';
 import { useSelectionStore } from '../session/selection';
 import { cssVar } from './theme';
+import { useT } from '../i18n';
 import { TIMELINE_HEIGHT_PX } from './chromeLayout';
 import { useHudErrorStore } from './hudErrorStore';
 import { HudCloseButton } from './HudCloseButton';
@@ -267,6 +268,9 @@ export function ToolHudShell({
   minimizedError = false,
   children,
 }: ToolHudShellProps) {
+  const t = useT();
+  const localizedTitle = title;
+  const effectiveCloseTitle = closeTitle === 'Close (Esc)' ? t('hud.closeTitle') : closeTitle;
   const layoutKey = toolId ?? title.toLowerCase();
   const setHudError = useHudErrorStore((s) => s.setHudError);
   const pulseHudError = useHudErrorStore((s) => s.pulseHudError);
@@ -879,8 +883,8 @@ export function ToolHudShell({
   };
   const resetToolButton = canResetTool ? (
     <HudWindowButton
-      ariaLabel={`Reset ${title}`}
-      title="Reset tool to beginning"
+      ariaLabel={`${t('common.reset')} ${localizedTitle}`}
+      title={t('hud.resetTitle')}
       onClick={handleResetTool}
     >
       <RotateCcw size={13} />
@@ -920,10 +924,10 @@ export function ToolHudShell({
         }}
         title={
           panelMaximized
-            ? 'Maximized · Double-click to restore'
+            ? t('hud.maximizedHint')
             : isPanel
-              ? 'Drag to move · Double-click to maximize'
-              : 'Drag to move · Drag corners/edges to resize · Double-click to reset'
+              ? t('hud.dragPanelHint')
+              : t('hud.dragHint')
         }
         style={headerStyle}
       >
@@ -949,7 +953,7 @@ export function ToolHudShell({
             </span>
           ) : null}
           <strong
-            title={title}
+            title={localizedTitle}
             style={{
               minWidth: 0,
               flex: '0 1 auto',
@@ -962,7 +966,7 @@ export function ToolHudShell({
               color: accent,
             }}
           >
-            {title}
+            {localizedTitle}
           </strong>
           {titleMeta ? (
             <span style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
@@ -1048,7 +1052,7 @@ export function ToolHudShell({
             ) : null}
             {resetToolButton}
             {onClose ? (
-              <HudCloseButton onClick={onClose} title={closeTitle} ariaLabel={closeLabel} />
+              <HudCloseButton onClick={onClose} title={effectiveCloseTitle} ariaLabel={closeLabel} />
             ) : null}
           </span>
         ) : null}
@@ -1091,7 +1095,7 @@ export function ToolHudShell({
       {!hasTopHeaderBar && resetToolButton}
 
       {!hasTopHeaderBar && onClose ? (
-        <HudCloseButton onClick={onClose} title={closeTitle} ariaLabel={closeLabel} />
+        <HudCloseButton onClick={onClose} title={effectiveCloseTitle} ariaLabel={closeLabel} />
       ) : null}
 
       {!panelMaximized

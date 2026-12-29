@@ -15,6 +15,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowBigUp, Calculator, CornerDownLeft, X } from 'lucide-react';
+import { tSection, tTool, useT } from '../i18n';
 import { sketchSections, type SketchToolDef } from '../sketch/registry';
 import { effectiveToolShortcut } from './keybindings';
 import { TOUCH_KEY_SPECS } from './touchKeysStore';
@@ -56,6 +57,7 @@ export function ToolbarAddPicker({
   onToggleTool,
   onClose,
 }: ToolbarAddPickerProps) {
+  const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   const keybindings = useToolbarStore((s) => s.keybindings);
 
@@ -236,7 +238,8 @@ export function ToolbarAddPicker({
   const renderToolTile = (tool: SketchToolDef, color: string) => {
     const pinned = hasTool(tool.id);
     const eff = effectiveToolShortcut(tool, keybindings);
-    const labelText = eff ? `${tool.label} (${eff})` : tool.label;
+    const localizedLabel = tTool(tool.id, tool.label);
+    const labelText = eff ? `${localizedLabel} (${eff})` : localizedLabel;
     const tileKey = `tool:${tool.id}`;
     const scrubbed = scrubPreview?.key === tileKey;
     return (
@@ -244,7 +247,7 @@ export function ToolbarAddPicker({
         key={tool.id}
         type="button"
         title={labelText}
-        aria-label={tool.label}
+        aria-label={localizedLabel}
         data-picker-key={tileKey}
         data-picker-label={labelText}
         data-picker-color={color}
@@ -305,7 +308,7 @@ export function ToolbarAddPicker({
       <div
         ref={ref}
         role="dialog"
-        aria-label="Add buttons to toolbar"
+        aria-label={t('ws.picker.dialogAria')}
         className="gcad-thin-scroll"
         onPointerDown={handleContainerPointerDown}
         onPointerMove={handleContainerPointerMove}
@@ -352,10 +355,10 @@ export function ToolbarAddPicker({
         `}</style>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: 11.5, fontWeight: 700, color: cssVar('text') }}>Add Toolbar Buttons</span>
+            <span style={{ fontSize: 11.5, fontWeight: 700, color: cssVar('text') }}>{t('ws.picker.title')}</span>
             <button
               type="button"
-              aria-label="Close button picker"
+              aria-label={t('ws.picker.closeAria')}
               onClick={onClose}
               style={{
                 border: 'none',
@@ -370,14 +373,14 @@ export function ToolbarAddPicker({
             </button>
           </div>
           <span style={{ fontSize: 10, color: cssVar('text-muted') }}>
-            Tap to add · Hold &amp; drag to preview names
+            {t('ws.picker.hint')}
           </span>
         </div>
 
         {/* 1. CAD Tool Categories (real category colors) */}
         {toolCategories.map((cat) => (
           <div key={cat.section} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span style={sectionHeaderStyle}>{cat.section}</span>
+            <span style={sectionHeaderStyle}>{tSection(cat.section)}</span>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
               {cat.items.map(({ tool, color }) => renderToolTile(tool, color))}
             </div>
@@ -386,7 +389,7 @@ export function ToolbarAddPicker({
 
         {/* 2. Edit (Undo / Redo) */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          <span style={sectionHeaderStyle}>Edit</span>
+          <span style={sectionHeaderStyle}>{t('ws.picker.edit')}</span>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
             {editTools.map(({ tool, color }) => renderToolTile(tool, color))}
           </div>
@@ -394,7 +397,7 @@ export function ToolbarAddPicker({
 
         {/* 3. File & Workspace (Fusion Library, Assets, Print, Import/Insert, Export) */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          <span style={sectionHeaderStyle}>File &amp; Libraries</span>
+          <span style={sectionHeaderStyle}>{t('ws.picker.fileLibraries')}</span>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
             {fileTools.map(({ tool, color }) => renderToolTile(tool, color))}
           </div>
@@ -410,7 +413,7 @@ export function ToolbarAddPicker({
             borderTop: `1px solid ${cssVar('border')}`,
           }}
         >
-          <span style={sectionHeaderStyle}>Recommended Keys</span>
+          <span style={sectionHeaderStyle}>{t('ws.picker.recommendedKeys')}</span>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
             {RECOMMENDED_KEY_IDS.map((keyId) => {
               const spec = TOUCH_KEY_SPECS[keyId];
@@ -482,19 +485,20 @@ export function ToolbarAddPicker({
         {/* 5. Mapped Keyboard Shortcuts (linked live to Keybindings settings) */}
         {mappedShortcuts.length > 0 ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span style={sectionHeaderStyle}>Keyboard Keys (Mapped)</span>
+            <span style={sectionHeaderStyle}>{t('ws.picker.mappedKeys')}</span>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
               {mappedShortcuts.map(({ keyLabel, tool, color }) => {
                 const pinned = hasTool(tool.id);
+                const localizedLabel = tTool(tool.id, tool.label);
                 const tileKey = `mapped:${keyLabel}:${tool.id}`;
                 const scrubbed = scrubPreview?.key === tileKey;
                 return (
                   <button
                     key={`key-${keyLabel}-${tool.id}`}
                     type="button"
-                    title={`${keyLabel} — ${tool.label}`}
+                    title={`${keyLabel} — ${localizedLabel}`}
                     data-picker-key={tileKey}
-                    data-picker-label={`${keyLabel} — ${tool.label}`}
+                    data-picker-label={`${keyLabel} — ${localizedLabel}`}
                     data-picker-color={color}
                     onClick={() => {
                       if (performance.now() < suppressClickUntilRef.current) return;

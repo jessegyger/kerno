@@ -17,8 +17,10 @@ import {
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
 import { LengthUnitLabel } from './UnitLabel';
+import { useT } from '../i18n';
 
 export function AssetPlaceHud() {
+  const t = useT();
   const active = useAssetPlaceStore((s) => s.active);
   const step = useAssetPlaceStore((s) => s.step);
   const showOrigin = useAssetPlaceStore((s) => s.showOrigin);
@@ -131,7 +133,7 @@ export function AssetPlaceHud() {
 
   if (!active) return null;
 
-  const baseTitle = kind === 'svg' ? 'Place SVG' : 'Place Image';
+  const baseTitle = kind === 'svg' ? t('hudB.assetPlace.placeSvg') : t('hudB.assetPlace.placeImage');
   const titleIcon = kind === 'svg' ? <FileCode2 size={14} /> : <Image size={14} />;
 
   if (step === 'pick-plane') {
@@ -142,13 +144,13 @@ export function AssetPlaceHud() {
         icon={titleIcon}
         title={`${baseTitle}: ${name}`}
         onClose={close}
-        closeLabel="Cancel placement"
+        closeLabel={t('hudB.assetPlace.cancel')}
       >
         <HudStatusPill active filled>
           <span style={{ fontSize: 12 }}>
             {showOrigin
-              ? 'Click a planar face, closed sketch, origin plane, or construction plane'
-              : 'Click a planar solid face, closed sketch, or construction plane'}
+              ? t('hudB.assetPlace.pickWithOrigin')
+              : t('hudB.assetPlace.pickNoOrigin')}
           </span>
         </HudStatusPill>
         <HudActions>
@@ -156,9 +158,9 @@ export function AssetPlaceHud() {
             type="button"
             onClick={toggleShowOrigin}
             style={hudModeBtnStyle('sketch', showOrigin)}
-            title="Toggle origin plane visibility"
+            title={t('hudB.assetPlace.toggleOriginTip')}
           >
-            {showOrigin ? 'Hide Origin' : 'Show Origin'}
+            {showOrigin ? t('hudB.assetPlace.hideOrigin') : t('hudB.assetPlace.showOrigin')}
           </button>
         </HudActions>
       </ToolHudShell>
@@ -172,7 +174,7 @@ export function AssetPlaceHud() {
       title={baseTitle}
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel placement"
+      closeLabel={t('hudB.assetPlace.cancel')}
       error={error}
     >
       <AssetPlaceAdjustBody
@@ -304,6 +306,7 @@ function AssetPlaceAdjustBody({
   toggleFlipX: () => void;
   toggleFlipY: () => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
 
@@ -314,8 +317,8 @@ function AssetPlaceAdjustBody({
           type="button"
           onClick={undo}
           disabled={!canUndo}
-          title="Undo placement change (Ctrl+Z)"
-          aria-label="Undo"
+          title={t('hudB.assetPlace.undoTip')}
+          aria-label={t('hudB.assetPlace.undo')}
           style={{
             ...hudModeBtnStyle('sketch', false),
             opacity: canUndo ? 1 : 0.4,
@@ -331,8 +334,8 @@ function AssetPlaceAdjustBody({
           type="button"
           onClick={redo}
           disabled={!canRedo}
-          title="Redo placement change (Ctrl+Shift+Z)"
-          aria-label="Redo"
+          title={t('hudB.assetPlace.redoTip')}
+          aria-label={t('hudB.assetPlace.redo')}
           style={{
             ...hudModeBtnStyle('sketch', false),
             opacity: canRedo ? 1 : 0.4,
@@ -347,7 +350,7 @@ function AssetPlaceAdjustBody({
         <button
           type="button"
           onClick={resetAspectRatio}
-          title="Reset Aspect Ratio"
+          title={t('hudB.assetPlace.resetAspectTip')}
           style={{
             ...hudModeBtnStyle('sketch', false),
             display: 'inline-flex',
@@ -357,17 +360,17 @@ function AssetPlaceAdjustBody({
           }}
         >
           <RotateCcw size={12} />
-          <span>Reset Aspect</span>
+          <span>{t('hudB.assetPlace.resetAspect')}</span>
         </button>
       </HudPair>
 
-      <HudField label="Scale" title="Uniform Scale %" hideLabelInHorizontal>
-        <label style={adaptiveFieldBoxStyle('sketch', hot === 's', layout)} title="Uniform Scale %">
-          {!isVertical && <span style={{ paddingLeft: 7, fontSize: 10.5, opacity: 0.7 }}>Scale</span>}
+      <HudField label={t('hudB.assetPlace.scale')} title={t('hudB.assetPlace.uniformScaleTip')} hideLabelInHorizontal>
+        <label style={adaptiveFieldBoxStyle('sketch', hot === 's', layout)} title={t('hudB.assetPlace.uniformScaleTip')}>
+          {!isVertical && <span style={{ paddingLeft: 7, fontSize: 10.5, opacity: 0.7 }}>{t('hudB.assetPlace.scale')}</span>}
           <VariableOfferInput
             ref={sRef}
             value={scaleText}
-            aria-label="Scale percentage"
+            aria-label={t('hudB.assetPlace.scaleAria')}
             inputMode="decimal"
             onFocus={() => beginFieldBurst('s')}
             onBlur={endFieldBurst}
@@ -378,13 +381,13 @@ function AssetPlaceAdjustBody({
         </label>
       </HudField>
 
-      <HudField label="Width" title="Width (mm)" hideLabelInHorizontal>
-        <label style={adaptiveFieldBoxStyle('sketch', hot === 'w', layout)} title="Width (mm)">
-          {!isVertical && <span style={{ paddingLeft: 7, fontSize: 10.5, opacity: 0.7 }}>W</span>}
+      <HudField label={t('hudB.prim.width')} title={t('hudB.assetPlace.widthMmTip')} hideLabelInHorizontal>
+        <label style={adaptiveFieldBoxStyle('sketch', hot === 'w', layout)} title={t('hudB.assetPlace.widthMmTip')}>
+          {!isVertical && <span style={{ paddingLeft: 7, fontSize: 10.5, opacity: 0.7 }}>{t('hudB.assetPlace.wShort')}</span>}
           <VariableOfferInput
             ref={wRef}
             value={widthText}
-            aria-label="Width in millimeters"
+            aria-label={t('hudB.assetPlace.widthAria')}
             inputMode="decimal"
             onFocus={() => beginFieldBurst('w')}
             onBlur={endFieldBurst}
@@ -395,13 +398,13 @@ function AssetPlaceAdjustBody({
         </label>
       </HudField>
 
-      <HudField label="Height" title="Height (mm)" hideLabelInHorizontal>
-        <label style={adaptiveFieldBoxStyle('sketch', hot === 'h', layout)} title="Height (mm)">
-          {!isVertical && <span style={{ paddingLeft: 7, fontSize: 10.5, opacity: 0.7 }}>H</span>}
+      <HudField label={t('hudB.prim.height')} title={t('hudB.assetPlace.heightMmTip')} hideLabelInHorizontal>
+        <label style={adaptiveFieldBoxStyle('sketch', hot === 'h', layout)} title={t('hudB.assetPlace.heightMmTip')}>
+          {!isVertical && <span style={{ paddingLeft: 7, fontSize: 10.5, opacity: 0.7 }}>{t('hudB.assetPlace.hShort')}</span>}
           <VariableOfferInput
             ref={hRef}
             value={heightText}
-            aria-label="Height in millimeters"
+            aria-label={t('hudB.assetPlace.heightAria')}
             inputMode="decimal"
             onFocus={() => beginFieldBurst('h')}
             onBlur={endFieldBurst}
@@ -412,13 +415,13 @@ function AssetPlaceAdjustBody({
         </label>
       </HudField>
 
-      <HudField label="X" title="X position (mm)" hideLabelInHorizontal>
-        <label style={adaptiveFieldBoxStyle('sketch', hot === 'x', layout)} title="X position (mm)">
+      <HudField label="X" title={t('hudB.assetPlace.xPosTip')} hideLabelInHorizontal>
+        <label style={adaptiveFieldBoxStyle('sketch', hot === 'x', layout)} title={t('hudB.assetPlace.xPosTip')}>
           {!isVertical && <span style={{ paddingLeft: 7, fontSize: 10.5, opacity: 0.7 }}>X</span>}
           <VariableOfferInput
             ref={xRef}
             value={xText}
-            aria-label="X position in millimeters"
+            aria-label={t('hudB.assetPlace.xPosAria')}
             inputMode="decimal"
             onFocus={() => beginFieldBurst('x')}
             onBlur={endFieldBurst}
@@ -429,13 +432,13 @@ function AssetPlaceAdjustBody({
         </label>
       </HudField>
 
-      <HudField label="Y" title="Y position (mm)" hideLabelInHorizontal>
-        <label style={adaptiveFieldBoxStyle('sketch', hot === 'y', layout)} title="Y position (mm)">
+      <HudField label="Y" title={t('hudB.assetPlace.yPosTip')} hideLabelInHorizontal>
+        <label style={adaptiveFieldBoxStyle('sketch', hot === 'y', layout)} title={t('hudB.assetPlace.yPosTip')}>
           {!isVertical && <span style={{ paddingLeft: 7, fontSize: 10.5, opacity: 0.7 }}>Y</span>}
           <VariableOfferInput
             ref={yRef}
             value={yText}
-            aria-label="Y position in millimeters"
+            aria-label={t('hudB.assetPlace.yPosAria')}
             inputMode="decimal"
             onFocus={() => beginFieldBurst('y')}
             onBlur={endFieldBurst}
@@ -446,13 +449,13 @@ function AssetPlaceAdjustBody({
         </label>
       </HudField>
 
-      <HudField label="Angle" title="Rotation angle (degrees)" hideLabelInHorizontal>
-        <label style={adaptiveFieldBoxStyle('sketch', hot === 'a', layout)} title="Rotation angle (degrees)">
+      <HudField label={t('hudB.pattern.angle')} title={t('hudB.assetPlace.rotAngleTip')} hideLabelInHorizontal>
+        <label style={adaptiveFieldBoxStyle('sketch', hot === 'a', layout)} title={t('hudB.assetPlace.rotAngleTip')}>
           {!isVertical && <span style={{ paddingLeft: 7, fontSize: 10.5, opacity: 0.7 }}>∠</span>}
           <VariableOfferInput
             ref={aRef}
             value={angleText}
-            aria-label="Rotation angle in degrees"
+            aria-label={t('hudB.assetPlace.rotAngleAria')}
             inputMode="decimal"
             onFocus={() => beginFieldBurst('a')}
             onBlur={endFieldBurst}
@@ -465,7 +468,7 @@ function AssetPlaceAdjustBody({
 
       {kind === 'image' ? (
         <>
-          <HudField label="Opacity" title="Reference image opacity" hideLabelInHorizontal>
+          <HudField label={t('hudB.assetPlace.opacity')} title={t('hudB.assetPlace.opacityTip')} hideLabelInHorizontal>
             <label
               style={{
                 display: 'inline-flex',
@@ -473,9 +476,9 @@ function AssetPlaceAdjustBody({
                 gap: 5,
                 fontSize: 11.5,
               }}
-              title="Reference image opacity"
+              title={t('hudB.assetPlace.opacityTip')}
             >
-              {!isVertical && <span>Opacity</span>}
+              {!isVertical && <span>{t('hudB.assetPlace.opacity')}</span>}
               <input
                 type="range"
                 min={10}
@@ -503,17 +506,17 @@ function AssetPlaceAdjustBody({
               type="button"
               onClick={toggleFlipX}
               style={adaptiveModeBtnStyle('sketch', flipX, layout)}
-              title="Flip horizontally"
+              title={t('hudB.assetPlace.flipHTip')}
             >
-              Flip H
+              {t('hudB.assetPlace.flipH')}
             </button>
             <button
               type="button"
               onClick={toggleFlipY}
               style={adaptiveModeBtnStyle('sketch', flipY, layout)}
-              title="Flip vertically"
+              title={t('hudB.assetPlace.flipVTip')}
             >
-              Flip V
+              {t('hudB.assetPlace.flipV')}
             </button>
           </HudSegmented>
         </>
@@ -525,18 +528,18 @@ function AssetPlaceAdjustBody({
             type="button"
             onClick={unlinkGroup}
             style={hudModeBtnStyle('sketch', false)}
-            title="Detach SVG placement wrapper so lines remain standalone sketch geometry"
+            title={t('hudB.assetPlace.unlinkTip')}
           >
-            Unlink Group
+            {t('hudB.assetPlace.unlinkGroup')}
           </button>
         ) : null}
 
-        <button type="submit" style={hudCommitBtnStyle('sketch')} title="Apply to sketch (Enter)">
+        <button type="submit" style={hudCommitBtnStyle('sketch')} title={t('hudB.assetPlace.applyTip')}>
           {editingGroupId
-            ? 'Update SVG'
+            ? t('hudB.assetPlace.updateSvg')
             : kind === 'svg'
-              ? 'Apply Lines'
-              : 'Place Canvas'}
+              ? t('hudB.assetPlace.applyLines')
+              : t('hudB.assetPlace.placeCanvas')}
         </button>
       </HudActions>
     </>

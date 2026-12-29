@@ -10,6 +10,7 @@ import {
 } from '../viewport/navigationConfig';
 import { useSpaceMouseStore } from '../viewport/spaceMouse';
 import { useSettingsStore } from './settingsStore';
+import { useT } from '../i18n';
 import { cssVar } from './theme';
 
 const sectionTitleStyle: CSSProperties = {
@@ -51,6 +52,7 @@ const rowStyle: CSSProperties = {
 };
 
 export function NavigationSettingsPanel() {
+  const t = useT();
   const nav = useSettingsStore((s) => s.navigation);
   const setNavigation = useSettingsStore((s) => s.setNavigation);
   const applyNavigationPreset = useSettingsStore((s) => s.applyNavigationPreset);
@@ -91,9 +93,9 @@ export function NavigationSettingsPanel() {
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
         <div>
-          <div style={{ fontSize: 15, fontWeight: 600, color: cssVar('text') }}>Navigation & Camera Controls</div>
+          <div style={{ fontSize: 15, fontWeight: 600, color: cssVar('text') }}>{t('settings.navPanel.title')}</div>
           <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 2 }}>
-            Choose a CAD navigation preset or customize Orbit, Pan, and Zoom mouse controls. Changes apply immediately.
+            {t('settings.navPanel.subtitle')}
           </div>
         </div>
         <button
@@ -116,25 +118,25 @@ export function NavigationSettingsPanel() {
           }}
         >
           <RotateCcw size={13} />
-          Reset defaults
+          {t('settings.navPanel.resetDefaults')}
         </button>
       </div>
 
       {/* Orbit Style */}
       <div>
-        <div style={sectionTitleStyle}>Orbit Style</div>
+        <div style={sectionTitleStyle}>{t('settings.navPanel.orbitStyle')}</div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
           {(
             [
               {
                 id: 'free',
-                label: 'Free Orbit',
-                desc: 'Full 360° trackball rotation in any direction',
+                label: t('settings.navPanel.freeOrbit'),
+                desc: t('settings.navPanel.freeOrbitDesc'),
               },
               {
                 id: 'constrained',
-                label: 'Constrained Orbit',
-                desc: 'Turntable Z-up orbit that keeps the horizon level',
+                label: t('settings.navPanel.constrainedOrbit'),
+                desc: t('settings.navPanel.constrainedOrbitDesc'),
               },
             ] as const
           ).map((mode) => {
@@ -168,7 +170,7 @@ export function NavigationSettingsPanel() {
 
       {/* Presets */}
       <div>
-        <div style={sectionTitleStyle}>Navigation Preset</div>
+        <div style={sectionTitleStyle}>{t('settings.navPanel.preset')}</div>
         <div style={cardGridStyle}>
           {NAVIGATION_PRESETS.map((preset) => {
             const active = nav.preset === preset.id;
@@ -206,7 +208,7 @@ export function NavigationSettingsPanel() {
                         color: '#ffffff',
                       }}
                     >
-                      Active
+                      {t('settings.navPanel.active')}
                     </span>
                   )}
                 </div>
@@ -231,7 +233,7 @@ export function NavigationSettingsPanel() {
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                <span style={{ fontSize: 13, fontWeight: 600, color: cssVar('accent') }}>Custom</span>
+                <span style={{ fontSize: 13, fontWeight: 600, color: cssVar('accent') }}>{t('settings.navPanel.custom')}</span>
                 <span
                   style={{
                     fontSize: 10,
@@ -242,11 +244,11 @@ export function NavigationSettingsPanel() {
                     color: '#ffffff',
                   }}
                 >
-                  Active
+                  {t('settings.navPanel.active')}
                 </span>
               </div>
               <div style={{ fontSize: 11, color: cssVar('text-muted'), lineHeight: 1.35 }}>
-                Modified bindings below
+                {t('settings.navPanel.customDesc')}
               </div>
             </div>
           )}
@@ -255,7 +257,7 @@ export function NavigationSettingsPanel() {
 
       {/* Reverse Zoom Direction */}
       <div>
-        <div style={sectionTitleStyle}>Zoom Direction</div>
+        <div style={sectionTitleStyle}>{t('settings.navPanel.zoomDirection')}</div>
         <label
           style={{
             ...rowStyle,
@@ -265,11 +267,11 @@ export function NavigationSettingsPanel() {
           }}
         >
           <div>
-            <div style={{ fontSize: 13, fontWeight: 600, color: cssVar('text') }}>Reverse Zoom Direction</div>
+            <div style={{ fontSize: 13, fontWeight: 600, color: cssVar('text') }}>{t('settings.navPanel.reverseZoom')}</div>
             <div style={{ fontSize: 11, color: cssVar('text-muted'), marginTop: 2 }}>
               {nav.reverseZoom
-                ? 'Inverted: scroll up zooms out, scroll down zooms in.'
-                : 'Standard: scroll up zooms in, scroll down zooms out.'}
+                ? t('settings.navPanel.reverseZoomOn')
+                : t('settings.navPanel.reverseZoomOff')}
             </div>
           </div>
           <input
@@ -283,7 +285,7 @@ export function NavigationSettingsPanel() {
 
       {/* Manual Mouse Bindings */}
       <div>
-        <div style={sectionTitleStyle}>Mouse Controls</div>
+        <div style={sectionTitleStyle}>{t('settings.navPanel.mouseControls')}</div>
         {conflicts.length > 0 && (
           <div
             style={{
@@ -302,20 +304,20 @@ export function NavigationSettingsPanel() {
           >
             <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
             <div>
-              <strong>Duplicate binding:</strong>{' '}
-              {conflicts.map((c) => `${bindingLabel(c.binding)} is assigned to ${c.actions.join(' & ')}`).join('; ')}.
-              Orbit takes precedence over Pan and Drag Zoom until resolved.
+              <strong>{t('settings.navPanel.duplicateBinding')}</strong>{' '}
+              {conflicts.map((c) => `${bindingLabel(c.binding)} is assigned to ${c.actions.join(' & ')}`).join('; ')}.{' '}
+              {t('settings.navPanel.duplicateNote')}
             </div>
           </div>
         )}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div style={rowStyle}>
             <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>Orbit (Primary)</div>
-              <div style={{ fontSize: 11, color: cssVar('text-muted') }}>Rotate the camera around the model</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.navPanel.orbitPrimary')}</div>
+              <div style={{ fontSize: 11, color: cssVar('text-muted') }}>{t('settings.navPanel.orbitPrimaryDesc')}</div>
             </div>
             <select
-              aria-label="Orbit Primary"
+              aria-label={t('settings.navPanel.orbitPrimary')}
               value={nav.orbit}
               onChange={(e) => updateBinding('orbit', e.target.value as MouseNavBinding)}
               style={selectStyle}
@@ -330,11 +332,11 @@ export function NavigationSettingsPanel() {
 
           <div style={rowStyle}>
             <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>Orbit (Secondary)</div>
-              <div style={{ fontSize: 11, color: cssVar('text-muted') }}>Optional alternate mouse combo for orbiting</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.navPanel.orbitSecondary')}</div>
+              <div style={{ fontSize: 11, color: cssVar('text-muted') }}>{t('settings.navPanel.orbitSecondaryDesc')}</div>
             </div>
             <select
-              aria-label="Orbit Secondary"
+              aria-label={t('settings.navPanel.orbitSecondary')}
               value={nav.orbitAlt}
               onChange={(e) => updateBinding('orbitAlt', e.target.value as MouseNavBinding)}
               style={selectStyle}
@@ -349,11 +351,11 @@ export function NavigationSettingsPanel() {
 
           <div style={rowStyle}>
             <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>Pan (Primary)</div>
-              <div style={{ fontSize: 11, color: cssVar('text-muted') }}>Slide the camera parallel to the screen</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.navPanel.panPrimary')}</div>
+              <div style={{ fontSize: 11, color: cssVar('text-muted') }}>{t('settings.navPanel.panPrimaryDesc')}</div>
             </div>
             <select
-              aria-label="Pan Primary"
+              aria-label={t('settings.navPanel.panPrimary')}
               value={nav.pan}
               onChange={(e) => updateBinding('pan', e.target.value as MouseNavBinding)}
               style={selectStyle}
@@ -368,11 +370,11 @@ export function NavigationSettingsPanel() {
 
           <div style={rowStyle}>
             <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>Pan (Secondary)</div>
-              <div style={{ fontSize: 11, color: cssVar('text-muted') }}>Optional alternate mouse combo for panning</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.navPanel.panSecondary')}</div>
+              <div style={{ fontSize: 11, color: cssVar('text-muted') }}>{t('settings.navPanel.panSecondaryDesc')}</div>
             </div>
             <select
-              aria-label="Pan Secondary"
+              aria-label={t('settings.navPanel.panSecondary')}
               value={nav.panAlt}
               onChange={(e) => updateBinding('panAlt', e.target.value as MouseNavBinding)}
               style={selectStyle}
@@ -387,13 +389,13 @@ export function NavigationSettingsPanel() {
 
           <div style={rowStyle}>
             <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>Drag Zoom (Optional)</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.navPanel.dragZoom')}</div>
               <div style={{ fontSize: 11, color: cssVar('text-muted') }}>
-                Vertical mouse drag to zoom (scroll wheel always zooms)
+                {t('settings.navPanel.dragZoomDesc')}
               </div>
             </div>
             <select
-              aria-label="Drag Zoom"
+              aria-label={t('settings.navPanel.dragZoom')}
               value={nav.dragZoom}
               onChange={(e) => updateBinding('dragZoom', e.target.value as MouseNavBinding)}
               style={selectStyle}
@@ -407,21 +409,19 @@ export function NavigationSettingsPanel() {
           </div>
         </div>
         <div style={{ fontSize: 11, color: cssVar('text-muted'), marginTop: 8, lineHeight: 1.45 }}>
-          Plain Left-drag, Shift + Left-drag, and Ctrl + Left-drag stay reserved for selecting, marquee, and
-          Swipe-to-Select so camera controls never conflict with modeling tools. Trackpad two-finger pan, pinch zoom,
-          and Shift + two-finger orbit remain active on laptops.
+          {t('settings.navPanel.mouseFootnote')}
         </div>
       </div>
 
       {/* Sensitivity Sliders */}
       <div>
-        <div style={sectionTitleStyle}>Sensitivity</div>
+        <div style={sectionTitleStyle}>{t('settings.navPanel.sensitivity')}</div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {(
             [
-              { key: 'zoomSpeed', label: 'Zoom Speed', val: nav.zoomSpeed },
-              { key: 'orbitSpeed', label: 'Orbit Speed', val: nav.orbitSpeed },
-              { key: 'panSpeed', label: 'Pan Speed', val: nav.panSpeed },
+              { key: 'zoomSpeed', label: t('settings.navPanel.zoomSpeed'), val: nav.zoomSpeed },
+              { key: 'orbitSpeed', label: t('settings.navPanel.orbitSpeed'), val: nav.orbitSpeed },
+              { key: 'panSpeed', label: t('settings.navPanel.panSpeed'), val: nav.panSpeed },
             ] as const
           ).map((item) => (
             <div key={item.key} style={rowStyle}>
@@ -453,7 +453,7 @@ export function NavigationSettingsPanel() {
 
       {/* 3D SpaceMouse (WebHID) */}
       <div>
-        <div style={sectionTitleStyle}>3D SpaceMouse (WebHID)</div>
+        <div style={sectionTitleStyle}>{t('settings.navPanel.spaceMouse')}</div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={rowStyle}>
             <div style={{ minWidth: 0 }}>
@@ -463,10 +463,10 @@ export function NavigationSettingsPanel() {
               </div>
               <div style={{ fontSize: 11, color: cssVar('text-muted'), marginTop: 2 }}>
                 {!smSupported
-                  ? 'Requires Chrome, Edge, or Opera (WebHID API).'
+                  ? t('settings.navPanel.smUnsupported')
                   : smConnected
-                    ? 'Connected · 6-DOF orbit, pan, zoom active (Button 1 = Fit View, Button 2 = Home).'
-                    : 'Connect once to grant USB permission; reconnects automatically on future visits.'}
+                    ? t('settings.navPanel.smConnected')
+                    : t('settings.navPanel.smDisconnected')}
               </div>
             </div>
             {smSupported ? (
@@ -486,7 +486,7 @@ export function NavigationSettingsPanel() {
                     flexShrink: 0,
                   }}
                 >
-                  Disconnect
+                  {t('settings.navPanel.disconnect')}
                 </button>
               ) : (
                 <button
@@ -504,7 +504,7 @@ export function NavigationSettingsPanel() {
                     flexShrink: 0,
                   }}
                 >
-                  Connect SpaceMouse
+                  {t('settings.navPanel.connectSm')}
                 </button>
               )
             ) : null}
@@ -526,7 +526,7 @@ export function NavigationSettingsPanel() {
           ) : null}
 
           <div style={rowStyle}>
-            <div style={{ minWidth: 110, fontSize: 13, fontWeight: 600 }}>SpaceMouse Speed</div>
+            <div style={{ minWidth: 110, fontSize: 13, fontWeight: 600 }}>{t('settings.navPanel.smSpeed')}</div>
             <input
               type="range"
               min={0.3}
@@ -551,9 +551,9 @@ export function NavigationSettingsPanel() {
 
           <label style={{ ...rowStyle, cursor: 'pointer' }}>
             <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>Invert SpaceMouse Axes (Camera Mode)</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.navPanel.smInvert')}</div>
               <div style={{ fontSize: 11, color: cssVar('text-muted') }}>
-                Off = Object mode (move the model with your hand) · On = Camera mode (fly the camera)
+                {t('settings.navPanel.smInvertDesc')}
               </div>
             </div>
             <input
@@ -565,8 +565,7 @@ export function NavigationSettingsPanel() {
           </label>
         </div>
         <div style={{ fontSize: 11, color: cssVar('text-muted'), marginTop: 8, lineHeight: 1.45 }}>
-          Tip: On Windows, if 3Dconnexion&apos;s 3DxWare driver locks the USB handle, pause or close 3DxWare so Chrome/Edge
-          can read the SpaceMouse directly over WebHID.
+          {t('settings.navPanel.smTip')}
         </div>
       </div>
     </div>

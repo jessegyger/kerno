@@ -46,6 +46,7 @@ import {
   type FilamentProfile,
   type PrinterProfile,
 } from '../print/printProfiles';
+import { useT } from '../i18n';
 import { usePrintProfileStore } from '../session/printProfileStore';
 import { useCloudStore } from '../cloud/cloudStore';
 import { PrintProfilesIcon } from './menuChromeIcons';
@@ -109,6 +110,7 @@ export function PrintProfilesPage() {
 }
 
 function PrintProfilesPageInner() {
+  const t = useT();
   const activeTab = usePrintProfileStore((s) => s.activeTab);
   const addingPreset = usePrintProfileStore((s) => s.addingPreset);
   const printers = usePrintProfileStore((s) => s.printers);
@@ -306,7 +308,7 @@ function PrintProfilesPageInner() {
   const addPairToCurrentDesign = () => {
     const p = selectedPrinter ?? printers[0];
     if (!p) {
-      toast('Add at least one printer first.', { kind: 'info' });
+      toast(t('paf.pp.addPrinterFirst'), { kind: 'info' });
       return;
     }
     const fallbackPreset = FILAMENT_PRESETS.find((f) => f.presetId === 'generic-pla') ?? FILAMENT_PRESETS[0];
@@ -318,7 +320,7 @@ function PrintProfilesPageInner() {
       params: { profile },
       meta: { source: 'ui', label: `Add Print Profile ${p.name} · ${m.name}` },
     });
-    toast(`Added "${p.name} · ${m.name}" to Design Settings.`, { kind: 'info' });
+    toast(t('paf.pp.addedToDesign', { printer: p.name, material: m.name }), { kind: 'info' });
   };
 
   const dialogRectStyle: CSSProperties = narrow
@@ -390,7 +392,7 @@ function PrintProfilesPageInner() {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Print Profiles"
+        aria-label={t('paf.pp.title')}
         style={{
           ...shellStyle,
           ...dialogRectStyle,
@@ -431,11 +433,15 @@ function PrintProfilesPageInner() {
               <SlidersHorizontal size={17} />
             </div>
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 15.5, fontWeight: 700, color: cssVar('text') }}>Print Profiles</div>
+              <div style={{ fontSize: 15.5, fontWeight: 700, color: cssVar('text') }}>{t('paf.pp.title')}</div>
               <div style={{ fontSize: 11.5, color: cssVar('text-muted'), marginTop: 1, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <span>
-                  {printers.length} printer{printers.length === 1 ? '' : 's'} · {materials.length} filament
-                  {materials.length === 1 ? '' : 's'}
+                  {t('paf.pp.countsSummary', {
+                    printers: printers.length,
+                    printerWord: printers.length === 1 ? t('paf.pp.printerSingular') : t('paf.pp.printerPlural'),
+                    materials: materials.length,
+                    filamentWord: materials.length === 1 ? t('paf.pp.filamentSingular') : t('paf.pp.filamentPlural'),
+                  })}
                 </span>
                 <span>·</span>
                 {cloudSignedIn ? (
@@ -452,12 +458,17 @@ function PrintProfilesPageInner() {
                       }}
                     >
                       {prefsSyncStatus === 'syncing'
-                        ? 'Syncing…'
+                        ? t('paf.pp.syncing')
                         : prefsSyncStatus === 'error'
-                          ? 'Sync error'
+                          ? t('paf.pp.syncError')
                           : prefsSyncStatus === 'synced' && lastPrefsSyncedAt
-                            ? `Synced (${new Date(lastPrefsSyncedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })})`
-                            : 'Cloud sync ready'}
+                            ? t('paf.pp.syncedAt', {
+                                time: new Date(lastPrefsSyncedAt).toLocaleTimeString([], {
+                                  hour: 'numeric',
+                                  minute: '2-digit',
+                                }),
+                              })
+                            : t('paf.pp.cloudSyncReady')}
                     </span>
                     <button
                       type="button"
@@ -465,7 +476,7 @@ function PrintProfilesPageInner() {
                       onClick={() => {
                         void flushPrefsSync();
                       }}
-                      title="Sync Print Profiles with your mycad.space cloud account now"
+                      title={t('paf.pp.syncNowTitle')}
                       style={{
                         border: `1px solid ${cssVar('border')}`,
                         borderRadius: 5,
@@ -478,11 +489,11 @@ function PrintProfilesPageInner() {
                         opacity: prefsSyncStatus === 'syncing' ? 0.6 : 1,
                       }}
                     >
-                      {prefsSyncStatus === 'syncing' ? 'Syncing…' : 'Sync Now'}
+                      {prefsSyncStatus === 'syncing' ? t('paf.pp.syncing') : t('paf.pp.syncNow')}
                     </button>
                   </>
                 ) : (
-                  <span>saved in browser (sign in on mycad.space to sync)</span>
+                  <span>{t('paf.pp.savedInBrowser')}</span>
                 )}
               </div>
             </div>
@@ -494,24 +505,24 @@ function PrintProfilesPageInner() {
                 type="button"
                 onClick={addPairToCurrentDesign}
                 style={secondaryBtnStyle}
-                title="Attach the selected printer + filament to the current design's Design Settings"
+                title={t('paf.pp.addToDesignTitle')}
               >
                 <Printer size={14} />
-                <span>Add to Design</span>
+                <span>{t('paf.pp.addToDesign')}</span>
               </button>
             ) : null}
             {!narrow ? (
               <button
                 type="button"
-                aria-label={maximized ? 'Restore Print Profiles window' : 'Maximize Print Profiles window'}
-                title={maximized ? 'Restore size' : 'Maximize'}
+                aria-label={maximized ? t('paf.pp.restoreWindow') : t('paf.pp.maximizeWindow')}
+                title={maximized ? t('paf.pp.restoreSize') : t('paf.pp.maximize')}
                 onClick={() => setMaximized((m) => !m)}
                 style={closeBtnStyle}
               >
                 {maximized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
               </button>
             ) : null}
-            <button type="button" aria-label="Close Print Profiles" onClick={closePage} style={closeBtnStyle}>
+            <button type="button" aria-label={t('paf.pp.closeWindow')} onClick={closePage} style={closeBtnStyle}>
               <X size={16} />
             </button>
           </div>
@@ -520,7 +531,7 @@ function PrintProfilesPageInner() {
         {/* Dedicated full-width Tab Bar */}
         <div
           role="tablist"
-          aria-label="Print Profile Categories"
+          aria-label={t('paf.pp.categoriesAria')}
           style={{
             display: 'flex',
             alignItems: 'stretch',
@@ -543,7 +554,7 @@ function PrintProfilesPageInner() {
             style={mainTabStyle(activeTab === 'printers')}
           >
             <Printer size={14} />
-            <span>Printers</span>
+            <span>{t('paf.pp.tabPrinters')}</span>
             <span style={tabCountBadge(activeTab === 'printers')}>{printers.length}</span>
           </button>
           <button
@@ -558,7 +569,7 @@ function PrintProfilesPageInner() {
             style={mainTabStyle(activeTab === 'materials')}
           >
             <Layers size={14} />
-            <span>Filaments</span>
+            <span>{t('paf.pp.tabFilaments')}</span>
             <span style={tabCountBadge(activeTab === 'materials')}>{materials.length}</span>
           </button>
         </div>
@@ -595,7 +606,7 @@ function PrintProfilesPageInner() {
                 style={{ ...primaryBtnStyle, width: '100%', justifyContent: 'center' }}
               >
                 <Plus size={14} />
-                <span>{activeTab === 'printers' ? 'Add Printer' : 'Add Filament'}</span>
+                <span>{activeTab === 'printers' ? t('paf.pp.addPrinter') : t('paf.pp.addFilament')}</span>
               </button>
 
               {(activeTab === 'printers' ? printers.length >= 5 : materials.length >= 5) ? (
@@ -605,14 +616,14 @@ function PrintProfilesPageInner() {
                     type="text"
                     value={savedFilter}
                     onChange={(e) => setSavedFilter(e.target.value)}
-                    placeholder={activeTab === 'printers' ? 'Filter my printers…' : 'Filter my filaments…'}
-                    aria-label={activeTab === 'printers' ? 'Filter my printers' : 'Filter my filaments'}
+                    placeholder={activeTab === 'printers' ? t('paf.pp.filterPrinters') : t('paf.pp.filterFilaments')}
+                    aria-label={activeTab === 'printers' ? t('paf.pp.filterPrintersAria') : t('paf.pp.filterFilamentsAria')}
                     style={searchInputStyle}
                   />
                   {savedFilter ? (
                     <button
                       type="button"
-                      aria-label="Clear filter"
+                      aria-label={t('paf.pp.clearFilter')}
                       onClick={() => setSavedFilter('')}
                       style={{ border: 'none', background: 'transparent', color: cssVar('text-muted'), cursor: 'pointer', padding: 0, display: 'inline-flex' }}
                     >
@@ -636,7 +647,7 @@ function PrintProfilesPageInner() {
               }}
             >
               <div style={listSectionHeaderStyle}>
-                <span>{activeTab === 'printers' ? 'My Printers' : 'My Filaments'}</span>
+                <span>{activeTab === 'printers' ? t('paf.pp.myPrinters') : t('paf.pp.myFilaments')}</span>
                 <span>{activeTab === 'printers' ? printers.length : materials.length}</span>
               </div>
 
@@ -662,8 +673,8 @@ function PrintProfilesPageInner() {
                         <button
                           type="button"
                           className="gcad-pp-act"
-                          title="Duplicate"
-                          aria-label={`Duplicate ${p.name}`}
+                          title={t('common.duplicate')}
+                          aria-label={t('paf.pp.duplicateItem', { name: p.name })}
                           onClick={(e) => {
                             e.stopPropagation();
                             duplicatePrinter(p.id);
@@ -675,8 +686,8 @@ function PrintProfilesPageInner() {
                         <button
                           type="button"
                           className="gcad-pp-act"
-                          title="Delete"
-                          aria-label={`Delete ${p.name}`}
+                          title={t('common.delete')}
+                          aria-label={t('paf.pp.deleteItem', { name: p.name })}
                           onClick={(e) => {
                             e.stopPropagation();
                             deletePrinter(p.id);
@@ -691,8 +702,8 @@ function PrintProfilesPageInner() {
                 ) : (
                   <div style={{ padding: '12px 10px', fontSize: 12, color: cssVar('text-muted'), lineHeight: 1.45 }}>
                     {printers.length === 0
-                      ? 'No printers saved yet. Pick one from the presets on the right.'
-                      : `No saved printers match "${savedFilter}".`}
+                      ? t('paf.pp.noPrintersYet')
+                      : t('paf.pp.noPrintersMatch', { query: savedFilter })}
                   </div>
                 )
               ) : filteredMaterials.length > 0 ? (
@@ -717,8 +728,8 @@ function PrintProfilesPageInner() {
                       <button
                         type="button"
                         className="gcad-pp-act"
-                        title="Duplicate"
-                        aria-label={`Duplicate ${m.name}`}
+                        title={t('common.duplicate')}
+                        aria-label={t('paf.pp.duplicateItem', { name: m.name })}
                         onClick={(e) => {
                           e.stopPropagation();
                           duplicateMaterial(m.id);
@@ -730,8 +741,8 @@ function PrintProfilesPageInner() {
                       <button
                         type="button"
                         className="gcad-pp-act"
-                        title="Delete"
-                        aria-label={`Delete ${m.name}`}
+                        title={t('common.delete')}
+                        aria-label={t('paf.pp.deleteItem', { name: m.name })}
                         onClick={(e) => {
                           e.stopPropagation();
                           deleteMaterial(m.id);
@@ -746,8 +757,8 @@ function PrintProfilesPageInner() {
               ) : (
                 <div style={{ padding: '12px 10px', fontSize: 12, color: cssVar('text-muted'), lineHeight: 1.45 }}>
                   {materials.length === 0
-                    ? 'No filaments saved yet. Pick one from the presets on the right.'
-                    : `No saved filaments match "${savedFilter}".`}
+                    ? t('paf.pp.noFilamentsYet')
+                    : t('paf.pp.noFilamentsMatch', { query: savedFilter })}
                 </div>
               )}
             </div>
@@ -788,12 +799,12 @@ function PrintProfilesPageInner() {
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
                   <div>
                     <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: cssVar('text') }}>
-                      {activeTab === 'printers' ? 'Add a Printer' : 'Add a Filament'}
+                      {activeTab === 'printers' ? t('paf.pp.addAPrinter') : t('paf.pp.addAFilament')}
                     </h2>
                     <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 2 }}>
                       {activeTab === 'printers'
-                        ? 'Search presets (Bambu Lab, Prusa, Creality, Voron, Elegoo, Anycubic, QIDI) — 1 click adds it to My Printers.'
-                        : 'Search presets (Generic, Bambu Lab, Overture, SainSmart, Polymaker, Prusament, eSUN) — 1 click adds it to My Filaments.'}
+                        ? t('paf.pp.searchPrintersDesc')
+                        : t('paf.pp.searchFilamentsDesc')}
                     </div>
                   </div>
                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
@@ -806,7 +817,7 @@ function PrintProfilesPageInner() {
                       style={secondaryBtnStyle}
                     >
                       <Plus size={13} />
-                      <span>Blank Custom</span>
+                      <span>{t('paf.pp.blankCustom')}</span>
                     </button>
                     {!isEmptyTab ? (
                       <button
@@ -814,7 +825,7 @@ function PrintProfilesPageInner() {
                         onClick={() => setAddingPreset(false)}
                         style={secondaryBtnStyle}
                       >
-                        Cancel
+                        {t('common.cancel')}
                       </button>
                     ) : null}
                   </div>
@@ -829,15 +840,15 @@ function PrintProfilesPageInner() {
                     onChange={(e) => setPresetSearch(e.target.value)}
                     placeholder={
                       activeTab === 'printers'
-                        ? 'Search printers (e.g. "bambu a1", "mk4s", "voron", "resin")…'
-                        : 'Search filaments (e.g. "sainsmart tpu", "overture pla", "petg")…'
+                        ? t('paf.pp.searchPrintersPlaceholder')
+                        : t('paf.pp.searchFilamentsPlaceholder')
                     }
                     style={{ ...searchInputStyle, fontSize: 13 }}
                   />
                   {presetSearch ? (
                     <button
                       type="button"
-                      aria-label="Clear search"
+                      aria-label={t('paf.pp.clearSearch')}
                       onClick={() => setPresetSearch('')}
                       style={{ border: 'none', background: 'transparent', color: cssVar('text-muted'), cursor: 'pointer', padding: 0, display: 'inline-flex' }}
                     >
@@ -862,7 +873,7 @@ function PrintProfilesPageInner() {
                           onClick={() => {
                             const added = addPrinterFromPreset(preset.presetId);
                             if (added) {
-                              toast(`Added ${added.name} to My Printers.`, { kind: 'info' });
+                              toast(t('paf.pp.addedPrinterToast', { name: added.name }), { kind: 'info' });
                             }
                           }}
                           style={presetCardStyle}
@@ -871,7 +882,7 @@ function PrintProfilesPageInner() {
                             <span style={{ fontWeight: 600, fontSize: 13, color: cssVar('text') }}>{preset.name}</span>
                             <span style={addPillStyle}>
                               <Plus size={11} />
-                              <span>Add</span>
+                              <span>{t('paf.ppQuick.add')}</span>
                             </span>
                           </div>
                           <div style={{ fontSize: 11.5, color: cssVar('text-muted') }}>
@@ -887,7 +898,7 @@ function PrintProfilesPageInner() {
                           onClick={() => {
                             const added = addMaterialFromPreset(preset.presetId);
                             if (added) {
-                              toast(`Added ${added.name} to My Filaments.`, { kind: 'info' });
+                              toast(t('paf.pp.addedFilamentToast', { name: added.name }), { kind: 'info' });
                             }
                           }}
                           style={presetCardStyle}
@@ -899,11 +910,11 @@ function PrintProfilesPageInner() {
                             </span>
                             <span style={addPillStyle}>
                               <Plus size={11} />
-                              <span>Add</span>
+                              <span>{t('paf.ppQuick.add')}</span>
                             </span>
                           </div>
                           <div style={{ fontSize: 11.5, color: cssVar('text-muted') }}>
-                            {preset.family} · std {preset.clearanceStandardMm.toFixed(2)} mm · {preset.shrinkagePct}% shrink
+                            {preset.family} · std {preset.clearanceStandardMm.toFixed(2)} mm · {t('paf.pp.shrinkPct', { pct: preset.shrinkagePct })}
                           </div>
                         </button>
                       ))}
@@ -912,7 +923,9 @@ function PrintProfilesPageInner() {
                 {(activeTab === 'printers' && filteredPrinterPresets.length === 0) ||
                 (activeTab === 'materials' && filteredFilamentPresets.length === 0) ? (
                   <div style={{ padding: 20, fontSize: 12.5, color: cssVar('text-muted') }}>
-                    No presets match "{presetSearch}". Click <strong>Blank Custom</strong> above to make your own!
+                    {t('paf.pp.noPresetsMatchBefore', { query: presetSearch })}
+                    <strong>{t('paf.pp.blankCustom')}</strong>
+                    {t('paf.pp.noPresetsMatchAfter')}
                   </div>
                 ) : null}
               </div>
@@ -922,7 +935,7 @@ function PrintProfilesPageInner() {
                 printer={selectedPrinter}
                 onSave={(patch) => {
                   updatePrinter(selectedPrinter.id, patch);
-                  toast(`Saved "${patch.name ?? selectedPrinter.name}".`, { kind: 'info' });
+                  toast(t('paf.pp.savedToast', { name: patch.name ?? selectedPrinter.name }), { kind: 'info' });
                 }}
               />
             ) : activeTab === 'materials' && selectedMaterial ? (
@@ -931,7 +944,7 @@ function PrintProfilesPageInner() {
                 material={selectedMaterial}
                 onSave={(patch) => {
                   updateMaterial(selectedMaterial.id, patch);
-                  toast(`Saved "${patch.name ?? selectedMaterial.name}".`, { kind: 'info' });
+                  toast(t('paf.pp.savedToast', { name: patch.name ?? selectedMaterial.name }), { kind: 'info' });
                 }}
               />
             ) : null}
@@ -967,6 +980,7 @@ function StepperInput({
   unit?: string;
   ariaLabel?: string;
 }) {
+  const t = useT();
   const format = (v: number) => (decimals > 0 ? v.toFixed(decimals) : String(Math.round(v)));
   const [text, setText] = useState(() => format(value));
   const [focused, setFocused] = useState(false);
@@ -1077,8 +1091,8 @@ function StepperInput({
         <button
           type="button"
           className="gcad-pp-step-btn"
-          aria-label={ariaLabel ? `Increase ${ariaLabel}` : 'Increase'}
-          title={shiftStep ? `Up (+${step}, Shift +${shiftStep})` : `Up (+${step})`}
+          aria-label={ariaLabel ? t('paf.pp.increaseLabel', { label: ariaLabel }) : t('paf.pp.increase')}
+          title={shiftStep ? t('paf.pp.stepUpShift', { step, shiftStep }) : t('paf.pp.stepUp', { step })}
           onMouseDown={(e) => e.preventDefault()}
           onClick={(e) => applyStep(1, e.shiftKey)}
           style={stepperBtnStyle}
@@ -1088,8 +1102,8 @@ function StepperInput({
         <button
           type="button"
           className="gcad-pp-step-btn"
-          aria-label={ariaLabel ? `Decrease ${ariaLabel}` : 'Decrease'}
-          title={shiftStep ? `Down (-${step}, Shift -${shiftStep})` : `Down (-${step})`}
+          aria-label={ariaLabel ? t('paf.pp.decreaseLabel', { label: ariaLabel }) : t('paf.pp.decrease')}
+          title={shiftStep ? t('paf.pp.stepDownShift', { step, shiftStep }) : t('paf.pp.stepDown', { step })}
           onMouseDown={(e) => e.preventDefault()}
           onClick={(e) => applyStep(-1, e.shiftKey)}
           style={{ ...stepperBtnStyle, borderTop: `1px solid ${cssVar('border-muted')}` }}
@@ -1112,6 +1126,7 @@ function PrinterEditor({
   printer: PrinterProfile;
   onSave: (patch: Partial<Omit<PrinterProfile, 'id'>>) => void;
 }) {
+  const t = useT();
   const [draft, setDraft] = useState<PrinterProfile>(() => printer);
   const patch = (next: Partial<Omit<PrinterProfile, 'id'>>) =>
     setDraft((prev) => ({ ...prev, ...next }));
@@ -1157,21 +1172,21 @@ function PrinterEditor({
       <div style={editorActionBarStyle}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
           <span style={{ fontSize: 15, fontWeight: 700, color: cssVar('text'), overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {draft.name || 'Untitled Printer'}
+            {draft.name || t('paf.pp.untitledPrinter')}
           </span>
           {isDirty ? (
-            <span style={unsavedBadgeStyle}>Unsaved changes</span>
+            <span style={unsavedBadgeStyle}>{t('paf.pp.unsavedChanges')}</span>
           ) : (
             <span style={savedBadgeStyle}>
               <Check size={11} />
-              <span>Saved</span>
+              <span>{t('paf.pp.saved')}</span>
             </span>
           )}
         </div>
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flex: 'none' }}>
           {isDirty ? (
             <button type="button" onClick={() => setDraft(printer)} style={secondaryBtnStyle}>
-              Discard
+              {t('paf.pp.discard')}
             </button>
           ) : null}
           <button
@@ -1183,30 +1198,30 @@ function PrinterEditor({
               opacity: isDirty ? 1 : 0.45,
               cursor: isDirty ? 'pointer' : 'default',
             }}
-            title="Save changes to browser storage (Ctrl/Cmd+S)"
+            title={t('paf.pp.saveTitle')}
           >
             <Save size={14} />
-            <span>Save</span>
+            <span>{t('common.save')}</span>
           </button>
         </div>
       </div>
 
       <div style={controlsCardStyle}>
-        <div style={cardHeadingStyle}>Identity</div>
+        <div style={cardHeadingStyle}>{t('paf.pp.identity')}</div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <label style={fieldGroupStyle}>
-            <span style={fieldLabelStyle}>Printer Name</span>
+            <span style={fieldLabelStyle}>{t('paf.pp.printerName')}</span>
             <input
               type="text"
               value={draft.name}
               onChange={(e) => patch({ name: e.target.value })}
-              placeholder="e.g. Basement Printer"
+              placeholder={t('paf.pp.printerNamePlaceholder')}
               style={textInputStyle}
             />
           </label>
           <div style={grid2Style}>
             <label style={fieldGroupStyle}>
-              <span style={fieldLabelStyle}>Brand</span>
+              <span style={fieldLabelStyle}>{t('paf.pp.brand')}</span>
               <input
                 type="text"
                 value={draft.brand}
@@ -1215,7 +1230,7 @@ function PrinterEditor({
               />
             </label>
             <label style={fieldGroupStyle}>
-              <span style={fieldLabelStyle}>Model</span>
+              <span style={fieldLabelStyle}>{t('paf.pp.model')}</span>
               <input
                 type="text"
                 value={draft.model}
@@ -1225,17 +1240,17 @@ function PrinterEditor({
             </label>
           </div>
           <div style={fieldGroupStyle}>
-            <span style={fieldLabelStyle}>Printer Type</span>
+            <span style={fieldLabelStyle}>{t('paf.pp.printerType')}</span>
             <div style={{ display: 'inline-flex', gap: 6 }}>
-              {(['fdm', 'resin'] as const).map((t) => (
+              {(['fdm', 'resin'] as const).map((pt) => (
                 <button
-                  key={t}
+                  key={pt}
                   type="button"
-                  aria-pressed={draft.type === t}
-                  onClick={() => patch({ type: t })}
-                  style={chipBtnStyle(draft.type === t)}
+                  aria-pressed={draft.type === pt}
+                  onClick={() => patch({ type: pt })}
+                  style={chipBtnStyle(draft.type === pt)}
                 >
-                  {t === 'fdm' ? 'FDM (Filament)' : 'Resin (MSLA / SLA)'}
+                  {pt === 'fdm' ? t('paf.pp.typeFdm') : t('paf.pp.typeResin')}
                 </button>
               ))}
             </div>
@@ -1244,13 +1259,13 @@ function PrinterEditor({
       </div>
 
       <div style={controlsCardStyle}>
-        <div style={cardHeadingStyle}>Build Volume & Extrusion</div>
+        <div style={cardHeadingStyle}>{t('paf.pp.buildVolumeExtrusion')}</div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={grid3Style}>
             <div style={fieldGroupStyle}>
-              <span style={fieldLabelStyle}>Bed X</span>
+              <span style={fieldLabelStyle}>{t('paf.pp.bedX')}</span>
               <StepperInput
-                ariaLabel="Bed X"
+                ariaLabel={t('paf.pp.bedX')}
                 value={draft.bedX}
                 onChange={(v) => patch({ bedX: v })}
                 step={1}
@@ -1261,9 +1276,9 @@ function PrinterEditor({
               />
             </div>
             <div style={fieldGroupStyle}>
-              <span style={fieldLabelStyle}>Bed Y</span>
+              <span style={fieldLabelStyle}>{t('paf.pp.bedY')}</span>
               <StepperInput
-                ariaLabel="Bed Y"
+                ariaLabel={t('paf.pp.bedY')}
                 value={draft.bedY}
                 onChange={(v) => patch({ bedY: v })}
                 step={1}
@@ -1274,9 +1289,9 @@ function PrinterEditor({
               />
             </div>
             <div style={fieldGroupStyle}>
-              <span style={fieldLabelStyle}>Bed Z</span>
+              <span style={fieldLabelStyle}>{t('paf.pp.bedZ')}</span>
               <StepperInput
-                ariaLabel="Bed Z"
+                ariaLabel={t('paf.pp.bedZ')}
                 value={draft.bedZ}
                 onChange={(v) => patch({ bedZ: v })}
                 step={1}
@@ -1291,10 +1306,10 @@ function PrinterEditor({
           <div style={grid2Style}>
             <div style={fieldGroupStyle}>
               <span style={fieldLabelStyle}>
-                {draft.type === 'resin' ? 'XY Pixel Size' : 'Default Nozzle'}
+                {draft.type === 'resin' ? t('paf.pp.xyPixelSize') : t('paf.pp.defaultNozzle')}
               </span>
               <StepperInput
-                ariaLabel="Default Nozzle"
+                ariaLabel={t('paf.pp.defaultNozzle')}
                 value={draft.nozzleMm}
                 onChange={(v) => patch({ nozzleMm: v })}
                 step={0.01}
@@ -1335,9 +1350,9 @@ function PrinterEditor({
             </div>
 
             <div style={fieldGroupStyle}>
-              <span style={fieldLabelStyle}>Default Layer Height</span>
+              <span style={fieldLabelStyle}>{t('paf.pp.defaultLayerHeight')}</span>
               <StepperInput
-                ariaLabel="Default Layer Height"
+                ariaLabel={t('paf.pp.defaultLayerHeight')}
                 value={draft.layerHeightMm}
                 onChange={(v) => patch({ layerHeightMm: v })}
                 step={0.01}
@@ -1367,9 +1382,9 @@ function PrinterEditor({
           <div style={draft.type === 'fdm' ? grid3Style : grid2Style}>
             {draft.type === 'fdm' ? (
               <div style={fieldGroupStyle}>
-                <span style={fieldLabelStyle}>Line Width</span>
+                <span style={fieldLabelStyle}>{t('paf.pp.lineWidth')}</span>
                 <StepperInput
-                  ariaLabel="Line Width"
+                  ariaLabel={t('paf.pp.lineWidth')}
                   value={draft.lineWidthMm ?? defaultLineWidthForNozzle(draft.nozzleMm, draft.brand)}
                   onChange={(v) => patch({ lineWidthMm: v })}
                   step={0.01}
@@ -1382,9 +1397,9 @@ function PrinterEditor({
               </div>
             ) : null}
             <div style={fieldGroupStyle}>
-              <span style={fieldLabelStyle}>Max Overhang Angle</span>
+              <span style={fieldLabelStyle}>{t('paf.pp.maxOverhangAngle')}</span>
               <StepperInput
-                ariaLabel="Max Overhang Angle"
+                ariaLabel={t('paf.pp.maxOverhangAngle')}
                 value={draft.maxOverhangDeg}
                 onChange={(v) => patch({ maxOverhangDeg: v })}
                 step={1}
@@ -1396,9 +1411,9 @@ function PrinterEditor({
               />
             </div>
             <div style={fieldGroupStyle}>
-              <span style={fieldLabelStyle}>Machine XY Tolerance</span>
+              <span style={fieldLabelStyle}>{t('paf.pp.machineXyTolerance')}</span>
               <StepperInput
-                ariaLabel="Machine XY Tolerance"
+                ariaLabel={t('paf.pp.machineXyTolerance')}
                 value={draft.xyToleranceMm}
                 onChange={(v) => patch({ xyToleranceMm: v })}
                 step={0.01}
@@ -1423,6 +1438,7 @@ function FilamentEditor({
   material: FilamentProfile;
   onSave: (patch: Partial<Omit<FilamentProfile, 'id'>>) => void;
 }) {
+  const t = useT();
   const [draft, setDraft] = useState<FilamentProfile>(() => material);
   const patch = (next: Partial<Omit<FilamentProfile, 'id'>>) =>
     setDraft((prev) => ({ ...prev, ...next }));
@@ -1471,21 +1487,21 @@ function FilamentEditor({
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
           {draft.color ? <span style={swatchDotStyle(draft.color, 12)} /> : null}
           <span style={{ fontSize: 15, fontWeight: 700, color: cssVar('text'), overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {draft.name || 'Untitled Filament'}
+            {draft.name || t('paf.pp.untitledFilament')}
           </span>
           {isDirty ? (
-            <span style={unsavedBadgeStyle}>Unsaved changes</span>
+            <span style={unsavedBadgeStyle}>{t('paf.pp.unsavedChanges')}</span>
           ) : (
             <span style={savedBadgeStyle}>
               <Check size={11} />
-              <span>Saved</span>
+              <span>{t('paf.pp.saved')}</span>
             </span>
           )}
         </div>
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flex: 'none' }}>
           {isDirty ? (
             <button type="button" onClick={() => setDraft(material)} style={secondaryBtnStyle}>
-              Discard
+              {t('paf.pp.discard')}
             </button>
           ) : null}
           <button
@@ -1497,30 +1513,30 @@ function FilamentEditor({
               opacity: isDirty ? 1 : 0.45,
               cursor: isDirty ? 'pointer' : 'default',
             }}
-            title="Save changes to browser storage (Ctrl/Cmd+S)"
+            title={t('paf.pp.saveTitle')}
           >
             <Save size={14} />
-            <span>Save</span>
+            <span>{t('common.save')}</span>
           </button>
         </div>
       </div>
 
       <div style={controlsCardStyle}>
-        <div style={cardHeadingStyle}>Filament Identity & Color</div>
+        <div style={cardHeadingStyle}>{t('paf.pp.filamentIdentityColor')}</div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <label style={fieldGroupStyle}>
-            <span style={fieldLabelStyle}>Filament Name</span>
+            <span style={fieldLabelStyle}>{t('paf.pp.filamentName')}</span>
             <input
               type="text"
               value={draft.name}
               onChange={(e) => patch({ name: e.target.value })}
-              placeholder="e.g. Overture TPU 95A Black"
+              placeholder={t('paf.pp.filamentNamePlaceholder')}
               style={textInputStyle}
             />
           </label>
           <div style={grid2Style}>
             <label style={fieldGroupStyle}>
-              <span style={fieldLabelStyle}>Brand</span>
+              <span style={fieldLabelStyle}>{t('paf.pp.brand')}</span>
               <input
                 type="text"
                 value={draft.brand}
@@ -1529,7 +1545,7 @@ function FilamentEditor({
               />
             </label>
             <label style={fieldGroupStyle}>
-              <span style={fieldLabelStyle}>Material Family</span>
+              <span style={fieldLabelStyle}>{t('paf.pp.materialFamily')}</span>
               <select
                 value={draft.family}
                 onChange={(e) => patch({ family: e.target.value as FilamentFamily })}
@@ -1560,14 +1576,14 @@ function FilamentEditor({
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
               <input
                 type="color"
-                aria-label="Filament color"
+                aria-label={t('paf.pp.filamentColorAria')}
                 value={draft.color ?? '#6b7280'}
                 onChange={(e) => patch({ color: e.target.value })}
                 style={{ width: 28, height: 24, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer' }}
               />
-              <span style={{ fontSize: 12, color: cssVar('text') }}>Swatch Color</span>
+              <span style={{ fontSize: 12, color: cssVar('text') }}>{t('paf.pp.swatchColor')}</span>
               <span style={{ fontSize: 11, fontFamily: 'monospace', color: cssVar('text-muted') }}>
-                {draft.color ?? 'None'}
+                {draft.color ?? t('common.none')}
               </span>
               {draft.color ? (
                 <button
@@ -1575,7 +1591,7 @@ function FilamentEditor({
                   onClick={() => patch({ color: undefined, autoApplyColor: false })}
                   style={chipBtnStyle(false)}
                 >
-                  Clear
+                  {t('paf.pp.clear')}
                 </button>
               ) : null}
             </div>
@@ -1588,7 +1604,7 @@ function FilamentEditor({
                 color: cssVar('text-muted'),
                 cursor: 'pointer',
               }}
-              title="When checked, assigning this filament profile to a body automatically colors that body."
+              title={t('paf.pp.autoColorTitle')}
             >
               <input
                 type="checkbox"
@@ -1597,20 +1613,20 @@ function FilamentEditor({
                 onChange={(e) => patch({ autoApplyColor: e.target.checked })}
                 style={{ margin: 0, accentColor: cssVar('accent') }}
               />
-              <span>Auto-color bodies when assigned</span>
+              <span>{t('paf.pp.autoColorLabel')}</span>
             </label>
           </div>
         </div>
       </div>
 
       <div style={controlsCardStyle}>
-        <div style={cardHeadingStyle}>Tolerances & Clearances</div>
+        <div style={cardHeadingStyle}>{t('paf.pp.tolerancesClearances')}</div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={grid3Style}>
             <div style={fieldGroupStyle}>
-              <span style={fieldLabelStyle}>Shrinkage</span>
+              <span style={fieldLabelStyle}>{t('paf.pp.shrinkage')}</span>
               <StepperInput
-                ariaLabel="Shrinkage"
+                ariaLabel={t('paf.pp.shrinkage')}
                 value={draft.shrinkagePct}
                 onChange={(v) => patch({ shrinkagePct: v })}
                 step={0.01}
@@ -1622,9 +1638,9 @@ function FilamentEditor({
               />
             </div>
             <div style={fieldGroupStyle}>
-              <span style={fieldLabelStyle}>Elephant Foot</span>
+              <span style={fieldLabelStyle}>{t('paf.pp.elephantFoot')}</span>
               <StepperInput
-                ariaLabel="Elephant Foot"
+                ariaLabel={t('paf.pp.elephantFoot')}
                 value={draft.elephantFootMm}
                 onChange={(v) => patch({ elephantFootMm: v })}
                 step={0.01}
@@ -1636,9 +1652,9 @@ function FilamentEditor({
               />
             </div>
             <div style={fieldGroupStyle}>
-              <span style={fieldLabelStyle}>Min Wall</span>
+              <span style={fieldLabelStyle}>{t('paf.pp.minWall')}</span>
               <StepperInput
-                ariaLabel="Min Wall"
+                ariaLabel={t('paf.pp.minWall')}
                 value={draft.minWallMm}
                 onChange={(v) => patch({ minWallMm: v })}
                 step={0.01}
@@ -1653,9 +1669,9 @@ function FilamentEditor({
 
           <div style={grid3Style}>
             <div style={fieldGroupStyle}>
-              <span style={fieldLabelStyle}>Snug Clearance</span>
+              <span style={fieldLabelStyle}>{t('paf.pp.snugClearance')}</span>
               <StepperInput
-                ariaLabel="Snug Clearance"
+                ariaLabel={t('paf.pp.snugClearance')}
                 value={draft.clearanceSnugMm}
                 onChange={(v) => patch({ clearanceSnugMm: v })}
                 step={0.01}
@@ -1667,9 +1683,9 @@ function FilamentEditor({
               />
             </div>
             <div style={fieldGroupStyle}>
-              <span style={fieldLabelStyle}>Standard Clearance</span>
+              <span style={fieldLabelStyle}>{t('paf.pp.standardClearance')}</span>
               <StepperInput
-                ariaLabel="Standard Clearance"
+                ariaLabel={t('paf.pp.standardClearance')}
                 value={draft.clearanceStandardMm}
                 onChange={(v) => patch({ clearanceStandardMm: v })}
                 step={0.01}
@@ -1681,9 +1697,9 @@ function FilamentEditor({
               />
             </div>
             <div style={fieldGroupStyle}>
-              <span style={fieldLabelStyle}>Loose Clearance</span>
+              <span style={fieldLabelStyle}>{t('paf.pp.looseClearance')}</span>
               <StepperInput
-                ariaLabel="Loose Clearance"
+                ariaLabel={t('paf.pp.looseClearance')}
                 value={draft.clearanceLooseMm}
                 onChange={(v) => patch({ clearanceLooseMm: v })}
                 step={0.01}
@@ -1698,9 +1714,9 @@ function FilamentEditor({
 
           <div style={grid2Style}>
             <div style={fieldGroupStyle}>
-              <span style={fieldLabelStyle}>Direct-Thread Tight Offset</span>
+              <span style={fieldLabelStyle}>{t('paf.pp.threadTightOffset')}</span>
               <StepperInput
-                ariaLabel="Direct-Thread Tight Offset"
+                ariaLabel={t('paf.pp.threadTightOffset')}
                 value={draft.threadTightOffsetMm}
                 onChange={(v) => patch({ threadTightOffsetMm: v })}
                 step={0.01}
@@ -1712,9 +1728,9 @@ function FilamentEditor({
               />
             </div>
             <div style={fieldGroupStyle}>
-              <span style={fieldLabelStyle}>Direct-Thread Loose Offset</span>
+              <span style={fieldLabelStyle}>{t('paf.pp.threadLooseOffset')}</span>
               <StepperInput
-                ariaLabel="Direct-Thread Loose Offset"
+                ariaLabel={t('paf.pp.threadLooseOffset')}
                 value={draft.threadLooseOffsetMm}
                 onChange={(v) => patch({ threadLooseOffsetMm: v })}
                 step={0.01}
@@ -1728,12 +1744,12 @@ function FilamentEditor({
           </div>
 
           <label style={fieldGroupStyle}>
-            <span style={fieldLabelStyle}>Notes</span>
+            <span style={fieldLabelStyle}>{t('paf.pp.notes')}</span>
             <textarea
               value={draft.notes ?? ''}
               onChange={(e) => patch({ notes: e.target.value })}
               rows={2}
-              placeholder="Drying tips, speed notes, favorite spool…"
+              placeholder={t('paf.pp.notesPlaceholder')}
               style={{ ...textInputStyle, height: 'auto', padding: '6px 10px', resize: 'vertical', minHeight: 44 }}
             />
           </label>

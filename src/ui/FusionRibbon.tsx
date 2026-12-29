@@ -71,6 +71,7 @@ import {
 } from './fusionRibbonLayout';
 import { useTouchKeysStore } from './touchKeysStore';
 import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
+import { tTool, useI18nStore, useT } from '../i18n';
 
 export { loadRibbonPos, RIBBON_POS_KEY };
 
@@ -213,6 +214,9 @@ function pickByOrder(pool: SketchToolDef[], ids: string[]): SketchToolDef[] {
  * with clickable group dropdowns and press-and-drag customization (reorganize, add, remove).
  */
 export function FusionRibbon() {
+  const t = useT();
+  const locale = useI18nStore((s) => s.locale);
+  const localeBundleVersion = useI18nStore((s) => s.bundleVersion);
   const buttonSize = useToolbarStore((s) => s.buttonSize);
   const setButtonSize = useToolbarStore((s) => s.setButtonSize);
   const ribbonStyle = useToolbarStore((s) => s.fusionRibbonStyle);
@@ -399,7 +403,7 @@ export function FusionRibbon() {
         ? [
             {
               id: 'solid-sketch',
-              title: 'SKETCH',
+              title: t('ribbon.group.sketch'),
               color: cssVar('palette-sketch'),
               pinned: resolvePinned('solid-sketch', [firstSketchTool]),
               all: sketchTools,
@@ -408,7 +412,7 @@ export function FusionRibbon() {
         : []),
       {
         id: 'solid-create',
-        title: 'CREATE',
+        title: t('ribbon.group.create'),
         color: cssVar('palette-solid'),
         pinned: resolvePinned('solid-create', solidCreateDefault.length > 0 ? solidCreateDefault : solidCreateAll.slice(0, 4)),
         all: solidCreateAll,
@@ -417,7 +421,7 @@ export function FusionRibbon() {
         ? [
             {
               id: 'solid-primitives',
-              title: 'SHAPES',
+              title: t('ribbon.group.shapes'),
               color: cssVar('palette-primitives'),
               pinned: resolvePinned('solid-primitives', primitiveTools.slice(0, 2)),
               all: primitiveTools,
@@ -426,7 +430,7 @@ export function FusionRibbon() {
         : []),
       {
         id: 'solid-modify',
-        title: 'MODIFY',
+        title: t('ribbon.group.modify'),
         color: cssVar('palette-solid'),
         pinned: resolvePinned('solid-modify', solidModifyDefault.length > 0 ? solidModifyDefault : solidModifyAll.slice(0, 4)),
         all: solidModifyAll,
@@ -435,7 +439,7 @@ export function FusionRibbon() {
         ? [
             {
               id: 'solid-construct',
-              title: 'CONSTRUCT',
+              title: t('ribbon.group.construct'),
               color: cssVar('palette-construction'),
               pinned: resolvePinned('solid-construct', constructPlanes.slice(0, 1)),
               all: constructPlanes,
@@ -446,7 +450,7 @@ export function FusionRibbon() {
         ? [
             {
               id: 'solid-inspect',
-              title: 'INSPECT',
+              title: t('ribbon.group.inspect'),
               color: cssVar('palette-analysis'),
               pinned: resolvePinned('solid-inspect', inspectTools.slice(0, 1)),
               all: inspectTools,
@@ -458,21 +462,21 @@ export function FusionRibbon() {
     const sketch: RibbonGroupDef[] = [
       {
         id: 'sketch-create',
-        title: 'CREATE',
+        title: t('ribbon.group.create'),
         color: cssVar('palette-sketch'),
         pinned: resolvePinned('sketch-create', sketchCreateDefault.length > 0 ? sketchCreateDefault : sketchCreateAll.slice(0, 5)),
         all: sketchCreateAll,
       },
       {
         id: 'sketch-modify',
-        title: 'MODIFY',
+        title: t('ribbon.group.modify'),
         color: cssVar('palette-sketch'),
         pinned: resolvePinned('sketch-modify', sketchModifyDefault.length > 0 ? sketchModifyDefault : sketchModifyAll.slice(0, 3)),
         all: sketchModifyAll,
       },
       {
         id: 'sketch-constraints',
-        title: 'CONSTRAINTS',
+        title: t('ribbon.group.constraints'),
         color: cssVar('palette-constraints'),
         pinned: resolvePinned('sketch-constraints', constraintDefault),
         all: constraintTools,
@@ -481,7 +485,7 @@ export function FusionRibbon() {
         ? [
             {
               id: 'sketch-inspect',
-              title: 'INSPECT',
+              title: t('ribbon.group.inspect'),
               color: cssVar('palette-analysis'),
               pinned: resolvePinned('sketch-inspect', inspectTools.slice(0, 1)),
               all: inspectTools,
@@ -491,7 +495,7 @@ export function FusionRibbon() {
     ];
 
     return { solidGroups: solid, sketchGroups: sketch, allToolsById: byId, toolColorById: colorById };
-  }, [pinnedOverrides]);
+  }, [pinnedOverrides, locale, localeBundleVersion]);
 
   const currentGroups = tab === 'sketch' ? sketchGroups : solidGroups;
   const groupsById = useMemo(
@@ -1707,8 +1711,8 @@ export function FusionRibbon() {
           </div>
 
           {([
-            ['solid', 'SOLID'],
-            ['sketch', 'SKETCH'],
+            ['solid', t('ribbon.tab.solid')],
+            ['sketch', t('ribbon.tab.sketch')],
           ] as const).map(([id, label]) => {
             const active = tab === id;
             return (
@@ -2025,7 +2029,7 @@ export function FusionRibbon() {
               cursor: 'pointer',
             }}
           >
-            INSERT ▾
+            {t('ribbon.menu.insert')} ▾
           </button>
 
           <button
@@ -2046,7 +2050,7 @@ export function FusionRibbon() {
               cursor: 'pointer',
             }}
           >
-            FILE ▾
+            {t('ribbon.menu.file')} ▾
           </button>
 
           <button
@@ -2302,7 +2306,7 @@ export function FusionRibbon() {
                   (drawing && tool.id === drawTool) ||
                   activeToolId === tool.id ||
                   constraintTool === tool.id;
-                const tooltip = tool.shortcut ? `${tool.label} (${tool.shortcut})` : tool.label;
+                const tooltip = tool.shortcut ? `${tTool(tool.id, tool.label)} (${tool.shortcut})` : tTool(tool.id, tool.label);
                 return (
                   <div
                     key={`inline-tool:${tool.id}`}
@@ -2422,7 +2426,7 @@ export function FusionRibbon() {
                             color: active ? cssVar('accent') : cssVar('text-muted'),
                           }}
                         >
-                          {shortLabel(tool.label)}
+                          {tTool(tool.id, shortLabel(tool.label), { short: true })}
                         </span>
                       ) : null}
                     </button>
@@ -2581,7 +2585,7 @@ export function FusionRibbon() {
                       activeToolId === tool.id ||
                       constraintTool === tool.id;
                     const toolColor = toolColorById.get(tool.id) ?? group.color;
-                    const tooltip = tool.shortcut ? `${tool.label} (${tool.shortcut})` : tool.label;
+                    const tooltip = tool.shortcut ? `${tTool(tool.id, tool.label)} (${tool.shortcut})` : tTool(tool.id, tool.label);
                     const isDropBefore =
                       itemDrag?.dropTarget?.groupId === group.id && itemDrag.dropTarget.index === idx;
                     return (
@@ -2694,7 +2698,7 @@ export function FusionRibbon() {
                                 color: active ? cssVar('accent') : cssVar('text-muted'),
                               }}
                             >
-                              {shortLabel(tool.label)}
+                              {tTool(tool.id, shortLabel(tool.label), { short: true })}
                             </span>
                           ) : null}
                         </button>
@@ -2872,7 +2876,7 @@ export function FusionRibbon() {
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    FINISH SKETCH
+                    {t('ribbon.finishSketch').toUpperCase()}
                   </span>
                 </button>
               </div>
@@ -2963,7 +2967,7 @@ export function FusionRibbon() {
                 <span style={{ display: 'inline-flex', alignItems: 'center', color: openGroupDef.color, flex: 'none' }}>
                   {tool.icon}
                 </span>
-                <span style={{ flex: 1 }}>{tool.label}</span>
+                <span style={{ flex: 1 }}>{tTool(tool.id, tool.label)}</span>
                 {isPinned ? (
                   <Pin size={11} style={{ color: cssVar('accent'), opacity: 0.85, flexShrink: 0 }} />
                 ) : null}

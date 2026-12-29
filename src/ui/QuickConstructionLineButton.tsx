@@ -4,6 +4,7 @@ import { lineUv, sketchById } from '../sketch/model';
 import { type LineMode, useSketchStore } from '../sketch/store';
 import { useHudLayout } from './ToolHudShell';
 import { cssVar } from './theme';
+import { useT } from '../i18n';
 
 function ConstructionLinePlusIcon({ size = 16 }: { size?: number }) {
   return (
@@ -46,16 +47,17 @@ export function QuickConstructionLineButton({
   onLaunch: () => void;
   title?: string;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const size = layout === 'vertical' ? 30 : 26;
   const resolvedTitle =
-    title ?? `Draw quick construction line (returns to ${toolLabel} with it selected)`;
+    title ?? t('hudB.quickLine.tip', { tool: toolLabel });
 
   return (
     <button
       type="button"
       title={resolvedTitle}
-      aria-label={`Quick construction line for ${toolLabel}`}
+      aria-label={t('hudB.quickLine.aria', { tool: toolLabel })}
       onMouseDown={(event) => event.preventDefault()}
       onClick={onLaunch}
       style={{

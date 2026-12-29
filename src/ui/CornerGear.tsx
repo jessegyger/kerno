@@ -12,21 +12,22 @@ import {
 import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
 import { useToastStore } from './Toast';
+import { useT, type I18nKey } from '../i18n';
 
 type MenuAction = 'import-export' | 'settings' | 'save-krno' | 'report-bug';
 
 interface RadialItem {
   id: MenuAction;
-  label: string;
+  labelKey: I18nKey;
   icon: ReactNode;
 }
 
 /** Add items here — layout math stays N-generic. */
 const MENU_ITEMS: RadialItem[] = [
-  { id: 'import-export', label: 'Import / Export', icon: <ArrowLeftRight size={14} /> },
-  { id: 'settings', label: 'Settings', icon: <Settings2 size={14} /> },
-  { id: 'save-krno', label: 'Save .krno', icon: <Download size={14} /> },
-  { id: 'report-bug', label: 'Report a Bug', icon: <Bug size={14} /> },
+  { id: 'import-export', labelKey: 'gear.importExport', icon: <ArrowLeftRight size={14} /> },
+  { id: 'settings', labelKey: 'gear.settings', icon: <Settings2 size={14} /> },
+  { id: 'save-krno', labelKey: 'gear.saveKrno', icon: <Download size={14} /> },
+  { id: 'report-bug', labelKey: 'gear.reportBug', icon: <Bug size={14} /> },
 ];
 
 /** Equal chip width so edge gaps track equal angular/chord spacing. */
@@ -37,6 +38,7 @@ const CHIP_WIDTH = 132;
  * Hover nudges it in; click spins out a circular quick menu.
  */
 export function CornerGear() {
+  const t = useT();
   const [menuOpen, setMenuOpen] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [hoveredItem, setHoveredItem] = useState<MenuAction | null>(null);
@@ -101,9 +103,9 @@ export function CornerGear() {
     if (action === 'save-krno') {
       try {
         await exportGcadFile();
-        showToast('Saved .krno');
+        showToast(t('gear.savedKrno'));
       } catch {
-        showToast('Save failed');
+        showToast(t('gear.saveFailed'));
       }
     }
   };
@@ -233,7 +235,7 @@ export function CornerGear() {
               }}
             >
               <span style={{ color: active ? cssVar('accent-text') : cssVar('accent'), display: 'inline-flex' }}>{item.icon}</span>
-              <span>{item.label}</span>
+              <span>{t(item.labelKey)}</span>
             </button>
           );
         })}

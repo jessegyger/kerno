@@ -36,59 +36,70 @@ import {
 import { OriginPickerMark } from './marks';
 import { cssVar } from './theme';
 import { LengthUnitLabel } from './UnitLabel';
+import { useT } from '../i18n';
 
-function describeOffsetBase(base: OffsetPlaneBaseRef | null, docDatums: Record<string, { name: string }>): string {
-  if (!base) return 'Pick plane or face';
-  if (base.kind === 'face') return 'Face';
-  if (base.kind === 'construction') return docDatums[base.planeId]?.name ?? 'Plane';
-  if (base.id === 'dat_plane_xy') return 'XY Plane';
-  if (base.id === 'dat_plane_xz') return 'XZ Plane';
-  if (base.id === 'dat_plane_yz') return 'YZ Plane';
-  return docDatums[base.id]?.name ?? 'Plane';
+function describeOffsetBase(
+  base: OffsetPlaneBaseRef | null,
+  docDatums: Record<string, { name: string }>,
+  t: ReturnType<typeof useT>,
+): string {
+  if (!base) return t('hudB.cplane.pickPlaneOrFace');
+  if (base.kind === 'face') return t('hudB.prim.face');
+  if (base.kind === 'construction') return docDatums[base.planeId]?.name ?? t('hudB.prim.plane');
+  if (base.id === 'dat_plane_xy') return t('hudB.cplane.xyPlane');
+  if (base.id === 'dat_plane_xz') return t('hudB.cplane.xzPlane');
+  if (base.id === 'dat_plane_yz') return t('hudB.cplane.yzPlane');
+  return docDatums[base.id]?.name ?? t('hudB.prim.plane');
 }
 
 function describeMidplaneSide(
   slot: 1 | 2,
   side: OffsetPlaneBaseRef | null,
   docDatums: Record<string, { name: string }>,
+  t: ReturnType<typeof useT>,
 ): string {
-  if (!side) return `Plane ${slot}`;
-  if (side.kind === 'face') return 'Face';
-  if (side.kind === 'construction') return docDatums[side.planeId]?.name ?? 'Plane';
+  if (!side) return t('hudB.cplane.planeSlot', { slot });
+  if (side.kind === 'face') return t('hudB.prim.face');
+  if (side.kind === 'construction') return docDatums[side.planeId]?.name ?? t('hudB.prim.plane');
   if (side.id === 'dat_plane_xy') return 'XY';
   if (side.id === 'dat_plane_xz') return 'XZ';
   if (side.id === 'dat_plane_yz') return 'YZ';
-  return docDatums[side.id]?.name ?? 'Plane';
+  return docDatums[side.id]?.name ?? t('hudB.prim.plane');
 }
 
-function describeAngleAxis(axis: AnglePlaneAxisRef | null): string {
-  if (!axis) return 'Pick edge or axis';
+function describeAngleAxis(axis: AnglePlaneAxisRef | null, t: ReturnType<typeof useT>): string {
+  if (!axis) return t('hudB.cplane.pickEdgeOrAxis');
   if (axis.kind === 'datumAxis') {
-    if (axis.id === 'dat_axis_x') return 'X Axis';
-    if (axis.id === 'dat_axis_y') return 'Y Axis';
-    return 'Z Axis';
+    if (axis.id === 'dat_axis_x') return t('hudB.cplane.xAxis');
+    if (axis.id === 'dat_axis_y') return t('hudB.cplane.yAxis');
+    return t('hudB.cplane.zAxis');
   }
-  if (axis.kind === 'edge') return 'Solid Edge';
-  return 'Sketch Line';
+  if (axis.kind === 'edge') return t('hudB.cplane.solidEdge');
+  return t('hudB.cplane.sketchLine');
 }
 
-function describeTwoEdgeSlot(slot: 1 | 2, edge: AnglePlaneAxisRef | null): string {
-  if (!edge) return `Edge ${slot}`;
+function describeTwoEdgeSlot(slot: 1 | 2, edge: AnglePlaneAxisRef | null, t: ReturnType<typeof useT>): string {
+  if (!edge) return t('hudB.cplane.edgeSlot', { slot });
   if (edge.kind === 'datumAxis') {
-    return edge.id === 'dat_axis_x' ? 'X Axis' : edge.id === 'dat_axis_y' ? 'Y Axis' : 'Z Axis';
+    return edge.id === 'dat_axis_x'
+      ? t('hudB.cplane.xAxis')
+      : edge.id === 'dat_axis_y'
+        ? t('hudB.cplane.yAxis')
+        : t('hudB.cplane.zAxis');
   }
-  return edge.kind === 'edge' ? 'Edge' : 'Line';
+  return edge.kind === 'edge' ? t('hudB.patternPath.edge') : t('hudB.cplane.line');
 }
 
-function describePointSlot(slot: 1 | 2 | 3, pt: PlanePointRef | null): string {
-  if (!pt) return `Pt ${slot}`;
-  if (pt.kind === 'origin') return 'Origin';
-  if (pt.kind === 'vertex') return 'Vertex';
-  if (pt.kind === 'sketchPoint') return 'Sketch';
-  return 'Edge';
+function describePointSlot(slot: 1 | 2 | 3, pt: PlanePointRef | null, t: ReturnType<typeof useT>): string {
+  if (!pt) return t('hudB.cplane.ptSlot', { slot });
+  if (pt.kind === 'origin') return t('hudB.cplane.origin');
+  if (pt.kind === 'vertex') return t('hudB.cplane.vertex');
+  if (pt.kind === 'sketchPoint') return t('hudB.patternPath.sketch');
+  return t('hudB.patternPath.edge');
 }
 
 export function ConstructionPlaneHud() {
+  const t = useT();
   const active = useConstructionPlaneStore((s) => s.active);
   const tool = useConstructionPlaneStore((s) => s.tool);
   const editingId = useConstructionPlaneStore((s) => s.editingId);
@@ -218,31 +229,31 @@ export function ConstructionPlaneHud() {
   const title =
     tool === 'offset'
       ? editingId
-        ? 'Edit Offset Plane'
-        : 'Offset Plane'
+        ? t('hudB.cplane.title.editOffset')
+        : t('hudB.cplane.title.offset')
       : tool === 'midplane'
         ? editingId
-          ? 'Edit Midplane'
-          : 'Midplane'
+          ? t('hudB.cplane.title.editMidplane')
+          : t('hudB.cplane.title.midplane')
         : tool === 'alongPath'
           ? editingId
-            ? 'Edit Plane Along Path'
-            : 'Plane Along Path'
+            ? t('hudB.cplane.title.editAlongPath')
+            : t('hudB.cplane.title.alongPath')
           : tool === 'twoEdges'
             ? editingId
-              ? 'Edit Plane Through Two Edges'
-              : 'Plane Through Two Edges'
+              ? t('hudB.cplane.title.editTwoEdges')
+              : t('hudB.cplane.title.twoEdges')
             : tool === 'threePoints'
               ? editingId
-                ? 'Edit Plane Through Three Points'
-                : 'Plane Through Three Points'
+                ? t('hudB.cplane.title.editThreePoints')
+                : t('hudB.cplane.title.threePoints')
               : tool === 'tangent'
                 ? editingId
-                  ? 'Edit Tangent Plane'
-                  : 'Tangent Plane'
+                  ? t('hudB.cplane.title.editTangent')
+                  : t('hudB.cplane.title.tangent')
                 : editingId
-                  ? 'Edit Plane at Angle'
-                  : 'Plane at Angle';
+                  ? t('hudB.cplane.title.editAngle')
+                  : t('hudB.cplane.title.angle');
 
   const toolId =
     tool === 'offset'
@@ -259,7 +270,7 @@ export function ConstructionPlaneHud() {
                 ? 'planeTangent'
                 : 'planeAtAngle';
 
-  const displayTitle = returnTo ? `Quick ${title}` : title;
+  const displayTitle = returnTo ? t('hudB.cplane.title.quick', { title }) : title;
 
   return (
     <ToolHudShell
@@ -268,7 +279,7 @@ export function ConstructionPlaneHud() {
       title={displayTitle}
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel construction plane"
+      closeLabel={t('hudB.cplane.cancel')}
       error={error}
       verticalWidth={292}
     >
@@ -437,6 +448,7 @@ function ConstructionPlaneHudBody({
   rotateTangent90: () => void;
   flipTangentAngle: () => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
@@ -445,17 +457,17 @@ function ConstructionPlaneHudBody({
   const originBtn = (
     <button
       type="button"
-      aria-label={tool === 'angle' && !angleRefPicking ? 'Toggle origin axis picker' : 'Toggle origin plane picker'}
+      aria-label={tool === 'angle' && !angleRefPicking ? t('hudB.cplane.toggleOriginAxis') : t('hudB.cplane.toggleOriginPlane')}
       aria-pressed={showOriginPicker}
       onMouseDown={(event) => event.preventDefault()}
       onClick={toggleOriginPicker}
       style={{ ...originPickerBtn(showOriginPicker, controlHeight), flexShrink: 0 }}
       title={
         showOriginPicker
-          ? 'Hide origin picker in viewport'
+          ? t('hudB.cplane.hideOriginPicker')
           : tool === 'angle' && !angleRefPicking
-            ? 'Show origin axes in viewport to pick X, Y, or Z'
-            : 'Show origin planes in viewport to pick XY, XZ, or YZ'
+            ? t('hudB.cplane.showOriginAxes')
+            : t('hudB.cplane.showOriginPlanes')
       }
     >
       <OriginPickerMark size={16} />
@@ -472,44 +484,44 @@ function ConstructionPlaneHudBody({
 
   const singleStepLabel =
     tool === 'offset'
-      ? describeOffsetBase(offsetBase, datums)
+      ? describeOffsetBase(offsetBase, datums, t)
       : tool === 'alongPath'
         ? pathRef
           ? pathRef.kind === 'edge'
-            ? 'Solid Edge'
-            : 'Sketch Path'
-          : 'Pick curve or edge'
+            ? t('hudB.cplane.solidEdge')
+            : t('hudB.cplane.sketchPath')
+          : t('hudB.cplane.pickCurveOrEdge')
         : tool === 'tangent'
           ? tangentFace
-            ? `Cylinder (R ${tangentFace.radius.toFixed(1)} mm)`
-            : 'Pick cylinder face'
-          : describeAngleAxis(angleAxis);
+            ? t('hudB.cplane.cylinderRadius', { radius: tangentFace.radius.toFixed(1) })
+            : t('hudB.cplane.pickCylinderFace')
+          : describeAngleAxis(angleAxis, t);
 
   const singleStepAriaLabel =
     tool === 'offset'
-      ? 'Offset plane selection step'
+      ? t('hudB.cplane.stepAria.offset')
       : tool === 'alongPath'
-        ? 'Plane along path selection step'
+        ? t('hudB.cplane.stepAria.alongPath')
         : tool === 'tangent'
-          ? 'Tangent plane selection step'
-          : 'Plane at angle selection step';
+          ? t('hudB.cplane.stepAria.tangent')
+          : t('hudB.cplane.stepAria.angle');
 
   const singleStepTitle =
     tool === 'offset'
       ? offsetBase
-        ? 'Base plane selected — click to pick a different plane or planar face'
-        : 'Required — Click a planar face, closed sketch, or datum plane'
+        ? t('hudB.cplane.tip.offsetDone')
+        : t('hudB.cplane.tip.offsetReq')
       : tool === 'alongPath'
         ? pathRef
-          ? 'Path selected — click to pick a different sketch curve or solid edge'
-          : 'Required — Click a sketch curve or solid edge'
+          ? t('hudB.cplane.tip.alongPathDone')
+          : t('hudB.cplane.tip.alongPathReq')
         : tool === 'tangent'
           ? tangentFace
-            ? 'Cylinder face selected — click to pick a different cylindrical face'
-            : 'Required — Click a cylindrical face'
+            ? t('hudB.cplane.tip.tangentDone')
+            : t('hudB.cplane.tip.tangentReq')
           : angleAxis
-            ? 'Axis selected — click to pick a different edge, line, or axis'
-            : 'Required — Click an edge, sketch line, or origin axis';
+            ? t('hudB.cplane.tip.angleDone')
+            : t('hudB.cplane.tip.angleReq');
 
   const clearSingleStep = () => {
     if (tool === 'offset') setOffsetBase(null);
@@ -520,18 +532,18 @@ function ConstructionPlaneHudBody({
 
   const singleStepClearLabel =
     tool === 'offset'
-      ? 'Clear base plane'
+      ? t('hudB.cplane.clearBasePlane')
       : tool === 'alongPath'
-        ? 'Clear path'
+        ? t('hudB.patternPath.clearPath')
         : tool === 'tangent'
-          ? 'Clear cylinder face'
-          : 'Clear axis';
+          ? t('hudB.cplane.clearCylinderFace')
+          : t('hudB.cplane.clearAxis');
 
   const stepsRow =
     tool === 'midplane' ? (
       <HudPair gap={5} fullWidthInVertical>
         <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
-          <HudSteps ariaLabel="Midplane selection step">
+          <HudSteps ariaLabel={t('hudB.cplane.stepAria.midplane')}>
             {([1, 2] as const).map((slot) => {
               const side = slot === 1 ? midplane1 : midplane2;
               const isDone = Boolean(side);
@@ -551,18 +563,18 @@ function ConstructionPlaneHudBody({
                     style={hudStepHitStateBtnStyle('construction', isActive, isDone)}
                     title={
                       isDone
-                        ? `Plane ${slot} selected — click to change`
-                        : `Required — Step ${slot}: Pick a planar face or plane`
+                        ? t('hudB.cplane.midplaneSlotDone', { slot })
+                        : t('hudB.cplane.midplaneSlotReq', { slot })
                     }
                   >
                     <HudStepBadge step={slot} active={isActive} done={isDone} />
-                    <span style={hudStepTextStyle}>{describeMidplaneSide(slot, side, datums)}</span>
+                    <span style={hudStepTextStyle}>{describeMidplaneSide(slot, side, datums, t)}</span>
                   </button>
                   {isDone ? (
                     <button
                       type="button"
-                      aria-label={`Clear plane ${slot}`}
-                      title={`Clear plane ${slot}`}
+                      aria-label={t('hudB.cplane.clearPlaneSlot', { slot })}
+                      title={t('hudB.cplane.clearPlaneSlot', { slot })}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={(event) => {
                         event.preventDefault();
@@ -584,7 +596,7 @@ function ConstructionPlaneHudBody({
     ) : tool === 'twoEdges' ? (
       <HudPair gap={5} fullWidthInVertical>
         <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
-          <HudSteps ariaLabel="Two edges selection step">
+          <HudSteps ariaLabel={t('hudB.cplane.stepAria.twoEdges')}>
             {([1, 2] as const).map((slot) => {
               const edge = slot === 1 ? twoEdge1 : twoEdge2;
               const isDone = Boolean(edge);
@@ -604,18 +616,18 @@ function ConstructionPlaneHudBody({
                     style={hudStepHitStateBtnStyle('construction', isActive, isDone)}
                     title={
                       isDone
-                        ? `Edge ${slot} selected — click to change`
-                        : `Required — Step ${slot}: Pick an edge, sketch line, or origin axis`
+                        ? t('hudB.cplane.twoEdgeSlotDone', { slot })
+                        : t('hudB.cplane.twoEdgeSlotReq', { slot })
                     }
                   >
                     <HudStepBadge step={slot} active={isActive} done={isDone} />
-                    <span style={hudStepTextStyle}>{describeTwoEdgeSlot(slot, edge)}</span>
+                    <span style={hudStepTextStyle}>{describeTwoEdgeSlot(slot, edge, t)}</span>
                   </button>
                   {isDone ? (
                     <button
                       type="button"
-                      aria-label={`Clear edge ${slot}`}
-                      title={`Clear edge ${slot}`}
+                      aria-label={t('hudB.cplane.clearEdgeSlot', { slot })}
+                      title={t('hudB.cplane.clearEdgeSlot', { slot })}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={(event) => {
                         event.preventDefault();
@@ -635,7 +647,7 @@ function ConstructionPlaneHudBody({
         {originBtn}
       </HudPair>
     ) : tool === 'threePoints' ? (
-      <HudSteps ariaLabel="Three points selection step">
+      <HudSteps ariaLabel={t('hudB.cplane.stepAria.threePoints')}>
         {([1, 2, 3] as const).map((slot) => {
           const pt = slot === 1 ? point1 : slot === 2 ? point2 : point3;
           const isDone = Boolean(pt);
@@ -655,18 +667,18 @@ function ConstructionPlaneHudBody({
                 style={hudStepHitStateBtnStyle('construction', isActive, isDone)}
                 title={
                   isDone
-                    ? `Point ${slot} selected — click to change`
-                    : `Required — Step ${slot}: Pick a vertex, sketch point, or origin`
+                    ? t('hudB.cplane.pointSlotDone', { slot })
+                    : t('hudB.cplane.pointSlotReq', { slot })
                 }
               >
                 <HudStepBadge step={slot} active={isActive} done={isDone} />
-                <span style={hudStepTextStyle}>{describePointSlot(slot, pt)}</span>
+                <span style={hudStepTextStyle}>{describePointSlot(slot, pt, t)}</span>
               </button>
               {isDone ? (
                 <button
                   type="button"
-                  aria-label={`Clear point ${slot}`}
-                  title={`Clear point ${slot}`}
+                  aria-label={t('hudB.cplane.clearPointSlot', { slot })}
+                  title={t('hudB.cplane.clearPointSlot', { slot })}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={(event) => {
                     event.preventDefault();
@@ -726,18 +738,18 @@ function ConstructionPlaneHudBody({
 
   const missingTip =
     tool === 'offset'
-      ? 'Select a planar face or plane first'
+      ? t('hudB.cplane.missing.offset')
       : tool === 'midplane'
-        ? 'Select two planar faces or planes first'
+        ? t('hudB.cplane.missing.midplane')
         : tool === 'alongPath'
-          ? 'Select a sketch curve or solid edge first'
+          ? t('hudB.cplane.missing.alongPath')
           : tool === 'twoEdges'
-            ? 'Select two edges, lines, or axes first'
+            ? t('hudB.cplane.missing.twoEdges')
             : tool === 'threePoints'
-              ? 'Select three non-collinear points first'
+              ? t('hudB.cplane.missing.threePoints')
               : tool === 'tangent'
-                ? 'Select a cylindrical face first'
-                : 'Select an edge, sketch line, or axis first';
+                ? t('hudB.cplane.missing.tangent')
+                : t('hudB.cplane.missing.angle');
 
   return (
     <>
@@ -746,7 +758,7 @@ function ConstructionPlaneHudBody({
           type="button"
           onMouseDown={(event) => event.preventDefault()}
           onClick={onClose}
-          title={`Cancel quick plane and return to ${returnToLabel} (Esc)`}
+          title={t('hudB.cplane.cancelQuickReturn', { tool: returnToLabel })}
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -767,7 +779,7 @@ function ConstructionPlaneHudBody({
           }}
         >
           <span aria-hidden="true">←</span>
-          <span>Back to {returnToLabel}</span>
+          <span>{t('hudB.cplane.backTo', { tool: returnToLabel })}</span>
         </button>
       ) : null}
 
@@ -780,14 +792,14 @@ function ConstructionPlaneHudBody({
       )}
 
       {tool === 'alongPath' && pathRef ? (
-        <HudField label="Distance" hideLabelInHorizontal>
+        <HudField label={t('hudB.pattern.distance')} hideLabelInHorizontal>
           <HudPair gap={5} fullWidthInVertical>
             <label style={adaptiveFieldBoxStyle('construction', hot, layout)}>
               <input
                 ref={pathDistRef}
                 value={pathDistance}
                 placeholder="0.5"
-                aria-label="Proportional distance along path (0 to 1)"
+                aria-label={t('hudB.cplane.pathDistAria')}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -797,7 +809,7 @@ function ConstructionPlaneHudBody({
                 style={adaptiveInputStyle(layout, 48, pathDistance)}
               />
             </label>
-            <HudSegmented connected ariaLabel="Path snap position">
+            <HudSegmented connected ariaLabel={t('hudB.cplane.pathSnapAria')}>
               {(['0', '0.5', '1'] as const).map((snap) => (
                 <button
                   key={snap}
@@ -813,10 +825,10 @@ function ConstructionPlaneHudBody({
                   }}
                   title={
                     snap === '0'
-                      ? 'Start of path (0)'
+                      ? t('hudB.cplane.pathSnap0')
                       : snap === '0.5'
-                        ? 'Midpoint of path (0.5)'
-                        : 'End of path (1)'
+                        ? t('hudB.cplane.pathSnap05')
+                        : t('hudB.cplane.pathSnap1')
                   }
                 >
                   {snap}
@@ -828,14 +840,14 @@ function ConstructionPlaneHudBody({
       ) : null}
 
       {tool === 'offset' && offsetBase ? (
-        <HudField label="Distance" hideLabelInHorizontal>
+        <HudField label={t('hudB.pattern.distance')} hideLabelInHorizontal>
           <HudPair gap={5} fullWidthInVertical>
             <label style={adaptiveFieldBoxStyle('construction', hot, layout)}>
               <VariableOfferInput
                 ref={distRef}
                 value={offsetDistance.replace(/mm$/i, '')}
                 placeholder="0"
-                aria-label="Offset distance in millimeters"
+                aria-label={t('hudB.cplane.offsetDistAria')}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -853,23 +865,23 @@ function ConstructionPlaneHudBody({
               onMouseDown={(event) => event.preventDefault()}
               onClick={flipOffset}
               style={inlineActionStyle(offsetFlipped)}
-              title="Flip offset direction"
+              title={t('hudB.cplane.flipOffsetTip')}
             >
-              Flip
+              {t('hudB.cplane.flip')}
             </button>
           </HudPair>
         </HudField>
       ) : null}
 
       {tool === 'angle' && angleAxis ? (
-        <HudField label="Angle" hideLabelInHorizontal>
+        <HudField label={t('hudB.pattern.angle')} hideLabelInHorizontal>
           <HudPair gap={5} fullWidthInVertical>
             <label style={adaptiveFieldBoxStyle('construction', hot, layout)}>
               <VariableOfferInput
                 ref={angleRef}
                 value={angleValue.replace(/deg$/i, '').replace(/°$/i, '')}
                 placeholder="0"
-                aria-label="Angle in degrees"
+                aria-label={t('hudB.pattern.angleDegTip')}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -886,23 +898,23 @@ function ConstructionPlaneHudBody({
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => setAngleRefPicking(!angleRefPicking)}
               style={inlineActionStyle(angleRefPicking)}
-              title="Pick a planar face or plane as the 0° reference"
+              title={t('hudB.cplane.refPlaneTip')}
             >
-              {angleRefPicking ? 'Click Plane…' : 'Ref Plane'}
+              {angleRefPicking ? t('hudB.cplane.clickPlane') : t('hudB.cplane.refPlane')}
             </button>
           </HudPair>
         </HudField>
       ) : null}
 
       {tool === 'tangent' && tangentFace ? (
-        <HudField label="Angle" hideLabelInHorizontal>
+        <HudField label={t('hudB.pattern.angle')} hideLabelInHorizontal>
           <HudPair gap={5} fullWidthInVertical>
             <label style={adaptiveFieldBoxStyle('construction', hot, layout)}>
               <VariableOfferInput
                 ref={tangentAngleRef}
                 value={tangentAngle.replace(/deg$/i, '').replace(/°$/i, '')}
                 placeholder="0"
-                aria-label="Tangent plane angle in degrees"
+                aria-label={t('hudB.cplane.tangentAngleAria')}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -913,7 +925,7 @@ function ConstructionPlaneHudBody({
               />
               <span style={unitStyle}>°</span>
             </label>
-            <HudSegmented connected ariaLabel="Tangent plane quick rotate">
+            <HudSegmented connected ariaLabel={t('hudB.cplane.tangentRotateAria')}>
               <button
                 type="button"
                 onMouseDown={(event) => event.preventDefault()}
@@ -924,7 +936,7 @@ function ConstructionPlaneHudBody({
                   padding: '0 7px',
                   fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
                 }}
-                title="Rotate tangent plane +90° around cylinder"
+                title={t('hudB.cplane.tangentRotate90Tip')}
               >
                 +90°
               </button>
@@ -938,9 +950,9 @@ function ConstructionPlaneHudBody({
                   padding: '0 7px',
                   fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
                 }}
-                title="Flip tangent plane 180° to opposite side"
+                title={t('hudB.cplane.tangentFlipTip')}
               >
-                Flip
+                {t('hudB.cplane.flip')}
               </button>
             </HudSegmented>
           </HudPair>
@@ -956,11 +968,11 @@ function ConstructionPlaneHudBody({
             !ready
               ? missingTip
               : returnToLabel
-                ? `Create plane and return to ${returnToLabel} (Enter)`
-                : 'Create construction plane (Enter)'
+                ? t('hudB.cplane.createQuickReturn', { tool: returnToLabel })
+                : t('hudB.cplane.createTip')
           }
         >
-          {returnToLabel ? 'Use Plane' : editingId ? 'Save' : 'OK'}
+          {returnToLabel ? t('hudB.cplane.usePlane') : editingId ? t('common.save') : t('common.ok')}
         </button>
       </HudActions>
     </>

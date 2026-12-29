@@ -5,6 +5,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { designById, validateDesignName } from '../core/io/designLibrary';
 import { useDocumentStore } from '../core/commands/store';
+import { useT } from '../i18n';
 import { useDesignStore } from '../session/designStore';
 import { useCloudStore } from '../cloud/cloudStore';
 import { cssVar } from './theme';
@@ -18,12 +19,13 @@ export function CloseTabPrompt() {
   const confirmCloseTabSave = useDesignStore((s) => s.confirmCloseTabSave);
   const confirmCloseTabDiscard = useDesignStore((s) => s.confirmCloseTabDiscard);
   const cloudUser = useCloudStore((s) => s.user);
+  const t = useT();
 
   const summary = closePromptId ? designById(index, closePromptId) : null;
   const currentName =
     closePromptId && closePromptId === activeId
       ? activeDocName
-      : summary?.name ?? 'Untitled';
+      : summary?.name ?? t('ws.closeTab.untitled');
   const needsName = Boolean(closePromptId && summary && summary.named !== true);
   const isCloudSynced = Boolean(cloudUser && summary?.cloudSynced);
 
@@ -101,7 +103,7 @@ export function CloseTabPrompt() {
       <form
         role="dialog"
         aria-modal="true"
-        aria-label={needsName ? 'Save untitled design' : `Save changes to ${currentName}`}
+        aria-label={needsName ? t('ws.closeTab.ariaUntitled') : t('ws.closeTab.ariaNamed', { name: currentName })}
         onSubmit={(event) => {
           event.preventDefault();
           void handleSave();
@@ -109,14 +111,14 @@ export function CloseTabPrompt() {
         style={panel}
       >
         <h2 style={title}>
-          {needsName ? 'Save this design before closing?' : `Save changes to "${currentName}"?`}
+          {needsName ? t('ws.closeTab.titleUntitled') : t('ws.closeTab.titleNamed', { name: currentName })}
         </h2>
         <p style={hint}>
           {needsName
-            ? 'Give it a name to keep it in your library, or discard it.'
+            ? t('ws.closeTab.hintUntitled')
             : isCloudSynced
-              ? 'Your unsaved changes will be saved locally and synced to the cloud.'
-              : 'Your unsaved changes will be lost if you close without saving.'}
+              ? t('ws.closeTab.hintCloud')
+              : t('ws.closeTab.hintLocal')}
         </p>
 
         {needsName ? (
@@ -124,7 +126,7 @@ export function CloseTabPrompt() {
             <input
               ref={inputRef}
               value={draft}
-              aria-label="Design name"
+              aria-label={t('ws.namePrompt.designNameAria')}
               autoComplete="off"
               spellCheck={false}
               onChange={(event) => {
@@ -156,7 +158,7 @@ export function CloseTabPrompt() {
             onClick={() => void handleDiscard()}
             style={discardBtn}
           >
-            Don&apos;t Save
+            {t('ws.closeTab.dontSave')}
           </button>
           <div style={rightActions}>
             <button
@@ -165,14 +167,14 @@ export function CloseTabPrompt() {
               onClick={cancelCloseTab}
               style={cancelBtn}
             >
-              Cancel
+              {t('common.cancel')}
             </button>
             <button
               type="submit"
               disabled={busy}
               style={saveBtn}
             >
-              {busy ? 'Saving…' : 'Save'}
+              {busy ? t('ws.closeTab.saving') : t('common.save')}
             </button>
           </div>
         </div>

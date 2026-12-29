@@ -93,6 +93,7 @@ import {
 } from './PartPreviewCanvas';
 import { FusionLibraryIcon } from './menuChromeIcons';
 import { cssVar } from './theme';
+import { t as translate, useT } from '../i18n';
 
 registerPaletteAction({
   id: 'file.fusionLibrary',
@@ -214,9 +215,9 @@ function formatYearsSince(ms: number): string {
   const years = Math.max(0, (Date.now() - ms) / (365.2425 * 24 * 60 * 60 * 1000));
   if (years < 1) {
     const months = Math.max(1, Math.round(years * 12));
-    return `${months} mo`;
+    return translate('paf.fusionLib.monthsShort', { count: months });
   }
-  return `${years.toFixed(1)} yrs`;
+  return translate('paf.fusionLib.yearsShort', { count: years.toFixed(1) });
 }
 
 function readStoredWidth(key: string, fallback: number, min: number, max: number): number {
@@ -232,6 +233,7 @@ function readStoredWidth(key: string, fallback: number, min: number, max: number
 }
 
 export function FusionLibraryPage() {
+  const t = useT();
   const open = useFusionLibraryStore((s) => s.open);
   const closePage = useFusionLibraryStore((s) => s.closePage);
   const bridgeUrl = useFusionLibraryStore((s) => s.bridgeUrl);
@@ -339,7 +341,8 @@ export function FusionLibraryPage() {
   const workspaceActiveId = useDesignStore((s) => s.activeId);
   const workspaceIndex = useDesignStore((s) => s.index);
   const activeWorkspaceDesignName =
-    (workspaceActiveId && designById(workspaceIndex, workspaceActiveId)?.name) || 'Current Design';
+    (workspaceActiveId && designById(workspaceIndex, workspaceActiveId)?.name) ||
+    t('paf.fusionLib.currentDesign');
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -1186,7 +1189,7 @@ export function FusionLibraryPage() {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="My Fusion Library"
+        aria-label={t('paf.fusionLib.title')}
         style={{
           ...dialogRectStyle,
           background: cssVar('surface-solid'),
@@ -1241,7 +1244,7 @@ export function FusionLibraryPage() {
                       textOverflow: 'ellipsis',
                     }}
                   >
-                    My Fusion Library
+                    {t('paf.fusionLib.title')}
                   </div>
                   <div
                     style={{
@@ -1253,10 +1256,19 @@ export function FusionLibraryPage() {
                     }}
                   >
                     {cloudLoading
-                      ? 'Loading cloud designs…'
+                      ? t('paf.fusionLib.loadingCloud')
                       : cloudError
                         ? cloudError
-                        : `${allKeys.length} design${allKeys.length === 1 ? '' : 's'} · ${cloudSyncedCount} cloud${library.totalBytes > 0 ? ` · ${formatBytes(library.totalBytes)}` : ''}`}
+                        : t(
+                            allKeys.length === 1
+                              ? 'paf.fusionLib.compactStatsOne'
+                              : 'paf.fusionLib.compactStatsMany',
+                            {
+                              count: allKeys.length,
+                              cloud: cloudSyncedCount,
+                              size: library.totalBytes > 0 ? ` · ${formatBytes(library.totalBytes)}` : '',
+                            },
+                          )}
                   </div>
                 </div>
               </div>
@@ -1264,7 +1276,7 @@ export function FusionLibraryPage() {
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
                 <button
                   type="button"
-                  aria-label="Refresh library"
+                  aria-label={t('paf.fusionLib.refreshAria')}
                   disabled={refreshingLibrary}
                   onClick={() => void refreshLibrary()}
                   style={{
@@ -1273,7 +1285,7 @@ export function FusionLibraryPage() {
                     height: 36,
                     opacity: refreshingLibrary ? 0.55 : 1,
                   }}
-                  title="Refresh library from PC / Fusion Bridge"
+                  title={t('paf.fusionLib.refreshCompactTitle')}
                 >
                   <RefreshCw size={15} />
                 </button>
@@ -1293,7 +1305,7 @@ export function FusionLibraryPage() {
                         : {}),
                     }}
                     onClick={() => setCloudPanelOpen(!cloudPanelOpen)}
-                    title="Cloud Vault & sync"
+                    title={t('paf.fusionLib.cloudVaultTitle')}
                   >
                     <Cloud size={14} />
                     <span>
@@ -1301,7 +1313,7 @@ export function FusionLibraryPage() {
                         ? `${cloudSyncJob.done}/${cloudSyncJob.total}`
                         : isProCloud
                           ? `${cloudSyncedCount}`
-                          : 'Cloud'}
+                          : t('paf.fusionLib.cloud')}
                     </span>
                   </button>
                 )}
@@ -1309,11 +1321,11 @@ export function FusionLibraryPage() {
                 <div style={{ position: 'relative' }} onPointerDown={(e) => e.stopPropagation()}>
                   <button
                     type="button"
-                    aria-label="Library actions"
+                    aria-label={t('paf.fusionLib.actionsAria')}
                     aria-expanded={mobileActionsOpen}
                     onClick={() => setMobileActionsOpen((v) => !v)}
                     style={{ ...winIconBtnStyle, width: 36, height: 36 }}
-                    title="Library tools & Bridge"
+                    title={t('paf.fusionLib.actionsTitle')}
                   >
                     <MoreHorizontal size={17} />
                   </button>
@@ -1348,7 +1360,7 @@ export function FusionLibraryPage() {
                             }}
                           >
                             <RefreshCw size={14} />
-                            {cloudLoading ? 'Refreshing Cloud…' : 'Refresh Cloud Library'}
+                            {cloudLoading ? t('paf.fusionLib.refreshingCloud') : t('paf.fusionLib.refreshCloud')}
                           </button>
                         ) : (
                           <button
@@ -1360,7 +1372,7 @@ export function FusionLibraryPage() {
                             }}
                           >
                             <Cloud size={14} />
-                            {cloudUser ? 'Upgrade to Pro' : 'Sign In for Cloud Sync'}
+                            {cloudUser ? t('paf.fusionLib.upgradePro') : t('paf.fusionLib.signInCloud')}
                           </button>
                         ))}
                       <button
@@ -1374,9 +1386,9 @@ export function FusionLibraryPage() {
                         <FolderOpen size={14} />
                         {canLinkFolder
                           ? linkedFolderActive && linkedFolderName
-                            ? `Folder: ${linkedFolderName}`
-                            : 'Use Local Folder…'
-                          : 'Load Local Folder…'}
+                            ? t('paf.fusionLib.folderPrefix', { name: linkedFolderName })
+                            : t('paf.fusionLib.useLocalFolder')
+                          : t('paf.fusionLib.loadLocalFolder')}
                       </button>
                       <button
                         type="button"
@@ -1387,7 +1399,7 @@ export function FusionLibraryPage() {
                         }}
                       >
                         <Plug size={14} />
-                        {connected ? 'Bridge Connected' : 'Bridge Settings'}
+                        {connected ? t('paf.fusionLib.bridgeConnected') : t('paf.fusionLib.bridgeSettings')}
                       </button>
                       {connected && (
                         <>
@@ -1401,7 +1413,7 @@ export function FusionLibraryPage() {
                             }}
                           >
                             <RefreshCw size={14} />
-                            Scan All Fusion Designs
+                            {t('paf.fusionLib.scanAll')}
                           </button>
                           <button
                             type="button"
@@ -1418,7 +1430,7 @@ export function FusionLibraryPage() {
                             }}
                           >
                             <Camera size={14} />
-                            Render Missing Thumbnails
+                            {t('paf.fusionLib.renderMissingThumbs')}
                           </button>
                         </>
                       )}
@@ -1428,8 +1440,8 @@ export function FusionLibraryPage() {
 
                 <button
                   type="button"
-                  aria-label="Close My Fusion Library"
-                  title="Close"
+                  aria-label={t('paf.fusionLib.closeAria')}
+                  title={t('common.close')}
                   onClick={closePage}
                   style={{ ...winIconBtnStyle, width: 36, height: 36 }}
                 >
@@ -1441,7 +1453,7 @@ export function FusionLibraryPage() {
             {/* Mobile / Tablet 3-Section Tab Bar (Library / Import from Fusion / Settings) */}
             <div
               role="tablist"
-              aria-label="Fusion Library sections"
+              aria-label={t('paf.fusionLib.sectionsAria')}
               style={{
                 display: 'grid',
                 gridTemplateColumns: '1fr 1.25fr 1fr',
@@ -1454,9 +1466,9 @@ export function FusionLibraryPage() {
             >
               {(
                 [
-                  { id: 'library', label: 'Library' },
-                  { id: 'import', label: 'Import from Fusion' },
-                  { id: 'settings', label: 'Settings' },
+                  { id: 'library', label: t('paf.fusionLib.tabLibrary') },
+                  { id: 'import', label: t('paf.fusionLib.tabImport') },
+                  { id: 'settings', label: t('paf.fusionLib.tabSettings') },
                 ] as const
               ).map((tab) => {
                 const isActive = activeTab === tab.id;
@@ -1490,7 +1502,11 @@ export function FusionLibraryPage() {
                     {tab.id === 'settings' && <Settings size={13} style={{ flex: 'none' }} />}
                     {tab.id === 'import' && (
                       <span
-                        title={connected ? 'Fusion Bridge connected' : 'Fusion Bridge not connected'}
+                        title={
+                          connected
+                            ? t('paf.fusionLib.bridgeConnectedTitle')
+                            : t('paf.fusionLib.bridgeNotConnectedTitle')
+                        }
                         style={{
                           width: 7,
                           height: 7,
@@ -1514,7 +1530,7 @@ export function FusionLibraryPage() {
             {activeTab === 'library' && (
             <div
               role="tablist"
-              aria-label="Fusion Library views"
+              aria-label={t('paf.fusionLib.viewsAria')}
               style={{
                 display: 'grid',
                 gridTemplateColumns: singlePane ? '1fr 1fr 1fr' : '1fr 1fr',
@@ -1543,7 +1559,7 @@ export function FusionLibraryPage() {
                     cursor: 'pointer',
                   }}
                 >
-                  Designs ({visibleDesigns.length})
+                  {t('paf.fusionLib.designsCount', { count: visibleDesigns.length })}
                 </button>
               )}
               <button
@@ -1571,7 +1587,7 @@ export function FusionLibraryPage() {
                   padding: '0 8px',
                 }}
               >
-                3D Preview
+                {t('paf.fusionLib.preview3d')}
               </button>
               <button
                 type="button"
@@ -1591,7 +1607,9 @@ export function FusionLibraryPage() {
                   padding: '0 8px',
                 }}
               >
-                Details{activeMeta?.bodyCount ? ` (${activeMeta.bodyCount})` : ''}
+                {activeMeta?.bodyCount
+                  ? t('paf.fusionLib.detailsCount', { count: activeMeta.bodyCount })
+                  : t('paf.fusionLib.details')}
               </button>
             </div>
             )}
@@ -1618,11 +1636,15 @@ export function FusionLibraryPage() {
           >
             <div
               style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 'none' }}
-              title={library.libraryDir ? `Local folder: ${library.libraryDir}` : undefined}
+              title={
+                library.libraryDir
+                  ? t('paf.fusionLib.localFolderTitle', { dir: library.libraryDir })
+                  : undefined
+              }
             >
               <Boxes size={18} style={{ color: cssVar('accent'), flex: 'none' }} />
               <div style={{ fontSize: 14.5, fontWeight: 700, whiteSpace: 'nowrap' }}>
-                My Fusion Library
+                {t('paf.fusionLib.title')}
               </div>
               <div
                 style={{
@@ -1639,7 +1661,7 @@ export function FusionLibraryPage() {
               >
                 <span>
                   <strong style={{ color: cssVar('text') }}>{library.designCount}</strong>{' '}
-                  <span style={{ color: cssVar('text-muted') }}>designs</span>
+                  <span style={{ color: cssVar('text-muted') }}>{t('paf.fusionLib.designsWord')}</span>
                 </span>
                 {library.totalBytes > 0 && (
                   <span style={{ color: cssVar('accent'), fontWeight: 600 }}>
@@ -1653,7 +1675,11 @@ export function FusionLibraryPage() {
                       setActiveTab('library');
                       void selectDesign(oldestCreatedDesign.entry.key);
                     }}
-                    title={`First design: "${oldestCreatedDesign.entry.name}" — created ${formatShortDate(oldestCreatedDesign.entry.created)} (${formatYearsSince(oldestCreatedDesign.ms)} ago). Click to view.`}
+                    title={t('paf.fusionLib.firstDesignTitle', {
+                      name: oldestCreatedDesign.entry.name,
+                      date: formatShortDate(oldestCreatedDesign.entry.created),
+                      ago: formatYearsSince(oldestCreatedDesign.ms),
+                    })}
                     style={{
                       border: 'none',
                       background: 'transparent',
@@ -1666,7 +1692,7 @@ export function FusionLibraryPage() {
                       gap: 3,
                     }}
                   >
-                    <span>· First:</span>
+                    <span>{t('paf.fusionLib.firstPrefix')}</span>
                     <strong style={{ color: cssVar('text') }}>
                       {formatShortDate(oldestCreatedDesign.entry.created)}
                     </strong>
@@ -1678,7 +1704,7 @@ export function FusionLibraryPage() {
             {/* Clean 3-Tab Navigation */}
             <div
               role="tablist"
-              aria-label="Fusion Library sections"
+              aria-label={t('paf.fusionLib.sectionsAria')}
               onPointerDown={(e) => e.stopPropagation()}
               style={{
                 display: 'inline-flex',
@@ -1692,9 +1718,9 @@ export function FusionLibraryPage() {
             >
               {(
                 [
-                  { id: 'library', label: 'Library' },
-                  { id: 'import', label: 'Import from Fusion' },
-                  { id: 'settings', label: 'Settings' },
+                  { id: 'library', label: t('paf.fusionLib.tabLibrary') },
+                  { id: 'import', label: t('paf.fusionLib.tabImport') },
+                  { id: 'settings', label: t('paf.fusionLib.tabSettings') },
                 ] as const
               ).map((tab) => {
                 const isActive = activeTab === tab.id;
@@ -1724,7 +1750,11 @@ export function FusionLibraryPage() {
                     {tab.id === 'settings' && <Settings size={13} />}
                     {tab.id === 'import' && (
                       <span
-                        title={connected ? 'Fusion Bridge connected' : 'Fusion Bridge not connected'}
+                        title={
+                          connected
+                            ? t('paf.fusionLib.bridgeConnectedTitle')
+                            : t('paf.fusionLib.bridgeNotConnectedTitle')
+                        }
                         style={{
                           width: 7,
                           height: 7,
@@ -1752,7 +1782,10 @@ export function FusionLibraryPage() {
                 <button
                   type="button"
                   onClick={() => setActiveTab('settings')}
-                  title={`Kerno Bridge update available: running ${bridgeBuild}, latest is ${BUNDLED_BRIDGE_BUILD}. Click to update.`}
+                  title={t('paf.fusionLib.bridgeUpdateTitle', {
+                    running: bridgeBuild,
+                    latest: BUNDLED_BRIDGE_BUILD,
+                  })}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -1770,12 +1803,12 @@ export function FusionLibraryPage() {
                   }}
                 >
                   <Download size={13} />
-                  <span>Bridge Update Available</span>
+                  <span>{t('paf.fusionLib.bridgeUpdateAvailable')}</span>
                 </button>
               )}
               <button
                 type="button"
-                aria-label="Refresh library"
+                aria-label={t('paf.fusionLib.refreshAria')}
                 disabled={refreshingLibrary}
                 onClick={() => void refreshLibrary()}
                 style={{
@@ -1784,10 +1817,12 @@ export function FusionLibraryPage() {
                   padding: '0 10px',
                   opacity: refreshingLibrary ? 0.55 : 1,
                 }}
-                title="Refresh library from local PC / Fusion Bridge"
+                title={t('paf.fusionLib.refreshDesktopTitle')}
               >
                 <RefreshCw size={13} />
-                <span>{refreshingLibrary ? 'Refreshing…' : 'Refresh'}</span>
+                <span>
+                  {refreshingLibrary ? t('paf.fusionLib.refreshing') : t('paf.fusionLib.refresh')}
+                </span>
               </button>
               {cloudAvailable && (() => {
                 const isSyncing = Boolean(cloudSyncJob?.active);
@@ -1827,27 +1862,30 @@ export function FusionLibraryPage() {
                         ? `color-mix(in srgb, ${cssVar('palette-construction')} 45%, transparent)`
                         : cssVar('border');
                 const pillLabel = isSyncing
-                  ? `Syncing ${cloudSyncJob!.done}/${cloudSyncJob!.total}`
+                  ? t('paf.fusionLib.syncingProgress', {
+                      done: cloudSyncJob!.done,
+                      total: cloudSyncJob!.total,
+                    })
                   : cloudError
-                    ? 'Cloud error'
+                    ? t('paf.fusionLib.cloudError')
                     : !isProCloud
-                      ? 'Cloud'
+                      ? t('paf.fusionLib.cloud')
                       : allSynced
-                        ? `All synced (${cloudSyncedCount})`
+                        ? t('paf.fusionLib.allSyncedCount', { count: cloudSyncedCount })
                         : incompleteImportCount > 0
-                          ? `${incompleteImportCount} incomplete`
+                          ? t('paf.fusionLib.incompleteCount', { count: incompleteImportCount })
                           : hasIncompleteDownloads
-                            ? `${missingLocalCloudKeys.length} to download`
+                            ? t('paf.fusionLib.toDownloadCount', { count: missingLocalCloudKeys.length })
                           : hasUnsynced
-                            ? `${unsyncedExportedKeys.length} unsynced`
-                            : `Cloud (${cloudSyncedCount})`;
+                            ? t('paf.fusionLib.unsyncedCount', { count: unsyncedExportedKeys.length })
+                            : t('paf.fusionLib.cloudCount', { count: cloudSyncedCount });
 
                 return (
                   <div style={{ position: 'relative' }}>
                     <button
                       type="button"
                       onClick={() => setCloudPanelOpen(!cloudPanelOpen)}
-                      title="Cloud sync status & options"
+                      title={t('paf.fusionLib.cloudStatusTitle')}
                       style={{
                         display: 'inline-flex',
                         alignItems: 'center',
@@ -1892,7 +1930,7 @@ export function FusionLibraryPage() {
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                           <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                             <Cloud size={14} style={{ color: pillColor }} />
-                            Cloud Sync
+                            {t('paf.fusionLib.cloudSync')}
                           </span>
                           {isProCloud && cloudUsage && (
                             <span style={{ fontSize: 11, color: cssVar('text-muted') }}>
@@ -1922,9 +1960,11 @@ export function FusionLibraryPage() {
                                 onChange={(e) => setAutoCloudSync(e.target.checked)}
                               />
                               <div style={{ minWidth: 0 }}>
-                                <div style={{ fontWeight: 600, fontSize: 12 }}>Auto-sync new exports</div>
+                                <div style={{ fontWeight: 600, fontSize: 12 }}>{t('paf.fusionLib.autoSyncNew')}</div>
                                 <div style={{ fontSize: 10.5, color: cssVar('text-muted') }}>
-                                  {autoCloudSync ? 'New imports upload automatically' : 'Stay local until you sync manually'}
+                                  {autoCloudSync
+                                    ? t('paf.fusionLib.autoSyncOnDesc')
+                                    : t('paf.fusionLib.autoSyncOffDesc')}
                                 </div>
                               </div>
                             </label>
@@ -1944,7 +1984,7 @@ export function FusionLibraryPage() {
                               >
                                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
                                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                    {cloudSyncJob.currentName || 'Syncing…'}
+                                    {cloudSyncJob.currentName || t('paf.fusionLib.syncingEllipsis')}
                                   </span>
                                   <span style={{ color: cssVar('text-muted'), flex: 'none' }}>
                                     {cloudSyncJob.done}/{cloudSyncJob.total}
@@ -1955,7 +1995,7 @@ export function FusionLibraryPage() {
                                   onClick={cancelCloudSync}
                                   style={{ ...btnStyle(false), height: 24, fontSize: 11, alignSelf: 'flex-end' }}
                                 >
-                                  Cancel
+                                  {t('common.cancel')}
                                 </button>
                               </div>
                             ) : (
@@ -1967,7 +2007,7 @@ export function FusionLibraryPage() {
                                     onClick={() => void syncKeysToCloud(unsyncedExportedKeys)}
                                   >
                                     <Upload size={13} />
-                                    Sync All Unsynced ({unsyncedExportedKeys.length})
+                                    {t('paf.fusionLib.syncAllUnsynced', { count: unsyncedExportedKeys.length })}
                                   </button>
                                 ) : incompleteImportCount > 0 || missingLocalCloudKeys.length > 0 ? (
                                   <div
@@ -1982,8 +2022,8 @@ export function FusionLibraryPage() {
                                   >
                                     <div>
                                       {incompleteImportCount > 0
-                                        ? `${incompleteImportCount} design(s) incomplete — not marked green until verified.`
-                                        : `${missingLocalCloudKeys.length} cloud design(s) need download.`}
+                                        ? t('paf.fusionLib.incompleteWarning', { count: incompleteImportCount })
+                                        : t('paf.fusionLib.cloudNeedDownload', { count: missingLocalCloudKeys.length })}
                                     </div>
                                     {missingLocalCloudKeys.length > 0 && (
                                       <button
@@ -1993,7 +2033,9 @@ export function FusionLibraryPage() {
                                         onClick={() => void downloadKeysFromCloud(missingLocalCloudKeys)}
                                       >
                                         <Download size={12} />
-                                        Resume Incomplete Downloads ({missingLocalCloudKeys.length})
+                                        {t('paf.fusionLib.resumeIncompleteDownloads', {
+                                          count: missingLocalCloudKeys.length,
+                                        })}
                                       </button>
                                     )}
                                   </div>
@@ -2009,7 +2051,7 @@ export function FusionLibraryPage() {
                                     }}
                                   >
                                     <Check size={13} />
-                                    All exported designs are synced ({cloudSyncedCount})
+                                    {t('paf.fusionLib.allExportedSynced', { count: cloudSyncedCount })}
                                   </div>
                                 )}
 
@@ -2026,12 +2068,12 @@ export function FusionLibraryPage() {
                                     {cloudDesigns[activeEntry.key] ? (
                                       <>
                                         <Trash2 size={12} />
-                                        Remove “{activeEntry.name}” from Cloud
+                                        {t('paf.fusionLib.removeFromCloud', { name: activeEntry.name })}
                                       </>
                                     ) : (
                                       <>
                                         <Upload size={12} />
-                                        Sync “{activeEntry.name}” Only
+                                        {t('paf.fusionLib.syncOnly', { name: activeEntry.name })}
                                       </>
                                     )}
                                   </button>
@@ -2044,7 +2086,9 @@ export function FusionLibraryPage() {
                                     onClick={() => void downloadKeysFromCloud(missingLocalCloudKeys)}
                                   >
                                     <Download size={12} />
-                                    Pull Missing from Cloud ({missingLocalCloudKeys.length})
+                                    {t('paf.fusionLib.pullMissingFromCloud', {
+                                      count: missingLocalCloudKeys.length,
+                                    })}
                                   </button>
                                 )}
                               </div>
@@ -2052,7 +2096,7 @@ export function FusionLibraryPage() {
                           </>
                         ) : (
                           <div style={{ fontSize: 11.5, color: cssVar('text-muted'), lineHeight: 1.45 }}>
-                            Pro plan includes 2 GB cloud sync for your Fusion 360 Library across devices.
+                            {t('paf.fusionLib.proPlanDesc')}
                           </div>
                         )}
                       </div>
@@ -2063,8 +2107,8 @@ export function FusionLibraryPage() {
 
               <button
                 type="button"
-                aria-label={maximized ? 'Restore window size' : 'Maximize window'}
-                title={maximized ? 'Restore window size' : 'Maximize to full screen'}
+                aria-label={maximized ? t('paf.fusionLib.restoreWindow') : t('paf.fusionLib.maximizeWindow')}
+                title={maximized ? t('paf.fusionLib.restoreWindow') : t('paf.fusionLib.maximizeFullscreen')}
                 onClick={() => setMaximized((v) => !v)}
                 style={{ ...winIconBtnStyle, width: 28, height: 28 }}
               >
@@ -2073,8 +2117,8 @@ export function FusionLibraryPage() {
 
               <button
                 type="button"
-                aria-label="Close My Fusion Library"
-                title="Close"
+                aria-label={t('paf.fusionLib.closeAria')}
+                title={t('common.close')}
                 onClick={closePage}
                 style={{ ...winIconBtnStyle, width: 28, height: 28 }}
               >
@@ -2099,7 +2143,7 @@ export function FusionLibraryPage() {
             }}
           >
             <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span style={{ color: cssVar('text-muted') }}>Bridge URL</span>
+              <span style={{ color: cssVar('text-muted') }}>{t('paf.fusionLib.bridgeUrl')}</span>
               <input
                 value={bridgeUrl}
                 onChange={(e) => setBridgeUrl(e.target.value)}
@@ -2115,11 +2159,11 @@ export function FusionLibraryPage() {
               />
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span style={{ color: cssVar('text-muted') }}>Bridge Token (from token.txt)</span>
+              <span style={{ color: cssVar('text-muted') }}>{t('paf.fusionLib.bridgeToken')}</span>
               <input
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
-                placeholder="optional"
+                placeholder={t('paf.fusionLib.optional')}
                 style={{
                   width: 170,
                   padding: '4px 8px',
@@ -2132,31 +2176,31 @@ export function FusionLibraryPage() {
               />
             </label>
             <button type="button" style={btnStyle(true)} onClick={() => void connect()}>
-              Connect Now
+              {t('paf.fusionLib.connectNow')}
             </button>
             <button type="button" style={btnStyle(false)} onClick={() => void openLibraryFolder()}>
               <ExternalLink size={12} />
-              Open Folder
+              {t('paf.fusionLib.openFolder')}
             </button>
             {connected && (
               <button
                 type="button"
                 style={btnStyle(false)}
                 onClick={() => void changeBridgeLibraryDir()}
-                title="Pick a custom folder where Fusion 360 Bridge saves & reads exported designs (e.g. Documents/kerno-fusion-library)"
+                title={t('paf.fusionLib.changeBridgeFolderTitle')}
               >
                 <FolderOpen size={12} />
-                Change Bridge Folder…
+                {t('paf.fusionLib.changeBridgeFolder')}
               </button>
             )}
             <button
               type="button"
               style={btnStyle(false)}
               onClick={copyLibraryFolderPath}
-              title={`Copy folder path: ${localLibraryFolderPath}`}
+              title={t('paf.fusionLib.copyFolderPathTitle', { path: localLibraryFolderPath })}
             >
               {copiedFolderPath ? <Check size={12} /> : <Copy size={12} />}
-              {copiedFolderPath ? 'Copied Path' : 'Copy Path'}
+              {copiedFolderPath ? t('paf.fusionLib.copiedPath') : t('paf.fusionLib.copyPath')}
             </button>
             <code
               style={{
@@ -2172,13 +2216,13 @@ export function FusionLibraryPage() {
             </code>
             {linkedFolderActive && linkedFolderName && (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: cssVar('success'), fontSize: 11.5 }}>
-                Linked: <strong>{linkedFolderName}</strong>
+                {t('paf.fusionLib.linkedLabel')} <strong>{linkedFolderName}</strong>
                 <button
                   type="button"
                   style={{ ...btnStyle(false), padding: '2px 7px', fontSize: 11 }}
                   onClick={() => void unlinkLocalLibraryFolder()}
                 >
-                  Unlink
+                  {t('paf.fusionLib.unlink')}
                 </button>
               </span>
             )}
@@ -2186,13 +2230,15 @@ export function FusionLibraryPage() {
               type="button"
               style={btnStyle(false)}
               onClick={() => void clearBrowserLibraryCache()}
-              title="Delete only the browser's hidden OPFS cache copy (never deletes your real kerno-fusion-library / gcad-fusion-library folder on disk)"
+              title={t('paf.fusionLib.clearBrowserCacheTitle')}
             >
               <Trash2 size={12} />
-              Clear Browser Cache
+              {t('paf.fusionLib.clearBrowserCache')}
             </button>
             {bridgeBuild && (
-              <span style={{ color: cssVar('text-muted') }}>Build: {bridgeBuild}</span>
+              <span style={{ color: cssVar('text-muted') }}>
+                {t('paf.fusionLib.buildLabel', { build: bridgeBuild })}
+              </span>
             )}
           </div>
         )}
@@ -2213,7 +2259,9 @@ export function FusionLibraryPage() {
             }}
           >
             <span>
-              Shared local folder <strong>{linkedFolderName}</strong> is saved — click to reconnect directly on disk (zero copying).
+              {t('paf.fusionLib.reconnectPrefix')}
+              <strong>{linkedFolderName}</strong>
+              {t('paf.fusionLib.reconnectSuffix')}
             </span>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
               <button
@@ -2222,14 +2270,14 @@ export function FusionLibraryPage() {
                 onClick={() => void reconnectLocalLibraryFolder()}
               >
                 <FolderOpen size={13} />
-                Reconnect Folder
+                {t('paf.fusionLib.reconnectFolder')}
               </button>
               <button
                 type="button"
                 style={{ ...btnStyle(false), padding: '4px 8px', fontSize: 11.5 }}
                 onClick={() => void unlinkLocalLibraryFolder()}
               >
-                Unlink
+                {t('paf.fusionLib.unlink')}
               </button>
             </div>
           </div>
@@ -2251,7 +2299,7 @@ export function FusionLibraryPage() {
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <Cloud size={15} style={{ color: cssVar('accent') }} />
-                <strong>Fusion Library Cloud Vault</strong>
+                <strong>{t('paf.fusionLib.cloudVault')}</strong>
                 {isProCloud && (
                   <label
                     style={{
@@ -2267,22 +2315,22 @@ export function FusionLibraryPage() {
                       fontSize: 11.5,
                       fontWeight: autoCloudSync ? 600 : 500,
                     }}
-                    title="When enabled, every new Fusion export, thumbnail, and 3D cache you create syncs to your Pro Cloud Vault automatically (existing files stay local until uploaded)"
+                    title={t('paf.fusionLib.autoSyncTooltip')}
                   >
                     <input
                       type="checkbox"
                       checked={autoCloudSync}
                       onChange={(e) => setAutoCloudSync(e.target.checked)}
                     />
-                    Auto-sync new exports
+                    {t('paf.fusionLib.autoSyncNew')}
                   </label>
                 )}
                 <span style={{ color: cssVar('text-muted'), fontSize: 11.5 }}>
                   {autoCloudSync && isProCloud
                     ? unsyncedExportedKeys.length > 0
-                      ? `Auto-sync ON · click "Upload Unsynced Exported (${unsyncedExportedKeys.length})" once to upload older exports`
-                      : 'Auto-sync ON · future exports, thumbnails & 3D caches sync automatically'
-                    : 'Opt-in only · nothing uploads unless you sync it or turn Auto-sync on'}
+                      ? t('paf.fusionLib.autoSyncOnOlder', { count: unsyncedExportedKeys.length })
+                      : t('paf.fusionLib.autoSyncOnFuture')
+                    : t('paf.fusionLib.autoSyncOptIn')}
                 </span>
                 {isProCloud && cloudUsage && (
                   <span
@@ -2295,12 +2343,16 @@ export function FusionLibraryPage() {
                       color: cssVar('text'),
                     }}
                   >
-                    {formatBytes(cloudUsage.totalBytes)} / {formatBytes(cloudUsage.maxBytes)} ({cloudUsage.designCount} designs)
+                    {t('paf.fusionLib.cloudUsageSummary', {
+                      used: formatBytes(cloudUsage.totalBytes),
+                      max: formatBytes(cloudUsage.maxBytes),
+                      count: cloudUsage.designCount,
+                    })}
                   </span>
                 )}
                 {isProCloud && !cloudR2Configured && (
                   <span style={{ fontSize: 11, color: cssVar('danger') }}>
-                    R2 bucket unbound: max 1.5 MB per file until R2 is bound
+                    {t('paf.fusionLib.r2Unbound')}
                   </span>
                 )}
               </div>
@@ -2313,10 +2365,10 @@ export function FusionLibraryPage() {
                       style={btnStyle(true)}
                       disabled={Boolean(cloudSyncJob?.active) || selectedKeys.length === 0}
                       onClick={() => void syncKeysToCloud(selectedKeys)}
-                      title="Upload selected designs to your private Pro cloud vault"
+                      title={t('paf.fusionLib.uploadSelectedTitle')}
                     >
                       <Upload size={13} />
-                      Upload Selected ({selectedKeys.length})
+                      {t('paf.fusionLib.uploadSelected', { count: selectedKeys.length })}
                     </button>
                     {activeEntry && library.designs[activeEntry.key] && (
                       <button
@@ -2324,10 +2376,10 @@ export function FusionLibraryPage() {
                         style={btnStyle(false)}
                         disabled={Boolean(cloudSyncJob?.active)}
                         onClick={() => void syncKeysToCloud([activeEntry.key])}
-                        title="Upload the currently viewed design"
+                        title={t('paf.fusionLib.syncActiveTitle')}
                       >
                         <Upload size={13} />
-                        Sync Active
+                        {t('paf.fusionLib.syncActive')}
                       </button>
                     )}
                     <button
@@ -2335,20 +2387,20 @@ export function FusionLibraryPage() {
                       style={btnStyle(false)}
                       disabled={Boolean(cloudSyncJob?.active) || unsyncedExportedKeys.length === 0}
                       onClick={() => void syncKeysToCloud(unsyncedExportedKeys)}
-                      title="Upload all exported local designs that are new or updated since last cloud sync"
+                      title={t('paf.fusionLib.uploadUnsyncedTitle')}
                     >
                       <Cloud size={13} />
-                      Upload Unsynced Exported ({unsyncedExportedKeys.length})
+                      {t('paf.fusionLib.uploadUnsynced', { count: unsyncedExportedKeys.length })}
                     </button>
                     <button
                       type="button"
                       style={btnStyle(false)}
                       disabled={Boolean(cloudSyncJob?.active) || missingLocalCloudKeys.length === 0}
                       onClick={() => void downloadKeysFromCloud(missingLocalCloudKeys)}
-                      title="Download cloud designs missing on this computer into browser offline cache"
+                      title={t('paf.fusionLib.downloadMissingTitle')}
                     >
                       <Download size={13} />
-                      Download Missing ({missingLocalCloudKeys.length})
+                      {t('paf.fusionLib.downloadMissing', { count: missingLocalCloudKeys.length })}
                     </button>
                     {selectedKeys.some((k) => Boolean(cloudDesigns[k])) && (
                       <button
@@ -2358,10 +2410,10 @@ export function FusionLibraryPage() {
                         onClick={() =>
                           void deleteKeysFromCloud(selectedKeys.filter((k) => Boolean(cloudDesigns[k])))
                         }
-                        title="Remove selected designs from Cloud storage to free quota (keeps local files)"
+                        title={t('paf.fusionLib.removeSelectedCloudTitle')}
                       >
                         <Trash2 size={13} />
-                        Remove Selected from Cloud
+                        {t('paf.fusionLib.removeSelectedCloud')}
                       </button>
                     )}
                     <button
@@ -2369,10 +2421,10 @@ export function FusionLibraryPage() {
                       style={btnStyle(false)}
                       disabled={cloudLoading}
                       onClick={() => void refreshCloudLibrary()}
-                      title="Refresh cloud synced index & quota"
+                      title={t('paf.fusionLib.refreshCloudTitle')}
                     >
                       <RefreshCw size={13} />
-                      {cloudLoading ? 'Checking…' : 'Refresh'}
+                      {cloudLoading ? t('paf.fusionLib.checking') : t('paf.fusionLib.refresh')}
                     </button>
                   </>
                 ) : (
@@ -2382,7 +2434,7 @@ export function FusionLibraryPage() {
                     onClick={() => openAuthModal('pro')}
                   >
                     <Cloud size={13} />
-                    {cloudUser ? 'Upgrade to Pro' : 'Sign In & Upgrade to Pro'}
+                    {cloudUser ? t('paf.fusionLib.upgradePro') : t('paf.fusionLib.signInUpgradePro')}
                   </button>
                 )}
 
@@ -2390,8 +2442,8 @@ export function FusionLibraryPage() {
                   type="button"
                   style={winIconBtnStyle}
                   onClick={() => setCloudPanelOpen(false)}
-                  title="Close panel (active sync keeps running in background — click the top Cloud pill anytime to check progress)"
-                  aria-label="Close Cloud Sync Panel"
+                  title={t('paf.fusionLib.closeCloudPanelTitle')}
+                  aria-label={t('paf.fusionLib.closeCloudPanelAria')}
                 >
                   <X size={14} />
                 </button>
@@ -2445,15 +2497,26 @@ export function FusionLibraryPage() {
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 11.5 }}>
                     <span style={{ fontWeight: 600, color: cloudSyncJob.error ? cssVar('danger') : cssVar('text') }}>
                       {cloudSyncJob.error
-                        ? `Sync failed: ${cloudSyncJob.error}`
+                        ? t('paf.fusionLib.syncFailed', { error: cloudSyncJob.error })
                         : cloudSyncJob.active
-                          ? `${cloudSyncJob.mode === 'download' ? 'Downloading' : 'Uploading'} ${cloudSyncJob.currentName}${
-                              cloudSyncJob.currentFile ? ` · ${cloudSyncJob.currentFile}` : ''
-                            }`
-                          : cloudSyncJob.finishedMessage || 'Cloud sync finished.'}
+                          ? t(
+                              cloudSyncJob.mode === 'download'
+                                ? 'paf.fusionLib.downloadingItem'
+                                : 'paf.fusionLib.uploadingItem',
+                              {
+                                name: cloudSyncJob.currentName,
+                                file: cloudSyncJob.currentFile ? ` · ${cloudSyncJob.currentFile}` : '',
+                              },
+                            )
+                          : cloudSyncJob.finishedMessage || t('paf.fusionLib.cloudSyncFinished')}
                     </span>
                     <span style={{ color: cssVar('text-muted'), flex: 'none' }}>
-                      {cloudSyncJob.done}/{cloudSyncJob.total} · {formatBytes(cloudSyncJob.bytesTransferred)} transferred · {cloudSyncJob.skippedFiles} unchanged skipped
+                      {t('paf.fusionLib.syncProgressSummary', {
+                        done: cloudSyncJob.done,
+                        total: cloudSyncJob.total,
+                        bytes: formatBytes(cloudSyncJob.bytesTransferred),
+                        skipped: cloudSyncJob.skippedFiles,
+                      })}
                     </span>
                   </div>
                   <div
@@ -2485,7 +2548,7 @@ export function FusionLibraryPage() {
                     onClick={cancelCloudSync}
                   >
                     <Square size={11} />
-                    Stop
+                    {t('paf.fusionLib.stop')}
                   </button>
                 )}
               </div>
@@ -2567,7 +2630,7 @@ export function FusionLibraryPage() {
                   <input
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Search designs, projects, folders…"
+                    placeholder={t('paf.fusionLib.searchPlaceholder')}
                     style={{
                       border: 'none',
                       outline: 'none',
@@ -2602,7 +2665,7 @@ export function FusionLibraryPage() {
                     padding: compactMode ? '7px 10px' : '4px 7px',
                   }}
                   onClick={() => setViewMode('list')}
-                  title="List view"
+                  title={t('paf.fusionLib.listView')}
                 >
                   <List size={13} />
                 </button>
@@ -2613,7 +2676,7 @@ export function FusionLibraryPage() {
                     padding: compactMode ? '7px 10px' : '4px 7px',
                   }}
                   onClick={() => setViewMode('grid')}
-                  title="Thumbnail grid view"
+                  title={t('paf.fusionLib.gridView')}
                 >
                   <LayoutGrid size={13} />
                 </button>
@@ -2622,7 +2685,11 @@ export function FusionLibraryPage() {
                     type="button"
                     style={{ ...btnStyle(leftExpanded), padding: '4px 7px' }}
                     onClick={() => setLeftExpanded((v) => !v)}
-                    title={leftExpanded ? 'Restore left pane width' : 'Expand left design browser'}
+                    title={
+                      leftExpanded
+                        ? t('paf.fusionLib.restoreLeftPane')
+                        : t('paf.fusionLib.expandLeftPane')
+                    }
                   >
                     {leftExpanded ? <PanelLeftClose size={13} /> : <PanelLeftOpen size={13} />}
                   </button>
@@ -2643,18 +2710,38 @@ export function FusionLibraryPage() {
                 >
                   {(
                     [
-                      ['all', 'All'],
-                      ['has-step', 'Has STEP'],
-                      ['has-manifest', 'Has Timeline'],
-                      ['no-manifest', `Need Timeline${missingManifestKeys.length > 0 ? ` (${missingManifestKeys.length})` : ''}`],
-                      ['not-exported', 'Not Exported'],
-                      ['needs-update', `Needs Update${needsUpdateKeys.length > 0 ? ` (${needsUpdateKeys.length})` : ''}`],
-                      ['walk-clean', `Walk Clean${walkCleanCount > 0 ? ` (${walkCleanCount})` : ''}`],
-                      ['walk-issues', `Walk Issues${walkIssuesCount > 0 ? ` (${walkIssuesCount})` : ''}`],
-                      ['incomplete', `Incomplete (${incompleteImportCount})`],
-                      ['cloud-synced', `Cloud (${cloudSyncedCount})`],
-                      ['open', 'Open'],
-                      ['errors', 'Errors'],
+                      ['all', t('common.all')],
+                      ['has-step', t('paf.fusionLib.filterHasStep')],
+                      ['has-manifest', t('paf.fusionLib.filterHasManifest')],
+                      [
+                        'no-manifest',
+                        missingManifestKeys.length > 0
+                          ? t('paf.fusionLib.filterNoManifestCount', { count: missingManifestKeys.length })
+                          : t('paf.fusionLib.filterNoManifest'),
+                      ],
+                      ['not-exported', t('paf.fusionLib.filterNotExported')],
+                      [
+                        'needs-update',
+                        needsUpdateKeys.length > 0
+                          ? t('paf.fusionLib.filterNeedsUpdateCount', { count: needsUpdateKeys.length })
+                          : t('paf.fusionLib.filterNeedsUpdate'),
+                      ],
+                      [
+                        'walk-clean',
+                        walkCleanCount > 0
+                          ? t('paf.fusionLib.filterWalkCleanCount', { count: walkCleanCount })
+                          : t('paf.fusionLib.filterWalkClean'),
+                      ],
+                      [
+                        'walk-issues',
+                        walkIssuesCount > 0
+                          ? t('paf.fusionLib.filterWalkIssuesCount', { count: walkIssuesCount })
+                          : t('paf.fusionLib.filterWalkIssues'),
+                      ],
+                      ['incomplete', t('paf.fusionLib.filterIncompleteCount', { count: incompleteImportCount })],
+                      ['cloud-synced', t('paf.fusionLib.cloudCount', { count: cloudSyncedCount })],
+                      ['open', t('paf.fusionLib.filterOpen')],
+                      ['errors', t('paf.fusionLib.filterErrors')],
                     ] as [LibraryFilter, string][]
                   ).map(([id, label]) => (
                     <button
@@ -2675,7 +2762,10 @@ export function FusionLibraryPage() {
                     <button
                       type="button"
                       disabled={job?.state === 'running'}
-                      title={`Re-export ${needsUpdateKeys.length} outdated design(s) to current export schema v${CURRENT_DUMP_VERSION}`}
+                      title={t('paf.fusionLib.updateOutdatedTitle', {
+                        count: needsUpdateKeys.length,
+                        ver: CURRENT_DUMP_VERSION,
+                      })}
                       onClick={() =>
                         void exportKeys(needsUpdateKeys, {
                           formats: [],
@@ -2699,7 +2789,7 @@ export function FusionLibraryPage() {
                       }}
                     >
                       <RotateCcw size={11} />
-                      Update Outdated ({needsUpdateKeys.length})
+                      {t('paf.fusionLib.updateOutdated', { count: needsUpdateKeys.length })}
                     </button>
                   ) : null}
                 </div>
@@ -2710,7 +2800,7 @@ export function FusionLibraryPage() {
                   <select
                     value={filter}
                     onChange={(e) => setFilter(e.target.value as LibraryFilter)}
-                    aria-label="Filter designs"
+                    aria-label={t('paf.fusionLib.filterDesignsAria')}
                     style={{
                       flex: 1,
                       minWidth: 0,
@@ -2722,26 +2812,38 @@ export function FusionLibraryPage() {
                       fontSize: 11,
                     }}
                   >
-                    <option value="all">Filter: All</option>
-                    <option value="has-step">Has STEP</option>
-                    <option value="has-manifest">Has Timeline</option>
+                    <option value="all">{t('paf.fusionLib.filterAll')}</option>
+                    <option value="has-step">{t('paf.fusionLib.filterHasStep')}</option>
+                    <option value="has-manifest">{t('paf.fusionLib.filterHasManifest')}</option>
                     <option value="no-manifest">
-                      Need Timeline{missingManifestKeys.length > 0 ? ` (${missingManifestKeys.length})` : ''}
+                      {missingManifestKeys.length > 0
+                        ? t('paf.fusionLib.filterNoManifestCount', { count: missingManifestKeys.length })
+                        : t('paf.fusionLib.filterNoManifest')}
                     </option>
-                    <option value="not-exported">Not Exported</option>
+                    <option value="not-exported">{t('paf.fusionLib.filterNotExported')}</option>
                     <option value="needs-update">
-                      Needs Update{needsUpdateKeys.length > 0 ? ` (${needsUpdateKeys.length})` : ''}
+                      {needsUpdateKeys.length > 0
+                        ? t('paf.fusionLib.filterNeedsUpdateCount', { count: needsUpdateKeys.length })
+                        : t('paf.fusionLib.filterNeedsUpdate')}
                     </option>
                     <option value="walk-clean">
-                      Walk Clean{walkCleanCount > 0 ? ` (${walkCleanCount})` : ''}
+                      {walkCleanCount > 0
+                        ? t('paf.fusionLib.filterWalkCleanCount', { count: walkCleanCount })
+                        : t('paf.fusionLib.filterWalkClean')}
                     </option>
                     <option value="walk-issues">
-                      Walk Issues{walkIssuesCount > 0 ? ` (${walkIssuesCount})` : ''}
+                      {walkIssuesCount > 0
+                        ? t('paf.fusionLib.filterWalkIssuesCount', { count: walkIssuesCount })
+                        : t('paf.fusionLib.filterWalkIssues')}
                     </option>
-                    <option value="incomplete">Incomplete ({incompleteImportCount})</option>
-                    <option value="cloud-synced">Cloud ({cloudSyncedCount})</option>
-                    <option value="open">Open</option>
-                    <option value="errors">Errors</option>
+                    <option value="incomplete">
+                      {t('paf.fusionLib.filterIncompleteCount', { count: incompleteImportCount })}
+                    </option>
+                    <option value="cloud-synced">
+                      {t('paf.fusionLib.cloudCount', { count: cloudSyncedCount })}
+                    </option>
+                    <option value="open">{t('paf.fusionLib.filterOpen')}</option>
+                    <option value="errors">{t('paf.fusionLib.filterErrors')}</option>
                   </select>
                 )}
 
@@ -2759,7 +2861,7 @@ export function FusionLibraryPage() {
                     fontSize: compactMode ? 12 : 11,
                   }}
                 >
-                  <option value="all">All Projects ({projects.length})</option>
+                  <option value="all">{t('paf.fusionLib.allProjects', { count: projects.length })}</option>
                   {projects.map((p) => (
                     <option key={p} value={p}>
                       {p}
@@ -2781,21 +2883,23 @@ export function FusionLibraryPage() {
                     fontSize: compactMode ? 12 : 11,
                   }}
                 >
-                  <option value="name">Sort: Name</option>
-                  <option value="created">Sort: Date Created</option>
-                  <option value="updated">Sort: Date Updated</option>
-                  <option value="step-size">Sort: STEP Size</option>
-                  <option value="total-size">Sort: Total Size</option>
-                  <option value="body-count">Sort: Bodies</option>
-                  <option value="project">Sort: Project</option>
-                  <option value="cloud-synced">Sort: Cloud Synced</option>
+                  <option value="name">{t('paf.fusionLib.sortName')}</option>
+                  <option value="created">{t('paf.fusionLib.sortCreated')}</option>
+                  <option value="updated">{t('paf.fusionLib.sortUpdated')}</option>
+                  <option value="step-size">{t('paf.fusionLib.sortStepSize')}</option>
+                  <option value="total-size">{t('paf.fusionLib.sortTotalSize')}</option>
+                  <option value="body-count">{t('paf.fusionLib.sortBodies')}</option>
+                  <option value="project">{t('paf.fusionLib.sortProject')}</option>
+                  <option value="cloud-synced">{t('paf.fusionLib.sortCloudSynced')}</option>
                 </select>
 
                 <button
                   type="button"
                   style={{ ...btnStyle(false), padding: compactMode ? '6px 9px' : '3px 6px', fontSize: 11, flex: 'none' }}
                   onClick={() => setSort(sortBy)}
-                  title={`Sort order: ${sortDir === 'asc' ? 'Ascending' : 'Descending'}`}
+                  title={t('paf.fusionLib.sortOrderTitle', {
+                    dir: sortDir === 'asc' ? t('paf.fusionLib.ascending') : t('paf.fusionLib.descending'),
+                  })}
                 >
                   <ArrowDownUp size={11} />
                   {sortDir === 'asc' ? '↑' : '↓'}
@@ -2804,8 +2908,15 @@ export function FusionLibraryPage() {
 
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: cssVar('text-muted'), paddingTop: 2 }}>
                 <span>
-                  {visibleExportedDesigns.length} exported design{visibleExportedDesigns.length === 1 ? '' : 's'}
-                  {matchingUnexportedDesigns.length > 0 ? ` · ${matchingUnexportedDesigns.length} in Fusion` : ''}
+                  {t(
+                    visibleExportedDesigns.length === 1
+                      ? 'paf.fusionLib.exportedCountOne'
+                      : 'paf.fusionLib.exportedCountMany',
+                    { count: visibleExportedDesigns.length },
+                  )}
+                  {matchingUnexportedDesigns.length > 0
+                    ? t('paf.fusionLib.inFusionSuffix', { count: matchingUnexportedDesigns.length })
+                    : ''}
                 </span>
                 {selectedKeys.length > 0 && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
@@ -2814,7 +2925,7 @@ export function FusionLibraryPage() {
                       style={{ ...btnStyle(false), padding: '2px 6px', fontSize: 10.5 }}
                       onClick={clearSelection}
                     >
-                      Clear ({selectedKeys.length})
+                      {t('paf.fusionLib.clearSelected', { count: selectedKeys.length })}
                     </button>
                     <button
                       type="button"
@@ -2822,7 +2933,7 @@ export function FusionLibraryPage() {
                       onClick={() => void deleteDesigns(selectedKeys)}
                     >
                       <Trash2 size={11} />
-                      Delete
+                      {t('common.delete')}
                     </button>
                   </div>
                 )}
@@ -2857,12 +2968,12 @@ export function FusionLibraryPage() {
                   {cloudAvailable && cloudLoading && allKeys.length === 0 ? (
                     <>
                       <RefreshCw size={22} style={{ color: cssVar('accent') }} />
-                      <div>Loading your Pro cloud Fusion library…</div>
+                      <div>{t('paf.fusionLib.loadingProCloud')}</div>
                     </>
                   ) : cloudAvailable && cloudError && allKeys.length === 0 ? (
                     <>
                       <div style={{ color: cssVar('danger'), fontWeight: 600 }}>
-                        Could not load Cloud Fusion Library
+                        {t('paf.fusionLib.couldNotLoadCloud')}
                       </div>
                       <div style={{ fontSize: 12, maxWidth: 320 }}>{cloudError}</div>
                       <button
@@ -2871,19 +2982,19 @@ export function FusionLibraryPage() {
                         onClick={() => void refreshCloudLibrary()}
                       >
                         <RefreshCw size={13} />
-                        Retry Cloud
+                        {t('paf.fusionLib.retryCloud')}
                       </button>
                     </>
                   ) : allKeys.length === 0 ? (
                     <>
                       <div>
                         {cloudAvailable && !cloudUser
-                          ? 'Sign in to view your synced Fusion designs from Cloud, or load a local folder on desktop.'
+                          ? t('paf.fusionLib.emptySignIn')
                           : !cloudAvailable
-                            ? 'No Fusion designs loaded yet. Scan with Fusion 360 open, or load a local folder.'
+                            ? t('paf.fusionLib.emptyNoCloud')
                             : cloudUser && !isProCloud
-                              ? 'Cloud Fusion Library requires Pro, or scan from Fusion 360 / load a local folder on desktop.'
-                              : 'No Fusion designs loaded yet. Upload designs from your desktop library to Pro Cloud, scan with Fusion 360 open, or load a local folder.'}
+                              ? t('paf.fusionLib.emptyNeedPro')
+                              : t('paf.fusionLib.emptyPro')}
                       </div>
                       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
                         {cloudAvailable && !cloudUser && (
@@ -2893,7 +3004,7 @@ export function FusionLibraryPage() {
                             onClick={() => openAuthModal()}
                           >
                             <Cloud size={13} />
-                            Sign In
+                            {t('paf.fusionLib.signIn')}
                           </button>
                         )}
                         <button
@@ -2902,7 +3013,7 @@ export function FusionLibraryPage() {
                           onClick={() => setActiveTab('import')}
                         >
                           <RefreshCw size={13} />
-                          Import from Fusion
+                          {t('paf.fusionLib.tabImport')}
                         </button>
                         <button
                           type="button"
@@ -2910,20 +3021,23 @@ export function FusionLibraryPage() {
                           onClick={() => setActiveTab('settings')}
                         >
                           <Settings size={13} />
-                          Library Settings
+                          {t('paf.fusionLib.librarySettings')}
                         </button>
                       </div>
                       <div style={{ fontSize: 11.5, color: cssVar('text-muted'), maxWidth: 340, lineHeight: 1.45 }}>
-                        Current folder: <code style={{ fontSize: 11, color: cssVar('text') }}>{localLibraryFolderPath}</code>
+                        {t('paf.fusionLib.currentFolderLabel')}{' '}
+                        <code style={{ fontSize: 11, color: cssVar('text') }}>{localLibraryFolderPath}</code>
                       </div>
                     </>
                   ) : !search.trim() && filter === 'all' && projectFilter === 'all' ? (
                     <>
                       <div>
-                        No designs exported to your library yet ({allKeys.length} found in Fusion 360).
+                        {t('paf.fusionLib.noneExportedYet', { count: allKeys.length })}
                       </div>
                       <div style={{ fontSize: 11.5, color: cssVar('text-muted'), maxWidth: 320, lineHeight: 1.45 }}>
-                        Export designs from the <strong style={{ color: cssVar('text') }}>Import from Fusion</strong> tab, or search above to find and export any Fusion design on demand.
+                        {t('paf.fusionLib.exportFromTabPrefix')}
+                        <strong style={{ color: cssVar('text') }}>{t('paf.fusionLib.tabImport')}</strong>
+                        {t('paf.fusionLib.exportFromTabSuffix')}
                       </div>
                       <button
                         type="button"
@@ -2931,12 +3045,12 @@ export function FusionLibraryPage() {
                         onClick={() => setActiveTab('import')}
                       >
                         <RefreshCw size={13} />
-                        Open Import from Fusion
+                        {t('paf.fusionLib.openImportTab')}
                       </button>
                     </>
                   ) : (
                     <>
-                      <div>No designs match your current search or filter.</div>
+                      <div>{t('paf.fusionLib.noMatches')}</div>
                       <button
                         type="button"
                         style={btnStyle(false)}
@@ -2946,7 +3060,7 @@ export function FusionLibraryPage() {
                           setFilter('all');
                         }}
                       >
-                        Reset Filters
+                        {t('paf.fusionLib.resetFilters')}
                       </button>
                     </>
                   )}
@@ -3032,7 +3146,7 @@ export function FusionLibraryPage() {
                             }}
                             onChange={() => {}}
                             style={{ position: 'absolute', top: 6, left: 6, zIndex: 2 }}
-                            title="Check item (Shift+Click for range, Ctrl+Click to toggle anywhere on card)"
+                            title={t('paf.fusionLib.checkCardTitle')}
                           />
                           {isProCloud && !isCloudOnly && unsyncedExportedSet.has(entry.key) ? (
                             <button
@@ -3043,7 +3157,7 @@ export function FusionLibraryPage() {
                                 if (cloudSyncJob?.active) return;
                                 void syncKeysToCloud([entry.key]);
                               }}
-                              title={`Upload "${entry.name}" to Pro Cloud Vault`}
+                              title={t('paf.fusionLib.uploadToCloudTitle', { name: entry.name })}
                               style={{
                                 position: 'absolute',
                                 top: 6,
@@ -3063,7 +3177,7 @@ export function FusionLibraryPage() {
                               }}
                             >
                               <Cloud size={10} />
-                              Sync
+                              {t('paf.fusionLib.sync')}
                             </button>
                           ) : (importStatus.incomplete || isCloudSynced) && (
                             <span
@@ -3103,10 +3217,10 @@ export function FusionLibraryPage() {
                                 importStatus.incomplete
                                   ? importStatus.reasons.join(' · ')
                                   : isCloudOnly
-                                    ? 'Stored in Pro Cloud Vault (click to preview cached 3D mesh)'
+                                    ? t('paf.fusionLib.cloudOnlyGridTitle')
                                     : cloudCacheComplete
-                                      ? 'Fully synced to Pro Cloud Vault'
-                                      : 'Cloud vault has this design; local cache is incomplete'
+                                      ? t('paf.fusionLib.fullySyncedTitle')
+                                      : t('paf.fusionLib.partialCacheTitle')
                               }
                             >
                               {importStatus.incomplete ? (
@@ -3115,12 +3229,12 @@ export function FusionLibraryPage() {
                                 <Cloud size={10} />
                               )}
                               {importStatus.incomplete
-                                ? 'Incomplete'
+                                ? t('paf.fusionLib.incomplete')
                                 : isCloudOnly
-                                  ? 'Cloud'
+                                  ? t('paf.fusionLib.cloud')
                                   : cloudCacheComplete
-                                    ? 'Synced'
-                                    : 'Partial'}
+                                    ? t('paf.fusionLib.synced')
+                                    : t('paf.fusionLib.partial')}
                             </span>
                           )}
                           <div
@@ -3174,7 +3288,7 @@ export function FusionLibraryPage() {
                             whiteSpace: 'nowrap',
                           }}
                         >
-                          {entry.project || 'Fusion Hub'}
+                          {entry.project || t('paf.fusionLib.fusionHub')}
                         </div>
                         <div
                           style={{
@@ -3186,11 +3300,13 @@ export function FusionLibraryPage() {
                           }}
                           title={
                             entry.created
-                              ? `Created ${new Date(entry.created).toLocaleString()}`
-                              : 'Re-scan from Fusion to fetch date created'
+                              ? t('paf.fusionLib.createdTitle', { date: new Date(entry.created).toLocaleString() })
+                              : t('paf.fusionLib.rescanForCreated')
                           }
                         >
-                          Created {entry.created ? formatShortDate(entry.created) : '—'}
+                          {t('paf.fusionLib.createdLabel', {
+                            date: entry.created ? formatShortDate(entry.created) : '—',
+                          })}
                         </div>
                         <div
                           style={{
@@ -3202,12 +3318,16 @@ export function FusionLibraryPage() {
                           }}
                         >
                           <span>
-                            {entry.hasStep ? formatBytes(entry.stepBytes) : 'Not exported'}
+                            {entry.hasStep ? formatBytes(entry.stepBytes) : t('paf.fusionLib.notExported')}
                             {entry.files?.['model.f3d'] ? ' · F3D ✓' : ''}
                           </span>
                           <span>
                             {entry.bodyCount > 0
-                              ? `${entry.bodyCount} ${entry.bodyCount === 1 ? 'body' : 'bodies'}`
+                              ? `${entry.bodyCount} ${
+                                  entry.bodyCount === 1
+                                    ? t('paf.fusionLib.bodySingular')
+                                    : t('paf.fusionLib.bodyPlural')
+                                }`
                               : ''}
                           </span>
                         </div>
@@ -3232,7 +3352,7 @@ export function FusionLibraryPage() {
                             }}
                           >
                             <RotateCcw size={11} />
-                            {importStatus.actionLabel || 'Resume'}
+                            {importStatus.actionLabel || t('paf.fusionLib.resume')}
                           </button>
                         )}
                       </div>
@@ -3307,7 +3427,7 @@ export function FusionLibraryPage() {
                           });
                         }}
                         onChange={() => {}}
-                        title="Check item (Shift+Click for range, Ctrl+Click anywhere on row)"
+                        title={t('paf.fusionLib.checkRowTitle')}
                       />
 
                       <div
@@ -3361,7 +3481,8 @@ export function FusionLibraryPage() {
                             whiteSpace: 'nowrap',
                           }}
                         >
-                          {entry.project || (entry.isOpen ? 'Open Document' : 'Fusion Hub')}
+                          {entry.project ||
+                            (entry.isOpen ? t('paf.fusionLib.openDocument') : t('paf.fusionLib.fusionHub'))}
                           {entry.folder ? ` / ${entry.folder}` : ''}
                         </div>
                         <div style={{ display: 'flex', gap: 5, marginTop: 3, flexWrap: 'wrap', fontSize: 10.5 }}>
@@ -3371,7 +3492,7 @@ export function FusionLibraryPage() {
                             </span>
                           ) : (
                             <span style={{ color: cssVar('text-faint') }}>
-                              Not exported
+                              {t('paf.fusionLib.notExported')}
                               {typeof entry.fileSizeBytes === 'number' && entry.fileSizeBytes > 0
                                 ? ` (${formatBytes(entry.fileSizeBytes)})`
                                 : ''}
@@ -3380,27 +3501,35 @@ export function FusionLibraryPage() {
                           {entry.files?.['model.f3d'] && (
                             <span
                               style={{ color: cssVar('accent'), fontWeight: 600 }}
-                              title={`Full Fusion native archive saved (${formatBytes(entry.files['model.f3d'].size)})`}
+                              title={t('paf.fusionLib.f3dSavedTitle', {
+                                size: formatBytes(entry.files['model.f3d'].size),
+                              })}
                             >
                               · F3D ✓
                             </span>
                           )}
                           {entry.bodyCount > 0 && (
                             <span style={{ color: cssVar('text-muted') }}>
-                              · {entry.bodyCount} {entry.bodyCount === 1 ? 'body' : 'bodies'}
+                              · {entry.bodyCount}{' '}
+                              {entry.bodyCount === 1
+                                ? t('paf.fusionLib.bodySingular')
+                                : t('paf.fusionLib.bodyPlural')}
                             </span>
                           )}
                           {entry.timelineCount > 0 ? (
                             <span style={{ color: cssVar('text') }}>
-                              · {entry.timelineCount} {entry.timelineCount === 1 ? 'step' : 'steps'}
+                              · {entry.timelineCount}{' '}
+                              {entry.timelineCount === 1
+                                ? t('paf.fusionLib.stepSingular')
+                                : t('paf.fusionLib.stepPlural')}
                             </span>
                           ) : entry.hasManifest ? (
-                            <span style={{ color: cssVar('text') }}>· Timeline</span>
+                            <span style={{ color: cssVar('text') }}>· {t('paf.fusionLib.timeline')}</span>
                           ) : null}
                           {Array.isArray(entry.sizeMm) && entry.sizeMm.length === 3 && (
                             <span
                               style={{ color: cssVar('text-muted') }}
-                              title="Overall 3D bounding box (X × Y × Z mm)"
+                              title={t('paf.fusionLib.bboxTitle')}
                             >
                               · {Math.round(entry.sizeMm[0])}×{Math.round(entry.sizeMm[1])}×{Math.round(entry.sizeMm[2])} mm
                             </span>
@@ -3409,11 +3538,14 @@ export function FusionLibraryPage() {
                             style={{ color: entry.created ? cssVar('text-muted') : cssVar('text-faint') }}
                             title={
                               entry.created
-                                ? `Created ${new Date(entry.created).toLocaleString()}`
-                                : 'Re-scan from Fusion to fetch date created'
+                                ? t('paf.fusionLib.createdTitle', { date: new Date(entry.created).toLocaleString() })
+                                : t('paf.fusionLib.rescanForCreated')
                             }
                           >
-                            · Created {entry.created ? formatShortDate(entry.created) : '—'}
+                            ·{' '}
+                            {t('paf.fusionLib.createdLabel', {
+                              date: entry.created ? formatShortDate(entry.created) : '—',
+                            })}
                           </span>
                           {isProCloud && !isCloudOnly && unsyncedExportedSet.has(entry.key) && (
                             <button
@@ -3424,7 +3556,7 @@ export function FusionLibraryPage() {
                                 if (cloudSyncJob?.active) return;
                                 void syncKeysToCloud([entry.key]);
                               }}
-                              title={`Upload "${entry.name}" to Pro Cloud Vault`}
+                              title={t('paf.fusionLib.uploadToCloudTitle', { name: entry.name })}
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
@@ -3440,7 +3572,7 @@ export function FusionLibraryPage() {
                               }}
                             >
                               <Cloud size={9} />
-                              Sync
+                              {t('paf.fusionLib.sync')}
                             </button>
                           )}
                           {(entry.needsUpdate || isDumpOutdated(entry)) && (
@@ -3459,9 +3591,15 @@ export function FusionLibraryPage() {
                               title={
                                 connected
                                   ? isDumpOutdated(entry)
-                                    ? `Click to re-export "${entry.name}" to schema v${CURRENT_DUMP_VERSION}`
-                                    : `Click to re-export "${entry.name}" (updated in Fusion v${entry.version})`
-                                  : 'Connect Kerno Bridge to update this export'
+                                    ? t('paf.fusionLib.reexportSchemaTitle', {
+                                        name: entry.name,
+                                        ver: CURRENT_DUMP_VERSION,
+                                      })
+                                    : t('paf.fusionLib.reexportUpdatedTitle', {
+                                        name: entry.name,
+                                        ver: entry.version ?? '',
+                                      })
+                                  : t('paf.fusionLib.connectToUpdateTitle')
                               }
                               style={{
                                 display: 'inline-flex',
@@ -3478,11 +3616,13 @@ export function FusionLibraryPage() {
                               }}
                             >
                               <RotateCcw size={9} />
-                              {isDumpOutdated(entry) ? `Needs update (v${CURRENT_DUMP_VERSION})` : `Updated in Fusion (v${entry.version})`}
+                              {isDumpOutdated(entry)
+                                ? t('paf.fusionLib.needsUpdateVer', { ver: CURRENT_DUMP_VERSION })
+                                : t('paf.fusionLib.updatedInFusionVer', { ver: entry.version ?? '' })}
                             </button>
                           )}
                           {entry.lastError && (
-                            <span style={{ color: cssVar('danger') }}>· Error</span>
+                            <span style={{ color: cssVar('danger') }}>{t('paf.fusionLib.dotError')}</span>
                           )}
                           {(() => {
                             const wr = walkResults[entry.key];
@@ -3494,7 +3634,11 @@ export function FusionLibraryPage() {
                                   : '';
                               return (
                                 <span
-                                  title={`Walked cleanly: ${wr.applied}/${wr.total} steps, 0 warnings, 0 errors${pctStr}`}
+                                  title={t('paf.fusionLib.walkCleanTitle', {
+                                    applied: wr.applied,
+                                    total: wr.total,
+                                    pct: pctStr,
+                                  })}
                                   style={{
                                     display: 'inline-flex',
                                     alignItems: 'center',
@@ -3508,17 +3652,21 @@ export function FusionLibraryPage() {
                                     fontWeight: 600,
                                   }}
                                 >
-                                  ✓ Walk{pctStr || ' 100%'}
+                                  {t('paf.fusionLib.walkCleanBadge', { pct: pctStr || ' 100%' })}
                                 </span>
                               );
                             }
                             if (wr.status === 'warnings') {
                               const parts: string[] = [];
-                              if (wr.warnings > 0) parts.push(`${wr.warnings} warn`);
-                              if (wr.unsupported > 0) parts.push(`${wr.unsupported} skip`);
+                              if (wr.warnings > 0) parts.push(t('paf.fusionLib.walkWarnPart', { count: wr.warnings }));
+                              if (wr.unsupported > 0) parts.push(t('paf.fusionLib.walkSkipPart', { count: wr.unsupported }));
                               return (
                                 <span
-                                  title={`Walked ${wr.applied}/${wr.total} steps (${parts.join(', ')})`}
+                                  title={t('paf.fusionLib.walkWarnTitle', {
+                                    applied: wr.applied,
+                                    total: wr.total,
+                                    parts: parts.join(', '),
+                                  })}
                                   style={{
                                     display: 'inline-flex',
                                     alignItems: 'center',
@@ -3532,7 +3680,7 @@ export function FusionLibraryPage() {
                                     fontWeight: 600,
                                   }}
                                 >
-                                  ⚠ Walk · {parts.join(', ')}
+                                  {t('paf.fusionLib.walkWarnBadge', { parts: parts.join(', ') })}
                                 </span>
                               );
                             }
@@ -3540,8 +3688,13 @@ export function FusionLibraryPage() {
                               <span
                                 title={
                                   wr.errorMessage
-                                    ? `Step ${wr.errorStep ?? '?'}: ${wr.errorMessage}`
-                                    : `Walk failed at Step ${wr.errorStep ?? '?'}`
+                                    ? t('paf.fusionLib.walkErrMsgTitle', {
+                                        step: wr.errorStep ?? '?',
+                                        message: wr.errorMessage,
+                                      })
+                                    : t('paf.fusionLib.walkErrStepTitle', {
+                                        step: wr.errorStep ?? '?',
+                                      })
                                 }
                                 style={{
                                   display: 'inline-flex',
@@ -3556,7 +3709,9 @@ export function FusionLibraryPage() {
                                   fontWeight: 600,
                                 }}
                               >
-                                ✕ Walk Err{wr.errorStep ? ` (Step ${wr.errorStep})` : ''}
+                                {wr.errorStep
+                                  ? t('paf.fusionLib.walkErrBadgeStep', { step: wr.errorStep })
+                                  : t('paf.fusionLib.walkErrBadge')}
                               </span>
                             );
                           })()}
@@ -3565,7 +3720,7 @@ export function FusionLibraryPage() {
                               style={{ color: cssVar('palette-construction'), fontWeight: 600 }}
                               title={importStatus.reasons.join(' · ')}
                             >
-                              · Incomplete
+                              · {t('paf.fusionLib.incomplete')}
                             </span>
                           )}
                           {isCloudSynced && !importStatus.incomplete && (
@@ -3582,14 +3737,18 @@ export function FusionLibraryPage() {
                               }}
                               title={
                                 isCloudOnly
-                                  ? 'Stored in Cloud Vault (click to preview, or download offline)'
+                                  ? t('paf.fusionLib.cloudOnlyListTitle')
                                   : cloudCacheComplete
-                                    ? 'Fully synced to Pro Cloud Vault'
-                                    : 'Cloud vault has this design; local cache is incomplete'
+                                    ? t('paf.fusionLib.fullySyncedTitle')
+                                    : t('paf.fusionLib.partialCacheTitle')
                               }
                             >
                               · <Cloud size={10} />{' '}
-                              {isCloudOnly ? 'In Cloud' : cloudCacheComplete ? 'Synced' : 'Partial'}
+                              {isCloudOnly
+                                ? t('paf.fusionLib.inCloud')
+                                : cloudCacheComplete
+                                  ? t('paf.fusionLib.synced')
+                                  : t('paf.fusionLib.partial')}
                             </span>
                           )}
                         </div>
@@ -3634,11 +3793,11 @@ export function FusionLibraryPage() {
                             title={
                               importStatus.incomplete
                                 ? importStatus.reasons.join(' · ')
-                                : 'Retry exporting this design'
+                                : t('paf.fusionLib.retryExportTitle')
                             }
                           >
                             <RotateCcw size={10} />
-                            {importStatus.actionLabel || 'Retry'}
+                            {importStatus.actionLabel || t('paf.fusionLib.retry')}
                           </button>
                         )}
                       </div>
@@ -3654,7 +3813,7 @@ export function FusionLibraryPage() {
                     style={btnStyle(false)}
                     onClick={() => setRenderLimit((cur) => Math.min(visibleExportedDesigns.length, cur + 80))}
                   >
-                    Show more ({visibleExportedDesigns.length - renderLimit} remaining)
+                    {t('paf.fusionLib.showMore', { count: visibleExportedDesigns.length - renderLimit })}
                   </button>
                 </div>
               )}
@@ -3671,7 +3830,7 @@ export function FusionLibraryPage() {
                       padding: '0 4px',
                     }}
                   >
-                    Also in Fusion 360 (not imported yet — {matchingUnexportedDesigns.length})
+                    {t('paf.fusionLib.alsoInFusion', { count: matchingUnexportedDesigns.length })}
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                     {matchingUnexportedDesigns.map((entry) => (
@@ -3716,13 +3875,13 @@ export function FusionLibraryPage() {
                         <div style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 'none' }}>
                           <button
                             type="button"
-                            aria-label={`Open ${entry.name} in Fusion 360`}
+                            aria-label={t('paf.fusionLib.openInFusionAria', { name: entry.name })}
                             disabled={!connected || isJobRunning}
                             onClick={() => void openInFusionApp(entry.key)}
                             title={
                               connected
-                                ? `Open "${entry.name}" in Fusion 360`
-                                : 'Connect Kerno Bridge to open in Fusion 360'
+                                ? t('paf.fusionLib.openInFusionTitle', { name: entry.name })
+                                : t('paf.fusionLib.connectToOpenFusionTitle')
                             }
                             style={{
                               display: 'inline-flex',
@@ -3749,12 +3908,12 @@ export function FusionLibraryPage() {
                             onClick={() => void exportKeys([entry.key])}
                             title={
                               connected
-                                ? `Import "${entry.name}" from Fusion 360 into Kerno`
-                                : 'Connect Kerno Bridge to import'
+                                ? t('paf.fusionLib.importFromFusionTitle', { name: entry.name })
+                                : t('paf.fusionLib.connectToImportTitle')
                             }
                           >
                             <Download size={11} />
-                            Import
+                            {t('paf.fusionLib.importBtn')}
                           </button>
                         </div>
                       </div>
@@ -3779,7 +3938,7 @@ export function FusionLibraryPage() {
               borderLeft: `1px solid ${cssVar('border')}`,
               flex: 'none',
             }}
-            title="Drag to resize design browser"
+            title={t('paf.fusionLib.resizeBrowserTitle')}
           >
             <div style={{ width: 2, height: 36, borderRadius: 1, background: cssVar('border') }} />
           </div>
@@ -3815,7 +3974,9 @@ export function FusionLibraryPage() {
               >
                 <Boxes size={36} style={{ opacity: 0.45 }} />
                 <div>
-                  Select any Fusion design{singlePane ? '' : ' on the left'} to inspect its 3D STEP, bodies, file sizes, and timeline.
+                  {singlePane
+                    ? t('paf.fusionLib.selectPromptSingle')
+                    : t('paf.fusionLib.selectPromptDesktop')}
                 </div>
                 {singlePane && (
                   <button
@@ -3824,7 +3985,7 @@ export function FusionLibraryPage() {
                     onClick={() => setMobileTab('browse')}
                   >
                     <ArrowLeft size={14} />
-                    Browse Designs
+                    {t('paf.fusionLib.browseDesigns')}
                   </button>
                 )}
               </div>
@@ -3845,8 +4006,8 @@ export function FusionLibraryPage() {
                         type="button"
                         style={{ ...btnStyle(false), padding: '6px 9px', flex: 'none' }}
                         onClick={() => setMobileTab('browse')}
-                        title="Back to design list"
-                        aria-label="Back to design list"
+                        title={t('paf.fusionLib.backToList')}
+                        aria-label={t('paf.fusionLib.backToList')}
                       >
                         <ArrowLeft size={14} />
                       </button>
@@ -3867,8 +4028,12 @@ export function FusionLibraryPage() {
                         </div>
                         <button
                           type="button"
-                          aria-label="Open in Fusion 360"
-                          title={connected ? `Open "${activeEntry.name}" in Fusion 360` : 'Connect Kerno Bridge to open in Fusion 360'}
+                          aria-label={t('paf.fusionLib.openInFusion360Aria')}
+                          title={
+                            connected
+                              ? t('paf.fusionLib.openInFusionTitle', { name: activeEntry.name })
+                              : t('paf.fusionLib.connectToOpenFusionTitle')
+                          }
                           disabled={!connected || isJobRunning}
                           onClick={() => void openInFusionApp(activeEntry.key)}
                           style={{
@@ -3899,13 +4064,17 @@ export function FusionLibraryPage() {
                           whiteSpace: 'nowrap',
                         }}
                       >
-                        {activeEntry.folderPath || activeEntry.project || 'Fusion Design'}
+                        {activeEntry.folderPath || activeEntry.project || t('paf.fusionLib.fusionDesignFallback')}
                         {activeEntry.version ? ` · v${activeEntry.version}` : ''}
                         {activeEntry.bodyCount > 0 || activeEntry.sketchCount > 0
                           ? ` · ${activeEntry.bodyCount}b · ${activeEntry.sketchCount}sk · ${activeEntry.featureCount}feat`
                           : ''}
-                        {activeEntry.created ? ` · Created ${formatShortDate(activeEntry.created)}` : ''}
-                        {activeEntry.updated ? ` · Updated ${formatShortDate(activeEntry.updated)}` : ''}
+                        {activeEntry.created
+                          ? t('paf.fusionLib.metaCreated', { date: formatShortDate(activeEntry.created) })
+                          : ''}
+                        {activeEntry.updated
+                          ? t('paf.fusionLib.metaUpdated', { date: formatShortDate(activeEntry.updated) })
+                          : ''}
                       </div>
                     </div>
                   </div>
@@ -3927,11 +4096,11 @@ export function FusionLibraryPage() {
                       }}
                     >
                       <div style={{ minWidth: 0, flex: '1 1 180px' }}>
-                        <div style={{ fontWeight: 700 }}>Import incomplete</div>
+                        <div style={{ fontWeight: 700 }}>{t('paf.fusionLib.importIncomplete')}</div>
                         <div style={{ opacity: 0.9, marginTop: 2 }}>
                           {activeImportStatus.reasons[0]}
                           {activeImportStatus.reasons.length > 1
-                            ? ` (+${activeImportStatus.reasons.length - 1} more)`
+                            ? t('paf.fusionLib.plusMore', { count: activeImportStatus.reasons.length - 1 })
                             : ''}
                         </div>
                       </div>
@@ -3948,7 +4117,7 @@ export function FusionLibraryPage() {
                         title={activeImportStatus.reasons.join(' · ')}
                       >
                         <RotateCcw size={13} />
-                        {activeImportStatus.actionLabel || 'Resume'}
+                        {activeImportStatus.actionLabel || t('paf.fusionLib.resume')}
                       </button>
                     </div>
                   )}
@@ -3965,10 +4134,10 @@ export function FusionLibraryPage() {
                               visibleSolidIndicesForImport,
                             )
                           }
-                          title={`Create a new Kerno design from the visible STEP bodies of "${activeEntry.name}"`}
+                          title={t('paf.fusionLib.newDesignVisibleTitle', { name: activeEntry.name })}
                         >
                           <Plus size={13} />
-                          New Design Visible
+                          {t('paf.fusionLib.newDesignVisible')}
                           {activeSolids && visibleSolidIndicesForImport
                             ? ` ${visibleSolidIndicesForImport.length}/${activeSolids.length}`
                             : ''}
@@ -3979,10 +4148,10 @@ export function FusionLibraryPage() {
                           onClick={() =>
                             void createNewDesignWithVisible(activeEntry.key, undefined)
                           }
-                          title={`Create a new Kerno design with all STEP bodies of "${activeEntry.name}"`}
+                          title={t('paf.fusionLib.newDesignAllBodiesTitle', { name: activeEntry.name })}
                         >
                           <Plus size={13} />
-                          New Design All Bodies
+                          {t('paf.fusionLib.newDesignAllBodies')}
                         </button>
                       </>
                     ) : (
@@ -3994,12 +4163,14 @@ export function FusionLibraryPage() {
                           onClick={() => void openInFusionImport(activeEntry.key)}
                           title={
                             activeEntry.hasManifest
-                              ? `Create a new design named "${activeEntry.name}" using timeline walk`
-                              : `Walk "${activeEntry.name}" from Fusion and open Sketch Walker`
+                              ? t('paf.fusionLib.timelineWalkHasManifestTitle', { name: activeEntry.name })
+                              : t('paf.fusionLib.timelineWalkNoManifestTitle', { name: activeEntry.name })
                           }
                         >
                           <GitBranch size={13} />
-                          Timeline Walk{activeEntry.hasManifest ? '' : ' (Walk)'}
+                          {activeEntry.hasManifest
+                            ? t('paf.fusionLib.timelineWalk')
+                            : t('paf.fusionLib.timelineWalkWalk')}
                         </button>
                       )
                     )}
@@ -4016,9 +4187,9 @@ export function FusionLibraryPage() {
                           setOpenHeaderDlMenu(false);
                           setOpenCenterMoreMenu((v) => !v);
                         }}
-                        title="Add to active design, timeline walk, and more actions"
+                        title={t('paf.fusionLib.moreTitle')}
                       >
-                        More
+                        {t('paf.fusionLib.more')}
                         <ChevronDown size={12} />
                       </button>
                       {openCenterMoreMenu && (
@@ -4055,7 +4226,7 @@ export function FusionLibraryPage() {
                                 }}
                               >
                                 <Layers size={13} />
-                                Add Visible to &ldquo;{activeWorkspaceDesignName}&rdquo;
+                                {t('paf.fusionLib.addVisibleTo', { name: activeWorkspaceDesignName })}
                               </button>
                               <button
                                 type="button"
@@ -4067,7 +4238,7 @@ export function FusionLibraryPage() {
                                 }}
                               >
                                 <Layers size={13} />
-                                Add All Bodies to &ldquo;{activeWorkspaceDesignName}&rdquo;
+                                {t('paf.fusionLib.addAllBodiesTo', { name: activeWorkspaceDesignName })}
                               </button>
                               <div style={{ height: 1, background: cssVar('border'), margin: '3px 4px' }} />
                             </>
@@ -4081,10 +4252,10 @@ export function FusionLibraryPage() {
                                   setOpenCenterMoreMenu(false);
                                   void createNewDesignWithVisible(activeEntry.key);
                                 }}
-                                title={`Create a new design named "${activeEntry.name}" with all solid bodies`}
+                                title={t('paf.fusionLib.newDesignAllSolidsTitle', { name: activeEntry.name })}
                               >
                                 <Plus size={13} />
-                                New Design (All Solids)
+                                {t('paf.fusionLib.newDesignAllSolids')}
                               </button>
                               <button
                                 type="button"
@@ -4093,10 +4264,10 @@ export function FusionLibraryPage() {
                                   setOpenCenterMoreMenu(false);
                                   void insertStepIntoWorkspace(activeEntry.key);
                                 }}
-                                title={`Insert all bodies directly into "${activeWorkspaceDesignName}"`}
+                                title={t('paf.fusionLib.addAllToTitle', { name: activeWorkspaceDesignName })}
                               >
                                 <Layers size={13} />
-                                {`Add All to "${activeWorkspaceDesignName}"`}
+                                {t('paf.fusionLib.addAllTo', { name: activeWorkspaceDesignName })}
                               </button>
                             </>
                           )}
@@ -4111,7 +4282,9 @@ export function FusionLibraryPage() {
                               }}
                             >
                               <GitBranch size={13} />
-                              New Design Timeline Walk{activeEntry.hasManifest ? '' : ' (Walk)'}
+                              {activeEntry.hasManifest
+                                ? t('paf.fusionLib.newDesignTimelineWalk')
+                                : t('paf.fusionLib.newDesignTimelineWalkWalk')}
                             </button>
                           )}
                           {activeSolids &&
@@ -4126,7 +4299,9 @@ export function FusionLibraryPage() {
                               }}
                             >
                               <Camera size={13} />
-                              {savingShot ? 'Saving Screenshot…' : 'Save Screenshot'}
+                              {savingShot
+                                ? t('paf.fusionLib.savingScreenshot')
+                                : t('paf.fusionLib.saveScreenshot')}
                             </button>
                           )}
                           {isProCloud && (
@@ -4145,10 +4320,10 @@ export function FusionLibraryPage() {
                             >
                               <Cloud size={13} />
                               {!library.designs[activeEntry.key] && cloudDesigns[activeEntry.key]
-                                ? 'Download Offline from Cloud'
+                                ? t('paf.fusionLib.downloadOfflineCloud')
                                 : cloudDesigns[activeEntry.key]
-                                  ? 'Re-sync to Cloud'
-                                  : 'Sync to Cloud'}
+                                  ? t('paf.fusionLib.resyncCloud')
+                                  : t('paf.fusionLib.syncToCloud')}
                             </button>
                           )}
                           {(!compactMode || connected) && (
@@ -4163,7 +4338,7 @@ export function FusionLibraryPage() {
                                 }}
                               >
                                 <RotateCcw size={13} />
-                                Retry Export
+                                {t('paf.fusionLib.retryExport')}
                               </button>
                             ) : (activeEntry.hasStep || fileEntries.length > 0) && (
                               <button
@@ -4180,7 +4355,7 @@ export function FusionLibraryPage() {
                                 }}
                               >
                                 <RotateCcw size={13} />
-                                Re-export
+                                {t('paf.fusionLib.reexport')}
                               </button>
                             )
                           )}
@@ -4194,7 +4369,7 @@ export function FusionLibraryPage() {
                               }}
                             >
                               <ExternalLink size={13} />
-                              Open in Fusion
+                              {t('paf.fusionLib.openInFusion')}
                             </button>
                           )}
                         </div>
@@ -4221,12 +4396,20 @@ export function FusionLibraryPage() {
                     const pct = Math.max(0, Math.min(100, previewProgress?.percent ?? 8));
                     const progressText =
                       previewProgress?.phase === 'parsing'
-                        ? previewProgress.currentName || 'Parsing STEP geometry…'
+                        ? previewProgress.currentName || t('paf.fusionLib.parsingStep')
                         : previewProgress?.phase === 'lazy_body'
-                          ? `Loading hidden body ${previewProgress.done + 1}/${Math.max(1, previewProgress.total)}${previewProgress.currentName ? `: ${previewProgress.currentName}` : '…'}`
+                          ? t('paf.fusionLib.loadingHiddenBody', {
+                              done: previewProgress.done + 1,
+                              total: Math.max(1, previewProgress.total),
+                              name: previewProgress.currentName ? `: ${previewProgress.currentName}` : '…',
+                            })
                           : previewProgress?.phase === 'tessellating'
-                            ? `Tessellating body ${Math.min(previewProgress.done + 1, Math.max(1, previewProgress.total))}/${Math.max(1, previewProgress.total)}${previewProgress.currentName ? `: ${previewProgress.currentName}` : '…'}`
-                            : 'Tessellating STEP geometry for 3D preview…';
+                            ? t('paf.fusionLib.tessellatingBody', {
+                                done: Math.min(previewProgress.done + 1, Math.max(1, previewProgress.total)),
+                                total: Math.max(1, previewProgress.total),
+                                name: previewProgress.currentName ? `: ${previewProgress.currentName}` : '…',
+                              })
+                            : t('paf.fusionLib.tessellatingStep');
 
                     if (previewLoading && !hasAnyRenderedSolid) {
                       return (
@@ -4273,7 +4456,7 @@ export function FusionLibraryPage() {
                               onClick={() => cancelPreview()}
                             >
                               <Square size={11} />
-                              Stop Preview
+                              {t('paf.fusionLib.stopPreview')}
                             </button>
                           </div>
                         </div>
@@ -4339,7 +4522,7 @@ export function FusionLibraryPage() {
                                 onClick={() => cancelPreview()}
                               >
                                 <Square size={10} />
-                                Stop
+                                {t('paf.fusionLib.stop')}
                               </button>
                             </div>
                           )}
@@ -4359,9 +4542,7 @@ export function FusionLibraryPage() {
                               }}
                             >
                               <EyeOff size={32} style={{ opacity: 0.45 }} />
-                              <div>
-                                All bodies start hidden in Fusion — click the Eye icon on any body on the right to load &amp; view it.
-                              </div>
+                              <div>{t('paf.fusionLib.allHiddenHint')}</div>
                             </div>
                           ) : (
                             <Part3dPreview
@@ -4409,7 +4590,7 @@ export function FusionLibraryPage() {
                             margin: '0 auto',
                           }}
                         >
-                          <div>Could not render STEP preview: {previewError}</div>
+                          <div>{t('paf.fusionLib.previewRenderError', { error: previewError })}</div>
                           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
                             {!connected && (
                               <button
@@ -4418,7 +4599,7 @@ export function FusionLibraryPage() {
                                 onClick={() => void connect().then((ok) => { if (ok) void selectDesign(activeEntry.key); })}
                               >
                                 <Plug size={14} />
-                                Reconnect Bridge &amp; Retry
+                                {t('paf.fusionLib.reconnectBridgeRetry')}
                               </button>
                             )}
                             <button
@@ -4427,7 +4608,9 @@ export function FusionLibraryPage() {
                               onClick={handlePickLocalFolder}
                             >
                               <FolderOpen size={14} />
-                              {canLinkFolder ? 'Use Local Folder…' : 'Load Local Folder…'}
+                              {canLinkFolder
+                                ? t('paf.fusionLib.useLocalFolder')
+                                : t('paf.fusionLib.loadLocalFolder')}
                             </button>
                             <button
                               type="button"
@@ -4435,7 +4618,7 @@ export function FusionLibraryPage() {
                               onClick={() => void downloadFile(activeEntry.key, 'model.step')}
                             >
                               <Download size={14} />
-                              Download STEP Anyway
+                              {t('paf.fusionLib.downloadStepAnyway')}
                             </button>
                           </div>
                         </div>
@@ -4460,8 +4643,9 @@ export function FusionLibraryPage() {
                     >
                       <Box size={40} style={{ opacity: 0.4 }} />
                       <div style={{ fontSize: 13, maxWidth: 380 }}>
-                        No STEP file has been exported for <strong>{activeEntry.name}</strong> yet.
-                        Run a spot export to pull its STEP, body list, and file sizes onto your PC.
+                        {t('paf.fusionLib.noStepPrefix')}
+                        <strong>{activeEntry.name}</strong>
+                        {t('paf.fusionLib.noStepSuffix')}
                       </div>
                       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
                         <button
@@ -4477,7 +4661,7 @@ export function FusionLibraryPage() {
                           }
                         >
                           <Play size={14} />
-                          Spot Export STEP + Info
+                          {t('paf.fusionLib.spotExportStep')}
                         </button>
                         <button
                           type="button"
@@ -4492,7 +4676,7 @@ export function FusionLibraryPage() {
                           }
                         >
                           <GitBranch size={14} />
-                          Export Formats + Walk Timeline
+                          {t('paf.fusionLib.exportFormatsWalk')}
                         </button>
                       </div>
                     </div>
@@ -4516,7 +4700,7 @@ export function FusionLibraryPage() {
               borderRight: `1px solid ${cssVar('border')}`,
               flex: 'none',
             }}
-            title="Drag to resize inspector"
+            title={t('paf.fusionLib.resizeInspectorTitle')}
           >
             <div style={{ width: 2, height: 36, borderRadius: 1, background: cssVar('border') }} />
           </div>
@@ -4555,7 +4739,7 @@ export function FusionLibraryPage() {
                     padding: 20,
                   }}
                 >
-                  <div>Select a design to view saved files, dimensions, bodies, and parameters.</div>
+                  <div>{t('paf.fusionLib.selectDetailsPrompt')}</div>
                   {singlePane && (
                     <button
                       type="button"
@@ -4563,7 +4747,7 @@ export function FusionLibraryPage() {
                       onClick={() => setMobileTab('browse')}
                     >
                       <ArrowLeft size={14} />
-                      Browse Designs
+                      {t('paf.fusionLib.browseDesigns')}
                     </button>
                   )}
                 </div>
@@ -4572,10 +4756,10 @@ export function FusionLibraryPage() {
               <>
                 <div style={{ ...cardStyle, padding: 10 }}>
                   <div style={{ fontSize: 11, fontWeight: 600, color: cssVar('text-muted'), marginBottom: 2 }}>
-                    PARAMETRIC REBUILD
+                    {t('paf.fusionLib.parametricRebuild')}
                   </div>
                   <div style={{ fontSize: 11, color: cssVar('text-faint'), marginBottom: 8, lineHeight: 1.35 }}>
-                    Recreate this design&apos;s sketches and timeline history step by step in Kerno.
+                    {t('paf.fusionLib.parametricRebuildDesc')}
                   </div>
                   <div style={{ display: 'flex', gap: 6, alignItems: 'center', minWidth: 0 }}>
                     <button
@@ -4592,11 +4776,13 @@ export function FusionLibraryPage() {
                       }}
                       disabled={isJobRunning && !activeEntry.hasManifest}
                       onClick={() => void openInFusionImport(activeEntry.key)}
-                      title="Open this design in the Sketch Walker to rebuild sketches and solids step by step"
+                      title={t('paf.fusionLib.sketchWalkerTitle')}
                     >
                       <Play size={13} style={{ flex: 'none' }} />
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {activeEntry.hasManifest || activeEntry.hasDump ? 'Open in Sketch Walker' : 'Walk in Sketch Walker'}
+                        {activeEntry.hasManifest || activeEntry.hasDump
+                          ? t('paf.fusionLib.openInSketchWalker')
+                          : t('paf.fusionLib.walkInSketchWalker')}
                       </span>
                     </button>
                   </div>
@@ -4636,7 +4822,7 @@ export function FusionLibraryPage() {
                         }}
                       >
                         {showStorageCard ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                        <span>FILES</span>
+                        <span>{t('paf.fusionLib.filesHeader')}</span>
                       </div>
                       <div
                         style={{
@@ -4649,8 +4835,16 @@ export function FusionLibraryPage() {
                         }}
                       >
                         {fileEntries.length > 0
-                          ? `${fileEntries.length} file${fileEntries.length === 1 ? '' : 's'} · ${formatBytes(activeEntry.totalBytes || 0)}`
-                          : 'No files saved yet'}
+                          ? t(
+                              fileEntries.length === 1
+                                ? 'paf.fusionLib.filesSummaryOne'
+                                : 'paf.fusionLib.filesSummaryMany',
+                              {
+                                count: fileEntries.length,
+                                size: formatBytes(activeEntry.totalBytes || 0),
+                              },
+                            )
+                          : t('paf.fusionLib.noFilesSaved')}
                       </div>
                     </div>
                     <div style={{ display: 'flex', gap: 5, alignItems: 'center', flex: 'none' }}>
@@ -4667,10 +4861,10 @@ export function FusionLibraryPage() {
                               overwrite: false,
                             });
                           }}
-                          title="Pull the native .f3d Fusion archive backup for this design"
+                          title={t('paf.fusionLib.pullF3dTitle')}
                         >
                           <Plus size={12} />
-                          Pull .f3d
+                          {t('paf.fusionLib.pullF3d')}
                         </button>
                       )}
                     </div>
@@ -4706,8 +4900,8 @@ export function FusionLibraryPage() {
                             <span style={{ color: cssVar('text-muted'), fontSize: 11 }}>{formatBytes(f.size)}</span>
                             <button
                               type="button"
-                              aria-label={`Download ${f.filename}`}
-                              title={`Download ${f.filename}`}
+                              aria-label={t('paf.fusionLib.downloadFileAria', { filename: f.filename })}
+                              title={t('paf.fusionLib.downloadFileAria', { filename: f.filename })}
                               onClick={() => void downloadFile(activeEntry.key, f.filename)}
                               style={{
                                 display: 'inline-flex',
@@ -4784,11 +4978,16 @@ export function FusionLibraryPage() {
                               textOverflow: 'ellipsis',
                             }}
                           >
-                            BODIES ({bodies.length}
-                            {hiddenInFusionCount > 0 ? ` · ${hiddenInFusionCount} hidden in Fusion` : ''})
+                            {t('paf.fusionLib.bodiesHeader', {
+                              count: bodies.length,
+                              hidden:
+                                hiddenInFusionCount > 0
+                                  ? t('paf.fusionLib.hiddenInFusionSuffix', { count: hiddenInFusionCount })
+                                  : '',
+                            })}
                           </div>
                           <select
-                            aria-label="Sort bodies"
+                            aria-label={t('paf.fusionLib.sortBodiesAria')}
                             value={bodySort}
                             onChange={(e) => {
                               const next = e.target.value as BodyListSort;
@@ -4809,13 +5008,13 @@ export function FusionLibraryPage() {
                               cursor: 'pointer',
                               flexShrink: 0,
                             }}
-                            title="Sort bodies list"
+                            title={t('paf.fusionLib.sortBodiesTitle')}
                           >
-                            <option value="default">Sort: Fusion Order</option>
-                            <option value="faces-desc">Sort: Most Faces</option>
-                            <option value="named-first">Sort: Named (non-Body#) First</option>
-                            <option value="name-asc">Sort: Name A–Z</option>
-                            <option value="volume-desc">Sort: Largest Volume</option>
+                            <option value="default">{t('paf.fusionLib.bodySortDefault')}</option>
+                            <option value="faces-desc">{t('paf.fusionLib.bodySortFaces')}</option>
+                            <option value="named-first">{t('paf.fusionLib.bodySortNamed')}</option>
+                            <option value="name-asc">{t('paf.fusionLib.bodySortName')}</option>
+                            <option value="volume-desc">{t('paf.fusionLib.bodySortVolume')}</option>
                           </select>
                         </div>
                         {/* Fixed-height action slot so Show All / Clear highlight / Un-isolate never shift the body list down */}
@@ -4843,7 +5042,7 @@ export function FusionLibraryPage() {
                                 cursor: 'pointer',
                               }}
                             >
-                              Un-isolate
+                              {t('paf.fusionLib.unisolate')}
                             </button>
                           )}
                           {stepIncludesAllBodies && unrenderedHiddenSolidIndices.length > 0 && (
@@ -4862,9 +5061,11 @@ export function FusionLibraryPage() {
                                 fontSize: 10.5,
                                 cursor: 'pointer',
                               }}
-                              title="Pre-render thumbnails and 3D cache for all hidden bodies without unhiding them"
+                              title={t('paf.fusionLib.cacheHiddenPreviewsTitle')}
                             >
-                              Cache Hidden Previews ({unrenderedHiddenSolidIndices.length})
+                              {t('paf.fusionLib.cacheHiddenPreviews', {
+                                count: unrenderedHiddenSolidIndices.length,
+                              })}
                             </button>
                           )}
                           {stepIncludesAllBodies && hiddenBodyIndices.size > 0 && (
@@ -4889,9 +5090,9 @@ export function FusionLibraryPage() {
                                 fontSize: 10.5,
                                 cursor: 'pointer',
                               }}
-                              title="Load & show all bodies (including ones hidden in Fusion)"
+                              title={t('paf.fusionLib.showAllBodiesTitle')}
                             >
-                              Show All ({bodies.length})
+                              {t('paf.fusionLib.showAllBodies', { count: bodies.length })}
                             </button>
                           )}
                           {stepIncludesAllBodies && hiddenBodyIndices.size === 0 && hiddenInFusionCount > 0 && (
@@ -4914,7 +5115,7 @@ export function FusionLibraryPage() {
                                 cursor: 'pointer',
                               }}
                             >
-                              Match Fusion
+                              {t('paf.fusionLib.matchFusion')}
                             </button>
                           )}
                           {selectedBodyIdx !== null && (
@@ -4929,7 +5130,7 @@ export function FusionLibraryPage() {
                                 cursor: 'pointer',
                               }}
                             >
-                              Clear highlight
+                              {t('paf.fusionLib.clearHighlight')}
                             </button>
                           )}
                         </div>
@@ -4951,7 +5152,12 @@ export function FusionLibraryPage() {
                           }}
                         >
                           <span>
-                            Old STEP missed {hiddenInFusionCount} hidden bod{hiddenInFusionCount === 1 ? 'y' : 'ies'}.
+                            {t(
+                              hiddenInFusionCount === 1
+                                ? 'paf.fusionLib.oldStepMissedOne'
+                                : 'paf.fusionLib.oldStepMissedMany',
+                              { count: hiddenInFusionCount },
+                            )}
                           </span>
                           <button
                             type="button"
@@ -4969,7 +5175,7 @@ export function FusionLibraryPage() {
                               whiteSpace: 'nowrap',
                             }}
                           >
-                            Re-export All Bodies
+                            {t('paf.fusionLib.reexportAllBodies')}
                           </button>
                         </div>
                       )}
@@ -5040,7 +5246,7 @@ export function FusionLibraryPage() {
                                   justifyContent: 'center',
                                   flex: 'none',
                                 }}
-                                title={miniThumbUrl ? b.name : 'Body preview'}
+                                title={miniThumbUrl ? b.name : t('paf.fusionLib.bodyPreviewTitle')}
                               >
                                 {miniThumbUrl ? (
                                   <img
@@ -5072,12 +5278,12 @@ export function FusionLibraryPage() {
                                   {wasHiddenInFusion && (
                                     <span style={{ fontWeight: 400, color: cssVar('text-faint'), marginLeft: 5, fontSize: 10 }}>
                                       {!inStep
-                                        ? '(hidden · re-export to pull)'
+                                        ? t('paf.fusionLib.bodyHiddenReexport')
                                         : isSelected && isHiddenNow
-                                          ? '(glow preview · stays hidden)'
+                                          ? t('paf.fusionLib.bodyHiddenGlow')
                                           : isHiddenNow && !tessellatedSolidSet.has(matchedIdx!)
-                                            ? '(hidden · click to preview)'
-                                            : '(hidden in Fusion)'}
+                                            ? t('paf.fusionLib.bodyHiddenClick')
+                                            : t('paf.fusionLib.bodyHiddenInFusion')}
                                     </span>
                                   )}
                                 </span>
@@ -5113,7 +5319,11 @@ export function FusionLibraryPage() {
                                           display: 'inline-flex',
                                           alignItems: 'center',
                                         }}
-                                        title={isHiddenNow ? 'Show & render this body in preview' : 'Hide this body in preview'}
+                                        title={
+                                          isHiddenNow
+                                            ? t('paf.fusionLib.showBodyTitle')
+                                            : t('paf.fusionLib.hideBodyTitle')
+                                        }
                                       >
                                         {isHiddenNow ? <EyeOff size={11} /> : <Eye size={11} />}
                                       </button>
@@ -5138,7 +5348,11 @@ export function FusionLibraryPage() {
                                           display: 'inline-flex',
                                           alignItems: 'center',
                                         }}
-                                        title={isIsolated ? 'Exit isolate view' : 'Isolate just this body'}
+                                        title={
+                                          isIsolated
+                                            ? t('paf.fusionLib.exitIsolateTitle')
+                                            : t('paf.fusionLib.isolateBodyTitle')
+                                        }
                                       >
                                         <Crosshair size={11} />
                                       </button>
@@ -5160,7 +5374,7 @@ export function FusionLibraryPage() {
                                           alignItems: 'center',
                                           gap: 2,
                                         }}
-                                        title={`Import just "${b.name}" into your Kerno design`}
+                                        title={t('paf.fusionLib.importBodyTitle', { name: b.name })}
                                       >
                                         <Plus size={11} />
                                       </button>
@@ -5183,7 +5397,7 @@ export function FusionLibraryPage() {
                                             alignItems: 'center',
                                             gap: 2,
                                           }}
-                                          title="Download just this body as STEP or STL"
+                                          title={t('paf.fusionLib.downloadBodyTitle')}
                                         >
                                           <Download size={10} />
                                           <ChevronDown size={10} />
@@ -5214,7 +5428,7 @@ export function FusionLibraryPage() {
                                                 void downloadBodyFile(activeEntry.key, matchedIdx!, b.name, 'step');
                                               }}
                                             >
-                                              Download .STEP
+                                              {t('paf.fusionLib.downloadStep')}
                                             </button>
                                             <button
                                               type="button"
@@ -5224,7 +5438,7 @@ export function FusionLibraryPage() {
                                                 void downloadBodyFile(activeEntry.key, matchedIdx!, b.name, 'stl');
                                               }}
                                             >
-                                              Download .STL
+                                              {t('paf.fusionLib.downloadStl')}
                                             </button>
                                             <button
                                               type="button"
@@ -5234,7 +5448,7 @@ export function FusionLibraryPage() {
                                                 void insertBodyIntoWorkspace(activeEntry.key, matchedIdx!, b.name);
                                               }}
                                             >
-                                              Insert Body in Kerno
+                                              {t('paf.fusionLib.insertBodyInKerno')}
                                             </button>
                                           </div>
                                         )}
@@ -5244,10 +5458,10 @@ export function FusionLibraryPage() {
                                 </div>
                               </div>
                               <div style={{ color: cssVar('text-muted'), fontSize: 11, marginTop: 2 }}>
-                                {b.faceCount ?? 0} faces ·{' '}
+                                {t('paf.fusionLib.facesCount', { count: b.faceCount ?? 0 })} ·{' '}
                                 {b.bboxMm
                                   ? `${b.bboxMm.size[0].toFixed(1)} × ${b.bboxMm.size[1].toFixed(1)} × ${b.bboxMm.size[2].toFixed(1)} mm`
-                                  : 'No bounding box'}
+                                  : t('paf.fusionLib.noBoundingBox')}
                                 {typeof b.volumeMm3 === 'number'
                                   ? ` · ${(b.volumeMm3 / 1000).toFixed(2)} cm³`
                                   : ''}
@@ -5266,7 +5480,7 @@ export function FusionLibraryPage() {
                 {activeMeta?.parameters && activeMeta.parameters.length > 0 && (
                   <div style={cardStyle}>
                     <div style={{ fontSize: 11.5, fontWeight: 600, color: cssVar('text-muted'), marginBottom: 8 }}>
-                      USER PARAMETERS ({activeMeta.parameters.length})
+                      {t('paf.fusionLib.userParameters', { count: activeMeta.parameters.length })}
                     </div>
                     <div
                       style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5 }}
@@ -5310,7 +5524,9 @@ export function FusionLibraryPage() {
                           color: activeEntry.lastError ? cssVar('danger') : cssVar('text-muted'),
                         }}
                       >
-                        {activeEntry.lastError ? 'LAST EXPORT ERROR' : 'WARNINGS'}
+                        {activeEntry.lastError
+                          ? t('paf.fusionLib.lastExportError')
+                          : t('paf.fusionLib.warnings')}
                       </div>
                       {activeEntry.lastError && (
                         <button
@@ -5322,7 +5538,7 @@ export function FusionLibraryPage() {
                           }
                         >
                           <RotateCcw size={11} />
-                          Retry Export
+                          {t('paf.fusionLib.retryExport')}
                         </button>
                       )}
                     </div>
@@ -5383,13 +5599,22 @@ export function FusionLibraryPage() {
               <span style={{ whiteSpace: 'normal', lineHeight: 1.4, wordBreak: 'break-word' }}>
                 {errorMessage ||
                   (thumbBatchProgress
-                    ? `Generating screenshots ${thumbBatchProgress.done}/${thumbBatchProgress.total}: ${thumbBatchProgress.currentName ?? ''}`
+                    ? t('paf.fusionLib.generatingScreenshots', {
+                        done: thumbBatchProgress.done,
+                        total: thumbBatchProgress.total,
+                        name: thumbBatchProgress.currentName ?? '',
+                      })
                     : isJobRunning
                       ? job?.message
                       : statusMessage || job?.message)}
                 {job?.errors && job.errors.length > 0 && (
                   <span style={{ color: cssVar('danger'), marginLeft: 8 }}>
-                    ({job.errors.length} error{job.errors.length === 1 ? '' : 's'})
+                    {t(
+                      job.errors.length === 1
+                        ? 'paf.fusionLib.errorCountOne'
+                        : 'paf.fusionLib.errorCountMany',
+                      { count: job.errors.length },
+                    )}
                   </span>
                 )}
               </span>
@@ -5403,7 +5628,7 @@ export function FusionLibraryPage() {
                   onClick={() => void cancelActiveJob()}
                 >
                   <Square size={11} />
-                  {job?.cancelled ? 'Stopping…' : 'Stop'}
+                  {job?.cancelled ? t('paf.fusionLib.stopping') : t('paf.fusionLib.stop')}
                 </button>
               )}
               {thumbBatchProgress && (
@@ -5415,7 +5640,7 @@ export function FusionLibraryPage() {
                   }}
                 >
                   <Square size={11} />
-                  Stop Screenshots
+                  {t('paf.fusionLib.stopScreenshots')}
                 </button>
               )}
               {(!isJobRunning || Boolean(errorMessage) || Boolean(job?.cancelled)) && !thumbBatchProgress && (
@@ -5424,7 +5649,7 @@ export function FusionLibraryPage() {
                   style={{ ...btnStyle(false), padding: '3px 8px', fontSize: 11.5 }}
                   onClick={clearMessages}
                 >
-                  Dismiss
+                  {t('paf.fusionLib.dismiss')}
                 </button>
               )}
             </div>
@@ -5487,7 +5712,7 @@ export function FusionLibraryPage() {
                 }}
               >
                 <Eye size={13} />
-                Open 3D Preview
+                {t('paf.fusionLib.open3dPreview')}
               </button>
 
               {(target.hasManifest || target.hasDump || isLocal) && (
@@ -5502,7 +5727,7 @@ export function FusionLibraryPage() {
                   }}
                 >
                   <GitBranch size={13} />
-                  Walk in New Design
+                  {t('paf.fusionLib.walkInNewDesign')}
                 </button>
               )}
 
@@ -5517,7 +5742,7 @@ export function FusionLibraryPage() {
                   }}
                 >
                   <X size={13} />
-                  Clear Walk Score
+                  {t('paf.fusionLib.clearWalkScore')}
                 </button>
               )}
 
@@ -5532,7 +5757,7 @@ export function FusionLibraryPage() {
                 }}
               >
                 <ExternalLink size={13} />
-                Open in Fusion
+                {t('paf.fusionLib.openInFusion')}
               </button>
 
               {selectedKeys.length > 0 && (
@@ -5548,7 +5773,7 @@ export function FusionLibraryPage() {
                     }}
                   >
                     <Play size={13} />
-                    Export Selected ({selectedKeys.length})
+                    {t('paf.fusionLib.exportSelected', { count: selectedKeys.length })}
                   </button>
                   <button
                     type="button"
@@ -5563,10 +5788,10 @@ export function FusionLibraryPage() {
                         overwrite: false,
                       });
                     }}
-                    title="Pull only timeline manifests (manifest.json) for checked designs without re-exporting STEP/F3D"
+                    title={t('paf.fusionLib.grabTimelinesOnlyTitle')}
                   >
                     <GitBranch size={13} />
-                    Grab Timelines Only ({selectedKeys.length})
+                    {t('paf.fusionLib.grabTimelinesOnly', { count: selectedKeys.length })}
                   </button>
                 </>
               )}
@@ -5583,7 +5808,9 @@ export function FusionLibraryPage() {
                   }}
                 >
                   <RotateCcw size={13} />
-                  {hasLocalFiles ? 'Re-export from Fusion' : 'Export from Fusion'}
+                  {hasLocalFiles
+                    ? t('paf.fusionLib.reexportFromFusion')
+                    : t('paf.fusionLib.exportFromFusion')}
                 </button>
               )}
 
@@ -5599,7 +5826,9 @@ export function FusionLibraryPage() {
                   }}
                 >
                   <Cloud size={13} />
-                  {isCloudSynced ? 'Update Cloud Copy' : 'Upload to Cloud'}
+                  {isCloudSynced
+                    ? t('paf.fusionLib.updateCloudCopy')
+                    : t('paf.fusionLib.uploadToCloud')}
                 </button>
               )}
 
@@ -5620,7 +5849,7 @@ export function FusionLibraryPage() {
                 }}
               >
                 <Trash2 size={13} />
-                {isCloudSynced ? 'Delete (PC & Cloud)' : 'Delete'}
+                {isCloudSynced ? t('paf.fusionLib.deletePcAndCloud') : t('common.delete')}
               </button>
             </div>
           );

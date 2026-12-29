@@ -37,6 +37,7 @@ import {
   X,
 } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
+import { t as i18nT, useT } from '../i18n';
 import { serializeGcad } from '../core/document/format';
 import {
   readAssetIndex,
@@ -165,6 +166,7 @@ interface VersionHistoryModalState {
 }
 
 export function DesignDrawer() {
+  const t = useT();
   const open = useDesignStore((s) => s.drawerOpen);
   const surfaceId = 'chrome:design-drawer';
   const surfaceZ = useSurfaceZIndex(surfaceId);
@@ -636,7 +638,7 @@ export function DesignDrawer() {
     setPendingDelete({
       kind: 'multi-design',
       id: entries[0].id,
-      name: `${entries.length} designs`,
+      name: t('ws.drawer.designMany', { n: entries.length }),
       cloudSynced: anySynced,
       entries,
       itemCount: entries.length,
@@ -662,7 +664,7 @@ export function DesignDrawer() {
     const targets = entries.map((e) => ({ id: e.id, name: e.name }));
     setThumbRefreshProgress({ done: 0, total: targets.length, name: targets[0].name });
     if (targets.length > 1) {
-      toast(`Capturing thumbnails for ${targets.length} designs…`, { ms: 2600 });
+      toast(t('ws.drawer.capturingThumbs', { count: targets.length }), { ms: 2600 });
     }
     try {
       const captured = await refreshDesignThumbnails(targets, (done, total, name) => {
@@ -671,13 +673,13 @@ export function DesignDrawer() {
       toast(
         targets.length === 1
           ? captured > 0
-            ? `Refreshed thumbnail for "${targets[0].name}"`
-            : `Could not capture thumbnail for "${targets[0].name}"`
-          : `Refreshed ${captured} of ${targets.length} thumbnails`,
+            ? t('ws.drawer.refreshedThumb', { name: targets[0].name })
+            : t('ws.drawer.couldNotCaptureThumb', { name: targets[0].name })
+          : t('ws.drawer.refreshedThumbsCount', { captured, total: targets.length }),
         { ms: 2800 },
       );
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Thumbnail refresh failed', {
+      toast(err instanceof Error ? err.message : t('ws.drawer.thumbRefreshFailed'), {
         kind: 'error',
         ms: 3400,
       });
@@ -693,8 +695,8 @@ export function DesignDrawer() {
 
   const askDeleteFolderAt = (folder: DesignFolder, x: number, y: number) => {
     const parentName = folder.parentId
-      ? folderById.get(folder.parentId)?.name ?? 'My Designs'
-      : 'My Designs';
+      ? folderById.get(folder.parentId)?.name ?? t('ws.drawer.myDesigns')
+      : t('ws.drawer.myDesigns');
     setPendingDelete({
       kind: 'folder',
       id: folder.id,
@@ -755,10 +757,10 @@ export function DesignDrawer() {
 
   const handleDeleteFolder = async (folder: DesignFolder) => {
     const parentName = folder.parentId
-      ? folderById.get(folder.parentId)?.name ?? 'My Designs'
-      : 'My Designs';
+      ? folderById.get(folder.parentId)?.name ?? t('ws.drawer.myDesigns')
+      : t('ws.drawer.myDesigns');
     await deleteFolder(folder.id);
-    toast(`Removed folder "${folder.name}" — items moved to ${parentName}`, { ms: 2600 });
+    toast(t('ws.drawer.removedFolderToast', { name: folder.name, parent: parentName }), { ms: 2600 });
   };
 
   const handleLinkLocalFolder = async () => {
@@ -767,21 +769,25 @@ export function DesignDrawer() {
       if (!res) return;
       const parts: string[] = [];
       if (res.syncedDesigns > 0) {
-        parts.push(`${res.syncedDesigns} ${res.syncedDesigns === 1 ? 'design' : 'designs'}`);
+        parts.push(t(res.syncedDesigns === 1 ? 'ws.drawer.designOne' : 'ws.drawer.designMany', { n: res.syncedDesigns }));
       }
       if (res.syncedAssets > 0) {
-        parts.push(`${res.syncedAssets} ${res.syncedAssets === 1 ? 'asset' : 'assets'}`);
+        parts.push(t(res.syncedAssets === 1 ? 'ws.drawer.assetOne' : 'ws.drawer.assetMany', { n: res.syncedAssets }));
       }
       const restoredNote =
         res.restoredDesigns + res.restoredAssets > 0
-          ? ` · restored ${res.restoredDesigns} designs, ${res.restoredAssets} assets from disk`
+          ? t('ws.drawer.restoredFromDisk', { designs: res.restoredDesigns, assets: res.restoredAssets })
           : '';
       toast(
-        `Linked "${res.folderName}" — saved ${parts.join(' & ') || 'library'} to disk${restoredNote}`,
+        t('ws.drawer.linkedFolderToast', {
+          name: res.folderName,
+          summary: parts.join(' & ') || t('ws.drawer.libraryWord'),
+          restored: restoredNote,
+        }),
         { ms: 3800 },
       );
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not link local folder.', {
+      toast(err instanceof Error ? err.message : t('ws.drawer.linkFolderError'), {
         kind: 'error',
         ms: 3800,
       });
@@ -792,9 +798,9 @@ export function DesignDrawer() {
     try {
       const res = await reconnectLocalFolder();
       if (!res) return;
-      toast(`Reconnected "${res.folderName}" — library synced to disk`, { ms: 3000 });
+      toast(t('ws.drawer.reconnectedFolderToast', { name: res.folderName }), { ms: 3000 });
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not reconnect local folder.', {
+      toast(err instanceof Error ? err.message : t('ws.drawer.reconnectFolderError'), {
         kind: 'error',
         ms: 3600,
       });
@@ -837,7 +843,7 @@ export function DesignDrawer() {
         readBackupPreferences(),
       );
       if (result.designCount === 0 && result.folderCount === 0 && result.assetCount === 0) {
-        toast('No saved designs or assets to export yet.', { ms: 2400 });
+        toast(t('ws.drawer.noDesignsToExport'), { ms: 2400 });
         return;
       }
       const copy = new Uint8Array(result.bytes.byteLength);
@@ -853,17 +859,17 @@ export function DesignDrawer() {
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       const summaryParts: string[] = [];
       if (result.designCount > 0) {
-        summaryParts.push(`${result.designCount} ${result.designCount === 1 ? 'design' : 'designs'}`);
+        summaryParts.push(t(result.designCount === 1 ? 'ws.drawer.designOne' : 'ws.drawer.designMany', { n: result.designCount }));
       }
       if (result.folderCount > 0) {
-        summaryParts.push(`${result.folderCount} ${result.folderCount === 1 ? 'folder' : 'folders'}`);
+        summaryParts.push(t(result.folderCount === 1 ? 'ws.drawer.folderOne' : 'ws.drawer.folderMany', { n: result.folderCount }));
       }
       if (result.assetCount > 0) {
-        summaryParts.push(`${result.assetCount} ${result.assetCount === 1 ? 'asset' : 'assets'}`);
+        summaryParts.push(t(result.assetCount === 1 ? 'ws.drawer.assetOne' : 'ws.drawer.assetMany', { n: result.assetCount }));
       }
-      toast(`Exported ${summaryParts.join(', ')}`, { ms: 3200 });
+      toast(t('ws.drawer.exportedSummary', { summary: summaryParts.join(', ') }), { ms: 3200 });
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not export library.', {
+      toast(err instanceof Error ? err.message : t('ws.drawer.exportLibraryError'), {
         kind: 'error',
         ms: 3600,
       });
@@ -944,32 +950,32 @@ export function DesignDrawer() {
       if (importedDesigns > 0 || createdFolders > 0 || importedAssets > 0) {
         const parts: string[] = [];
         if (importedDesigns > 0) {
-          parts.push(`${importedDesigns} ${importedDesigns === 1 ? 'design' : 'designs'}`);
+          parts.push(t(importedDesigns === 1 ? 'ws.drawer.designOne' : 'ws.drawer.designMany', { n: importedDesigns }));
         }
         if (createdFolders > 0) {
-          parts.push(`${createdFolders} ${createdFolders === 1 ? 'folder' : 'folders'}`);
+          parts.push(t(createdFolders === 1 ? 'ws.drawer.folderOne' : 'ws.drawer.folderMany', { n: createdFolders }));
         }
         if (importedAssets > 0) {
-          parts.push(`${importedAssets} ${importedAssets === 1 ? 'asset' : 'assets'}`);
+          parts.push(t(importedAssets === 1 ? 'ws.drawer.assetOne' : 'ws.drawer.assetMany', { n: importedAssets }));
         }
         const notes: string[] = [];
-        if (duplicateCount > 0) notes.push(`${duplicateCount} already up to date`);
-        if (skippedCount > 0) notes.push(`${skippedCount} skipped`);
+        if (duplicateCount > 0) notes.push(t('ws.drawer.alreadyUpToDateNote', { count: duplicateCount }));
+        if (skippedCount > 0) notes.push(t('ws.drawer.skippedNote', { count: skippedCount }));
         const suffix = notes.length > 0 ? ` (${notes.join(', ')})` : '';
-        toast(`Imported ${parts.join(', ')}${suffix}`, { ms: 3400 });
+        toast(t('ws.drawer.importedSummary', { summary: parts.join(', '), suffix }), { ms: 3400 });
       } else if (duplicateCount > 0) {
         toast(
-          `Already up to date (${duplicateCount} unchanged ${duplicateCount === 1 ? 'item' : 'items'} skipped)`,
+          t(duplicateCount === 1 ? 'ws.drawer.upToDateOne' : 'ws.drawer.upToDateMany', { count: duplicateCount }),
           { ms: 3200 },
         );
       } else {
-        toast('No valid .krno, .gcad, or library .zip files found.', {
+        toast(t('ws.drawer.noValidImportFiles'), {
           kind: 'error',
           ms: 3400,
         });
       }
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not import library.', {
+      toast(err instanceof Error ? err.message : t('ws.drawer.importLibraryError'), {
         kind: 'error',
         ms: 3800,
       });
@@ -1023,7 +1029,7 @@ export function DesignDrawer() {
         ghost.style.fontWeight = '600';
         ghost.style.fontFamily = 'system-ui, -apple-system, sans-serif';
         ghost.style.whiteSpace = 'nowrap';
-        ghost.textContent = `Moving ${draggedIds.length} designs`;
+        ghost.textContent = t('ws.drawer.movingDesigns', { count: draggedIds.length });
         document.body.appendChild(ghost);
         event.dataTransfer.setDragImage(ghost, 20, 18);
         window.requestAnimationFrame(() => ghost.remove());
@@ -1094,9 +1100,9 @@ export function DesignDrawer() {
         }
         if (idsToMove.length > 1) {
           const destName = targetFolderId
-            ? folderById.get(targetFolderId)?.name ?? 'folder'
-            : 'My Designs';
-          toast(`Moved ${idsToMove.length} designs to ${destName}`, { ms: 2400 });
+            ? folderById.get(targetFolderId)?.name ?? t('ws.drawer.folderFallback')
+            : t('ws.drawer.myDesigns');
+          toast(t('ws.drawer.movedDesignsTo', { count: idsToMove.length, dest: destName }), { ms: 2400 });
           clearSelection();
         }
       })();
@@ -1200,7 +1206,7 @@ export function DesignDrawer() {
           ? {
               ...prev,
               loading: false,
-              error: err instanceof Error ? err.message : 'Could not load version history.',
+              error: err instanceof Error ? err.message : t('ws.drawer.versionHistoryError'),
             }
           : prev,
       );
@@ -1211,7 +1217,8 @@ export function DesignDrawer() {
     <aside
       ref={drawerRef}
       role="dialog"
-      aria-label="Designs"
+      data-design-drawer="true"
+      aria-label={t('designBar.designs')}
       onPointerDownCapture={raiseDrawer}
       style={{
         ...panel,
@@ -1243,7 +1250,7 @@ export function DesignDrawer() {
               if (user) useSettingsStore.getState().openSettings('account');
               else openAuthModal();
             }}
-            title={user ? 'Open Cloud & Account Settings' : 'Sign in for cloud sync'}
+            title={user ? t('ws.drawer.openAccountTitle') : t('ws.drawer.signInSyncTitle')}
             style={headerAccountBtnStyle}
           >
             {user ? (
@@ -1273,7 +1280,7 @@ export function DesignDrawer() {
                   <Cloud size={11} />
                 </span>
                 <span style={{ flex: 1, minWidth: 0, textAlign: 'left', fontSize: 11, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  Sign in
+                  {t('ws.drawer.signIn')}
                 </span>
               </>
             )}
@@ -1289,7 +1296,7 @@ export function DesignDrawer() {
               whiteSpace: 'nowrap',
             }}
           >
-            Designs
+            {t('designBar.designs')}
           </span>
         )}
         <div
@@ -1304,8 +1311,8 @@ export function DesignDrawer() {
           <button
             type="button"
             className="gcad-new-design"
-            title="New design"
-            aria-label="New design"
+            title={t('designBar.newDesign')}
+            aria-label={t('designBar.newDesign')}
             onClick={() => {
               if (shouldAutoClose) toggleDrawer(false);
               void newDesign();
@@ -1329,13 +1336,13 @@ export function DesignDrawer() {
             }}
           >
             <Plus size={12} />
-            <span>New</span>
+            <span>{t('ws.drawer.newShort')}</span>
           </button>
           <button
             type="button"
-            aria-label="Thumbnails"
+            aria-label={t('ws.drawer.thumbnails')}
             aria-pressed={view === 'grid'}
-            title="Thumbnails"
+            title={t('ws.drawer.thumbnails')}
             onClick={() => setView('grid')}
             style={{ ...toggleButton(view === 'grid'), ...(isTouch ? { width: 28, height: 28 } : null) }}
           >
@@ -1343,9 +1350,9 @@ export function DesignDrawer() {
           </button>
           <button
             type="button"
-            aria-label="List"
+            aria-label={t('ws.drawer.list')}
             aria-pressed={view === 'list'}
-            title="List"
+            title={t('ws.drawer.list')}
             onClick={() => setView('list')}
             style={{ ...toggleButton(view === 'list'), ...(isTouch ? { width: 28, height: 28 } : null) }}
           >
@@ -1353,8 +1360,8 @@ export function DesignDrawer() {
           </button>
           <button
             type="button"
-            aria-label="Close designs"
-            title="Close"
+            aria-label={t('ws.drawer.closeDesigns')}
+            title={t('common.close')}
             onClick={() => toggleDrawer(false)}
             style={{ ...toggleButton(false), ...(isTouch ? { width: 28, height: 28 } : null) }}
           >
@@ -1396,8 +1403,8 @@ export function DesignDrawer() {
                 setSearchQuery('');
               }
             }}
-            placeholder="Search designs…"
-            aria-label="Search designs"
+            placeholder={t('ws.drawer.searchPlaceholder')}
+            aria-label={t('ws.drawer.searchAria')}
             style={{
               flex: 1,
               minWidth: 0,
@@ -1412,7 +1419,7 @@ export function DesignDrawer() {
           {searchQuery ? (
             <button
               type="button"
-              aria-label="Clear search"
+              aria-label={t('ws.drawer.clearSearch')}
               onClick={() => setSearchQuery('')}
               style={{
                 display: 'inline-flex',
@@ -1433,8 +1440,8 @@ export function DesignDrawer() {
           ref={newFolderBtnRef}
           type="button"
           className="gcad-cloud-cta"
-          title="New folder"
-          aria-label="New folder"
+          title={t('ws.drawer.newFolder')}
+          aria-label={t('ws.drawer.newFolder')}
           onClick={() => void handleCreateFolder()}
           style={{
             display: 'inline-flex',
@@ -1456,7 +1463,7 @@ export function DesignDrawer() {
 
       {activeFolderId && !isSearching ? (
         <nav
-          aria-label="Folder path"
+          aria-label={t('ws.drawer.folderPathAria')}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -1479,12 +1486,12 @@ export function DesignDrawer() {
               if (dragOverTarget === 'crumb:root') setDragOverTarget(null);
             }}
             onDrop={(e) => handleDropInto(e, null)}
-            title="Drop here to move to root"
+            title={t('ws.drawer.dropToRootTitle')}
             style={{
               ...crumbBtnStyle(false, dragOverTarget === 'crumb:root'),
             }}
           >
-            My Designs
+            {t('ws.drawer.myDesigns')}
           </button>
           {breadcrumbs.map((crumb, idx) => {
             const isCurrent = idx === breadcrumbs.length - 1;
@@ -1538,16 +1545,16 @@ export function DesignDrawer() {
               style={{ flexShrink: 0, marginTop: 1 }}
             />
             <div style={{ flex: 1, minWidth: 0 }}>
-              <strong style={{ color: '#f59e0b' }}>Local browser storage:</strong> Clearing browser
-              site data deletes unsynced designs.{' '}
+              <strong style={{ color: '#f59e0b' }}>{t('ws.drawer.storageWarnTitle')}</strong>{' '}
+              {t('ws.drawer.storageWarnBody')}{' '}
               {localFolderSupported
-                ? 'Link a folder on your PC to auto-save & migrate your library to disk, or use Export ZIP.'
-                : 'Use Export ZIP below to back up your library.'}
+                ? t('ws.drawer.storageWarnLinkHint')
+                : t('ws.drawer.storageWarnZipHint')}
             </div>
             <button
               type="button"
-              aria-label="Dismiss storage warning"
-              title="Dismiss"
+              aria-label={t('ws.drawer.dismissStorageWarnAria')}
+              title={t('ws.errorCopy.dismiss')}
               onClick={() => setStorageWarningDismissed(true)}
               style={{
                 display: 'inline-flex',
@@ -1593,7 +1600,7 @@ export function DesignDrawer() {
                 }}
               >
                 <HardDrive size={11} />
-                <span>Link Local Folder</span>
+                <span>{t('ws.drawer.linkLocalFolder')}</span>
               </button>
             ) : null}
             <button
@@ -1618,7 +1625,7 @@ export function DesignDrawer() {
                 textDecoration: 'underline',
               }}
             >
-              Don&apos;t show again
+              {t('ws.drawer.dontShowAgain')}
             </button>
           </div>
         </div>
@@ -1634,10 +1641,10 @@ export function DesignDrawer() {
         {visibleFolders.length === 0 && filteredEntries.length === 0 ? (
           <p style={empty}>
             {isSearching
-              ? 'No matching designs or folders.'
+              ? t('ws.drawer.emptySearch')
               : activeFolderId
-                ? 'This folder is empty. Drag designs here or click + New.'
-                : 'No designs yet.'}
+                ? t('ws.drawer.emptyFolder')
+                : t('ws.drawer.emptyLibrary')}
           </p>
         ) : view === 'grid' ? (
           <div style={grid}>
@@ -1912,7 +1919,7 @@ export function DesignDrawer() {
             {localFolderMenuOpen && localFolderStatus !== 'unlinked' ? (
               <div
                 role="dialog"
-                aria-label="Local folder sync details"
+                aria-label={t('ws.drawer.localFolderDetailsAria')}
                 style={{
                   position: 'absolute',
                   left: 0,
@@ -1948,36 +1955,41 @@ export function DesignDrawer() {
                     }}
                     title={localFolderName ?? undefined}
                   >
-                    {localFolderName || 'Local Folder'}
+                    {localFolderName || t('ws.drawer.localFolderDefault')}
                   </span>
                 </div>
                 <div style={{ fontSize: 11, color: cssVar('text-muted'), lineHeight: 1.4, marginBottom: 8 }}>
                   {localFolderStatus === 'syncing'
-                    ? 'Saving designs, folders & assets to disk…'
+                    ? t('ws.drawer.localSyncingDesc')
                     : localFolderStatus === 'needs-permission'
-                      ? 'Browser needs permission to resume writing to this folder.'
+                      ? t('ws.drawer.localNeedsPermDesc')
                       : localFolderStatus === 'error'
-                        ? localFolderError || 'Could not write to this folder.'
+                        ? localFolderError || t('ws.drawer.localErrorDesc')
                         : (
                           <>
-                            <span style={{ color: '#22c55e', fontWeight: 600 }}>Saved on disk</span>
+                            <span style={{ color: '#22c55e', fontWeight: 600 }}>{t('ws.drawer.savedOnDisk')}</span>
                             {localFolderLastSyncedAt ? ` · ${formatWhen(localFolderLastSyncedAt)}` : ''}
                             {localFolderCounts ? (
                               <div style={{ marginTop: 2 }}>
-                                {localFolderCounts.designs}{' '}
-                                {localFolderCounts.designs === 1 ? 'design' : 'designs'}
+                                {t(localFolderCounts.designs === 1 ? 'ws.drawer.designOne' : 'ws.drawer.designMany', {
+                                  n: localFolderCounts.designs,
+                                })}
                                 {localFolderCounts.folders > 0
-                                  ? ` · ${localFolderCounts.folders} ${localFolderCounts.folders === 1 ? 'folder' : 'folders'}`
+                                  ? ` · ${t(localFolderCounts.folders === 1 ? 'ws.drawer.folderOne' : 'ws.drawer.folderMany', {
+                                      n: localFolderCounts.folders,
+                                    })}`
                                   : ''}
                                 {localFolderCounts.assets > 0
-                                  ? ` · ${localFolderCounts.assets} ${localFolderCounts.assets === 1 ? 'asset' : 'assets'}`
+                                  ? ` · ${t(localFolderCounts.assets === 1 ? 'ws.drawer.assetOne' : 'ws.drawer.assetMany', {
+                                      n: localFolderCounts.assets,
+                                    })}`
                                   : ''}
                               </div>
                             ) : null}
                           </>
                         )}
                   <div style={{ fontSize: 10, opacity: 0.75, marginTop: 3 }}>
-                    Auto-mirrors `.krno` files, folders &amp; `_assets/` directly to disk.
+                    {t('ws.drawer.autoMirrorsDesc')}
                   </div>
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -2005,7 +2017,7 @@ export function DesignDrawer() {
                       }}
                     >
                       <RefreshCw size={12} />
-                      <span>Reconnect Folder</span>
+                      <span>{t('ws.drawer.reconnectFolder')}</span>
                     </button>
                   ) : (
                     <button
@@ -2013,7 +2025,7 @@ export function DesignDrawer() {
                       disabled={localFolderStatus === 'syncing'}
                       onClick={() => {
                         void syncLocalFolderNow().then(() => {
-                          toast(`Saved to "${localFolderName}" on disk`, { ms: 2200 });
+                          toast(t('ws.drawer.savedToDiskToast', { name: localFolderName ?? '' }), { ms: 2200 });
                         });
                       }}
                       style={{
@@ -2033,7 +2045,7 @@ export function DesignDrawer() {
                       }}
                     >
                       <RefreshCw size={12} />
-                      <span>{localFolderStatus === 'syncing' ? 'Saving…' : 'Save to Disk Now'}</span>
+                      <span>{localFolderStatus === 'syncing' ? t('ws.closeTab.saving') : t('ws.drawer.saveToDiskNow')}</span>
                     </button>
                   )}
                   <button
@@ -2043,10 +2055,15 @@ export function DesignDrawer() {
                       setLocalFolderMenuOpen(false);
                       void deduplicateLocalDesigns().then((removed) => {
                         if (removed > 0) {
-                          toast(`Removed ${removed} duplicate ${removed === 1 ? 'copy' : 'copies'}`, { ms: 3000 });
+                          toast(
+                            t(removed === 1 ? 'ws.drawer.removedDupOne' : 'ws.drawer.removedDupMany', {
+                              count: removed,
+                            }),
+                            { ms: 3000 },
+                          );
                           void syncLocalFolderNow({ includeCloud: false });
                         } else {
-                          toast('No duplicate designs found', { ms: 2200 });
+                          toast(t('ws.drawer.noDuplicatesFound'), { ms: 2200 });
                         }
                       });
                     }}
@@ -2067,7 +2084,7 @@ export function DesignDrawer() {
                     }}
                   >
                     <Trash2 size={11} />
-                    <span>Remove Duplicate Copies</span>
+                    <span>{t('ws.drawer.removeDuplicates')}</span>
                   </button>
                   <div style={{ display: 'flex', gap: 4 }}>
                     <button
@@ -2095,7 +2112,7 @@ export function DesignDrawer() {
                       }}
                     >
                       <FolderOpen size={11} />
-                      <span>Change Folder…</span>
+                      <span>{t('ws.drawer.changeFolder')}</span>
                     </button>
                     <button
                       type="button"
@@ -2103,7 +2120,7 @@ export function DesignDrawer() {
                         const prevName = localFolderName;
                         setLocalFolderMenuOpen(false);
                         void unlinkLocalFolder();
-                        toast(`Unlinked "${prevName}" (files kept on disk)`, { ms: 2600 });
+                        toast(t('ws.drawer.unlinkedToast', { name: prevName ?? '' }), { ms: 2600 });
                       }}
                       style={{
                         display: 'inline-flex',
@@ -2123,7 +2140,7 @@ export function DesignDrawer() {
                       }}
                     >
                       <Unlink size={11} />
-                      <span>Unlink</span>
+                      <span>{t('ws.drawer.unlink')}</span>
                     </button>
                   </div>
                 </div>
@@ -2135,7 +2152,7 @@ export function DesignDrawer() {
                 type="button"
                 className="gcad-cloud-cta"
                 onClick={() => void handleLinkLocalFolder()}
-                title="Choose a folder on your PC to automatically save designs, folders & assets"
+                title={t('ws.drawer.linkDiskTitle')}
                 style={{
                   width: '100%',
                   display: 'inline-flex',
@@ -2157,7 +2174,7 @@ export function DesignDrawer() {
                 }}
               >
                 <HardDrive size={12} color={cssVar('accent')} style={{ flexShrink: 0 }} />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>Link Disk Folder</span>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{t('ws.drawer.linkDiskFolder')}</span>
               </button>
             ) : (
               <button
@@ -2166,8 +2183,8 @@ export function DesignDrawer() {
                 aria-expanded={localFolderMenuOpen}
                 title={
                   localFolderStatus === 'connected'
-                    ? `Saving locally to "${localFolderName}" on disk (click for options)`
-                    : `Local folder: ${localFolderName}`
+                    ? t('ws.drawer.savingLocallyTitle', { name: localFolderName ?? '' })
+                    : t('ws.drawer.localFolderTitle', { name: localFolderName ?? '' })
                 }
                 style={{
                   width: '100%',
@@ -2212,12 +2229,12 @@ export function DesignDrawer() {
                   }}
                 >
                   {localFolderStatus === 'syncing'
-                    ? 'Saving…'
+                    ? t('ws.closeTab.saving')
                     : localFolderStatus === 'needs-permission'
-                      ? `Reconnect ${localFolderName}`
+                      ? t('ws.drawer.reconnectName', { name: localFolderName ?? '' })
                       : localFolderStatus === 'error'
-                        ? `Error: ${localFolderName}`
-                        : `${localFolderName} · On disk`}
+                        ? t('ws.drawer.errorName', { name: localFolderName ?? '' })
+                        : t('ws.drawer.onDiskName', { name: localFolderName ?? '' })}
                 </span>
                 {localFolderMenuOpen ? (
                   <ChevronDown size={11} style={{ opacity: 0.7, flexShrink: 0 }} />
@@ -2234,8 +2251,8 @@ export function DesignDrawer() {
           className="gcad-cloud-cta"
           disabled={archiveBusy !== null}
           onClick={() => void handleExportLibrary()}
-          title="Export entire library (designs, folders & assets) as ZIP"
-          aria-label="Export library as ZIP"
+          title={t('ws.drawer.exportZipTitle')}
+          aria-label={t('ws.drawer.exportZipAria')}
           style={{
             ...(localFolderSupported ? { flexShrink: 0, padding: '0 6px' } : { flex: 1, padding: '0 8px' }),
             display: 'inline-flex',
@@ -2255,15 +2272,15 @@ export function DesignDrawer() {
           }}
         >
           <Download size={11} />
-          <span>{archiveBusy === 'export' ? '…' : 'Export'}</span>
+          <span>{archiveBusy === 'export' ? '…' : t('ws.drawer.exportShort')}</span>
         </button>
         <button
           type="button"
           className="gcad-cloud-cta"
           disabled={archiveBusy !== null}
           onClick={() => libraryImportInputRef.current?.click()}
-          title="Import a library .zip backup or .krno / .gcad files"
-          aria-label="Import library or design files"
+          title={t('ws.drawer.importZipTitle')}
+          aria-label={t('ws.drawer.importZipAria')}
           style={{
             ...(localFolderSupported ? { flexShrink: 0, padding: '0 6px' } : { flex: 1, padding: '0 8px' }),
             display: 'inline-flex',
@@ -2283,7 +2300,7 @@ export function DesignDrawer() {
           }}
         >
           <Upload size={11} />
-          <span>{archiveBusy === 'import' ? '…' : 'Import'}</span>
+          <span>{archiveBusy === 'import' ? '…' : t('ws.drawer.importShort')}</span>
         </button>
       </footer>
 
@@ -2291,7 +2308,7 @@ export function DesignDrawer() {
         <div
           ref={workspaceDropRef}
           role="dialog"
-          aria-label="Drop designs onto workspace"
+          aria-label={t('ws.drawer.dropWorkspaceAria')}
           style={{
             ...confirmPanel,
             width: 248,
@@ -2303,15 +2320,15 @@ export function DesignDrawer() {
           <p style={confirmText}>
             {pendingWorkspaceDrop.entries.length === 1 ? (
               <>
-                Drop <strong>{pendingWorkspaceDrop.entries[0].name}</strong>
+                {t('ws.drawer.dropPrefix')} <strong>{pendingWorkspaceDrop.entries[0].name}</strong>
               </>
             ) : (
               <>
-                Drop <strong>{pendingWorkspaceDrop.entries.length} designs</strong>
+                {t('ws.drawer.dropPrefix')} <strong>{t('ws.drawer.designMany', { n: pendingWorkspaceDrop.entries.length })}</strong>
               </>
             )}
           </p>
-          <p style={confirmHint}>Insert into this design or open in new tabs?</p>
+          <p style={confirmHint}>{t('ws.drawer.dropHint')}</p>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
             <button
               type="button"
@@ -2321,7 +2338,7 @@ export function DesignDrawer() {
                 setPendingWorkspaceDrop(null);
                 const localTargets = targets.filter((t) => Boolean(t.local));
                 if (localTargets.length === 0) {
-                  toast('Download cloud-only designs first before inserting.', {
+                  toast(t('ws.drawer.downloadCloudFirst'), {
                     kind: 'error',
                     ms: 3000,
                   });
@@ -2329,8 +2346,8 @@ export function DesignDrawer() {
                 }
                 toast(
                   localTargets.length === 1
-                    ? `Inserting "${localTargets[0].name}"…`
-                    : `Inserting ${localTargets.length} designs…`,
+                    ? t('ws.drawer.insertingOne', { name: localTargets[0].name })
+                    : t('ws.drawer.insertingMany', { count: localTargets.length }),
                   { ms: 2200 },
                 );
                 void (async () => {
@@ -2343,8 +2360,8 @@ export function DesignDrawer() {
                   if (inserted > 0) {
                     toast(
                       inserted === 1
-                        ? `Inserted "${localTargets[0].name}" into current design`
-                        : `Inserted ${inserted} designs into current design`,
+                        ? t('ws.drawer.insertedOne', { name: localTargets[0].name })
+                        : t('ws.drawer.insertedMany', { count: inserted }),
                       { ms: 2600 },
                     );
                   }
@@ -2359,7 +2376,7 @@ export function DesignDrawer() {
                 textAlign: 'center',
               }}
             >
-              Insert into Current Design
+              {t('ws.drawer.insertIntoCurrent')}
             </button>
             <button
               type="button"
@@ -2375,8 +2392,8 @@ export function DesignDrawer() {
               style={{ ...cancelButton, textAlign: 'center' }}
             >
               {pendingWorkspaceDrop.entries.length === 1
-                ? 'Open in New Tab'
-                : `Open ${pendingWorkspaceDrop.entries.length} in New Tabs`}
+                ? t('ws.drawer.openInNewTab')
+                : t('ws.drawer.openCountInNewTabs', { count: pendingWorkspaceDrop.entries.length })}
             </button>
             <button
               type="button"
@@ -2389,7 +2406,7 @@ export function DesignDrawer() {
                 textAlign: 'center',
               }}
             >
-              Cancel
+              {t('common.cancel')}
             </button>
           </div>
         </div>
@@ -2399,7 +2416,7 @@ export function DesignDrawer() {
         <div
           ref={confirmRef}
           role="alertdialog"
-          aria-label={`Delete ${pendingDelete.name}?`}
+          aria-label={t('ws.drawer.deleteDialogAria', { name: pendingDelete.name })}
           style={{
             ...confirmPanel,
             left: confirmLayout.left,
@@ -2424,26 +2441,31 @@ export function DesignDrawer() {
           <p style={confirmText}>
             {pendingDelete.kind === 'folder' ? (
               <>
-                Remove folder <strong>{pendingDelete.name}</strong>?
+                {t('ws.drawer.removeFolderPrefix')} <strong>{pendingDelete.name}</strong>?
               </>
             ) : (
               <>
-                Delete <strong>{pendingDelete.name}</strong>?
+                {t('ws.drawer.deletePrefix')} <strong>{pendingDelete.name}</strong>?
               </>
             )}
           </p>
           <p style={confirmHint}>
             {pendingDelete.kind === 'folder'
               ? (pendingDelete.itemCount ?? 0) > 0
-                ? `Moves ${pendingDelete.itemCount} ${pendingDelete.itemCount === 1 ? 'design' : 'designs'} to ${pendingDelete.parentName ?? 'My Designs'}. No designs are deleted.`
-                : 'Folder is empty.'
+                ? t('ws.drawer.folderDeleteMove', {
+                    items: t(pendingDelete.itemCount === 1 ? 'ws.drawer.designOne' : 'ws.drawer.designMany', {
+                      n: pendingDelete.itemCount ?? 0,
+                    }),
+                    parent: pendingDelete.parentName ?? t('ws.drawer.myDesigns'),
+                  })
+                : t('ws.drawer.folderEmpty')
               : pendingDelete.kind === 'multi-design'
                 ? pendingDelete.cloudSynced
-                  ? `Deletes ${pendingDelete.itemCount ?? 0} designs from this browser.`
-                  : 'This cannot be undone.'
+                  ? t('ws.drawer.multiDeleteBrowser', { count: pendingDelete.itemCount ?? 0 })
+                  : t('ws.drawer.cannotBeUndone')
                 : pendingDelete.cloudSynced
-                  ? 'Deletes the copy in this browser.'
-                  : 'This cannot be undone.'}
+                  ? t('ws.drawer.deleteBrowserCopy')
+                  : t('ws.drawer.cannotBeUndone')}
           </p>
           {(pendingDelete.kind === 'design' || pendingDelete.kind === 'multi-design') &&
           pendingDelete.cloudSynced ? (
@@ -2453,7 +2475,7 @@ export function DesignDrawer() {
                 checked={alsoDeleteCloud}
                 onChange={(e) => setAlsoDeleteCloud(e.target.checked)}
               />
-              <span>Also remove from cloud</span>
+              <span>{t('ws.drawer.alsoRemoveCloud')}</span>
             </label>
           ) : null}
           <div style={confirmRow}>
@@ -2482,7 +2504,7 @@ export function DesignDrawer() {
                         await deleteFromCloudOnly(entry.id);
                       }
                     }
-                    toast(`Deleted ${targets.length} designs`, { ms: 2400 });
+                    toast(t('ws.drawer.deletedCountToast', { count: targets.length }), { ms: 2400 });
                   })();
                   return;
                 }
@@ -2493,10 +2515,10 @@ export function DesignDrawer() {
               }}
               style={dangerButton}
             >
-              {pendingDelete.kind === 'folder' ? 'Remove' : 'Delete'}
+              {pendingDelete.kind === 'folder' ? t('ws.drawer.remove') : t('common.delete')}
             </button>
             <button type="button" onClick={() => setPendingDelete(null)} style={cancelButton}>
-              Cancel
+              {t('common.cancel')}
             </button>
           </div>
         </div>
@@ -2506,7 +2528,7 @@ export function DesignDrawer() {
         <div
           ref={renameRef}
           role="dialog"
-          aria-label={`Rename ${pendingRename.originalName}`}
+          aria-label={t('ws.drawer.renameAria', { name: pendingRename.originalName })}
           style={{
             ...confirmPanel,
             width: 248,
@@ -2515,7 +2537,7 @@ export function DesignDrawer() {
           }}
         >
           <p style={confirmText}>
-            {pendingRename.kind === 'folder' ? 'Rename folder' : 'Rename design'}
+            {pendingRename.kind === 'folder' ? t('ws.drawer.renameFolder') : t('ws.drawer.renameDesign')}
           </p>
           <form
             onSubmit={(e) => {
@@ -2527,7 +2549,7 @@ export function DesignDrawer() {
               if (targetKind === 'folder') {
                 if (!nextName.trim()) {
                   setPendingRename((prev) =>
-                    prev ? { ...prev, error: 'Folder name cannot be empty.' } : null,
+                    prev ? { ...prev, error: t('ws.drawer.folderNameEmpty') } : null,
                   );
                   return;
                 }
@@ -2549,7 +2571,7 @@ export function DesignDrawer() {
             <input
               type="text"
               autoFocus
-              aria-label="Design name"
+              aria-label={t('ws.namePrompt.designNameAria')}
               value={pendingRename.draft}
               onFocus={(e) => e.currentTarget.select()}
               onChange={(e) =>
@@ -2594,14 +2616,14 @@ export function DesignDrawer() {
                   fontWeight: 600,
                 }}
               >
-                {pendingRename.saving ? 'Saving…' : 'Rename'}
+                {pendingRename.saving ? t('ws.closeTab.saving') : t('common.rename')}
               </button>
               <button
                 type="button"
                 onClick={() => setPendingRename(null)}
                 style={cancelButton}
               >
-                Cancel
+                {t('common.cancel')}
               </button>
             </div>
           </form>
@@ -2614,8 +2636,8 @@ export function DesignDrawer() {
           role="menu"
           aria-label={
             contextMenu.entries.length > 1
-              ? `Actions for ${contextMenu.entries.length} selected designs`
-              : `Actions for ${contextMenu.entry.name}`
+              ? t('ws.drawer.actionsMultiAria', { count: contextMenu.entries.length })
+              : t('ws.drawer.actionsSingleAria', { name: contextMenu.entry.name })
           }
           style={{
             ...menuPanelStyle,
@@ -2636,7 +2658,7 @@ export function DesignDrawer() {
                 }}
               >
                 <FolderOpen size={13} />
-                Open {contextMenu.entries.length} Designs
+                {t('ws.drawer.openCountDesigns', { count: contextMenu.entries.length })}
               </MenuItem>
               <MenuItem
                 disabled={thumbRefreshProgress !== null}
@@ -2647,12 +2669,12 @@ export function DesignDrawer() {
                 }}
               >
                 <Camera size={13} />
-                Refresh {contextMenu.entries.length} Thumbnails
+                {t('ws.drawer.refreshCountThumbs', { count: contextMenu.entries.length })}
               </MenuItem>
               <div style={menuDividerStyle} />
               <MenuItem onClick={() => setShowMoveSubmenu((prev) => !prev)}>
                 <FolderInput size={13} />
-                <span style={{ flex: 1 }}>Move {contextMenu.entries.length} to folder…</span>
+                <span style={{ flex: 1 }}>{t('ws.drawer.moveCountToFolder', { count: contextMenu.entries.length })}</span>
                 <ChevronRight
                   size={12}
                   style={{
@@ -2683,12 +2705,12 @@ export function DesignDrawer() {
                         for (const item of targets) {
                           await moveDesignToFolder(item.id, null);
                         }
-                        toast(`Moved ${targets.length} designs to My Designs`, { ms: 2400 });
+                        toast(t('ws.drawer.movedDesignsTo', { count: targets.length, dest: t('ws.drawer.myDesigns') }), { ms: 2400 });
                         clearSelection();
                       })();
                     }}
                   >
-                    <span style={{ fontSize: 11.5 }}>My Designs (Root)</span>
+                    <span style={{ fontSize: 11.5 }}>{t('ws.drawer.myDesignsRoot')}</span>
                   </MenuItem>
                   {allFolderOptions.map((opt) => (
                     <MenuItem
@@ -2701,7 +2723,7 @@ export function DesignDrawer() {
                           for (const item of targets) {
                             await moveDesignToFolder(item.id, opt.id);
                           }
-                          toast(`Moved ${targets.length} designs to ${opt.label}`, { ms: 2400 });
+                          toast(t('ws.drawer.movedDesignsTo', { count: targets.length, dest: opt.label }), { ms: 2400 });
                           clearSelection();
                         })();
                       }}
@@ -2731,7 +2753,7 @@ export function DesignDrawer() {
                 }}
               >
                 <Trash2 size={13} />
-                Delete {contextMenu.entries.length} Designs…
+                {t('ws.drawer.deleteCountDesigns', { count: contextMenu.entries.length })}
               </MenuItem>
             </>
           ) : (
@@ -2744,7 +2766,7 @@ export function DesignDrawer() {
                 }}
               >
                 <FolderOpen size={13} />
-                Open Design
+                {t('ws.drawer.openDesign')}
               </MenuItem>
               <MenuItem
                 disabled={thumbRefreshProgress !== null}
@@ -2755,17 +2777,17 @@ export function DesignDrawer() {
                 }}
               >
                 <Camera size={13} />
-                Refresh Thumbnail
+                {t('ws.drawer.refreshThumbnail')}
               </MenuItem>
               {contextMenu.entry.local ? (
                 <MenuItem
                   onClick={() => {
                     const entry = contextMenu.entry;
                     setContextMenu(null);
-                    toast(`Inserting "${entry.name}"…`, { ms: 2000 });
+                    toast(t('ws.drawer.insertingOne', { name: entry.name }), { ms: 2000 });
                     void insertSavedDesignIntoWorkspace(entry.id, entry.name)
                       .then(() => {
-                        toast(`Inserted "${entry.name}" into current design`, { ms: 2600 });
+                        toast(t('ws.drawer.insertedOne', { name: entry.name }), { ms: 2600 });
                       })
                       .catch((err: unknown) => {
                         toast(err instanceof Error ? err.message : String(err), { kind: 'error', ms: 4200 });
@@ -2773,7 +2795,7 @@ export function DesignDrawer() {
                   }}
                 >
                   <Plus size={13} />
-                  Insert into Current Design
+                  {t('ws.drawer.insertIntoCurrent')}
                 </MenuItem>
               ) : null}
           <MenuItem
@@ -2784,7 +2806,7 @@ export function DesignDrawer() {
             }}
           >
             <Scale size={13} />
-            Open in Comparator
+            {t('ws.drawer.openInComparator')}
           </MenuItem>
           {cloudAvailable && user && (contextMenu.entry.cloud || contextMenu.entry.local?.cloudSynced) ? (
             <MenuItem
@@ -2795,7 +2817,7 @@ export function DesignDrawer() {
               }}
             >
               <History size={13} />
-              Cloud Version History…
+              {t('ws.drawer.cloudVersionHistoryEllipsis')}
             </MenuItem>
           ) : null}
           <div style={menuDividerStyle} />
@@ -2819,7 +2841,7 @@ export function DesignDrawer() {
                 }}
               >
                 <Pencil size={13} />
-                Rename
+                {t('common.rename')}
               </MenuItem>
               {folders.length > 0 || contextMenu.entry.local.folderId ? (
                 <>
@@ -2827,7 +2849,7 @@ export function DesignDrawer() {
                     onClick={() => setShowMoveSubmenu((prev) => !prev)}
                   >
                     <FolderInput size={13} />
-                    <span style={{ flex: 1 }}>Move to folder…</span>
+                    <span style={{ flex: 1 }}>{t('ws.drawer.moveToFolder')}</span>
                     <ChevronRight
                       size={12}
                       style={{
@@ -2858,7 +2880,7 @@ export function DesignDrawer() {
                           void moveDesignToFolder(id, null);
                         }}
                       >
-                        <span style={{ fontSize: 11.5 }}>My Designs (Root)</span>
+                        <span style={{ fontSize: 11.5 }}>{t('ws.drawer.myDesignsRoot')}</span>
                       </MenuItem>
                       {allFolderOptions.map((opt) => {
                         const isHere = contextMenu.entry.local?.folderId === opt.id;
@@ -2900,7 +2922,7 @@ export function DesignDrawer() {
                 }}
               >
                 <Copy size={13} />
-                Make a Copy
+                {t('ws.drawer.makeCopy')}
               </MenuItem>
               <MenuItem
                 danger
@@ -2911,7 +2933,7 @@ export function DesignDrawer() {
                 }}
               >
                 <Trash2 size={13} />
-                Delete
+                {t('common.delete')}
               </MenuItem>
             </>
           ) : (
@@ -2924,7 +2946,7 @@ export function DesignDrawer() {
               }}
             >
               <Trash2 size={13} />
-              Remove from Cloud
+              {t('ws.drawer.removeFromCloud')}
             </MenuItem>
           )}
             </>
@@ -2936,7 +2958,7 @@ export function DesignDrawer() {
         <div
           ref={folderMenuRef}
           role="menu"
-          aria-label={`Actions for folder ${folderContextMenu.folder.name}`}
+          aria-label={t('ws.drawer.folderActionsAria', { name: folderContextMenu.folder.name })}
           style={{
             ...menuPanelStyle,
             position: 'fixed',
@@ -2954,7 +2976,7 @@ export function DesignDrawer() {
             }}
           >
             <FolderOpen size={13} />
-            Open Folder
+            {t('ws.drawer.openFolder')}
           </MenuItem>
           <MenuItem
             onClick={() => {
@@ -2973,7 +2995,7 @@ export function DesignDrawer() {
             }}
           >
             <Pencil size={13} />
-            Rename
+            {t('common.rename')}
           </MenuItem>
           {folderContextMenu.folder.parentId ? (
             <MenuItem
@@ -2984,7 +3006,7 @@ export function DesignDrawer() {
               }}
             >
               <FolderInput size={13} />
-              Move to Root
+              {t('ws.drawer.moveToRoot')}
             </MenuItem>
           ) : null}
           <div style={menuDividerStyle} />
@@ -2999,7 +3021,7 @@ export function DesignDrawer() {
             }}
           >
             <Trash2 size={13} />
-            Remove Folder
+            {t('ws.drawer.removeFolder')}
           </MenuItem>
         </div>
       ) : null}
@@ -3011,19 +3033,19 @@ export function DesignDrawer() {
             if (e.target === e.currentTarget) setHistoryModal(null);
           }}
         >
-          <div role="dialog" aria-modal="true" aria-label="Cloud version history" style={historyDialogStyle}>
+          <div role="dialog" aria-modal="true" aria-label={t('ws.drawer.cloudVersionHistoryAria')} style={historyDialogStyle}>
             <div style={historyHeaderStyle}>
               <div style={{ minWidth: 0 }}>
                 <div style={{ fontSize: 13.5, fontWeight: 700, color: cssVar('text') }}>
-                  Cloud Version History
+                  {t('ws.drawer.cloudVersionHistory')}
                 </div>
                 <div style={{ fontSize: 11.5, color: cssVar('text-muted'), marginTop: 1 }}>
-                  {historyModal.designName} · last 10 snapshots
+                  {t('ws.drawer.lastTenSnapshots', { name: historyModal.designName })}
                 </div>
               </div>
               <button
                 type="button"
-                aria-label="Close version history"
+                aria-label={t('ws.drawer.closeHistoryAria')}
                 onClick={() => setHistoryModal(null)}
                 style={toggleButton(false)}
               >
@@ -3032,19 +3054,19 @@ export function DesignDrawer() {
             </div>
             <div className="gcad-scroll" style={historyBodyStyle}>
               {historyModal.loading ? (
-                <p style={empty}>Loading snapshots…</p>
+                <p style={empty}>{t('ws.drawer.loadingSnapshots')}</p>
               ) : historyModal.error ? (
                 <p style={{ ...empty, color: cssVar('danger') }}>{historyModal.error}</p>
               ) : historyModal.versions.length === 0 ? (
-                <p style={empty}>No snapshots recorded yet.</p>
+                <p style={empty}>{t('ws.drawer.noSnapshots')}</p>
               ) : (
                 historyModal.versions.map((ver) => (
                   <div key={ver.version} style={historyRowStyle}>
                     <div style={{ minWidth: 0, flex: 1 }}>
                       <div style={{ fontSize: 12, fontWeight: 600, color: cssVar('text') }}>
-                        Version v{ver.version}{' '}
+                        {t('ws.drawer.versionLabel', { version: ver.version })}{' '}
                         {ver.current ? (
-                          <span style={{ color: cssVar('accent'), fontSize: 10.5 }}>(Current)</span>
+                          <span style={{ color: cssVar('accent'), fontSize: 10.5 }}>{t('ws.drawer.currentTag')}</span>
                         ) : null}
                       </div>
                       <div style={{ fontSize: 10.5, color: cssVar('text-muted'), marginTop: 1 }}>
@@ -3067,7 +3089,7 @@ export function DesignDrawer() {
                         style={restoreBtnStyle}
                       >
                         <RotateCcw size={11} />
-                        <span>{historyModal.restoringVersion === ver.version ? 'Restoring…' : 'Restore'}</span>
+                        <span>{historyModal.restoringVersion === ver.version ? t('ws.busy.restoring') : t('ws.drawer.restore')}</span>
                       </button>
                     ) : null}
                   </div>
@@ -3080,7 +3102,7 @@ export function DesignDrawer() {
 
       <div
         role="separator"
-        aria-label="Resize designs"
+        aria-label={t('ws.drawer.resizeDesignsAria')}
         aria-orientation="vertical"
         onPointerDown={startResize}
         style={resizer}
@@ -3164,8 +3186,13 @@ function FolderCard({
   onDragLeave: () => void;
   onDrop: (event: React.DragEvent) => void;
 }) {
+  const t = useT();
   const countLabel =
-    itemCount === 0 ? 'Empty' : itemCount === 1 ? '1 design' : `${itemCount} designs`;
+    itemCount === 0
+      ? t('ws.drawer.empty')
+      : itemCount === 1
+        ? t('ws.drawer.designOne', { n: 1 })
+        : t('ws.drawer.designMany', { n: itemCount });
   const isRenaming = inlineRenameDraft !== null;
   const renameTimerRef = useRef<number | null>(null);
   useEffect(
@@ -3182,7 +3209,7 @@ function FolderCard({
   };
   const titleHint = isTouch
     ? folder.name
-    : `${folder.name} — Double-click to open · Click name when selected to rename`;
+    : t('ws.drawer.folderHint', { name: folder.name });
 
   const handleMainClick = () => {
     if (isRenaming) return;
@@ -3263,7 +3290,7 @@ function FolderCard({
             fontFamily: 'inherit',
             outline: 'none',
           }}
-          aria-label={`Rename folder ${folder.name}`}
+          aria-label={t('ws.drawer.renameFolderAria', { name: folder.name })}
         />
       );
     }
@@ -3275,7 +3302,7 @@ function FolderCard({
           color: containsActive ? OPEN_GREEN_TEXT : style.color,
           cursor: !isTouch && selected ? 'text' : undefined,
         }}
-        title={!isTouch && selected ? 'Click to rename' : folder.name}
+        title={!isTouch && selected ? t('ws.drawer.clickToRename') : folder.name}
       >
         {folder.name}
       </span>
@@ -3298,9 +3325,9 @@ function FolderCard({
         pointerEvents: 'none',
         flexShrink: 0,
       }}
-      title="Contains the currently open design"
+      title={t('ws.drawer.containsOpenDesign')}
     >
-      Open
+      {t('ws.drawer.openBadge')}
     </span>
   ) : null;
 
@@ -3308,8 +3335,8 @@ function FolderCard({
     <button
       type="button"
       className="gcad-design-act"
-      aria-label={`Rename ${folder.name}`}
-      title="Rename folder"
+      aria-label={t('ws.drawer.renameAria', { name: folder.name })}
+      title={t('ws.drawer.renameFolder')}
       onClick={onRename}
       style={actionButton}
     >
@@ -3321,8 +3348,8 @@ function FolderCard({
     <button
       type="button"
       className="gcad-design-act"
-      aria-label={`Remove folder ${folder.name}`}
-      title="Remove folder (keeps designs)"
+      aria-label={t('ws.drawer.removeFolderAria', { name: folder.name })}
+      title={t('ws.drawer.removeFolderKeepTitle')}
       onClick={onDelete}
       style={actionButton}
     >
@@ -3355,7 +3382,7 @@ function FolderCard({
           <div
             role="button"
             tabIndex={0}
-            aria-label={`Open folder ${folder.name}`}
+            aria-label={t('ws.drawer.openFolderAria', { name: folder.name })}
             aria-selected={selected}
             title={titleHint}
             onClick={handleMainClick}
@@ -3411,7 +3438,7 @@ function FolderCard({
       <div
         role="button"
         tabIndex={0}
-        aria-label={`Open folder ${folder.name}`}
+        aria-label={t('ws.drawer.openFolderAria', { name: folder.name })}
         aria-selected={selected}
         title={titleHint}
         onClick={handleMainClick}
@@ -3495,6 +3522,7 @@ function UnifiedDesignCard({
   onDragStart?: (event: React.DragEvent) => void;
   onDragEnd?: () => void;
 }) {
+  const t = useT();
   const isCloudOnly = !entry.local && Boolean(entry.cloud);
   const isSynced = Boolean(cloudAvailable && (entry.local?.cloudSynced || entry.cloud));
   const remoteAhead = Boolean(
@@ -3503,7 +3531,7 @@ function UnifiedDesignCard({
       entry.cloud.version > (entry.local.cloudVersion ?? 0) &&
       entry.cloud.contentHash !== entry.local.cloudSyncedHash,
   );
-  const label = busy ? `Loading ${entry.name}…` : entry.name;
+  const label = busy ? t('ws.drawer.loadingName', { name: entry.name }) : entry.name;
 
   const cloudBtn = cloudAvailable ? (
     <button
@@ -3511,23 +3539,23 @@ function UnifiedDesignCard({
       className="gcad-design-act"
       aria-label={
         isCloudOnly
-          ? `Download ${entry.name} from cloud`
+          ? t('ws.drawer.downloadFromCloudAria', { name: entry.name })
           : isSynced
-            ? `Remove ${entry.name} from cloud`
-            : `Sync ${entry.name} to cloud`
+            ? t('ws.drawer.removeFromCloudAria', { name: entry.name })
+            : t('ws.drawer.syncToCloudAria', { name: entry.name })
       }
       title={
         isCloudOnly
-          ? 'In cloud — click to open and download'
+          ? t('ws.drawer.inCloudTitle')
           : remoteAhead
-            ? 'Newer revision in cloud — click card to pull or click icon to remove cloud link'
+            ? t('ws.drawer.remoteAheadTitle')
             : !isSynced
-              ? 'Sync to cloud'
+              ? t('ws.drawer.syncToCloudTitle')
               : syncState === 'error'
-                ? `${syncError ?? 'Cloud sync error'} — click to manage`
+                ? t('ws.drawer.cloudSyncErrorTitle', { error: syncError ?? t('ws.drawer.cloudSyncErrorDefault') })
                 : syncState === 'syncing' || syncState === 'pending'
-                  ? 'Syncing to cloud…'
-                  : 'Synced to cloud — click to remove from cloud'
+                  ? t('ws.drawer.syncingToCloudTitle')
+                  : t('ws.drawer.syncedToCloudTitle')
       }
       onClick={(event) => {
         event.stopPropagation();
@@ -3562,8 +3590,8 @@ function UnifiedDesignCard({
     <button
       type="button"
       className="gcad-design-act"
-      aria-label={`Copy ${entry.name}`}
-      title="Make a copy"
+      aria-label={t('ws.drawer.copyNameAria', { name: entry.name })}
+      title={t('ws.drawer.makeCopyTitle')}
       onClick={(event) => {
         event.stopPropagation();
         onCopy();
@@ -3578,8 +3606,8 @@ function UnifiedDesignCard({
     <button
       type="button"
       className="gcad-design-act"
-      aria-label={isCloudOnly ? `Remove ${entry.name} from cloud` : `Delete ${entry.name}`}
-      title={isCloudOnly ? 'Remove from cloud' : 'Delete'}
+      aria-label={isCloudOnly ? t('ws.drawer.removeFromCloudAria', { name: entry.name }) : t('ws.drawer.deleteNameAria', { name: entry.name })}
+      title={isCloudOnly ? t('ws.drawer.removeFromCloudTitle') : t('common.delete')}
       onClick={onDelete}
       style={actionButton}
     >
@@ -3696,7 +3724,7 @@ function UnifiedDesignCard({
         pointerEvents: 'none',
       }}
     >
-      Open
+      {t('ws.drawer.openBadge')}
     </span>
   ) : null;
 
@@ -3719,9 +3747,9 @@ function UnifiedDesignCard({
           <div
             role="button"
             tabIndex={0}
-            aria-label={isCloudOnly ? `Open ${entry.name} from cloud` : entry.name}
+            aria-label={isCloudOnly ? t('ws.drawer.openFromCloudAria', { name: entry.name }) : entry.name}
             aria-current={active ? 'true' : undefined}
-            title={isTouch ? entry.name : `${entry.name} (double-click to open)`}
+            title={isTouch ? entry.name : t('ws.drawer.doubleClickToOpen', { name: entry.name })}
             onClick={handleCardClick}
             onDoubleClick={handleCardDoubleClick}
             onKeyDown={(e) => {
@@ -3756,7 +3784,7 @@ function UnifiedDesignCard({
                 onClick={handleNameClick}
                 title={
                   !isTouch && selected && entry.local
-                    ? 'Click name to rename'
+                    ? t('ws.drawer.clickNameToRename')
                     : entry.name
                 }
               >
@@ -3799,9 +3827,9 @@ function UnifiedDesignCard({
       <div
         role="button"
         tabIndex={0}
-        aria-label={isCloudOnly ? `Open ${entry.name} from cloud` : entry.name}
+        aria-label={isCloudOnly ? t('ws.drawer.openFromCloudAria', { name: entry.name }) : entry.name}
         aria-current={active ? 'true' : undefined}
-        title={isTouch ? entry.name : `${entry.name} (double-click to open)`}
+        title={isTouch ? entry.name : t('ws.drawer.doubleClickToOpen', { name: entry.name })}
         onClick={handleCardClick}
         onDoubleClick={handleCardDoubleClick}
         onKeyDown={(e) => {
@@ -3836,7 +3864,7 @@ function UnifiedDesignCard({
               onClick={handleNameClick}
               title={
                 !isTouch && selected && entry.local
-                  ? 'Click name to rename'
+                  ? t('ws.drawer.clickNameToRename')
                   : entry.name
               }
             >
@@ -3857,7 +3885,7 @@ function UnifiedDesignCard({
                     lineHeight: 1.45,
                   }}
                 >
-                  Open
+                  {t('ws.drawer.openBadge')}
                 </span>
               ) : null}
             </span>
@@ -3865,8 +3893,8 @@ function UnifiedDesignCard({
           <span style={rowWhen}>
             {folderBadge ? `${folderBadge} · ` : ''}
             {formatWhen(entry.modified)}
-            {isCloudOnly && entry.cloud ? ` · In cloud` : ''}
-            {remoteAhead ? ` · Update ready` : ''}
+            {isCloudOnly && entry.cloud ? t('ws.drawer.inCloudSuffix') : ''}
+            {remoteAhead ? t('ws.drawer.updateReadySuffix') : ''}
           </span>
         </span>
       </div>
@@ -3946,13 +3974,13 @@ function formatWhen(iso: string): string {
   const then = Date.parse(iso);
   if (!Number.isFinite(then)) return '';
   const seconds = Math.max(0, Math.floor((Date.now() - then) / 1000));
-  if (seconds < 45) return 'just now';
+  if (seconds < 45) return i18nT('ws.drawer.whenJustNow');
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${Math.max(1, minutes)} min ago`;
+  if (minutes < 60) return i18nT('ws.drawer.whenMinAgo', { n: Math.max(1, minutes) });
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} hr ago`;
+  if (hours < 24) return i18nT('ws.drawer.whenHrAgo', { n: hours });
   const days = Math.floor(hours / 24);
-  if (days < 7) return `${days} day${days === 1 ? '' : 's'} ago`;
+  if (days < 7) return i18nT(days === 1 ? 'ws.drawer.whenDayAgo' : 'ws.drawer.whenDaysAgo', { n: days });
   return new Date(then).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 

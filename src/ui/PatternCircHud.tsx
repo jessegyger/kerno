@@ -32,13 +32,14 @@ import { VariableOfferInput } from './VariableOfferInput';
 import { OriginPickerMark } from './marks';
 import { hudAccent, hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
-
-const PATTERN_CIRC_TYPE_TABS = [
-  { id: 'bodies', label: 'Bodies', title: 'Pattern whole bodies' },
-  { id: 'faces', label: 'Faces', title: 'Pattern selected faces' },
-] as const;
+import { useT } from '../i18n';
 
 export function PatternCircHud() {
+  const t = useT();
+  const typeTabs = [
+    { id: 'bodies', label: t('hudB.pattern.bodies'), title: t('hudB.pattern.bodiesTip') },
+    { id: 'faces', label: t('hudB.pattern.faces'), title: t('hudB.pattern.facesTip') },
+  ] as const;
   const active = usePatternCircStore((s) => s.active);
   const type = usePatternCircStore((s) => s.type);
   const pick = usePatternCircStore((s) => s.pick);
@@ -80,11 +81,11 @@ export function PatternCircHud() {
   const objectLabel =
     type === 'bodies'
       ? objectCount > 0
-        ? `Bodies (${objectCount})`
-        : 'Select bodies'
+        ? t('hudB.pattern.bodiesCount', { count: objectCount })
+        : t('hudB.pattern.selectBodies')
       : objectCount > 0
-        ? `Faces (${objectCount})`
-        : 'Select faces';
+        ? t('hudB.pattern.facesCount', { count: objectCount })
+        : t('hudB.pattern.selectFaces');
 
   const canCommit = objectCount > 0 && axis !== null;
   const displayError = error ?? previewError;
@@ -93,18 +94,18 @@ export function PatternCircHud() {
     <ToolHudShell
       category="solid"
       toolId="patternCirc3d"
-      title="Circular Pattern"
+      title={t('hudB.patternCirc.title')}
       phoneHeaderSlot={
         <HudTabs
-          ariaLabel="Pattern object type"
+          ariaLabel={t('hudB.pattern.objectTypeAria')}
           activeId={type}
           onChange={(id) => setType(id as PatternObjectType)}
-          tabs={PATTERN_CIRC_TYPE_TABS}
+          tabs={typeTabs}
         />
       }
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel circular pattern"
+      closeLabel={t('hudB.patternCirc.cancel')}
       error={displayError}
     >
       <PatternCircHudBody
@@ -161,6 +162,11 @@ function PatternCircHudBody(props: {
   clearObjects: () => void;
   clearAxis: () => void;
 }) {
+  const t = useT();
+  const typeTabs = [
+    { id: 'bodies', label: t('hudB.pattern.bodies'), title: t('hudB.pattern.bodiesTip') },
+    { id: 'faces', label: t('hudB.pattern.faces'), title: t('hudB.pattern.facesTip') },
+  ] as const;
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
@@ -168,12 +174,12 @@ function PatternCircHudBody(props: {
   const originBtnSize = isVertical ? 30 : 26;
   const [angleHot, setAngleHot] = useState(false);
 
-  const axisText = props.axis ? 'Axis set' : 'Pick axis';
+  const axisText = props.axis ? t('hudB.patternCirc.axisSet') : t('hudB.patternCirc.pickAxis');
 
   const stepsRow = (
     <HudPair gap={5} fullWidthInVertical>
       <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
-        <HudSteps ariaLabel="Circular pattern selection step">
+        <HudSteps ariaLabel={t('hudB.patternCirc.stepsAria')}>
           <span
             data-step-state={
               props.objectCount > 0 ? 'done' : props.pick === 'objects' ? 'active' : 'missing'
@@ -195,8 +201,10 @@ function PatternCircHudBody(props: {
               style={hudStepHitStateBtnStyle('solid', props.pick === 'objects', props.objectCount > 0)}
               title={
                 props.objectCount > 0
-                  ? `Step 1 complete (${props.objectCount} selected) — click to add/change`
-                  : `Required — Step 1: Select ${props.type} to pattern (Tab to switch)`
+                  ? t('hudB.patternCirc.step1Done', { count: props.objectCount })
+                  : props.type === 'bodies'
+                    ? t('hudB.patternCirc.step1BodiesReq')
+                    : t('hudB.patternCirc.step1FacesReq')
               }
             >
               <HudStepBadge step={1} active={props.pick === 'objects'} done={props.objectCount > 0} />
@@ -205,8 +213,8 @@ function PatternCircHudBody(props: {
             {props.objectCount > 0 && (
               <button
                 type="button"
-                aria-label="Clear selected objects"
-                title="Clear selected objects"
+                aria-label={t('hudB.pattern.clearSelectedObjects')}
+                title={t('hudB.pattern.clearSelectedObjects')}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={(e) => {
                   e.preventDefault();
@@ -239,8 +247,8 @@ function PatternCircHudBody(props: {
               style={hudStepHitStateBtnStyle('solid', props.pick === 'axis', props.axis !== null)}
               title={
                 props.axis !== null
-                  ? 'Step 2 complete — click to change pattern axis'
-                  : 'Required — Step 2: Pick a circular edge, linear edge, cylinder face, or origin axis (Tab to switch)'
+                  ? t('hudB.patternCirc.step2Done')
+                  : t('hudB.patternCirc.step2Req')
               }
             >
               <HudStepBadge step={2} active={props.pick === 'axis'} done={props.axis !== null} />
@@ -249,8 +257,8 @@ function PatternCircHudBody(props: {
             {props.axis && (
               <button
                 type="button"
-                aria-label="Clear selected axis"
-                title="Clear selected axis"
+                aria-label={t('hudB.patternCirc.clearAxis')}
+                title={t('hudB.patternCirc.clearAxis')}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={(e) => {
                   e.preventDefault();
@@ -268,14 +276,14 @@ function PatternCircHudBody(props: {
 
       <button
         type="button"
-        aria-label="Toggle origin axes picker"
+        aria-label={t('hudB.patternCirc.toggleOriginAxes')}
         aria-pressed={props.showOriginAxes}
         onMouseDown={(e) => e.preventDefault()}
         onClick={props.toggleOriginAxes}
         title={
           props.showOriginAxes
-            ? 'Hide origin X / Y / Z axes'
-            : 'Show origin X / Y / Z axes for picking'
+            ? t('hudB.patternCirc.hideOriginAxes')
+            : t('hudB.patternCirc.showOriginAxes')
         }
         style={{
           width: originBtnSize,
@@ -301,21 +309,25 @@ function PatternCircHudBody(props: {
   );
 
   const commitTitle = props.canCommit
-    ? 'Apply circular pattern (Enter)'
+    ? t('hudB.patternCirc.applyTip')
     : props.objectCount === 0 && props.axis === null
-      ? `Select ${props.type} and pick an axis first`
+      ? props.type === 'bodies'
+        ? t('hudB.patternCirc.selectBodiesAndAxisFirst')
+        : t('hudB.patternCirc.selectFacesAndAxisFirst')
       : props.objectCount === 0
-        ? `Select ${props.type} to pattern first`
-        : 'Pick a pattern axis first';
+        ? props.type === 'bodies'
+          ? t('hudB.patternRect.selectBodiesFirst')
+          : t('hudB.patternRect.selectFacesFirst')
+        : t('hudB.patternCirc.pickAxisFirst');
 
   return (
     <>
       {!isPhoneHorizontal && (
         <HudTabs
-          ariaLabel="Pattern object type"
+          ariaLabel={t('hudB.pattern.objectTypeAria')}
           activeId={props.type}
           onChange={(id) => props.setType(id as PatternObjectType)}
-          tabs={PATTERN_CIRC_TYPE_TABS}
+          tabs={typeTabs}
         />
       )}
 
@@ -327,13 +339,13 @@ function PatternCircHudBody(props: {
         stepsRow
       )}
 
-      <HudSection title="Extent" divided={isVertical}>
-        <HudSegmented connected ariaLabel="Circular pattern type">
+      <HudSection title={t('hudB.pattern.extent')} divided={isVertical}>
+        <HudSegmented connected ariaLabel={t('hudB.pattern.circTypeAria')}>
           {(
             [
-              ['full', 'Full'],
-              ['partial', 'Angle'],
-              ['symmetric', 'Symmetric'],
+              ['full', t('hudB.pattern.full')],
+              ['partial', t('hudB.pattern.angle')],
+              ['symmetric', t('hudB.pattern.symmetric')],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -349,29 +361,29 @@ function PatternCircHudBody(props: {
           ))}
         </HudSegmented>
 
-        <HudField label="Qty">
+        <HudField label={t('hudB.pattern.qty')}>
           <HudQtyStepper
             value={props.count}
             min={2}
             max={100}
-            ariaLabel="Circular pattern quantity"
-            title="Quantity"
+            ariaLabel={t('hudB.pattern.circQtyAria')}
+            title={t('hudB.pattern.quantity')}
             onChange={props.setCount}
           />
         </HudField>
 
         {props.patternType !== 'full' && (
-          <HudField label="Angle">
+          <HudField label={t('hudB.pattern.angle')}>
             <HudPair gap={5} fullWidthInVertical>
               <label
                 style={{ ...adaptiveFieldBoxStyle('solid', angleHot, layout), flex: 1, minWidth: 0 }}
-                title="Angle in degrees"
+                title={t('hudB.pattern.angleDegTip')}
               >
                 <VariableOfferInput
                   ref={props.angleRef}
                   value={props.angle.replace(/deg|°$/i, '')}
                   placeholder="180"
-                  aria-label="Circular pattern angle in degrees"
+                  aria-label={t('hudB.pattern.circAngleAria')}
                   inputMode="decimal"
                   autoComplete="off"
                   spellCheck={false}
@@ -385,8 +397,8 @@ function PatternCircHudBody(props: {
               {props.patternType === 'partial' && (
                 <button
                   type="button"
-                  aria-label="Flip circular pattern direction"
-                  title={props.flip ? 'Clockwise (click to flip)' : 'Counter-clockwise (click to flip)'}
+                  aria-label={t('hudB.pattern.flipCircAria')}
+                  title={props.flip ? t('hudB.pattern.cwTip') : t('hudB.pattern.ccwTip')}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={props.toggleFlip}
                   style={{
@@ -397,7 +409,7 @@ function PatternCircHudBody(props: {
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  {props.flip ? 'CW ↻' : 'CCW ↺'}
+                  {props.flip ? t('hudB.pattern.cw') : t('hudB.pattern.ccw')}
                 </button>
               )}
             </HudPair>
@@ -405,12 +417,12 @@ function PatternCircHudBody(props: {
         )}
       </HudSection>
 
-      <HudSection title="Operation">
-        <HudSegmented connected ariaLabel="Pattern operation">
+      <HudSection title={t('hudB.prim.operation')}>
+        <HudSegmented connected ariaLabel={t('hudB.pattern.opAria')}>
           {(
             [
-              ['newBody', 'New Body'],
-              ['join', 'Join'],
+              ['newBody', t('hudB.pattern.newBody')],
+              ['join', t('hudB.prim.op.join')],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -434,7 +446,7 @@ function PatternCircHudBody(props: {
           style={{ ...hudCommitBtnStyle('solid', !props.canCommit), height: 26, padding: '0 11px' }}
           title={commitTitle}
         >
-          OK
+          {t('common.ok')}
         </button>
       </HudActions>
     </>

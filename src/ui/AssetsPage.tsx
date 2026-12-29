@@ -31,6 +31,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useT } from '../i18n';
 import { useCloudStore } from '../cloud/cloudStore';
 import { formatBytes, type CloudAssetSummary } from '../cloud/plans';
 import type { AssetKind, AssetSummary } from '../core/io/assetLibrary';
@@ -80,11 +81,15 @@ function SolidCubeIcon({ size = 14 }: { size?: number }) {
   );
 }
 
-const FILTER_TABS: { id: AssetFilter; label: string; title: string }[] = [
-  { id: 'all', label: 'All', title: 'All assets' },
-  { id: 'svg', label: 'SVG', title: 'SVGs' },
-  { id: 'image', label: 'Images', title: 'Images' },
-  { id: 'part', label: '3D', title: '3D parts' },
+const FILTER_TABS: {
+  id: AssetFilter;
+  labelKey: 'paf.assets.filterAll' | 'paf.assets.filterSvg' | 'paf.assets.filterImages' | 'paf.assets.filterPart';
+  titleKey: 'paf.assets.filterAllTitle' | 'paf.assets.filterSvgTitle' | 'paf.assets.filterImages' | 'paf.assets.filterPartTitle';
+}[] = [
+  { id: 'all', labelKey: 'paf.assets.filterAll', titleKey: 'paf.assets.filterAllTitle' },
+  { id: 'svg', labelKey: 'paf.assets.filterSvg', titleKey: 'paf.assets.filterSvgTitle' },
+  { id: 'image', labelKey: 'paf.assets.filterImages', titleKey: 'paf.assets.filterImages' },
+  { id: 'part', labelKey: 'paf.assets.filterPart', titleKey: 'paf.assets.filterPartTitle' },
 ];
 
 const DEFAULT_EDIT_OPTS = {
@@ -167,6 +172,7 @@ function defaultWindowRect(): WindowRect {
 }
 
 export function AssetsPage() {
+  const t = useT();
   const open = useAssetStore((s) => s.open);
   const index = useAssetStore((s) => s.index);
   const filter = useAssetStore((s) => s.filter);
@@ -581,7 +587,7 @@ export function AssetsPage() {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Asset Library"
+        aria-label={t('paf.assets.title')}
         style={{
           ...shellStyle,
           ...dialogRectStyle,
@@ -634,12 +640,14 @@ export function AssetsPage() {
               <Layers size={17} />
             </div>
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 15.5, fontWeight: 700, color: cssVar('text') }}>Asset Library</div>
+              <div style={{ fontSize: 15.5, fontWeight: 700, color: cssVar('text') }}>{t('paf.assets.title')}</div>
               <div style={{ fontSize: 11.5, color: cssVar('text-muted'), marginTop: 1 }}>
-                {index.assets.length} local asset{index.assets.length === 1 ? '' : 's'} (unlimited)
+                {index.assets.length === 1
+                  ? t('paf.assets.localCountOne')
+                  : t('paf.assets.localCountMany', { count: index.assets.length })}
                 {user
-                  ? ` · ${syncedAssetCount}/${allowance.maxAssets} cloud synced`
-                  : ' · SVGs, images & reusable 3D parts'}
+                  ? t('paf.assets.cloudSyncedCount', { count: syncedAssetCount, max: allowance.maxAssets })
+                  : t('paf.assets.tagline')}
               </div>
             </div>
           </div>
@@ -649,23 +657,23 @@ export function AssetsPage() {
               type="button"
               onClick={() => fileInputRef.current?.click()}
               style={primaryBtnStyle}
-              title="Add SVG, image, or STEP file to local Asset Library"
+              title={t('paf.assets.addAssetTitle')}
             >
               <Plus size={14} />
-              <span>Add Asset</span>
+              <span>{t('paf.assets.addAsset')}</span>
             </button>
             {!narrow ? (
               <button
                 type="button"
-                aria-label={maximized ? 'Restore Asset Library window' : 'Maximize Asset Library window'}
-                title={maximized ? 'Restore size' : 'Maximize'}
+                aria-label={maximized ? t('paf.assets.restoreWindow') : t('paf.assets.maximizeWindow')}
+                title={maximized ? t('paf.pp.restoreSize') : t('paf.pp.maximize')}
                 onClick={() => setMaximized((m) => !m)}
                 style={closeBtnStyle}
               >
                 {maximized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
               </button>
             ) : null}
-            <button type="button" aria-label="Close Assets" onClick={closePage} style={closeBtnStyle}>
+            <button type="button" aria-label={t('paf.assets.closeAssets')} onClick={closePage} style={closeBtnStyle}>
               <X size={16} />
             </button>
           </div>
@@ -717,8 +725,8 @@ export function AssetsPage() {
                     type="text"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Search assets…"
-                    aria-label="Search assets"
+                    placeholder={t('paf.assets.searchPlaceholder')}
+                    aria-label={t('paf.assets.searchAria')}
                     style={searchInputStyle}
                   />
                   {search ? (
@@ -733,7 +741,7 @@ export function AssetsPage() {
                 </div>
                 <button
                   type="button"
-                  aria-label="Grid view"
+                  aria-label={t('paf.assets.gridView')}
                   aria-pressed={view === 'grid'}
                   onClick={() => setView('grid')}
                   style={iconToggleStyle(view === 'grid')}
@@ -742,7 +750,7 @@ export function AssetsPage() {
                 </button>
                 <button
                   type="button"
-                  aria-label="List view"
+                  aria-label={t('paf.assets.listView')}
                   aria-pressed={view === 'list'}
                   onClick={() => setView('list')}
                   style={iconToggleStyle(view === 'list')}
@@ -755,13 +763,14 @@ export function AssetsPage() {
               <div style={{ display: 'flex', gap: 4, flexWrap: 'nowrap' }}>
                 {FILTER_TABS.map((tab) => {
                   const active = filter === tab.id;
+                  const tabTitle = t(tab.titleKey);
                   return (
                     <button
                       key={tab.id}
                       type="button"
                       onClick={() => setFilter(tab.id)}
-                      title={tab.title}
-                      aria-label={tab.title}
+                      title={tabTitle}
+                      aria-label={tabTitle}
                       style={{
                         flex: '1 1 0',
                         minWidth: 0,
@@ -787,7 +796,7 @@ export function AssetsPage() {
                       ) : tab.id === 'part' ? (
                         <SolidCubeIcon size={14} />
                       ) : (
-                        tab.label
+                        t(tab.labelKey)
                       )}
                     </button>
                   );
@@ -817,10 +826,10 @@ export function AssetsPage() {
                 >
                   <FolderUp size={22} style={{ marginBottom: 6, opacity: 0.7 }} />
                   <div style={{ fontWeight: 600, color: cssVar('text') }}>
-                    {index.assets.length === 0 ? 'No assets saved yet' : 'No matching assets'}
+                    {index.assets.length === 0 ? t('paf.assets.noneSaved') : t('paf.assets.noneMatching')}
                   </div>
                   <div style={{ marginTop: 3 }}>
-                    Drop an SVG, image, or STEP file here, or click Add Asset.
+                    {t('paf.assets.dropHint')}
                   </div>
                 </div>
               ) : view === 'grid' ? (
@@ -884,7 +893,7 @@ export function AssetsPage() {
           {!narrow ? (
             <div
               role="separator"
-              aria-label="Resize asset list"
+              aria-label={t('paf.assets.resizeListAria')}
               aria-orientation="vertical"
               className="gcad-assets-resizer"
               onPointerDown={startResizeLeft}
@@ -933,7 +942,7 @@ export function AssetsPage() {
         <div
           ref={confirmRef}
           role="alertdialog"
-          aria-label={`Delete ${pendingDelete.name}?`}
+          aria-label={t('paf.assets.deleteDialogAria', { name: pendingDelete.name })}
           onPointerDown={(e) => e.stopPropagation()}
           style={{
             position: 'fixed',
@@ -965,15 +974,15 @@ export function AssetsPage() {
             }}
           />
           <p style={{ margin: '0 0 2px', fontSize: 12, lineHeight: 1.35 }}>
-            {pendingDelete.cloudOnly ? 'Delete from cloud ' : 'Delete '}
+            {pendingDelete.cloudOnly ? t('paf.assets.deleteFromCloudPrefix') : t('paf.assets.deletePrefix')}
             <strong>{pendingDelete.name}</strong>?
           </p>
           <p style={{ margin: '0 0 9px', fontSize: 10.5, color: cssVar('text-muted') }}>
             {pendingDelete.cloudOnly
-              ? 'Removes this asset from cloud storage.'
+              ? t('paf.assets.deleteCloudOnlySub')
               : pendingDelete.cloudSynced
-                ? 'Deletes the copy in this browser.'
-                : 'This cannot be undone.'}
+                ? t('paf.assets.deleteLocalSyncedSub')
+                : t('paf.assets.cannotBeUndone')}
           </p>
           {!pendingDelete.cloudOnly && pendingDelete.cloudSynced ? (
             <label
@@ -993,7 +1002,7 @@ export function AssetsPage() {
                 onChange={(e) => setAlsoDeleteCloud(e.target.checked)}
                 style={{ accentColor: cssVar('accent') }}
               />
-              <span>Also remove from cloud</span>
+              <span>{t('paf.assets.alsoRemoveCloud')}</span>
             </label>
           ) : null}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
@@ -1002,7 +1011,7 @@ export function AssetsPage() {
               onClick={() => setPendingDelete(null)}
               style={{ ...secondaryBtnStyle, height: 24, padding: '0 10px', fontSize: 11 }}
             >
-              Cancel
+              {t('common.cancel')}
             </button>
             <button
               type="button"
@@ -1029,7 +1038,7 @@ export function AssetsPage() {
                 cursor: 'pointer',
               }}
             >
-              Delete
+              {t('common.delete')}
             </button>
           </div>
         </div>
@@ -1058,7 +1067,7 @@ export function AssetsPage() {
                   if (target.cloud) void downloadCloudAsset(target.cloud);
                 }}
               >
-                Download to Library
+                {t('paf.assets.downloadToLibrary')}
               </MenuItem>
               <div style={menuDividerStyle} />
               <MenuItem
@@ -1069,7 +1078,7 @@ export function AssetsPage() {
                   void deleteCloudOnlyAsset(target.id);
                 }}
               >
-                Delete from Cloud
+                {t('paf.assets.deleteFromCloud')}
               </MenuItem>
             </>
           ) : (
@@ -1081,7 +1090,7 @@ export function AssetsPage() {
                   void handleDownloadEntryFile(target);
                 }}
               >
-                Download File…
+                {t('paf.assets.downloadFile')}
               </MenuItem>
               <MenuItem
                 onClick={() => {
@@ -1090,7 +1099,7 @@ export function AssetsPage() {
                   void toggleAssetCloudSync(target.id);
                 }}
               >
-                {assetMenu.entry.isSynced ? 'Remove from Cloud' : 'Upload to Cloud'}
+                {assetMenu.entry.isSynced ? t('paf.assets.removeFromCloud') : t('paf.assets.uploadToCloud')}
               </MenuItem>
               <MenuItem
                 onClick={() => {
@@ -1099,7 +1108,7 @@ export function AssetsPage() {
                   void duplicateAsset(target.id);
                 }}
               >
-                Duplicate
+                {t('common.duplicate')}
               </MenuItem>
               <div style={menuDividerStyle} />
               <MenuItem
@@ -1120,7 +1129,7 @@ export function AssetsPage() {
                   });
                 }}
               >
-                Delete
+                {t('common.delete')}
               </MenuItem>
             </>
           )}
@@ -1235,6 +1244,7 @@ function AssetGridCard({
   onAskDelete: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onContextMenu: (e: React.MouseEvent<HTMLDivElement>) => void;
 }) {
+  const t = useT();
   const localThumbUrl = useAssetThumbnailUrl(
     entry.id,
     Boolean(entry.local?.thumbnail),
@@ -1249,10 +1259,12 @@ function AssetGridCard({
 
   const subText = entry.isCloudOnly
     ? downloading
-      ? 'Downloading…'
-      : `In cloud · ${formatBytes(entry.sizeBytes)}`
+      ? t('paf.assets.downloading')
+      : t('paf.assets.inCloudBytes', { size: formatBytes(entry.sizeBytes) })
     : entry.local?.kind === 'svg' && entry.local.variants && entry.local.variants.length > 0
-      ? `${entry.local.variants.length} edit${entry.local.variants.length === 1 ? '' : 's'} · ${formatBytes(entry.sizeBytes)}`
+      ? entry.local.variants.length === 1
+        ? t('paf.assets.editsOneBytes', { size: formatBytes(entry.sizeBytes) })
+        : t('paf.assets.editsManyBytes', { count: entry.local.variants.length, size: formatBytes(entry.sizeBytes) })
       : formatBytes(entry.sizeBytes);
 
   return (
@@ -1264,7 +1276,7 @@ function AssetGridCard({
       <button
         type="button"
         onClick={onSelect}
-        title={entry.isCloudOnly ? `${entry.name} (in cloud — click to download)` : entry.name}
+        title={entry.isCloudOnly ? t('paf.assets.inCloudClickTitle', { name: entry.name }) : entry.name}
         style={{
           width: '100%',
           display: 'flex',
@@ -1354,8 +1366,8 @@ function AssetGridCard({
         <button
           type="button"
           className="gcad-asset-act"
-          aria-label={`Delete ${entry.name}`}
-          title="Delete"
+          aria-label={t('paf.pp.deleteItem', { name: entry.name })}
+          title={t('common.delete')}
           onClick={(e) => {
             e.stopPropagation();
             onAskDelete(e);
@@ -1373,8 +1385,8 @@ function AssetGridCard({
             type="button"
             className="gcad-asset-act"
             disabled={downloading}
-            aria-label={`Download ${entry.name}`}
-            title="Download from cloud"
+            aria-label={t('paf.assets.downloadItemAria', { name: entry.name })}
+            title={t('paf.assets.downloadFromCloudTitle')}
             onClick={(e) => {
               e.stopPropagation();
               onDownload();
@@ -1394,13 +1406,17 @@ function AssetGridCard({
               type="button"
               className="gcad-asset-act"
               disabled={syncing}
-              aria-label={entry.isSynced ? `Remove ${entry.name} from cloud` : `Upload ${entry.name} to cloud`}
+              aria-label={
+                entry.isSynced
+                  ? t('paf.assets.removeFromCloudAria', { name: entry.name })
+                  : t('paf.assets.uploadToCloudAria', { name: entry.name })
+              }
               title={
                 syncing
-                  ? 'Syncing…'
+                  ? t('paf.pp.syncing')
                   : entry.isSynced
-                    ? 'Synced to cloud — click to remove from cloud'
-                    : 'Upload to cloud'
+                    ? t('paf.assets.syncedClickRemove')
+                    : t('paf.assets.uploadToCloud')
               }
               onClick={(e) => {
                 e.stopPropagation();
@@ -1418,8 +1434,8 @@ function AssetGridCard({
             <button
               type="button"
               className="gcad-asset-act"
-              aria-label={`Copy ${entry.name}`}
-              title="Make a copy"
+              aria-label={t('paf.assets.copyItemAria', { name: entry.name })}
+              title={t('paf.assets.makeCopyTitle')}
               onClick={(e) => {
                 e.stopPropagation();
                 onCopy();
@@ -1462,6 +1478,7 @@ function AssetListRow({
   onAskDelete: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onContextMenu: (e: React.MouseEvent<HTMLDivElement>) => void;
 }) {
+  const t = useT();
   const localThumbUrl = useAssetThumbnailUrl(
     entry.id,
     Boolean(entry.local?.thumbnail),
@@ -1483,7 +1500,7 @@ function AssetListRow({
       <button
         type="button"
         onClick={onSelect}
-        title={entry.isCloudOnly ? `${entry.name} (in cloud — click to download)` : entry.name}
+        title={entry.isCloudOnly ? t('paf.assets.inCloudClickTitle', { name: entry.name }) : entry.name}
         style={{
           width: '100%',
           display: 'flex',
@@ -1551,7 +1568,7 @@ function AssetListRow({
             ) : null}
           </span>
           <span style={{ fontSize: 10, color: cssVar('text-muted') }}>
-            {kindBadgeLabel(entry)} · {entry.isCloudOnly ? (downloading ? 'Downloading…' : 'In cloud') : formatBytes(entry.sizeBytes)}
+            {kindBadgeLabel(entry)} · {entry.isCloudOnly ? (downloading ? t('paf.assets.downloading') : t('paf.assets.inCloud')) : formatBytes(entry.sizeBytes)}
           </span>
         </span>
       </button>
@@ -1562,8 +1579,8 @@ function AssetListRow({
             type="button"
             className="gcad-asset-act"
             disabled={downloading}
-            aria-label={`Download ${entry.name}`}
-            title="Download from cloud"
+            aria-label={t('paf.assets.downloadItemAria', { name: entry.name })}
+            title={t('paf.assets.downloadFromCloudTitle')}
             onClick={(e) => {
               e.stopPropagation();
               onDownload();
@@ -1578,8 +1595,12 @@ function AssetListRow({
               type="button"
               className="gcad-asset-act"
               disabled={syncing}
-              aria-label={entry.isSynced ? `Remove ${entry.name} from cloud` : `Upload ${entry.name} to cloud`}
-              title={entry.isSynced ? 'Synced — click to remove from cloud' : 'Upload to cloud'}
+              aria-label={
+                entry.isSynced
+                  ? t('paf.assets.removeFromCloudAria', { name: entry.name })
+                  : t('paf.assets.uploadToCloudAria', { name: entry.name })
+              }
+              title={entry.isSynced ? t('paf.assets.syncedShortClickRemove') : t('paf.assets.uploadToCloud')}
               onClick={(e) => {
                 e.stopPropagation();
                 onToggleCloud();
@@ -1594,8 +1615,8 @@ function AssetListRow({
             <button
               type="button"
               className="gcad-asset-act"
-              aria-label={`Copy ${entry.name}`}
-              title="Make a copy"
+              aria-label={t('paf.assets.copyItemAria', { name: entry.name })}
+              title={t('paf.assets.makeCopyTitle')}
               onClick={(e) => {
                 e.stopPropagation();
                 onCopy();
@@ -1609,8 +1630,8 @@ function AssetListRow({
         <button
           type="button"
           className="gcad-asset-act"
-          aria-label={`Delete ${entry.name}`}
-          title="Delete"
+          aria-label={t('paf.pp.deleteItem', { name: entry.name })}
+          title={t('common.delete')}
           onClick={(e) => {
             e.stopPropagation();
             onAskDelete(e);
@@ -1625,6 +1646,7 @@ function AssetListRow({
 }
 
 function EmptyInspector({ onUpload }: { onUpload: () => void }) {
+  const t = useT();
   return (
     <div
       style={{
@@ -1642,14 +1664,14 @@ function EmptyInspector({ onUpload }: { onUpload: () => void }) {
     >
       <Layers size={34} style={{ opacity: 0.45 }} />
       <div style={{ fontSize: 15, fontWeight: 600, color: cssVar('text') }}>
-        Your Reusable CAD &amp; Vector Asset Library
+        {t('paf.assets.emptyTitle')}
       </div>
       <div style={{ fontSize: 12.5, maxWidth: 420, lineHeight: 1.5 }}>
-        Add SVGs (simplify line counts non-destructively while keeping the original), reference images, or reusable STEP/design parts like screws and brackets.
+        {t('paf.assets.emptyDesc')}
       </div>
       <button type="button" onClick={onUpload} style={primaryBtnStyle}>
         <Plus size={14} />
-        <span>Add SVG, Image, or STEP</span>
+        <span>{t('paf.assets.addBtnLong')}</span>
       </button>
     </div>
   );
@@ -1672,6 +1694,7 @@ function StagedImportInspector({
   onStartResizeRight: (e: React.PointerEvent<HTMLDivElement>) => void;
   onLiveSvgChange?: (next: LiveSvgPreview | null) => void;
 }) {
+  const t = useT();
   const updateStagedSvgOptions = useAssetStore((s) => s.updateStagedSvgOptions);
   const updateStagedSvgPaths = useAssetStore((s) => s.updateStagedSvgPaths);
   const setStagedName = useAssetStore((s) => s.setStagedName);
@@ -1843,7 +1866,7 @@ function StagedImportInspector({
             </div>
             {staged.pixelWidth && staged.pixelHeight ? (
               <div style={{ fontSize: 11.5, color: cssVar('text-muted'), flex: 'none' }}>
-                {staged.pixelWidth} × {staged.pixelHeight} px · Places as a reference canvas on any face or plane
+                {t('paf.assets.imageDimsHint', { w: staged.pixelWidth, h: staged.pixelHeight })}
               </div>
             ) : null}
           </div>
@@ -1881,7 +1904,7 @@ function StagedImportInspector({
                   </span>
                 </div>
                 <div style={{ fontSize: 12, color: cssVar('text-muted'), maxWidth: 360, lineHeight: 1.5 }}>
-                  3D preview is skipped for large files so Kerno only parses and tessellates it once when inserted.
+                  {t('paf.assets.largePreviewSkipped')}
                 </div>
                 <div style={{ display: 'flex', gap: 8, marginTop: 4, flexWrap: 'wrap', justifyContent: 'center' }}>
                   <button
@@ -1900,7 +1923,7 @@ function StagedImportInspector({
                       fontFamily: 'inherit',
                     }}
                   >
-                    Insert into Workspace
+                    {t('paf.assets.insertIntoWorkspace')}
                   </button>
                   <button
                     type="button"
@@ -1918,7 +1941,7 @@ function StagedImportInspector({
                       fontFamily: 'inherit',
                     }}
                   >
-                    Generate 3D Preview Anyway
+                    {t('paf.assets.generatePreviewAnyway')}
                   </button>
                 </div>
               </div>
@@ -1928,7 +1951,9 @@ function StagedImportInspector({
               <Part3dPreview solids={staged.previewSolids} canvasRef={partCanvasRef} fillHeight />
             ) : (
               <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center', color: cssVar('text-muted'), fontSize: 12.5 }}>
-                Native <code style={{ margin: '0 4px' }}>.gcad</code> parametric design ready to save to Assets or open.
+                {t('paf.assets.nativeGcadReadyBefore')}
+                <code style={{ margin: '0 4px' }}>.gcad</code>
+                {t('paf.assets.nativeGcadReadyAfter')}
               </div>
             )}
           </div>
@@ -1938,7 +1963,7 @@ function StagedImportInspector({
       {wide ? (
         <div
           role="separator"
-          aria-label="Resize tool pane"
+          aria-label={t('paf.assets.resizeToolPaneAria')}
           aria-orientation="vertical"
           className="gcad-assets-resizer"
           onPointerDown={onStartResizeRight}
@@ -1972,17 +1997,17 @@ function StagedImportInspector({
         >
           <div style={{ ...controlsCardStyle, display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-              <span style={stagedBadgeStyle}>Import Preview</span>
+              <span style={stagedBadgeStyle}>{t('paf.assets.importPreviewBadge')}</span>
               <button type="button" onClick={clearStaged} style={{ ...miniBtnStyle, height: 24 }}>
                 <X size={12} />
-                <span>Discard</span>
+                <span>{t('paf.pp.discard')}</span>
               </button>
             </div>
             <input
               type="text"
               value={staged.name}
-              aria-label="Asset Name"
-              placeholder="Asset name…"
+              aria-label={t('paf.assets.assetNameAria')}
+              placeholder={t('paf.assets.assetNamePlaceholder')}
               onChange={(e) => setStagedName(e.target.value)}
               style={{ ...textInputStyle, width: '100%', fontWeight: 600 }}
             />
@@ -2027,10 +2052,10 @@ function StagedImportInspector({
               type="button"
               onClick={() => exportSvgTextToFile(staged.name || staged.filename, staged.svgResult!.simplifiedSvg)}
               style={{ ...secondaryBtnStyle, width: '100%', justifyContent: 'center' }}
-              title="Download cleaned/edited SVG to a file on disk"
+              title={t('paf.assets.exportSvgTitle')}
             >
               <Download size={14} />
-              <span>Export Edited .svg</span>
+              <span>{t('paf.assets.exportEditedSvg')}</span>
             </button>
           ) : null}
           {!staged.savedAssetId ? (
@@ -2041,11 +2066,11 @@ function StagedImportInspector({
               style={{ ...secondaryBtnStyle, width: '100%', justifyContent: 'center' }}
             >
               <Save size={14} />
-              <span>Add to Asset Library</span>
+              <span>{t('paf.assets.addToLibrary')}</span>
             </button>
           ) : (
             <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5, fontSize: 12, color: cssVar('accent'), padding: '4px 0' }}>
-              <Check size={14} /> Saved in Assets
+              <Check size={14} /> {t('paf.assets.savedInAssets')}
             </span>
           )}
           {!staged.savedAssetId ? (
@@ -2055,7 +2080,7 @@ function StagedImportInspector({
               onClick={() => void handlePlace(false)}
               style={{ ...secondaryBtnStyle, width: '100%', justifyContent: 'center' }}
             >
-              <span>{staged.kind === 'part' ? 'Insert Without Saving' : 'Place Without Saving'}</span>
+              <span>{staged.kind === 'part' ? t('paf.assets.insertWithoutSaving') : t('paf.assets.placeWithoutSaving')}</span>
             </button>
           ) : null}
           <button
@@ -2064,7 +2089,7 @@ function StagedImportInspector({
             onClick={() => void handlePlace(true)}
             style={{ ...primaryBtnStyle, width: '100%', justifyContent: 'center' }}
           >
-            <span>{staged.kind === 'part' ? 'Save & Add to Workspace' : 'Save & Place on Face'}</span>
+            <span>{staged.kind === 'part' ? t('paf.assets.saveAndAddWorkspace') : t('paf.assets.saveAndPlaceFace')}</span>
           </button>
         </div>
       </div>
@@ -2089,6 +2114,7 @@ function SavedAssetInspector({
   onStartResizeRight: (e: React.PointerEvent<HTMLDivElement>) => void;
   onLiveSvgChange?: (next: LiveSvgPreview | null) => void;
 }) {
+  const t = useT();
   const renameAsset = useAssetStore((s) => s.renameAsset);
   const deleteAsset = useAssetStore((s) => s.deleteAsset);
   const saveSvgVariant = useAssetStore((s) => s.saveSvgVariant);
@@ -2397,13 +2423,15 @@ function SavedAssetInspector({
           <div style={{ ...previewBoxStyle, flex: 1, minHeight: 0, overflow: 'hidden', alignItems: 'stretch' }}>
             {partLoading ? (
               <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center', color: cssVar('text-muted'), fontSize: 13 }}>
-                Loading 3D preview (cached for instant workspace insertion)…
+                {t('paf.assets.loading3dPreview')}
               </div>
             ) : partSolids && partSolids.length > 0 ? (
               <Part3dPreview solids={partSolids} canvasRef={partCanvasRef} fillHeight />
             ) : (
               <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center', color: cssVar('text-muted'), fontSize: 12.5 }}>
-                Saved reusable <code style={{ margin: '0 4px' }}>.{asset.ext || 'krno'}</code> part ready to open or insert.
+                {t('paf.assets.savedPartBefore')}
+                <code style={{ margin: '0 4px' }}>.{asset.ext || 'krno'}</code>
+                {t('paf.assets.savedPartAfter')}
               </div>
             )}
           </div>
@@ -2413,7 +2441,7 @@ function SavedAssetInspector({
       {wide ? (
         <div
           role="separator"
-          aria-label="Resize tool pane"
+          aria-label={t('paf.assets.resizeToolPaneAria')}
           aria-orientation="vertical"
           className="gcad-assets-resizer"
           onPointerDown={onStartResizeRight}
@@ -2450,7 +2478,7 @@ function SavedAssetInspector({
             <input
               type="text"
               value={nameDraft}
-              aria-label="Asset name"
+              aria-label={t('paf.assets.assetNameAria')}
               onChange={(e) => setNameDraft(e.target.value)}
               onBlur={() => {
                 if (nameDraft.trim() && nameDraft.trim() !== asset.name) {
@@ -2468,7 +2496,7 @@ function SavedAssetInspector({
             <div style={{ fontSize: 11, color: cssVar('text-muted') }}>
               {asset.filename} · {formatBytes(asset.sizeBytes)}
               {asset.kind === 'svg' && asset.originalSegmentCount !== undefined
-                ? ` · Orig ${asset.originalSegmentCount} lines`
+                ? t('paf.assets.origLines', { count: asset.originalSegmentCount })
                 : ''}
             </div>
 
@@ -2485,21 +2513,21 @@ function SavedAssetInspector({
                 }}
                 title={
                   !user
-                    ? 'Sign in to sync this asset across devices'
+                    ? t('paf.assets.signInToSync')
                     : asset.cloudSynced
-                      ? 'Synced to cloud — click to remove from cloud storage (keeps local copy)'
-                      : 'Local only — click to sync this asset to cloud'
+                      ? t('paf.assets.syncedKeepLocalTitle')
+                      : t('paf.assets.localOnlySyncTitle')
                 }
               >
                 {asset.cloudSynced ? <Cloud size={12} /> : <CloudOff size={12} />}
                 <span>
                   {syncing
                     ? asset.cloudSynced
-                      ? 'Removing…'
-                      : 'Syncing…'
+                      ? t('paf.assets.removing')
+                      : t('paf.pp.syncing')
                     : asset.cloudSynced
-                      ? 'Cloud Synced'
-                      : 'Sync to Cloud'}
+                      ? t('paf.assets.cloudSynced')
+                      : t('paf.assets.syncToCloud')}
                 </span>
               </button>
 
@@ -2508,7 +2536,7 @@ function SavedAssetInspector({
                   type="button"
                   onClick={() => setConfirmDelete(true)}
                   style={{ ...dangerBtnStyle, height: 30 }}
-                  title="Delete asset"
+                  title={t('paf.assets.deleteAssetTitle')}
                 >
                   <Trash2 size={13} />
                 </button>
@@ -2519,14 +2547,14 @@ function SavedAssetInspector({
                     onClick={() => void deleteAsset(asset.id)}
                     style={{ ...dangerBtnStyle, height: 30, background: cssVar('danger-soft'), fontWeight: 700 }}
                   >
-                    Delete
+                    {t('common.delete')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmDelete(false)}
                     style={{ ...secondaryBtnStyle, height: 30, padding: '0 8px' }}
                   >
-                    Cancel
+                    {t('common.cancel')}
                   </button>
                 </div>
               )}
@@ -2538,10 +2566,10 @@ function SavedAssetInspector({
               {/* Non-destructive Original + Variants selector */}
               <div style={{ ...variantPanelStyle, padding: '10px 12px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
-                  <span style={fieldLabelStyle}>Saved Versions</span>
+                  <span style={fieldLabelStyle}>{t('paf.assets.savedVersions')}</span>
                   <button type="button" onClick={handleStartNewEditFromOriginal} style={miniAccentBtnStyle}>
                     <Sparkles size={11} />
-                    <span>New from Original</span>
+                    <span>{t('paf.assets.newFromOriginal')}</span>
                   </button>
                 </div>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 7 }}>
@@ -2554,7 +2582,9 @@ function SavedAssetInspector({
                     }}
                     style={versionPillStyle(!editingFromOriginal && !asset.activeVariantId)}
                   >
-                    Original ({asset.originalSegmentCount ?? liveSvgResult.originalSegmentCount})
+                    {t('paf.assets.originalCount', {
+                      count: asset.originalSegmentCount ?? liveSvgResult.originalSegmentCount,
+                    })}
                   </button>
                   {(asset.variants ?? []).map((v) => {
                     const isActive = !editingFromOriginal && asset.activeVariantId === v.id;
@@ -2586,7 +2616,7 @@ function SavedAssetInspector({
                         </button>
                         <button
                           type="button"
-                          aria-label={`Delete ${v.name}`}
+                          aria-label={t('paf.pp.deleteItem', { name: v.name })}
                           onClick={() => void deleteSvgVariant(asset.id, v.id)}
                           style={{
                             border: 'none',
@@ -2622,12 +2652,12 @@ function SavedAssetInspector({
               />
 
               <div style={{ ...controlsCardStyle, display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <span style={fieldLabelStyle}>Save Simplified / Cleaned Edit</span>
+                <span style={fieldLabelStyle}>{t('paf.assets.saveEditHeading')}</span>
                 <input
                   type="text"
                   value={variantName}
                   onChange={(e) => setVariantName(e.target.value)}
-                  placeholder={`Name (e.g. Clean ${liveSvgResult.simplifiedSegmentCount} lines)`}
+                  placeholder={t('paf.assets.variantNamePlaceholder', { count: liveSvgResult.simplifiedSegmentCount })}
                   style={{ ...textInputStyle, width: '100%' }}
                 />
                 <div style={{ display: 'flex', gap: 6 }}>
@@ -2635,21 +2665,21 @@ function SavedAssetInspector({
                     type="button"
                     disabled={busy}
                     onClick={() => void handleSaveVariant()}
-                    title="Save as a version inside this asset (keeps original)"
+                    title={t('paf.assets.saveVersionTitle')}
                     style={{ ...secondaryBtnStyle, flex: 1, justifyContent: 'center', minWidth: 0 }}
                   >
                     <Save size={13} />
-                    <span>Save Version</span>
+                    <span>{t('paf.assets.saveVersion')}</span>
                   </button>
                   <button
                     type="button"
                     disabled={busy}
                     onClick={() => void handleSaveAsNewAsset()}
-                    title="Save this edited SVG as a brand-new standalone asset in the left list"
+                    title={t('paf.assets.saveAsNewTitle')}
                     style={{ ...secondaryBtnStyle, flex: 1, justifyContent: 'center', minWidth: 0 }}
                   >
                     <Copy size={13} />
-                    <span>Save as New</span>
+                    <span>{t('paf.assets.saveAsNew')}</span>
                   </button>
                 </div>
               </div>
@@ -2674,10 +2704,10 @@ function SavedAssetInspector({
               type="button"
               onClick={() => exportSvgTextToFile(nameDraft || asset.name, liveSvgResult.simplifiedSvg)}
               style={{ ...secondaryBtnStyle, width: '100%', justifyContent: 'center' }}
-              title="Download cleaned/edited SVG to a file on disk"
+              title={t('paf.assets.exportSvgTitle')}
             >
               <Download size={14} />
-              <span>Export Edited .svg</span>
+              <span>{t('paf.assets.exportEditedSvg')}</span>
             </button>
           ) : null}
           {asset.kind === 'part' && (asset.ext === 'krno' || asset.ext === 'gcad' || asset.ext === 'json') ? (
@@ -2693,7 +2723,7 @@ function SavedAssetInspector({
               }}
               style={{ ...secondaryBtnStyle, width: '100%', justifyContent: 'center' }}
             >
-              <span>Open as Design</span>
+              <span>{t('paf.assets.openAsDesign')}</span>
             </button>
           ) : null}
           <button
@@ -2702,7 +2732,7 @@ function SavedAssetInspector({
             onClick={() => void handlePlace()}
             style={{ ...primaryBtnStyle, width: '100%', justifyContent: 'center' }}
           >
-            <span>{asset.kind === 'part' ? 'Add to Workspace' : 'Place on Face / Plane'}</span>
+            <span>{asset.kind === 'part' ? t('paf.assets.addToWorkspace') : t('paf.assets.placeOnFacePlane')}</span>
           </button>
         </div>
       </div>
@@ -2739,6 +2769,7 @@ function SvgSimplifyControls({
   onChange: (patch: Partial<typeof DEFAULT_EDIT_OPTS>) => void;
   onResetOriginal: () => void;
 }) {
+  const t = useT();
   const reductionPct =
     originalSegments > 0 ? Math.max(0, Math.round((1 - simplifiedSegments / originalSegments) * 100)) : 0;
 
@@ -2746,12 +2777,15 @@ function SvgSimplifyControls({
     <div style={controlsCardStyle}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
         <div style={{ fontSize: 12, fontWeight: 600, color: cssVar('text') }}>
-          <span>{simplifiedSegments} lines</span>
+          <span>{t('paf.assets.linesCount', { count: simplifiedSegments })}</span>
           <span style={{ color: cssVar('text-muted'), fontWeight: 400 }}>
             {' '}
-            (from {originalSegments}
-            {reductionPct > 0 ? `, -${reductionPct}%` : ''}) · {closedLoops} closed loop{closedLoops === 1 ? '' : 's'}
-            {openPaths > 0 ? ` · ${openPaths} open` : ''} · {widthMm.toFixed(1)} × {heightMm.toFixed(1)} mm
+            {t('paf.assets.fromOrig', { count: originalSegments })}
+            {reductionPct > 0 ? `, -${reductionPct}%` : ''}) ·{' '}
+            {closedLoops === 1
+              ? t('paf.assets.closedLoopOne')
+              : t('paf.assets.closedLoopMany', { count: closedLoops })}
+            {openPaths > 0 ? t('paf.assets.openCount', { count: openPaths }) : ''} · {widthMm.toFixed(1)} × {heightMm.toFixed(1)} mm
           </span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -2762,11 +2796,11 @@ function SvgSimplifyControls({
               onChange={(e) => onToggleOriginalOverlay(e.target.checked)}
               style={{ accentColor: cssVar('accent') }}
             />
-            <span>Compare Original</span>
+            <span>{t('paf.assets.compareOriginal')}</span>
           </label>
-          <button type="button" onClick={onResetOriginal} style={miniBtnStyle} title="Restore full original detail">
+          <button type="button" onClick={onResetOriginal} style={miniBtnStyle} title={t('paf.assets.restoreOriginalTitle')}>
             <RotateCcw size={11} />
-            <span>Original Detail</span>
+            <span>{t('paf.assets.originalDetail')}</span>
           </button>
         </div>
       </div>
@@ -2774,7 +2808,7 @@ function SvgSimplifyControls({
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10, marginTop: 10 }}>
         <label style={sliderRowStyle}>
           <div style={sliderLabelStyle}>
-            <span>Resolution / Line Reduction</span>
+            <span>{t('paf.assets.resolutionLabel')}</span>
             <strong>{opts.detail}%</strong>
           </div>
           <input
@@ -2790,7 +2824,7 @@ function SvgSimplifyControls({
 
         <label style={sliderRowStyle}>
           <div style={sliderLabelStyle}>
-            <span>Merge Straight Lines</span>
+            <span>{t('paf.assets.mergeStraight')}</span>
             <strong>{opts.collinearDeg}°</strong>
           </div>
           <input
@@ -2806,7 +2840,7 @@ function SvgSimplifyControls({
 
         <label style={sliderRowStyle}>
           <div style={sliderLabelStyle}>
-            <span>Close Endpoint Gaps</span>
+            <span>{t('paf.assets.closeGaps')}</span>
             <strong>{opts.closeGapMm.toFixed(2)} mm</strong>
           </div>
           <input
@@ -2822,7 +2856,7 @@ function SvgSimplifyControls({
 
         <label style={sliderRowStyle}>
           <div style={sliderLabelStyle}>
-            <span>Filter Tiny Specks</span>
+            <span>{t('paf.assets.filterSpecks')}</span>
             <strong>{opts.minSizeMm.toFixed(1)} mm</strong>
           </div>
           <input
@@ -3203,6 +3237,7 @@ function StagedPartLoadingPanel({
   onInsertNow?: () => void;
   onCancel: () => void;
 }) {
+  const t = useT();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 500);
@@ -3221,14 +3256,14 @@ function StagedPartLoadingPanel({
         : '';
 
   const phaseText = (() => {
-    if (!progress) return 'Parsing & tessellating 3D file…';
+    if (!progress) return t('paf.assets.parsing3d');
     if (progress.currentName && progress.phase === 'parsing') return progress.currentName;
-    if (progress.phase === 'parsing') return 'Parsing STEP geometry…';
+    if (progress.phase === 'parsing') return t('paf.assets.parsingStep');
     if (progress.phase === 'tessellating' && progress.total > 0) {
       const label = progress.currentName ? ` · ${progress.currentName}` : '';
-      return `Tessellating body ${progress.done} of ${progress.total}${label}`;
+      return t('paf.assets.tessellatingBody', { done: progress.done, total: progress.total, label });
     }
-    return 'Finalizing preview…';
+    return t('paf.assets.finalizingPreview');
   })();
 
   const determinate = Boolean(progress && progress.phase === 'tessellating' && progress.total > 0);
@@ -3314,7 +3349,7 @@ function StagedPartLoadingPanel({
 
       {sizeMb >= 10 ? (
         <div style={{ fontSize: 11, color: cssVar('text-faint'), maxWidth: 320, lineHeight: 1.45 }}>
-          Large STEP files can take a moment to parse in browser WASM (cached after the first load).
+          {t('paf.assets.largeStepNote')}
         </div>
       ) : null}
 
@@ -3337,7 +3372,7 @@ function StagedPartLoadingPanel({
               fontFamily: 'inherit',
             }}
           >
-            Insert Now (Skip Preview)
+            {t('paf.assets.insertNowSkipPreview')}
           </button>
         ) : null}
         <button
@@ -3355,7 +3390,7 @@ function StagedPartLoadingPanel({
             fontFamily: 'inherit',
           }}
         >
-          Cancel Preview
+          {t('paf.assets.cancelPreview')}
         </button>
       </div>
     </div>

@@ -40,13 +40,14 @@ import {
   handleSelectAllMouseUp,
 } from './dragInput';
 import { LengthUnitLabel } from './UnitLabel';
+import { useT, type I18nKey } from '../i18n';
 
-const CATEGORY_ORDER: { key: FontCategory; label: string }[] = [
-  { key: 'handwriting', label: 'Cursive & Handwriting' },
-  { key: 'sans', label: 'Sans Serif' },
-  { key: 'serif', label: 'Serif' },
-  { key: 'display', label: 'Display' },
-  { key: 'mono', label: 'Monospace' },
+const CATEGORY_ORDER: { key: FontCategory; labelKey: I18nKey }[] = [
+  { key: 'handwriting', labelKey: 'hudB.text.cat.handwriting' },
+  { key: 'sans', labelKey: 'hudB.text.cat.sans' },
+  { key: 'serif', labelKey: 'hudB.text.cat.serif' },
+  { key: 'display', labelKey: 'hudB.text.cat.display' },
+  { key: 'mono', labelKey: 'hudB.text.cat.mono' },
 ];
 
 const ORDERED_FONTS: FontDef[] = CATEGORY_ORDER.flatMap((cat) =>
@@ -89,6 +90,7 @@ function FontFamilyPicker({
   onPreview: (nextFontId: string) => void;
   onSelect: (nextFontId: string) => void;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [focused, setFocused] = useState(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -238,7 +240,7 @@ function FontFamilyPicker({
           <div
             ref={menuRef}
             role="listbox"
-            aria-label="Font family options"
+            aria-label={t('hudB.text.fontOptionsAria')}
             data-font-picker-menu="true"
             className="gcad-tool-hud-scroll"
             onPointerLeave={(e) => {
@@ -267,8 +269,9 @@ function FontFamilyPicker({
             {CATEGORY_ORDER.map((cat) => {
               const fonts = SKETCH_FONTS.filter((f) => f.category === cat.key);
               if (fonts.length === 0) return null;
+              const catLabel = t(cat.labelKey);
               return (
-                <div key={cat.key} role="group" aria-label={cat.label}>
+                <div key={cat.key} role="group" aria-label={catLabel}>
                   <div
                     style={{
                       padding: '4px 7px 2px',
@@ -280,7 +283,7 @@ function FontFamilyPicker({
                       userSelect: 'none',
                     }}
                   >
-                    {cat.label}
+                    {catLabel}
                   </div>
                   {fonts.map((f) => {
                     const isSelected = committedFontRef.current === f.id;
@@ -364,10 +367,10 @@ function FontFamilyPicker({
         ref={buttonRef}
         type="button"
         role="combobox"
-        aria-label="Font family"
+        aria-label={t('hudB.text.fontFamilyAria')}
         aria-haspopup="listbox"
         aria-expanded={open}
-        title="Click to browse fonts (hover to preview live, Up/Down arrows cycle fonts when focused)"
+        title={t('hudB.text.fontFamilyTip')}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
         onKeyDown={(e) => {
@@ -437,8 +440,8 @@ function FontFamilyPicker({
         <button
           type="button"
           tabIndex={-1}
-          aria-label="Previous font"
-          title="Previous font (Up arrow)"
+          aria-label={t('hudB.text.prevFontAria')}
+          title={t('hudB.text.prevFontTip')}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
             buttonRef.current?.focus();
@@ -451,8 +454,8 @@ function FontFamilyPicker({
         <button
           type="button"
           tabIndex={-1}
-          aria-label="Next font"
-          title="Next font (Down arrow)"
+          aria-label={t('hudB.text.nextFontAria')}
+          title={t('hudB.text.nextFontTip')}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
             buttonRef.current?.focus();
@@ -469,6 +472,7 @@ function FontFamilyPicker({
 }
 
 export function TextHud() {
+  const t = useT();
   const active = useTextSession((s) => s.active);
   const mode = useTextSession((s) => s.mode);
   const activeTextId = useTextSession((s) => s.activeTextId);
@@ -571,10 +575,10 @@ export function TextHud() {
       as="div"
       category={category}
       toolId={isSolid ? 'solidText' : 'text'}
-      title={isSolid ? 'Solid Text' : 'Text'}
+      title={isSolid ? t('hudB.text.solidTitle') : t('hudB.text.title')}
       onClose={cancel}
-      closeLabel={isSolid ? 'Cancel solid text' : 'Cancel text tool'}
-      closeTitle="Cancel (Esc)"
+      closeLabel={isSolid ? t('hudB.text.cancelSolid') : t('hudB.text.cancelSketch')}
+      closeTitle={t('hudB.text.cancelEsc')}
       error={error}
       verticalWidth={292}
     >
@@ -697,6 +701,7 @@ function TextHudBody({
   depthRef: RefObject<HTMLInputElement | null>;
   commitHeight: (rawText?: string) => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
@@ -707,15 +712,15 @@ function TextHudBody({
   const solidStep1Active = !solidTarget;
   const solidStep2Active = solidTarget && !hasPlacedText;
   const solidStep2Label = hasPlacedText
-    ? 'Redraw box'
+    ? t('hudB.text.redrawBox')
     : wrapMode === 'view'
-      ? 'Drag view'
+      ? t('hudB.text.dragView')
       : wrapMode === 'plane'
-        ? 'Drag plane'
-        : 'Drag box';
+        ? t('hudB.text.dragPlane')
+        : t('hudB.text.dragBox');
 
   const stepsControl = isSolid ? (
-    <HudSteps ariaLabel="Solid text selection step">
+    <HudSteps ariaLabel={t('hudB.text.solidStepsAria')}>
       <span
         data-step-state={solidTarget ? 'done' : 'active'}
         style={hudStepSegmentStateStyle('solid', solidStep1Active, solidTarget, false, isVertical)}
@@ -728,8 +733,8 @@ function TextHudBody({
           aria-required={!solidTarget ? true : undefined}
           title={
             solidTarget
-              ? 'Step 1 complete — click to pick a different solid face'
-              : 'Required — Step 1: Click a solid face to start'
+              ? t('hudB.text.step1Done')
+              : t('hudB.text.step1Req')
           }
           style={{
             ...hudStepHitStateBtnStyle('solid', solidStep1Active, solidTarget),
@@ -737,13 +742,13 @@ function TextHudBody({
           }}
         >
           <HudStepBadge step={1} active={solidStep1Active} done={solidTarget} />
-          <span style={hudStepTextStyle}>{solidTarget ? 'Face' : 'Pick face'}</span>
+          <span style={hudStepTextStyle}>{solidTarget ? t('hudB.prim.face') : t('hudB.text.pickFace')}</span>
         </button>
         {solidTarget ? (
           <button
             type="button"
-            aria-label="Clear target face"
-            title="Pick a different solid face"
+            aria-label={t('hudB.text.clearTargetFace')}
+            title={t('hudB.text.pickDifferentFace')}
             onMouseDown={(e) => e.preventDefault()}
             onClick={clearSolidFace}
             style={stepClearBtnStyle}
@@ -765,12 +770,12 @@ function TextHudBody({
           aria-required={!hasPlacedText ? true : undefined}
           title={
             hasPlacedText
-              ? 'Step 2 complete — click to redraw the text box'
+              ? t('hudB.text.step2Done')
               : wrapMode === 'view'
-                ? 'Required — Step 2: Drag a rectangle in this view to project onto the body'
+                ? t('hudB.text.step2ViewReq')
                 : wrapMode === 'plane'
-                  ? 'Required — Step 2: Drag a rectangle on the plane'
-                  : 'Required — Step 2: Drag a rectangle on the body (wraps around edges & curves)'
+                  ? t('hudB.text.step2PlaneReq')
+                  : t('hudB.text.step2WrapReq')
           }
           style={{
             ...hudStepHitStateBtnStyle('solid', solidStep2Active, hasPlacedText),
@@ -783,8 +788,8 @@ function TextHudBody({
         {hasPlacedText ? (
           <button
             type="button"
-            aria-label="Redraw text box"
-            title="Redraw the text placement box"
+            aria-label={t('hudB.text.redrawBoxAria')}
+            title={t('hudB.text.redrawBoxTip')}
             onMouseDown={(e) => e.preventDefault()}
             onClick={redrawSolidBox}
             style={stepClearBtnStyle}
@@ -795,31 +800,31 @@ function TextHudBody({
       </span>
     </HudSteps>
   ) : !hasPlacedText ? (
-    <HudSteps ariaLabel="Text placement step">
+    <HudSteps ariaLabel={t('hudB.text.sketchStepsAria')}>
       <span
         data-step-state="active"
         style={hudStepSegmentStateStyle('sketch', true, false, false, isVertical)}
       >
         <span
           aria-required="true"
-          title="Required — Drag a box or click two corners on the sketch"
+          title={t('hudB.text.sketchStepReq')}
           style={{
             ...hudStepHitStateBtnStyle('sketch', true, false),
             cursor: 'default',
           }}
         >
           <HudStepBadge step={1} active done={false} />
-          <span style={hudStepTextStyle}>Drag box on sketch</span>
+          <span style={hudStepTextStyle}>{t('hudB.text.dragBoxOnSketch')}</span>
         </span>
       </span>
     </HudSteps>
   ) : null;
 
   const mappingGroup = (
-    <HudSection title="Mapping" divided={false}>
+    <HudSection title={t('hudB.text.mapping')} divided={false}>
       <HudPair gap={5} fullWidthInVertical>
         <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
-          <HudSegmented connected ariaLabel="Text mapping mode">
+          <HudSegmented connected ariaLabel={t('hudB.text.mappingAria')}>
             <button
               type="button"
               aria-pressed={isWrappedMapping}
@@ -833,9 +838,9 @@ function TextHudBody({
                 padding: isVertical || isPhoneHorizontal ? '0 6px' : '0 8px',
                 fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
               }}
-              title="Wraps text around curved surfaces, box edges, angled faces, and corners"
+              title={t('hudB.text.wrappedTip')}
             >
-              Wrapped
+              {t('hudB.text.wrapped')}
             </button>
             <button
               type="button"
@@ -848,9 +853,9 @@ function TextHudBody({
                 padding: isVertical || isPhoneHorizontal ? '0 6px' : '0 8px',
                 fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
               }}
-              title="Keeps text flat on the single picked face plane"
+              title={t('hudB.text.planeTip')}
             >
-              Plane
+              {t('hudB.prim.plane')}
             </button>
             <button
               type="button"
@@ -863,9 +868,9 @@ function TextHudBody({
                 padding: isVertical || isPhoneHorizontal ? '0 6px' : '0 8px',
                 fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
               }}
-              title="Projects straight from the current view angle onto visible faces"
+              title={t('hudB.text.projectedTip')}
             >
-              Projected
+              {t('hudB.text.projected')}
             </button>
           </HudSegmented>
         </div>
@@ -881,9 +886,9 @@ function TextHudBody({
               fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
               flex: '0 0 auto',
             }}
-            title="Re-aim projection to current camera angle"
+            title={t('hudB.text.reAimTip')}
           >
-            Re-aim
+            {t('hudB.text.reAim')}
           </button>
         ) : null}
       </HudPair>
@@ -907,8 +912,8 @@ function TextHudBody({
       <textarea
         rows={Math.min(3, Math.max(1, content.split('\n').length))}
         value={content}
-        placeholder="Text (Shift+Enter: line break)"
-        aria-label="Text content"
+        placeholder={t('hudB.text.placeholder')}
+        aria-label={t('hudB.text.contentAria')}
         onChange={(e) => void applyStylePatch({ content: e.target.value })}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey) {
@@ -969,7 +974,7 @@ function TextHudBody({
             opacity: hasBold ? 1 : 0.3,
             cursor: hasBold ? 'pointer' : 'default',
           }}
-          title={hasBold ? 'Bold' : 'Bold not available for this font'}
+          title={hasBold ? t('hudB.text.bold') : t('hudB.text.boldUnavailable')}
         >
           B
         </button>
@@ -995,7 +1000,7 @@ function TextHudBody({
             opacity: hasItalic ? 1 : 0.3,
             cursor: hasItalic ? 'pointer' : 'default',
           }}
-          title={hasItalic ? 'Italic' : 'Italic not available for this font'}
+          title={hasItalic ? t('hudB.text.italic') : t('hudB.text.italicUnavailable')}
         >
           I
         </button>
@@ -1003,12 +1008,12 @@ function TextHudBody({
 
       {hasPlacedText ? (
         <>
-          <HudField label="Height" hideLabelInHorizontal>
+          <HudField label={t('hudB.prim.height')} hideLabelInHorizontal>
             <label style={adaptiveFieldBoxStyle(category, false, layout)}>
-              {!isVertical && <span style={hudUnitStyle}>H</span>}
+              {!isVertical && <span style={hudUnitStyle}>{t('hudB.text.heightShort')}</span>}
               <VariableOfferInput
                 value={sizeMmText}
-                aria-label="Text height (mm)"
+                aria-label={t('hudB.text.heightAria')}
                 onChange={(e) => {
                   const v = e.target.value;
                   setSizeMmText(v);
@@ -1036,8 +1041,8 @@ function TextHudBody({
               <span style={nudgeColStyle}>
                 <button
                   type="button"
-                  aria-label="Increase text size"
-                  title="Increase size (auto-scaled step, Shift for finer)"
+                  aria-label={t('hudB.text.increaseSizeAria')}
+                  title={t('hudB.text.increaseSizeTip')}
                   onClick={(e) => nudgeHeight(heightStep(e.shiftKey))}
                   style={nudgeBtnStyle}
                 >
@@ -1045,8 +1050,8 @@ function TextHudBody({
                 </button>
                 <button
                   type="button"
-                  aria-label="Decrease text size"
-                  title="Decrease size (auto-scaled step, Shift for finer)"
+                  aria-label={t('hudB.text.decreaseSizeAria')}
+                  title={t('hudB.text.decreaseSizeTip')}
                   onClick={(e) => nudgeHeight(-heightStep(e.shiftKey))}
                   style={nudgeBtnStyle}
                 >
@@ -1057,13 +1062,13 @@ function TextHudBody({
           </HudField>
 
           {isSolid && (
-            <HudField label="Extrude" title="Positive = outward emboss, Negative = cut" hideLabelInHorizontal>
-              <label style={adaptiveFieldBoxStyle('solid', false, layout)} title="Positive = outward emboss, Negative = cut">
-                {!isVertical && <span style={hudUnitStyle}>Extrude</span>}
+            <HudField label={t('hudB.text.extrude')} title={t('hudB.text.extrudeTip')} hideLabelInHorizontal>
+              <label style={adaptiveFieldBoxStyle('solid', false, layout)} title={t('hudB.text.extrudeTip')}>
+                {!isVertical && <span style={hudUnitStyle}>{t('hudB.text.extrude')}</span>}
                 <VariableOfferInput
                   ref={depthRef}
                   value={depthText}
-                  aria-label="Extrude depth (mm)"
+                  aria-label={t('hudB.text.extrudeAria')}
                   onChange={(e) => setDepthText(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'ArrowUp') {
@@ -1083,8 +1088,8 @@ function TextHudBody({
                 <span style={nudgeColStyle}>
                   <button
                     type="button"
-                    aria-label="Increase extrude depth"
-                    title="Increase extrude (auto-scaled step, Shift +0.01)"
+                    aria-label={t('hudB.text.increaseExtrudeAria')}
+                    title={t('hudB.text.increaseExtrudeTip')}
                     onClick={(e) => nudgeDepth(depthStep(e.shiftKey))}
                     style={nudgeBtnStyle}
                   >
@@ -1092,8 +1097,8 @@ function TextHudBody({
                   </button>
                   <button
                     type="button"
-                    aria-label="Decrease extrude depth"
-                    title="Decrease extrude (auto-scaled step, Shift -0.01)"
+                    aria-label={t('hudB.text.decreaseExtrudeAria')}
+                    title={t('hudB.text.decreaseExtrudeTip')}
                     onClick={(e) => nudgeDepth(-depthStep(e.shiftKey))}
                     style={nudgeBtnStyle}
                   >
@@ -1104,14 +1109,14 @@ function TextHudBody({
             </HudField>
           )}
 
-          <HudField label="Spacing" hideLabelInHorizontal>
+          <HudField label={t('hudB.pattern.spacing')} hideLabelInHorizontal>
             <label style={adaptiveFieldBoxStyle(category, false, layout)}>
-              {!isVertical && <span style={hudUnitStyle}>Space</span>}
+              {!isVertical && <span style={hudUnitStyle}>{t('hudB.text.spaceShort')}</span>}
               <input
                 type="text"
                 inputMode="decimal"
                 value={String(tracking)}
-                aria-label="Letter spacing (mm)"
+                aria-label={t('hudB.text.letterSpacingAria')}
                 onMouseDown={(e) => handleSelectAllMouseDown(e.currentTarget)}
                 onFocus={(e) => handleSelectAllFocus(e.currentTarget)}
                 onMouseUp={(e) => handleSelectAllMouseUp(e.currentTarget, () => e.preventDefault())}
@@ -1139,8 +1144,8 @@ function TextHudBody({
               <span style={nudgeColStyle}>
                 <button
                   type="button"
-                  aria-label="Increase letter spacing"
-                  title="Increase spacing (+0.05 mm, Shift +0.01)"
+                  aria-label={t('hudB.text.increaseSpacingAria')}
+                  title={t('hudB.text.increaseSpacingTip')}
                   onClick={(e) =>
                     void applyStylePatch({ tracking: Math.round((tracking + spacingStep(e.shiftKey)) * 100) / 100 })
                   }
@@ -1150,8 +1155,8 @@ function TextHudBody({
                 </button>
                 <button
                   type="button"
-                  aria-label="Decrease letter spacing"
-                  title="Decrease spacing (-0.05 mm, Shift -0.01)"
+                  aria-label={t('hudB.text.decreaseSpacingAria')}
+                  title={t('hudB.text.decreaseSpacingTip')}
                   onClick={(e) =>
                     void applyStylePatch({ tracking: Math.round((tracking - spacingStep(e.shiftKey)) * 100) / 100 })
                   }
@@ -1163,14 +1168,14 @@ function TextHudBody({
             </label>
           </HudField>
 
-          <HudField label="Rotation" hideLabelInHorizontal>
+          <HudField label={t('hudB.text.rotation')} hideLabelInHorizontal>
             <label style={adaptiveFieldBoxStyle(category, false, layout)}>
-              {!isVertical && <span style={hudUnitStyle}>Rot</span>}
+              {!isVertical && <span style={hudUnitStyle}>{t('hudB.text.rotShort')}</span>}
               <input
                 type="text"
                 inputMode="decimal"
                 value={String(angleDeg)}
-                aria-label="Text rotation (deg)"
+                aria-label={t('hudB.text.rotationAria')}
                 onMouseDown={(e) => handleSelectAllMouseDown(e.currentTarget)}
                 onFocus={(e) => handleSelectAllFocus(e.currentTarget)}
                 onMouseUp={(e) => handleSelectAllMouseUp(e.currentTarget, () => e.preventDefault())}
@@ -1205,8 +1210,8 @@ function TextHudBody({
               <span style={nudgeColStyle}>
                 <button
                   type="button"
-                  aria-label="Rotate counterclockwise"
-                  title="Rotate +15° (Shift +5°)"
+                  aria-label={t('hudB.text.rotateCcwAria')}
+                  title={t('hudB.text.rotatePlusTip')}
                   onClick={(e) =>
                     void applyStylePatch({ angleDeg: Math.round((angleDeg + (e.shiftKey ? 5 : 15)) * 100) / 100 })
                   }
@@ -1216,8 +1221,8 @@ function TextHudBody({
                 </button>
                 <button
                   type="button"
-                  aria-label="Rotate clockwise"
-                  title="Rotate -15° (Shift -5°)"
+                  aria-label={t('hudB.text.rotateCwAria')}
+                  title={t('hudB.text.rotateMinusTip')}
                   onClick={(e) =>
                     void applyStylePatch({ angleDeg: Math.round((angleDeg - (e.shiftKey ? 5 : 15)) * 100) / 100 })
                   }
@@ -1241,15 +1246,15 @@ function TextHudBody({
             <HudCheckbox
               checked={wrapMode === 'curved'}
               onChange={(on) => setWrapMode(on ? 'curved' : 'flat')}
-              label="Curved letters"
-              title="Bend every letter stroke and top surface to match smooth curves"
+              label={t('hudB.text.curvedLetters')}
+              title={t('hudB.text.curvedLettersTip')}
             />
           ) : null}
           <HudCheckbox
             checked={!meshMode}
             onChange={(on) => setMeshMode(!on)}
-            label="Modeled"
-            title="Build full NURBS B-Rep modeled text instead of fast watertight mesh text"
+            label={t('hudB.text.modeled')}
+            title={t('hudB.text.modeledTip')}
           />
         </div>
       ) : null}
@@ -1262,14 +1267,14 @@ function TextHudBody({
             onClick={commitSolidText}
             title={
               !solidTarget
-                ? 'Pick a solid face first'
+                ? t('hudB.text.pickSolidFaceFirst')
                 : !solidOrLiveText
-                  ? 'Drag a rectangle on the body first'
-                  : 'Create solid text (Enter)'
+                  ? t('hudB.text.dragRectFirst')
+                  : t('hudB.text.createSolidTip')
             }
             style={hudCommitBtnStyle('solid', !canCommitSolid)}
           >
-            OK
+            {t('common.ok')}
           </button>
         </HudActions>
       ) : (
@@ -1277,10 +1282,10 @@ function TextHudBody({
           <button
             type="button"
             onClick={close}
-            title="Done editing text (Enter)"
+            title={t('hudB.text.doneSketchTip')}
             style={hudCommitBtnStyle('sketch', false)}
           >
-            OK
+            {t('common.ok')}
           </button>
         </HudActions>
       )}

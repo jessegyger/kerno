@@ -3,6 +3,7 @@ import { Check, Copy, Cpu, Laptop, Lock, RefreshCw, Server, ShieldAlert, Wifi, W
 import { cssVar } from './theme';
 import { useKernelStore } from '../kernel/client';
 import { isLoopbackHostname } from '../kernel/remoteWorker';
+import { useT } from '../i18n';
 
 interface LanEntry {
   name: string;
@@ -30,6 +31,7 @@ interface NetworkStatus {
 }
 
 export function NetworkSettingsPanel() {
+  const t = useT();
   const [status, setStatus] = useState<NetworkStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [unavailable, setUnavailable] = useState(false);
@@ -326,7 +328,7 @@ export function NetworkSettingsPanel() {
   if (loading) {
     return (
       <div style={cardStyle}>
-        <div style={{ fontSize: 13, color: cssVar('text-muted') }}>Checking local server network status…</div>
+        <div style={{ fontSize: 13, color: cssVar('text-muted') }}>{t('settings.net.checking')}</div>
       </div>
     );
   }
@@ -336,11 +338,10 @@ export function NetworkSettingsPanel() {
       <div style={cardStyle}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
           <Wifi size={16} style={{ color: cssVar('accent') }} />
-          <div style={{ fontSize: 14, fontWeight: 600, color: cssVar('text') }}>Local Network Sharing</div>
+          <div style={{ fontSize: 14, fontWeight: 600, color: cssVar('text') }}>{t('settings.net.localSharingTitle')}</div>
         </div>
         <div style={{ fontSize: 13, color: cssVar('text-muted'), lineHeight: 1.5 }}>
-          You&apos;re currently using the hosted web app. LAN broadcasting, HTTPS, and remote host compute are
-          available when running locally with <code style={codeStyle}>pnpm dev</code>.
+          {t('settings.net.hostedNote')}
         </div>
       </div>
     );
@@ -357,7 +358,7 @@ export function NetworkSettingsPanel() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Laptop size={16} style={{ color: cssVar('accent'), flexShrink: 0 }} />
             <div style={{ fontSize: 14, fontWeight: 600, color: cssVar('text') }}>
-              This Device — Kernel Compute
+              {t('settings.net.deviceComputeTitle')}
             </div>
           </div>
           <span
@@ -372,7 +373,7 @@ export function NetworkSettingsPanel() {
               whiteSpace: 'nowrap',
             }}
           >
-            {onHostMachine ? 'On Host PC' : 'Remote Device (LAN)'}
+            {onHostMachine ? t('settings.net.onHost') : t('settings.net.remoteDevice')}
           </span>
         </div>
 
@@ -417,12 +418,12 @@ export function NetworkSettingsPanel() {
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
               <span style={{ fontSize: 12.5, fontWeight: 600, color: cssVar('text') }}>
-                Onboard (This Device)
+                {t('settings.net.onboardTitle')}
               </span>
               {!wantsRemote ? <Check size={14} style={{ color: cssVar('accent') }} /> : null}
             </div>
             <span style={{ fontSize: 11.5, color: cssVar('text-muted'), lineHeight: 1.35 }}>
-              Runs SMLib WebAssembly locally in this browser.
+              {t('settings.net.onboardDesc')}
             </span>
           </button>
 
@@ -444,7 +445,7 @@ export function NetworkSettingsPanel() {
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
               <span style={{ fontSize: 12.5, fontWeight: 600, color: cssVar('text') }}>
-                Host PC ({status.hostName})
+                {t('settings.net.hostPc', { host: status.hostName })}
               </span>
               {wantsRemote ? <Check size={14} style={{ color: cssVar('accent') }} /> : null}
             </div>
@@ -478,8 +479,8 @@ export function NetworkSettingsPanel() {
             />
             <span>
               {usingRemote
-                ? `Active: Offloading 3D compute to ${status.hostName}`
-                : 'Active: Running locally on this device'}
+                ? t('settings.net.activeRemote', { host: status.hostName })
+                : t('settings.net.activeLocal')}
             </span>
           </div>
           {wantsRemote && !usingRemote ? (
@@ -499,7 +500,7 @@ export function NetworkSettingsPanel() {
                 cursor: 'pointer',
               }}
             >
-              Reconnect Host PC
+              {t('settings.net.reconnectHost')}
             </button>
           ) : null}
         </div>
@@ -526,12 +527,11 @@ export function NetworkSettingsPanel() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
           <Server size={16} style={{ color: cssVar('accent'), flexShrink: 0 }} />
           <div style={{ fontSize: 14, fontWeight: 600, color: cssVar('text') }}>
-            Host Server ({status.hostName})
+            {t('settings.net.hostServer', { host: status.hostName })}
           </div>
         </div>
         <div style={{ fontSize: 12, color: cssVar('text-muted'), marginBottom: 14, lineHeight: 1.45 }}>
-          Controls the computer running Kerno. You can toggle these right from your laptop or tablet without walking
-          over to the host PC.
+          {t('settings.net.hostServerDesc')}
         </div>
 
         {/* Live Host Compute Sharing toggle (no restart required) */}
@@ -552,7 +552,7 @@ export function NetworkSettingsPanel() {
             />
             <div>
               <div style={{ fontSize: 13.5, fontWeight: 600, color: cssVar('text') }}>
-                Share Host CPU for Remote Compute
+                {t('settings.net.shareCpu')}
               </div>
               <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 2 }}>
                 {status.remoteComputeEnabled
@@ -587,7 +587,7 @@ export function NetworkSettingsPanel() {
             )}
             <div>
               <div style={{ fontSize: 13.5, fontWeight: 600, color: cssVar('text') }}>
-                Broadcast on local network (LAN)
+                {t('settings.net.broadcastLan')}
               </div>
               <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 2 }}>
                 {status.lanEnabled
@@ -623,11 +623,10 @@ export function NetworkSettingsPanel() {
             />
             <div>
               <div style={{ fontSize: 13, fontWeight: 600, color: cssVar('text') }}>
-                Enable HTTPS (local self-signed cert)
+                {t('settings.net.enableHttps')}
               </div>
               <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 2 }}>
-                Required by browsers so laptops &amp; tablets on your LAN can save designs and thumbnails locally.
-                When on, plain http:// still answers with a short page that points you to the https:// URL.
+                {t('settings.net.enableHttpsDesc')}
               </div>
             </div>
           </div>
@@ -652,9 +651,9 @@ export function NetworkSettingsPanel() {
           }}
         >
           <div>
-            <div style={{ fontSize: 13, fontWeight: 600, color: cssVar('text') }}>Port</div>
+            <div style={{ fontSize: 13, fontWeight: 600, color: cssVar('text') }}>{t('settings.net.port')}</div>
             <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 2 }}>
-              Default is 5173 (1024–65535)
+              {t('settings.net.portDesc')}
             </div>
           </div>
           <input
@@ -702,7 +701,7 @@ export function NetworkSettingsPanel() {
             }}
           >
             <RefreshCw size={13} />
-            <span>{saving ? 'Restarting…' : 'Apply & Restart'}</span>
+            <span>{saving ? t('settings.net.restarting') : t('settings.net.applyRestart')}</span>
           </button>
 
           {!dirty && !saving ? (
@@ -720,7 +719,7 @@ export function NetworkSettingsPanel() {
                 cursor: 'pointer',
               }}
             >
-              Restart Server
+              {t('settings.net.restartServer')}
             </button>
           ) : null}
         </div>
@@ -737,10 +736,10 @@ export function NetworkSettingsPanel() {
       {status.lanEnabled ? (
         <div style={cardStyle}>
           <div style={{ fontSize: 13, fontWeight: 600, color: cssVar('text'), marginBottom: 4 }}>
-            Open on another device
+            {t('settings.net.openOtherTitle')}
           </div>
           <div style={{ fontSize: 12, color: cssVar('text-muted'), marginBottom: 10 }}>
-            Open this address in a browser on your laptop or tablet on the same network:
+            {t('settings.net.openOtherDesc')}
           </div>
           {status.lanEntries.length > 0 ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -807,7 +806,7 @@ export function NetworkSettingsPanel() {
                       }}
                     >
                       {copied ? <Check size={12} /> : <Copy size={12} />}
-                      <span>{copied ? 'Copied' : 'Copy'}</span>
+                      <span>{copied ? t('common.copied') : t('common.copy')}</span>
                     </button>
                   </div>
                 );
@@ -815,7 +814,7 @@ export function NetworkSettingsPanel() {
             </div>
           ) : (
             <div style={{ fontSize: 12, color: cssVar('text-muted') }}>
-              No active LAN IPv4 address detected.
+              {t('settings.net.noLanIp')}
             </div>
           )}
 
@@ -856,7 +855,7 @@ export function NetworkSettingsPanel() {
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span style={{ fontSize: 14, fontWeight: 600, color: cssVar('text') }}>Keep Host PC Awake</span>
+              <span style={{ fontSize: 14, fontWeight: 600, color: cssVar('text') }}>{t('settings.net.keepAwake')}</span>
               <span
                 style={{
                   fontSize: 10.5,
@@ -868,7 +867,7 @@ export function NetworkSettingsPanel() {
                   color: status.wakeLockActive ? cssVar('accent') : cssVar('text-muted'),
                 }}
               >
-                {status.wakeLockActive ? 'Active' : status.keepHostAwake ? 'Starting…' : 'Off'}
+                {status.wakeLockActive ? t('settings.navPanel.active') : status.keepHostAwake ? t('settings.net.starting') : t('common.off')}
               </span>
             </div>
             <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 4, lineHeight: 1.45 }}>

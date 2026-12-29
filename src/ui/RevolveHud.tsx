@@ -26,22 +26,24 @@ import { VariableOfferInput } from './VariableOfferInput';
 import { OriginPickerMark } from './marks';
 import { cssVar } from './theme';
 import { hudAccent, hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
+import { t as translate, useT } from '../i18n';
 
 function axisLabel(axis: RevolveAxisRef | null): string {
-  if (!axis) return 'Pick axis';
+  if (!axis) return translate('hud.revolve.pickAxis');
   if (axis.kind === 'datum') {
-    if (axis.id === 'dat_axis_x') return 'X Axis';
-    if (axis.id === 'dat_axis_y') return 'Y Axis';
-    if (axis.id === 'dat_axis_z') return 'Z Axis';
-    return 'Axis';
+    if (axis.id === 'dat_axis_x') return translate('hud.revolve.xAxis');
+    if (axis.id === 'dat_axis_y') return translate('hud.revolve.yAxis');
+    if (axis.id === 'dat_axis_z') return translate('hud.revolve.zAxis');
+    return translate('hud.revolve.axis');
   }
-  if (axis.kind === 'edge') return 'Edge';
-  if (axis.kind === 'sketchLine') return 'Line';
-  if (axis.kind === 'cylinderFace') return 'Cyl Axis';
-  return 'Axis';
+  if (axis.kind === 'edge') return translate('hud.revolve.edge');
+  if (axis.kind === 'sketchLine') return translate('hud.revolve.line');
+  if (axis.kind === 'cylinderFace') return translate('hud.revolve.cylAxis');
+  return translate('hud.revolve.axis');
 }
 
 export function RevolveHud() {
+  const t = useT();
   const active = useRevolveStore((s) => s.active);
   const pick = useRevolveStore((s) => s.pick);
   const face = useRevolveStore((s) => s.face);
@@ -98,19 +100,21 @@ export function RevolveHud() {
 
   const hasProfile = selectedCount > 0 || !!face;
   const profileText = face
-    ? 'Face'
+    ? t('hud.common.face')
     : selectedCount > 0
-      ? `${selectedCount} ${selectedCount === 1 ? 'profile' : 'profiles'}`
-      : 'Select profile';
+      ? selectedCount === 1
+        ? t('hud.extrude.profileOne', { count: selectedCount })
+        : t('hud.extrude.profileMany', { count: selectedCount })
+      : t('hud.common.selectProfile');
 
   return (
     <ToolHudShell
       category="solid"
       toolId="revolve"
-      title="Revolve"
+      title={t('hud.revolve.title')}
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel revolve"
+      closeLabel={t('hud.revolve.cancel')}
       error={error}
     >
       <RevolveHudBody
@@ -200,6 +204,7 @@ function RevolveHudBody({
   flip: () => void;
   setOperation: (op: RevolveOperation) => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
@@ -210,7 +215,7 @@ function RevolveHudBody({
   const stepsRow = (
     <HudPair gap={5} fullWidthInVertical>
       <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
-        <HudSteps ariaLabel="Revolve selection step">
+        <HudSteps ariaLabel={t('hud.revolve.selectionStepAria')}>
           <span
             data-step-state={hasProfile ? 'done' : pick === 'profiles' ? 'active' : 'missing'}
             style={hudStepSegmentStateStyle('solid', pick === 'profiles', hasProfile, false, isVertical)}
@@ -224,8 +229,8 @@ function RevolveHudBody({
               style={hudStepHitStateBtnStyle('solid', pick === 'profiles', hasProfile)}
               title={
                 hasProfile
-                  ? 'Step 1 complete — click to add/change profiles'
-                  : 'Required — Step 1: Click sketch loops or a planar solid face'
+                  ? t('hud.revolve.step1Done')
+                  : t('hud.revolve.step1Req')
               }
             >
               <HudStepBadge step={1} active={pick === 'profiles'} done={hasProfile} />
@@ -234,8 +239,8 @@ function RevolveHudBody({
             {hasProfile ? (
               <button
                 type="button"
-                aria-label="Clear profiles"
-                title="Clear selected profiles"
+                aria-label={t('hud.revolve.clearProfilesAria')}
+                title={t('hud.revolve.clearProfilesTitle')}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   clearRegions();
@@ -262,8 +267,8 @@ function RevolveHudBody({
               style={hudStepHitStateBtnStyle('solid', pick === 'axis', !!axis)}
               title={
                 axis
-                  ? 'Step 2 complete — click to change revolve axis'
-                  : 'Required — Step 2: Pick a sketch line, solid edge, cylindrical face, or X/Y/Z axis'
+                  ? t('hud.revolve.step2Done')
+                  : t('hud.revolve.step2Req')
               }
             >
               <HudStepBadge step={2} active={pick === 'axis'} done={!!axis} />
@@ -272,8 +277,8 @@ function RevolveHudBody({
             {axis ? (
               <button
                 type="button"
-                aria-label="Clear axis"
-                title="Clear selected axis"
+                aria-label={t('hud.revolve.clearAxisAria')}
+                title={t('hud.revolve.clearAxisTitle')}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   setAxis(null);
@@ -290,14 +295,14 @@ function RevolveHudBody({
 
       <button
         type="button"
-        aria-label="Toggle origin axes picker"
+        aria-label={t('hud.revolve.toggleOriginAxesAria')}
         aria-pressed={showOriginAxes}
         onMouseDown={(e) => e.preventDefault()}
         onClick={toggleOriginAxes}
         title={
           showOriginAxes
-            ? 'Hide origin X / Y / Z axes'
-            : 'Show origin X / Y / Z axes for picking'
+            ? t('hud.revolve.hideOriginAxesTitle')
+            : t('hud.revolve.showOriginAxesTitle')
         }
         style={{
           width: originBtnSize,
@@ -332,11 +337,11 @@ function RevolveHudBody({
         stepsRow
       )}
 
-      <HudSection title="Extent" divided={isVertical}>
-        <HudSegmented connected ariaLabel="Revolve sides">
+      <HudSection title={t('hud.revolve.extent')} divided={isVertical}>
+        <HudSegmented connected ariaLabel={t('hud.revolve.sidesAria')}>
           {([
-            ['one', '1 Side'],
-            ['two', '2 Sides'],
+            ['one', t('hud.common.oneSide')],
+            ['two', t('hud.common.twoSides')],
           ] as const).map(([id, label]) => (
             <button
               key={id}
@@ -351,14 +356,14 @@ function RevolveHudBody({
           ))}
         </HudSegmented>
 
-        <HudField label={span === 'two' ? 'Angle 1' : 'Angle'} hideLabelInHorizontal>
+        <HudField label={span === 'two' ? t('hud.common.angle1') : t('hud.common.angle')} hideLabelInHorizontal>
           <HudPair gap={4}>
             <label style={adaptiveFieldBoxStyle('solid', angle1Hot, layout)}>
               <VariableOfferInput
                 ref={angle1Ref}
                 value={angle}
                 placeholder="90"
-                aria-label={span === 'two' ? 'Side 1 revolve angle in degrees' : 'Revolve angle in degrees'}
+                aria-label={span === 'two' ? t('hud.revolve.angle1Aria') : t('hud.revolve.angleAria')}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -379,9 +384,9 @@ function RevolveHudBody({
                 padding: '0 7px',
                 flexShrink: 0,
               }}
-              title={span === 'two' ? 'Swap Side 1 and Side 2 angles' : 'Flip revolve direction'}
+              title={span === 'two' ? t('hud.revolve.swapAnglesTitle') : t('hud.revolve.flipDirTitle')}
             >
-              Flip
+              {t('hud.common.flip')}
             </button>
             {span === 'one' ? (
               <>
@@ -394,9 +399,9 @@ function RevolveHudBody({
                     <button
                       key={preset}
                       type="button"
-                      aria-label={`Set angle to ${preset} degrees`}
+                      aria-label={t('hud.revolve.setAngleAria', { deg: preset })}
                       aria-pressed={active}
-                      title={preset === 180 ? '180° (half revolve)' : '360° (full revolve)'}
+                      title={preset === 180 ? t('hud.revolve.halfRevolveTitle') : t('hud.revolve.fullRevolveTitle')}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => {
                         const neg = trimmed.startsWith('-');
@@ -453,13 +458,13 @@ function RevolveHudBody({
         </HudField>
 
         {span === 'two' ? (
-          <HudField label="Angle 2" hideLabelInHorizontal>
+          <HudField label={t('hud.common.angle2')} hideLabelInHorizontal>
             <label style={adaptiveFieldBoxStyle('solid', angle2Hot, layout)}>
               <VariableOfferInput
                 ref={angle2Ref}
                 value={angle2}
                 placeholder="90"
-                aria-label="Side 2 revolve angle in degrees"
+                aria-label={t('hud.revolve.angle2Aria')}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -474,13 +479,13 @@ function RevolveHudBody({
         ) : null}
       </HudSection>
 
-      <HudSection title="Operation">
-        <HudSegmented connected ariaLabel="Revolve operation">
+      <HudSection title={t('hud.common.operation')}>
+        <HudSegmented connected ariaLabel={t('hud.revolve.opAria')}>
           {([
-            ['join', 'Join'],
-            ['cut', 'Cut'],
-            ['intersect', 'Intersect'],
-            ['new', 'New Body'],
+            ['join', t('hud.common.join')],
+            ['cut', t('hud.common.cut')],
+            ['intersect', t('hud.common.intersect')],
+            ['new', t('hud.common.newBody')],
           ] as const).map(([id, label]) => {
             const disabled = (id === 'cut' || id === 'intersect') && !hasBody;
             return (
@@ -515,15 +520,15 @@ function RevolveHudBody({
           style={{ ...hudCommitBtnStyle('solid', !canCommit), height: 26, padding: '0 11px' }}
           title={
             canCommit
-              ? 'Apply revolve (Enter)'
+              ? t('hud.revolve.applyEnter')
               : !hasProfile && !axis
-                ? 'Select a profile and pick an axis first'
+                ? t('hud.revolve.selectBothFirst')
                 : !hasProfile
-                  ? 'Select a profile first'
-                  : 'Pick an axis first'
+                  ? t('hud.revolve.selectProfileFirst')
+                  : t('hud.revolve.pickAxisFirst')
           }
         >
-          OK
+          {t('common.ok')}
         </button>
       </HudActions>
     </>

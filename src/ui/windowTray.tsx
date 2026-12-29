@@ -7,6 +7,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertCircle, CheckCircle2, GripVertical, X } from 'lucide-react';
 import { create } from 'zustand';
+import { useT } from '../i18n';
 import { TIMELINE_HEIGHT_PX } from './chromeLayout';
 import { cssVar } from './theme';
 
@@ -99,14 +100,15 @@ export function TrayPill({
   restoreLabel?: string;
   pillTitle?: string;
 }) {
-  const label = restoreLabel ?? title ?? 'Panel';
+  const t = useT();
+  const label = restoreLabel ?? title ?? t('ws.tray.panel');
   return (
     <div
       role="button"
       tabIndex={0}
       data-window-tray-pill="true"
-      aria-label={`Restore ${label}`}
-      title={pillTitle ?? `Restore ${label}`}
+      aria-label={t('ws.tray.restore', { label })}
+      title={pillTitle ?? t('ws.tray.restore', { label })}
       onClick={(event) => {
         event.stopPropagation();
         onRestore();
@@ -184,8 +186,8 @@ export function TrayPill({
       {onClose ? (
         <button
           type="button"
-          aria-label={`Close ${label}`}
-          title={`Close ${label}`}
+          aria-label={t('ws.tray.close', { label })}
+          title={t('ws.tray.close', { label })}
           onClick={(event) => {
             event.stopPropagation();
             onClose();
@@ -214,6 +216,7 @@ export function TrayPill({
 }
 
 export function MinimizedWindowTray() {
+  const t = useT();
   const setHost = useWindowTrayStore((state) => state.setHost);
   const count = useWindowTrayStore((state) => state.count);
   const outerRef = useRef<HTMLDivElement>(null);
@@ -330,7 +333,7 @@ export function MinimizedWindowTray() {
     >
       <span
         aria-hidden="true"
-        title="Drag to move minimized windows"
+        title={t('ws.tray.dragToMove')}
         style={{
           display: 'inline-flex',
           alignItems: 'center',

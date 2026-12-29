@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, Copy, X } from 'lucide-react';
+import { useT } from '../i18n';
 import { useKernelStore } from '../kernel/client';
 import { useDesignStore } from '../session/designStore';
 import { useFilletStore } from '../solid/filletSession';
@@ -12,6 +13,7 @@ import { ERROR_BOTTOM } from './chromeLayout';
  * The words can be selected. Copy and Dismiss are tiny icons beside it.
  */
 export function ErrorCopy() {
+  const t = useT();
   const activeDesignId = useDesignStore((s) => s.activeId);
   const drawerOpen = useDesignStore((s) => s.drawerOpen);
   const drawerWidth = useDesignStore((s) => s.drawerWidth);
@@ -140,7 +142,7 @@ export function ErrorCopy() {
   return (
     <p
       ref={rootRef}
-      aria-label="Error"
+      aria-label={t('common.error')}
       style={{
         position: 'absolute',
         left: leftExpr,
@@ -165,8 +167,8 @@ export function ErrorCopy() {
       {message}{' '}
       <button
         type="button"
-        aria-label={copied ? 'Copied' : 'Copy error'}
-        title={copied ? 'Copied' : 'Copy'}
+        aria-label={copied ? t('common.copied') : t('ws.errorCopy.copyError')}
+        title={copied ? t('common.copied') : t('common.copy')}
         onClick={copy}
         style={{ ...iconBtnStyle, color: cssVar('text') }}
       >
@@ -174,8 +176,8 @@ export function ErrorCopy() {
       </button>{' '}
       <button
         type="button"
-        aria-label="Dismiss error"
-        title="Dismiss"
+        aria-label={t('ws.errorCopy.dismissError')}
+        title={t('ws.errorCopy.dismiss')}
         onClick={dismiss}
         style={{
           ...iconBtnStyle,

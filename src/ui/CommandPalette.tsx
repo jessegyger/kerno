@@ -6,6 +6,7 @@ import { paletteActions } from './paletteActions';
 import { cssVar } from './theme';
 import { useToolbarStore } from './toolbarStore';
 import { effectiveToolShortcut } from './keybindings';
+import { localizedToolSearchTerms, tSection, tTool, useT } from '../i18n';
 
 interface CommandPaletteProps {
   isOpen: boolean;
@@ -64,14 +65,15 @@ function sectionColor(section: string, toolId?: string): string {
 }
 
 function FamilyBadge({ family }: { family: ToolFamily }) {
+  const t = useT();
   const label =
     family === 'solid'
-      ? 'Solid'
+      ? t('palette.family.solid')
       : family === 'primitives'
-        ? 'Shapes'
+        ? t('palette.family.primitives')
         : family === 'constraints'
-          ? 'Constraints'
-          : 'Sketch';
+          ? t('palette.family.constraints')
+          : t('palette.family.sketch');
   return (
     <span
       title={label}
@@ -99,6 +101,7 @@ function FamilyBadge({ family }: { family: ToolFamily }) {
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose }) => {
+  const t = useT();
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -129,23 +132,33 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
       .filter((tool) => !tool.hidden)
       .map((tool, index) => ({
       id: tool.id,
-      label: tool.label,
-      section: tool.section,
+      label: tTool(tool.id, tool.label),
+      section: tSection(tool.section),
+      rawSection: tool.section,
       family: toolFamily(tool) as ToolFamily | null,
       icon: tool.icon,
       shortcut: effectiveToolShortcut(tool, keybindings),
-      keys: TOOL_ALIASES[tool.id] ?? [tool.id, tool.label.toLowerCase()],
+      keys: [
+        ...(TOOL_ALIASES[tool.id] ?? [tool.id, tool.label.toLowerCase()]),
+        ...localizedToolSearchTerms(tool.id),
+      ],
       run: tool.start,
       index,
     })),
     ...paletteActions().map((action, index) => ({
       id: action.id,
-      label: action.label,
-      section: action.section,
+      label: tTool(action.id, action.label),
+      section: tSection(action.section),
+      rawSection: action.section,
       family: null as ToolFamily | null,
       icon: action.icon ?? null,
       shortcut: '',
-      keys: [action.id, action.label.toLowerCase(), ...action.keywords.map((key) => key.toLowerCase())],
+      keys: [
+        action.id,
+        action.label.toLowerCase(),
+        ...action.keywords.map((key) => key.toLowerCase()),
+        ...localizedToolSearchTerms(action.id),
+      ],
       run: action.run,
       index: 500 + index,
     })),
@@ -200,7 +213,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
       <input
         ref={inputRef}
         value={query}
-        placeholder="Search tools..."
+        placeholder={t('palette.placeholder')}
         onChange={(e) => setQuery(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') {

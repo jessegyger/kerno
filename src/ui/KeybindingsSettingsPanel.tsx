@@ -21,6 +21,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { sketchSections } from '../sketch/registry';
+import { tSection, tTool, useLocale, useT } from '../i18n';
 import { cssVar } from './theme';
 import { useToolbarStore } from './toolbarStore';
 import {
@@ -82,6 +83,8 @@ function systemActionIcon(id: SystemActionId): ReactNode {
 }
 
 export function KeybindingsSettingsPanel() {
+  const t = useT();
+  const locale = useLocale();
   const keybindings = useToolbarStore((s) => s.keybindings);
   const setKeybindings = useToolbarStore((s) => s.setKeybindings);
   const addKeybinding = useToolbarStore((s) => s.addKeybinding);
@@ -95,10 +98,12 @@ export function KeybindingsSettingsPanel() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const allSections = useMemo(() => {
+    const navLabel = t('settings.kb.section.navigation');
+    const editLabel = t('settings.kb.section.edit');
     const navRows: BindableRow[] = SYSTEM_KEYBINDING_ACTIONS.filter((a) => a.section === 'Navigation').map((a) => ({
       id: a.id,
       label: a.label,
-      section: 'Navigation',
+      section: navLabel,
       icon: systemActionIcon(a.id),
       defaults: [...a.defaults],
       hint: a.hint,
@@ -106,27 +111,30 @@ export function KeybindingsSettingsPanel() {
     const editRows: BindableRow[] = SYSTEM_KEYBINDING_ACTIONS.filter((a) => a.section === 'Edit').map((a) => ({
       id: a.id,
       label: a.label,
-      section: 'Edit & General',
+      section: editLabel,
       icon: systemActionIcon(a.id),
       defaults: [...a.defaults],
       hint: a.hint,
     }));
-    const toolSecs = sketchSections().map((sec) => ({
-      section: sec.section === 'Draw' ? 'Sketch' : sec.section,
-      rows: sec.tools.map<BindableRow>((tool) => ({
-        id: tool.id,
-        label: tool.label,
-        section: sec.section === 'Draw' ? 'Sketch' : sec.section,
-        icon: tool.icon,
-        defaults: effectiveToolBindings(tool, {}),
-      })),
-    }));
+    const toolSecs = sketchSections().map((sec) => {
+      const secName = tSection(sec.section === 'Draw' ? 'Sketch' : sec.section);
+      return {
+        section: secName,
+        rows: sec.tools.map<BindableRow>((tool) => ({
+          id: tool.id,
+          label: tTool(tool.id, tool.label),
+          section: secName,
+          icon: tool.icon,
+          defaults: effectiveToolBindings(tool, {}),
+        })),
+      };
+    });
     return [
-      { section: 'Navigation', rows: navRows },
-      { section: 'Edit & General', rows: editRows },
+      { section: navLabel, rows: navRows },
+      { section: editLabel, rows: editRows },
       ...toolSecs,
     ];
-  }, []);
+  }, [locale, t]);
 
   const bindingsForRow = useCallback(
     (row: BindableRow): string[] => {
@@ -306,9 +314,9 @@ export function KeybindingsSettingsPanel() {
       <section style={cardStyle}>
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
           <div>
-            <div style={cardTitleStyle}>Keybindings, Mouse &amp; S Pen Controls</div>
+            <div style={cardTitleStyle}>{t('settings.kb.title')}</div>
             <div style={cardSubStyle}>
-              Assign one or multiple bindings to any command — keyboard keys/chords, extra mouse buttons (Middle, Back, Forward), or your Samsung S Pen side button. Click <strong>+</strong> to add another binding without replacing existing ones. Saved with your Layout Export &amp; Synced Cloud Profile.
+              {t('settings.kb.sub')}
             </div>
           </div>
           <div style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 8, flexShrink: 0 }}>
@@ -321,7 +329,7 @@ export function KeybindingsSettingsPanel() {
               style={secondaryBtnStyle}
             >
               <Sparkles size={13} />
-              <span>Fusion 360 Defaults</span>
+              <span>{t('settings.kb.fusionDefaults')}</span>
             </button>
             <button
               type="button"
@@ -337,7 +345,7 @@ export function KeybindingsSettingsPanel() {
               }}
             >
               <RotateCcw size={13} />
-              <span>Reset All</span>
+              <span>{t('settings.kb.resetAll')}</span>
             </button>
           </div>
         </div>
@@ -359,8 +367,8 @@ export function KeybindingsSettingsPanel() {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter commands, keys, or buttons (e.g. Orbit, Pan, Undo, Line, S Pen)…"
-            aria-label="Filter keybindings"
+            placeholder={t('settings.kb.filterPlaceholder')}
+            aria-label={t('settings.kb.filterPlaceholder')}
             style={{
               width: '100%',
               height: 34,
@@ -414,7 +422,7 @@ export function KeybindingsSettingsPanel() {
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
               <div style={{ fontSize: 12, fontWeight: 600, color: cssVar('text') }}>
-                Listening for <span style={{ color: cssVar('accent') }}>{recording.label}</span> — press a key/chord, mouse button, or S Pen side button…
+                {t('settings.kb.listening', { label: recording.label })}
               </div>
               <button
                 type="button"
@@ -427,11 +435,11 @@ export function KeybindingsSettingsPanel() {
                 }}
               >
                 <X size={12} />
-                <span>Cancel</span>
+                <span>{t('common.cancel')}</span>
               </button>
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-              <span style={{ fontSize: 11, color: cssVar('text-muted') }}>Quick pick:</span>
+              <span style={{ fontSize: 11, color: cssVar('text-muted') }}>{t('settings.kb.quickPick')}</span>
               {(
                 [
                   { token: 'Pen:Side', icon: <PenTool size={11} /> },
@@ -522,7 +530,7 @@ export function KeybindingsSettingsPanel() {
                       }}
                     >
                       <AlertTriangle size={12} />
-                      <span>Conflict</span>
+                      <span>{t('settings.kb.conflict')}</span>
                     </span>
                   ) : null}
 
@@ -592,7 +600,7 @@ export function KeybindingsSettingsPanel() {
                           >
                             {!isReplacingThis && isPen ? <PenTool size={11} /> : null}
                             {!isReplacingThis && isPointer && !isPen ? <Mouse size={11} /> : null}
-                            <span>{isReplacingThis ? 'Press…' : formatBindingLabel(binding)}</span>
+                            <span>{isReplacingThis ? t('settings.kb.press') : formatBindingLabel(binding)}</span>
                           </button>
                           <button
                             type="button"
@@ -669,9 +677,9 @@ export function KeybindingsSettingsPanel() {
                     >
                       <Plus size={12} />
                       {isRecordingRow && recording.replaceIndex === null ? (
-                        <span>Press…</span>
+                        <span>{t('settings.kb.press')}</span>
                       ) : bindings.length === 0 ? (
-                        <span>Add</span>
+                        <span>{t('settings.kb.add')}</span>
                       ) : null}
                     </button>
 

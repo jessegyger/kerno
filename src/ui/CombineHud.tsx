@@ -30,13 +30,15 @@ import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
 import { LengthUnitLabel } from './UnitLabel';
+import { t as translate, useT } from '../i18n';
 
 export function combineTargetChipLabel(targetId: string | null, targetName?: string): string {
-  if (!targetId) return 'Target (0/1)';
-  return targetName ? `Target: ${targetName}` : 'Target (1)';
+  if (!targetId) return translate('hud.combine.targetEmpty');
+  return targetName ? translate('hud.combine.targetNamed', { name: targetName }) : translate('hud.combine.targetOne');
 }
 
 export function CombineHud() {
+  const t = useT();
   const active = useCombineStore((s) => s.active);
   const committing = useCombineStore((s) => s.committing);
   const pick = useCombineStore((s) => s.pick);
@@ -79,15 +81,15 @@ export function CombineHud() {
   const targetName = targetId
     ? browserBodyRows(bodies, solids, generation).find((b) => b.id === targetId)?.name
     : undefined;
-  const targetLabel = targetId ? combineTargetChipLabel(targetId, targetName) : 'Select target';
+  const targetLabel = targetId ? combineTargetChipLabel(targetId, targetName) : t('hud.combine.selectTarget');
   const canCommit = targetBodies.length > 0 && toolBodies.length > 0;
   const displayError = error ?? previewError;
 
   const copyBtn = displayError ? (
     <button
       type="button"
-      aria-label={copiedError ? 'Copied error' : 'Copy error'}
-      title={copiedError ? 'Copied' : 'Copy error message'}
+      aria-label={copiedError ? t('hud.combine.copiedErrorAria') : t('hud.combine.copyErrorAria')}
+      title={copiedError ? t('common.copied') : t('hud.combine.copyErrorTitle')}
       onMouseDown={(event) => event.preventDefault()}
       onClick={async () => {
         try {
@@ -108,10 +110,10 @@ export function CombineHud() {
     <ToolHudShell
       category="solid"
       toolId="combine"
-      title="Combine"
+      title={t('hud.combine.title')}
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel combine"
+      closeLabel={t('hud.combine.cancel')}
       error={displayError}
       errorActions={copyBtn}
     >
@@ -202,13 +204,14 @@ function CombineHudBody({
   clearTools: () => void;
   setClearanceHot: (hot: boolean) => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
 
   const stepsRow = (
     <div style={isVertical ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
-      <HudSteps ariaLabel="Combine selection step">
+      <HudSteps ariaLabel={t('hud.combine.selectionStepAria')}>
         <span
           data-step-state={targetCount > 0 ? 'done' : pick === 'target' ? 'active' : 'missing'}
           style={hudStepSegmentStateStyle('solid', pick === 'target', targetCount > 0, false, isVertical)}
@@ -222,8 +225,8 @@ function CombineHudBody({
             style={hudStepHitStateBtnStyle('solid', pick === 'target', targetCount > 0)}
             title={
               targetCount > 0
-                ? 'Step 1 complete — click to change target body'
-                : 'Required — Step 1: Select target body (Tab to switch)'
+                ? t('hud.combine.step1Done')
+                : t('hud.combine.step1Req')
             }
           >
             <HudStepBadge step={1} active={pick === 'target'} done={targetCount > 0} />
@@ -232,8 +235,8 @@ function CombineHudBody({
           {targetCount > 0 && (
             <button
               type="button"
-              aria-label="Clear target body"
-              title="Clear target body"
+              aria-label={t('hud.combine.clearTarget')}
+              title={t('hud.combine.clearTarget')}
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 event.preventDefault();
@@ -260,20 +263,20 @@ function CombineHudBody({
             style={hudStepHitStateBtnStyle('solid', pick === 'tool', toolCount > 0)}
             title={
               toolCount > 0
-                ? `Step 2 complete (${toolCount} selected) — click to add/change tool bodies`
-                : 'Required — Step 2: Select tool bodies (Tab to switch)'
+                ? t('hud.combine.step2Done', { count: toolCount })
+                : t('hud.combine.step2Req')
             }
           >
             <HudStepBadge step={2} active={pick === 'tool'} done={toolCount > 0} />
             <span style={hudStepTextStyle}>
-              {toolCount > 0 ? `Tools (${toolCount})` : 'Select tools'}
+              {toolCount > 0 ? t('hud.combine.toolsCount', { count: toolCount }) : t('hud.combine.selectTools')}
             </span>
           </button>
           {toolCount > 0 && (
             <button
               type="button"
-              aria-label="Clear tool bodies"
-              title="Clear tool bodies"
+              aria-label={t('hud.combine.clearTools')}
+              title={t('hud.combine.clearTools')}
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 event.preventDefault();
@@ -291,14 +294,14 @@ function CombineHudBody({
   );
 
   const commitTitle = committing
-    ? 'Applying combine…'
+    ? t('hud.combine.applying')
     : canCommit
-      ? 'Apply combine (Enter)'
+      ? t('hud.combine.applyEnter')
       : targetCount === 0 && toolCount === 0
-        ? 'Select a target body and tool bodies first'
+        ? t('hud.combine.selectBothFirst')
         : targetCount === 0
-          ? 'Select a target body first'
-          : 'Select tool bodies first';
+          ? t('hud.combine.selectTargetFirst')
+          : t('hud.combine.selectToolsFirst');
 
   return (
     <>
@@ -310,13 +313,13 @@ function CombineHudBody({
         stepsRow
       )}
 
-      <HudSection title="Operation" divided={isVertical}>
-        <HudSegmented connected ariaLabel="Combine operation">
+      <HudSection title={t('hud.common.operation')} divided={isVertical}>
+        <HudSegmented connected ariaLabel={t('hud.combine.opAria')}>
           {(
             [
-              ['join', 'Join'],
-              ['cut', 'Cut'],
-              ['intersect', 'Intersect'],
+              ['join', t('hud.common.join')],
+              ['cut', t('hud.common.cut')],
+              ['intersect', t('hud.common.intersect')],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -336,8 +339,8 @@ function CombineHudBody({
       <HudCheckbox
         checked={keepTools}
         onChange={setKeepTools}
-        label="Keep Tools"
-        title="Keep tool bodies in the model after combining"
+        label={t('hud.combine.keepTools')}
+        title={t('hud.combine.keepToolsTitle')}
       />
 
       {operation === 'cut' && (
@@ -345,18 +348,18 @@ function CombineHudBody({
           <HudCheckbox
             checked={clearanceEnabled}
             onChange={setClearanceEnabled}
-            label="Clearance"
-            title="Offset tool body faces outward before cutting to add fit clearance"
+            label={t('hud.combine.clearance')}
+            title={t('hud.combine.clearanceTitle')}
           />
 
           {clearanceEnabled && (
             <>
-              <HudField label="Offset" hideLabelInHorizontal>
+              <HudField label={t('hud.common.offset')} hideLabelInHorizontal>
                 <label style={adaptiveFieldBoxStyle('solid', clearanceHot, layout)}>
                   <VariableOfferInput
                     value={clearance.replace(/\s*mm$/i, '')}
                     placeholder="0.1"
-                    aria-label="Cut clearance in millimeters"
+                    aria-label={t('hud.combine.clearanceAria')}
                     inputMode="decimal"
                     autoComplete="off"
                     spellCheck={false}
@@ -381,8 +384,8 @@ function CombineHudBody({
                   <span style={stepperColStyle}>
                     <button
                       type="button"
-                      aria-label="Increase clearance by 0.01 mm"
-                      title="Increase by 0.01 mm"
+                      aria-label={t('hud.combine.incClearanceAria')}
+                      title={t('hud.combine.incClearanceTitle')}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => stepClearance(0.01)}
                       style={stepperBtnStyle(true)}
@@ -391,8 +394,8 @@ function CombineHudBody({
                     </button>
                     <button
                       type="button"
-                      aria-label="Decrease clearance by 0.01 mm"
-                      title="Decrease by 0.01 mm"
+                      aria-label={t('hud.combine.decClearanceAria')}
+                      title={t('hud.combine.decClearanceTitle')}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => stepClearance(-0.01)}
                       style={stepperBtnStyle(false)}
@@ -407,17 +410,38 @@ function CombineHudBody({
                 const hasFilament = printProfile && profileMaterials(printProfile).length > 0;
                 const presets = hasFilament
                   ? ([
-                      ['Snug', printProfile.material.clearanceSnugMm, `${printProfile.material.name} snug clearance`],
-                      ['Std', printProfile.material.clearanceStandardMm, `${printProfile.material.name} standard clearance`],
-                      ['Loose', printProfile.material.clearanceLooseMm, `${printProfile.material.name} loose clearance`],
+                      [
+                        t('hud.combine.presetSnug'),
+                        printProfile.material.clearanceSnugMm,
+                        t('hud.combine.matSnugTip', {
+                          name: printProfile.material.name,
+                          mm: printProfile.material.clearanceSnugMm,
+                        }),
+                      ],
+                      [
+                        t('hud.combine.presetStd'),
+                        printProfile.material.clearanceStandardMm,
+                        t('hud.combine.matStdTip', {
+                          name: printProfile.material.name,
+                          mm: printProfile.material.clearanceStandardMm,
+                        }),
+                      ],
+                      [
+                        t('hud.combine.presetLoose'),
+                        printProfile.material.clearanceLooseMm,
+                        t('hud.combine.matLooseTip', {
+                          name: printProfile.material.name,
+                          mm: printProfile.material.clearanceLooseMm,
+                        }),
+                      ],
                     ] as const)
                   : ([
-                      ['Snug', 0.15, 'Snug 3D-print clearance (0.15 mm)'],
-                      ['Std', 0.2, 'Standard 3D-print clearance (0.2 mm)'],
-                      ['Loose', 0.35, 'Loose 3D-print clearance (0.35 mm)'],
+                      [t('hud.combine.presetSnug'), 0.15, t('hud.combine.defSnugTip')],
+                      [t('hud.combine.presetStd'), 0.2, t('hud.combine.defStdTip')],
+                      [t('hud.combine.presetLoose'), 0.35, t('hud.combine.defLooseTip')],
                     ] as const);
                 return (
-                  <HudSegmented connected ariaLabel="Cut clearance presets">
+                  <HudSegmented connected ariaLabel={t('hud.combine.presetsAria')}>
                     {presets.map(([label, mm, tip]) => {
                       const num = Number.parseFloat(clearance);
                       const isActive = Number.isFinite(num) && Math.abs(num - mm) < 1e-4;
@@ -426,7 +450,7 @@ function CombineHudBody({
                           key={label}
                           type="button"
                           aria-pressed={isActive}
-                          title={`${tip} (${mm} mm)`}
+                          title={tip}
                           onMouseDown={(event) => event.preventDefault()}
                           onClick={() => setClearance(String(mm))}
                           style={adaptiveModeBtnStyle('solid', isActive, layout, {
@@ -443,16 +467,16 @@ function CombineHudBody({
                 );
               })()}
 
-              <HudSegmented connected ariaLabel="Clearance scope">
+              <HudSegmented connected ariaLabel={t('hud.combine.scopeAria')}>
                 <button
                   type="button"
                   aria-pressed={clearanceScope === 'all'}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => setClearanceScope('all')}
                   style={adaptiveModeBtnStyle('solid', clearanceScope === 'all', layout, { height: 26 })}
-                  title="Apply clearance to all faces of tool bodies"
+                  title={t('hud.combine.allFacesTitle')}
                 >
-                  All Faces
+                  {t('hud.combine.allFaces')}
                 </button>
                 <button
                   type="button"
@@ -460,16 +484,16 @@ function CombineHudBody({
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => setClearanceScope('faces')}
                   style={adaptiveModeBtnStyle('solid', clearanceScope === 'faces', layout, { height: 26 })}
-                  title="Pick specific faces on tool bodies to offset"
+                  title={t('hud.combine.pickFacesTitle')}
                 >
-                  Pick Faces
+                  {t('hud.combine.pickFaces')}
                 </button>
               </HudSegmented>
 
               {clearanceScope === 'faces' && (
                 <HudPair fullWidthInVertical>
                   <div style={isVertical ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
-                    <HudSteps ariaLabel="Clearance face selection">
+                    <HudSteps ariaLabel={t('hud.combine.clearanceFaceAria')}>
                       <span
                         data-step-state={
                           clearanceFacesCount > 0
@@ -497,7 +521,7 @@ function CombineHudBody({
                             pick === 'clearanceFaces',
                             clearanceFacesCount > 0,
                           )}
-                          title="Click faces on tool bodies in the viewport"
+                          title={t('hud.combine.clearanceFaceTitle')}
                         >
                           <HudStepBadge
                             step={1}
@@ -506,15 +530,15 @@ function CombineHudBody({
                           />
                           <span style={hudStepTextStyle}>
                             {clearanceFacesCount > 0
-                              ? `Faces (${clearanceFacesCount})`
-                              : 'Select Faces'}
+                              ? t('hud.common.facesCount', { count: clearanceFacesCount })
+                              : t('hud.combine.selectFacesCap')}
                           </span>
                         </button>
                         {clearanceFacesCount > 0 && (
                           <button
                             type="button"
-                            aria-label="Clear picked clearance faces"
-                            title="Clear picked clearance faces"
+                            aria-label={t('hud.combine.clearPickedFaces')}
+                            title={t('hud.combine.clearPickedFaces')}
                             onMouseDown={(event) => event.preventDefault()}
                             onClick={(event) => {
                               event.preventDefault();
@@ -537,13 +561,13 @@ function CombineHudBody({
           {previewBusy && (
             <span
               role="status"
-              aria-label="Updating cut preview"
-              title="Updating cut preview…"
+              aria-label={t('hud.combine.updatingPreviewAria')}
+              title={t('hud.combine.updatingPreviewTitle')}
               style={previewBusyRowStyle}
             >
               <style>{`@keyframes gcad-combine-spin { to { transform: rotate(360deg); } }`}</style>
               <span aria-hidden="true" style={spinnerStyle} />
-              <span>Preview…</span>
+              <span>{t('hud.combine.previewBusy')}</span>
             </span>
           )}
         </HudSection>
@@ -556,7 +580,7 @@ function CombineHudBody({
           style={commitBtnStyle(!canCommit || committing)}
           title={commitTitle}
         >
-          {committing ? 'Applying…' : 'OK'}
+          {committing ? t('hud.combine.applyingBtn') : t('common.ok')}
         </button>
       </HudActions>
     </>

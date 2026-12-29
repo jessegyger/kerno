@@ -8,6 +8,7 @@ import {
   type OverallResolutionPreset,
 } from '../kernel/tessQuality';
 import { useSettingsStore } from './settingsStore';
+import { useT } from '../i18n';
 import { cssVar } from './theme';
 
 const sectionTitleStyle: CSSProperties = {
@@ -26,6 +27,7 @@ const cardGridStyle: CSSProperties = {
 };
 
 export function GraphicsSettingsPanel() {
+  const t = useT();
   const quality = useSettingsStore((s) => s.graphicsQuality);
   const setGraphicsQuality = useSettingsStore((s) => s.setGraphicsQuality);
   const resetGraphicsQuality = useSettingsStore((s) => s.resetGraphicsQuality);
@@ -68,10 +70,10 @@ export function GraphicsSettingsPanel() {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
         <div>
           <div style={{ fontSize: 15, fontWeight: 600, color: cssVar('text') }}>
-            Display &amp; Tessellation Resolution
+            {t('settings.graphics.title')}
           </div>
           <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 2 }}>
-            Changes apply live with no restart. Smooth vertex normals keep shaded faces clean even at faster settings.
+            {t('settings.graphics.subtitle')}
           </div>
         </div>
         {!isDefault && (
@@ -93,14 +95,14 @@ export function GraphicsSettingsPanel() {
             }}
           >
             <RotateCcw size={13} />
-            Reset
+            {t('common.reset')}
           </button>
         )}
       </div>
 
       {/* 5 Overall Resolution Presets */}
       <div>
-        <div style={sectionTitleStyle}>Overall Resolution</div>
+        <div style={sectionTitleStyle}>{t('settings.graphics.overall')}</div>
         <div style={cardGridStyle}>
           {OVERALL_RESOLUTION_PRESETS.map((preset) => {
             const selected = !quality.customEnabled && quality.overallPreset === preset.id;
@@ -145,7 +147,7 @@ export function GraphicsSettingsPanel() {
 
       {/* Live Drag / Move Resolution */}
       <div>
-        <div style={sectionTitleStyle}>Live Drag Resolution (Fillet, Chamfer, Face Pull)</div>
+        <div style={sectionTitleStyle}>{t('settings.graphics.liveDrag')}</div>
         <div style={cardGridStyle}>
           {DRAG_RESOLUTION_PRESETS.map((preset) => {
             const selected = !quality.customEnabled && quality.dragPreset === preset.id;
@@ -200,10 +202,10 @@ export function GraphicsSettingsPanel() {
         />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
           <span style={{ fontSize: 13, fontWeight: 500, color: cssVar('text') }}>
-            Smart Crisp Edges During Drag
+            {t('settings.graphics.crispEdges.title')}
           </span>
           <span style={{ fontSize: 11, color: cssVar('text-muted') }}>
-            Keeps silhouette and crease edge lines smoothly sampled even when shaded face triangles use a coarser drag resolution.
+            {t('settings.graphics.crispEdges.body')}
           </span>
         </div>
       </label>
@@ -223,10 +225,10 @@ export function GraphicsSettingsPanel() {
         <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer', gap: 12 }}>
           <div>
             <div style={{ fontSize: 13, fontWeight: 600, color: cssVar('text') }}>
-              Manual / Custom Tessellation Sliders
+              {t('settings.graphics.custom.title')}
             </div>
             <div style={{ fontSize: 11, color: cssVar('text-muted') }}>
-              Drag all the way up to 60° / 2.5 mm to test ultra-coarse meshing live and fine-tune your own settings.
+              {t('settings.graphics.custom.body')}
             </div>
           </div>
           <input
@@ -241,7 +243,8 @@ export function GraphicsSettingsPanel() {
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               <span style={{ fontSize: 11, color: cssVar('text-muted') }}>
-                Overall Facet Angle: <strong style={{ color: cssVar('text') }}>{quality.customOverallAngleDeg.toFixed(1)}°</strong>
+                {t('settings.graphics.custom.overallAngle')}{' '}
+                <strong style={{ color: cssVar('text') }}>{quality.customOverallAngleDeg.toFixed(1)}°</strong>
               </span>
               <input
                 type="range"
@@ -256,9 +259,9 @@ export function GraphicsSettingsPanel() {
 
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               <span style={{ fontSize: 11, color: cssVar('text-muted') }}>
-                Overall Chordal Tolerance:{' '}
+                {t('settings.graphics.custom.overallTol')}{' '}
                 <strong style={{ color: cssVar('text') }}>
-                  {quality.customOverallTolMm === null ? 'Auto' : `${quality.customOverallTolMm.toFixed(2)} mm`}
+                  {quality.customOverallTolMm === null ? t('common.auto') : `${quality.customOverallTolMm.toFixed(2)} mm`}
                 </strong>
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -288,14 +291,15 @@ export function GraphicsSettingsPanel() {
                     cursor: 'pointer',
                   }}
                 >
-                  {quality.customOverallTolMm === null ? 'Manual' : 'Auto'}
+                  {quality.customOverallTolMm === null ? t('settings.graphics.custom.manual') : t('common.auto')}
                 </button>
               </div>
             </label>
 
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               <span style={{ fontSize: 11, color: cssVar('text-muted') }}>
-                Drag Facet Angle: <strong style={{ color: cssVar('text') }}>{quality.customDragAngleDeg.toFixed(1)}°</strong>
+                {t('settings.graphics.custom.dragAngle')}{' '}
+                <strong style={{ color: cssVar('text') }}>{quality.customDragAngleDeg.toFixed(1)}°</strong>
               </span>
               <input
                 type="range"
@@ -310,7 +314,8 @@ export function GraphicsSettingsPanel() {
 
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               <span style={{ fontSize: 11, color: cssVar('text-muted') }}>
-                Drag Chordal Tolerance: <strong style={{ color: cssVar('text') }}>{quality.customDragTolMm.toFixed(2)} mm</strong>
+                {t('settings.graphics.custom.dragTol')}{' '}
+                <strong style={{ color: cssVar('text') }}>{quality.customDragTolMm.toFixed(2)} mm</strong>
               </span>
               <input
                 type="range"

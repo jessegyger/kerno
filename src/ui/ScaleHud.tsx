@@ -26,6 +26,7 @@ import {
 import { hudAccent, hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
 import { useDisplayLengthUnit } from './UnitLabel';
+import { useT } from '../i18n';
 
 export function ScaleHud() {
   const active = useScaleStore((s) => s.active);
@@ -34,6 +35,7 @@ export function ScaleHud() {
 }
 
 function ScaleHudInner() {
+  const t = useT();
   const active = useScaleStore((s) => s.active);
   const editingId = useScaleStore((s) => s.editingId);
   const pickStep = useScaleStore((s) => s.pickStep);
@@ -144,14 +146,14 @@ function ScaleHudInner() {
     <ToolHudShell
       category="solid"
       toolId="scale"
-      title={editingId ? 'Edit Scale' : 'Scale'}
+      title={editingId ? t('hud.scale.titleEdit') : t('hud.scale.title')}
       verticalWidth={262}
       autoHeight
       onSubmit={() => {
         void commit();
       }}
       onClose={() => close()}
-      closeLabel="Cancel scale"
+      closeLabel={t('hud.scale.cancel')}
       error={shownError}
     >
       <ScaleHudBody
@@ -244,6 +246,7 @@ function ScaleHudBody({
   bedCheck: BedFitCheck | null;
   onSetBedMax: (() => void) | null;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
@@ -252,7 +255,7 @@ function ScaleHudBody({
 
   const selectionRow = (
     <div style={isVertical ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
-      <HudSteps ariaLabel="Scale selection step">
+      <HudSteps ariaLabel={t('hud.scale.selectionStepAria')}>
         <span
           data-step-state={bodiesCount > 0 ? 'done' : pickStep === 'bodies' ? 'active' : 'missing'}
           style={hudStepSegmentStateStyle('solid', pickStep === 'bodies', bodiesCount > 0, false, isVertical)}
@@ -266,20 +269,22 @@ function ScaleHudBody({
             style={hudStepHitStateBtnStyle('solid', pickStep === 'bodies', bodiesCount > 0)}
             title={
               bodiesCount > 0
-                ? `Selection complete (${bodiesCount} selected) — click to add/change`
-                : 'Required — Select bodies to scale'
+                ? t('hud.scale.selectionComplete', { count: bodiesCount })
+                : t('hud.scale.reqBodies')
             }
           >
             <HudStepBadge step={1} active={pickStep === 'bodies'} done={bodiesCount > 0} />
             <span style={hudStepTextStyle}>
-              {bodiesCount > 0 ? `Bodies (${bodiesCount})` : 'Select bodies'}
+              {bodiesCount > 0
+                ? t('hud.common.bodiesCount', { count: bodiesCount })
+                : t('hud.common.selectBodies')}
             </span>
           </button>
           {bodiesCount > 0 && (
             <button
               type="button"
-              aria-label="Clear selected bodies"
-              title="Clear selected bodies"
+              aria-label={t('hud.common.clearSelectedBodies')}
+              title={t('hud.common.clearSelectedBodies')}
               onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => {
                 e.preventDefault();
@@ -306,8 +311,8 @@ function ScaleHudBody({
         selectionRow
       )}
 
-      <HudSection title="Type" divided={isVertical}>
-        <HudSegmented connected ariaLabel="Scale type">
+      <HudSection title={t('hud.common.type')} divided={isVertical}>
+        <HudSegmented connected ariaLabel={t('hud.scale.typeAria')}>
           <button
             type="button"
             aria-pressed={mode === 'uniform'}
@@ -315,7 +320,7 @@ function ScaleHudBody({
             onClick={() => setMode('uniform')}
             style={adaptiveModeBtnStyle('solid', mode === 'uniform', layout, { height: 26 })}
           >
-            Uniform
+            {t('hud.common.uniform')}
           </button>
           <button
             type="button"
@@ -324,13 +329,13 @@ function ScaleHudBody({
             onClick={() => setMode('nonUniform')}
             style={adaptiveModeBtnStyle('solid', mode === 'nonUniform', layout, { height: 26 })}
           >
-            X / Y / Z
+            {t('hud.scale.xyz')}
           </button>
         </HudSegmented>
       </HudSection>
 
-      <HudSection title="Origin">
-        <HudSegmented connected ariaLabel="Scale origin">
+      <HudSection title={t('hud.common.origin')}>
+        <HudSegmented connected ariaLabel={t('hud.scale.originAria')}>
           <button
             type="button"
             aria-pressed={anchor === 'center' && pickStep !== 'anchorPoint'}
@@ -338,27 +343,27 @@ function ScaleHudBody({
             onClick={() => setAnchor('center')}
             style={adaptiveModeBtnStyle('solid', anchor === 'center' && pickStep !== 'anchorPoint', layout, { height: 26 })}
           >
-            Center
+            {t('hud.scale.center')}
           </button>
           <button
             type="button"
             aria-pressed={anchor === 'point' || pickStep === 'anchorPoint'}
-            title="Pick any visible vertex, edge midpoint, line, or sketch point"
+            title={t('hud.scale.pointTitle')}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setAnchor('point')}
             style={adaptiveModeBtnStyle('solid', anchor === 'point' || pickStep === 'anchorPoint', layout, { height: 26 })}
           >
-            Point
+            {t('hud.scale.point')}
           </button>
           <button
             type="button"
             aria-pressed={anchor === 'origin' && pickStep !== 'anchorPoint'}
-            title="World Origin (0, 0, 0)"
+            title={t('hud.scale.worldOriginTitle')}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setAnchor('origin')}
             style={adaptiveModeBtnStyle('solid', anchor === 'origin' && pickStep !== 'anchorPoint', layout, { height: 26 })}
           >
-            Origin
+            {t('hud.common.origin')}
           </button>
         </HudSegmented>
 
@@ -368,8 +373,8 @@ function ScaleHudBody({
               type="button"
               title={
                 anchorPoint
-                  ? `Start point: (${anchorPoint[0]}, ${anchorPoint[1]}, ${anchorPoint[2]})`
-                  : 'Click any corner, midpoint, edge, or origin'
+                  ? t('hud.scale.startPointCoords', { x: anchorPoint[0], y: anchorPoint[1], z: anchorPoint[2] })
+                  : t('hud.scale.clickCornerTip')
               }
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setPickStep('anchorPoint')}
@@ -393,14 +398,14 @@ function ScaleHudBody({
               <HudStepBadge step={2} active={pickStep === 'anchorPoint'} done={!!anchorPoint} />
               <span style={hudStepTextStyle}>
                 {anchorPoint
-                  ? `Point (${anchorPoint[0]}, ${anchorPoint[1]}, ${anchorPoint[2]})`
-                  : 'Click a point…'}
+                  ? t('hud.scale.pointCoords', { x: anchorPoint[0], y: anchorPoint[1], z: anchorPoint[2] })
+                  : t('hud.scale.clickPoint')}
               </span>
             </button>
             {anchorPoint && (
               <button
                 type="button"
-                aria-label="Reset start point to Center"
+                aria-label={t('hud.scale.resetStartPoint')}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={clearAnchorPoint}
                 style={clearBtnStyle}
@@ -412,9 +417,9 @@ function ScaleHudBody({
         )}
       </HudSection>
 
-      <HudSection title="Reference">
+      <HudSection title={t('hud.common.reference')}>
         <div style={isVertical ? { width: '100%', minWidth: 0 } : { display: 'contents' }}>
-          <HudSteps ariaLabel="Scale reference face">
+          <HudSteps ariaLabel={t('hud.scale.refFaceAria')}>
             <span
               data-step-state={refFace ? 'done' : pickStep === 'refFace' ? 'active' : 'missing'}
               style={hudStepSegmentStateStyle(
@@ -432,8 +437,8 @@ function ScaleHudBody({
                 aria-pressed={pickStep === 'refFace' || pickStep === 'snapTarget'}
                 title={
                   refFace
-                    ? 'Click any other face or edge to snap this face to it, or type a distance below'
-                    : 'Optional — Pick a face to scale by exact distance or snap to another face/edge'
+                    ? t('hud.scale.refFacePickedTip')
+                    : t('hud.scale.refFaceOptTip')
                 }
                 style={hudStepHitStateBtnStyle(
                   'solid',
@@ -443,17 +448,17 @@ function ScaleHudBody({
               >
                 <span style={hudStepTextStyle}>
                   {refFace
-                    ? 'Face picked'
+                    ? t('hud.scale.facePicked')
                     : pickStep === 'refFace'
-                      ? 'Click a face…'
-                      : 'Pick face (optional)'}
+                      ? t('hud.scale.clickFace')
+                      : t('hud.scale.pickFaceOpt')}
                 </span>
               </button>
               {refFace && (
                 <button
                   type="button"
-                  aria-label="Clear reference face"
-                  title="Clear reference face"
+                  aria-label={t('hud.scale.clearRefFace')}
+                  title={t('hud.scale.clearRefFace')}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={(e) => {
                     e.preventDefault();
@@ -470,13 +475,13 @@ function ScaleHudBody({
         </div>
 
         {refFace && (
-          <HudField label="Distance" hideLabelInHorizontal>
+          <HudField label={t('hud.common.distance')} hideLabelInHorizontal>
             <label style={adaptiveFieldBoxStyle('solid', hotField === 'dist', layout)}>
               <input
                 ref={distRef}
                 value={deltaDistance}
                 placeholder="0"
-                aria-label="Scale face offset distance"
+                aria-label={t('hud.scale.faceOffsetAria')}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -491,15 +496,15 @@ function ScaleHudBody({
         )}
       </HudSection>
 
-      <HudSection title="Scale">
+      <HudSection title={t('hud.scale.title')}>
         {mode === 'uniform' ? (
-          <HudField label="Factor" hideLabelInHorizontal>
+          <HudField label={t('hud.scale.factor')} hideLabelInHorizontal>
             <label style={adaptiveFieldBoxStyle('solid', hotField === 'factor', layout)}>
               <input
                 ref={factorRef}
                 value={factor}
                 placeholder="1"
-                aria-label="Scale factor"
+                aria-label={t('hud.scale.factorAria')}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -515,9 +520,9 @@ function ScaleHudBody({
           <>
             {(
               [
-                ['sx', 'Scale X', sx, sxRef, '#ef4444'],
-                ['sy', 'Scale Y', sy, syRef, '#22c55e'],
-                ['sz', 'Scale Z', sz, szRef, '#3b82f6'],
+                ['sx', t('hud.scale.scaleX'), sx, sxRef, '#ef4444'],
+                ['sy', t('hud.scale.scaleY'), sy, syRef, '#22c55e'],
+                ['sz', t('hud.scale.scaleZ'), sz, szRef, '#3b82f6'],
               ] as const
             ).map(([axis, label, val, refObj, axisColor]) => (
               <HudField key={axis} label={label} hideLabelInHorizontal>
@@ -560,9 +565,9 @@ function ScaleHudBody({
           type="submit"
           disabled={bodiesCount === 0}
           style={{ ...hudCommitBtnStyle('solid', bodiesCount === 0), height: 26, padding: '0 11px' }}
-          title={bodiesCount === 0 ? 'Select bodies to scale first' : 'Apply scale (Enter)'}
+          title={bodiesCount === 0 ? t('hud.scale.selectFirst') : t('hud.scale.applyEnter')}
         >
-          OK
+          {t('common.ok')}
         </button>
       </HudActions>
     </>

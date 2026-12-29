@@ -28,8 +28,10 @@ import {
 } from './ToolHudShell';
 import { hudCommitBtnStyle, hudModeBtnStyle } from './hudStyles';
 import { cssVar } from './theme';
+import { useT } from '../i18n';
 
 export function PhysicsHud() {
+  const t = useT();
   const active = usePhysicsStore((s) => s.active);
   const running = usePhysicsStore((s) => s.running);
   const mode = usePhysicsStore((s) => s.mode);
@@ -72,7 +74,7 @@ export function PhysicsHud() {
     const named = bodies[id]?.name?.trim();
     if (named) return named;
     const idx = solids.findIndex((s) => s.bodyId === id);
-    return idx >= 0 ? `Body${idx + 1}` : 'Body';
+    return idx >= 0 ? t('hudB.physics.bodyIndex', { index: idx + 1 }) : t('hudB.appearance.body');
   };
 
   if (!active) return null;
@@ -81,11 +83,11 @@ export function PhysicsHud() {
     <ToolHudShell
       category="analysis"
       toolId="physics"
-      title="Simulate"
+      title={t('hudB.physics.title')}
       variant="panel"
       verticalWidth={284}
       autoHeight
-      minimizedSummary={running ? 'Running' : 'Paused'}
+      minimizedSummary={running ? t('hudB.physics.running') : t('hudB.physics.paused')}
       onSubmit={() => {
         if (mode === 'weld') {
           if (weldDraftIds.length >= 2) commitWeld();
@@ -94,7 +96,7 @@ export function PhysicsHud() {
         }
       }}
       onClose={close}
-      closeLabel="Exit Simulate"
+      closeLabel={t('hudB.physics.exit')}
       error={error}
     >
       <PhysicsHudBody
@@ -230,20 +232,21 @@ function PhysicsHudBody({
   setStressEnabled: (enabled: boolean) => void;
   setFrictionOverride: (friction: number | null) => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
 
   let statusText: string | null = null;
   if (mode === 'weld') {
     statusText =
       weldDraftIds.length >= 2
-        ? `${weldDraftIds.length} picked · Play or + set`
-        : `Tap 2+ bodies to weld (${weldDraftIds.length})`;
+        ? t('hudB.physics.weldReady', { count: weldDraftIds.length })
+        : t('hudB.physics.weldPick', { count: weldDraftIds.length });
   } else if (mode === 'motor') {
-    statusText = 'Tap body to add motor';
+    statusText = t('hudB.physics.motorPick');
   } else if (mode === 'floor') {
-    statusText = hasCustomFloor ? 'Floor set · tap face' : 'Tap planar floor face';
+    statusText = hasCustomFloor ? t('hudB.physics.floorSet') : t('hudB.physics.floorPick');
   } else if (running && isBinding) {
-    statusText = `Binding (${Math.round(maxStress * 100)}%)`;
+    statusText = t('hudB.physics.binding', { pct: Math.round(maxStress * 100) });
   }
 
   const hasChips =
@@ -296,10 +299,10 @@ function PhysicsHudBody({
             whiteSpace: 'nowrap',
             fontSize: 11,
           }}
-          title="Click bodies in the viewport to pin/unpin as stationary base"
+          title={t('hudB.physics.baseTip')}
         >
           <Anchor size={11} />
-          <span>Base{pinnedBodyIds.length > 0 ? ` (${pinnedBodyIds.length})` : ''}</span>
+          <span>{t('hudB.physics.base')}{pinnedBodyIds.length > 0 ? ` (${pinnedBodyIds.length})` : ''}</span>
         </button>
         <button
           type="button"
@@ -325,10 +328,10 @@ function PhysicsHudBody({
             whiteSpace: 'nowrap',
             fontSize: 11,
           }}
-          title="Lock 2 or more bodies rigidly together in the simulation"
+          title={t('hudB.physics.weldTip')}
         >
           <Link2 size={11} />
-          <span>Weld{weldGroups.length > 0 ? ` (${weldGroups.length})` : ''}</span>
+          <span>{t('hudB.physics.weld')}{weldGroups.length > 0 ? ` (${weldGroups.length})` : ''}</span>
         </button>
         <button
           type="button"
@@ -344,10 +347,10 @@ function PhysicsHudBody({
             whiteSpace: 'nowrap',
             fontSize: 11,
           }}
-          title="Click a gear or rotating part to attach a live RPM spin motor"
+          title={t('hudB.physics.motorTip')}
         >
           <RotateCw size={11} />
-          <span>Motor{motors.length > 0 ? ` (${motors.length})` : ''}</span>
+          <span>{t('hudB.physics.motor')}{motors.length > 0 ? ` (${motors.length})` : ''}</span>
         </button>
         <button
           type="button"
@@ -363,10 +366,10 @@ function PhysicsHudBody({
             whiteSpace: 'nowrap',
             fontSize: 11,
           }}
-          title="Pick a planar bottom face to orient gravity and floor"
+          title={t('hudB.physics.floorTip')}
         >
           <ArrowDownToLine size={11} />
-          <span>{hasCustomFloor ? 'Floor*' : 'Floor'}</span>
+          <span>{hasCustomFloor ? t('hudB.physics.floorCustom') : t('hudB.physics.floor')}</span>
         </button>
       </div>
 
@@ -387,8 +390,8 @@ function PhysicsHudBody({
                 }}
               >
                 {weldDraftIds.length > 0
-                  ? `Weld: ${weldDraftIds.map((id) => bodyLabel(id)).join(' + ')}`
-                  : 'Tap 2+ bodies to weld'}
+                  ? t('hudB.physics.weldPrefix', { bodies: weldDraftIds.map((id) => bodyLabel(id)).join(' + ') })
+                  : t('hudB.physics.weldTapPrompt')}
               </span>
               <button
                 type="button"
@@ -403,17 +406,17 @@ function PhysicsHudBody({
                   fontSize: 11,
                   flexShrink: 0,
                 }}
-                title="Save this weld group and start another"
+                title={t('hudB.physics.saveWeldTip')}
               >
                 <Check size={11} />
-                + Set
+                {t('hudB.physics.addSet')}
               </button>
               <button
                 type="button"
                 onClick={cancelWeld}
                 style={{ ...clearXBtnStyle, width: 20, height: 20 }}
-                title="Cancel weld"
-                aria-label="Cancel weld"
+                title={t('hudB.physics.cancelWeld')}
+                aria-label={t('hudB.physics.cancelWeld')}
               >
                 <X size={11} />
               </button>
@@ -426,7 +429,7 @@ function PhysicsHudBody({
                   key={`pin-${id}`}
                   type="button"
                   onClick={() => togglePinnedBody(id)}
-                  title="Remove from Base"
+                  title={t('hudB.physics.removeBase')}
                   style={{
                     ...hudModeBtnStyle('analysis', false),
                     display: 'inline-flex',
@@ -448,7 +451,7 @@ function PhysicsHudBody({
                   key={`weld-${idx}`}
                   type="button"
                   onClick={() => removeWeldGroup(idx)}
-                  title="Remove weld"
+                  title={t('hudB.physics.removeWeld')}
                   style={{
                     ...hudModeBtnStyle('analysis', false),
                     display: 'inline-flex',
@@ -469,8 +472,8 @@ function PhysicsHudBody({
                 <button
                   type="button"
                   onClick={clearBottomFace}
-                  title="Reset gravity & floor to default"
-                  aria-label="Reset bottom face"
+                  title={t('hudB.physics.resetFloorTip')}
+                  aria-label={t('hudB.physics.resetFloorAria')}
                   style={{
                     ...hudModeBtnStyle('analysis', false),
                     display: 'inline-flex',
@@ -483,7 +486,7 @@ function PhysicsHudBody({
                   }}
                 >
                   <ArrowDownToLine size={9} />
-                  <span>Floor ×</span>
+                  <span>{t('hudB.physics.floorChip')}</span>
                 </button>
               ) : null}
             </div>
@@ -515,7 +518,7 @@ function PhysicsHudBody({
                     <button
                       type="button"
                       onClick={() => updateMotor(motor.bodyId, { reversed: !motor.reversed })}
-                      title="Reverse spin direction"
+                      title={t('hudB.physics.reverseSpinTip')}
                       style={{
                         ...hudModeBtnStyle('analysis', false),
                         fontSize: 10,
@@ -526,13 +529,13 @@ function PhysicsHudBody({
                       }}
                     >
                       <RefreshCw size={10} />
-                      {motor.reversed ? 'CW' : 'CCW'}
+                      {motor.reversed ? t('hudB.physics.cw') : t('hudB.physics.ccw')}
                     </button>
                     <button
                       type="button"
                       onClick={() => removeMotor(motor.bodyId)}
-                      title="Remove motor"
-                      aria-label={`Remove motor from ${bodyLabel(motor.bodyId)}`}
+                      title={t('hudB.physics.removeMotor')}
+                      aria-label={t('hudB.physics.removeMotorFrom', { body: bodyLabel(motor.bodyId) })}
                       style={{ ...clearXBtnStyle, width: 20, height: 20 }}
                     >
                       <X size={11} />
@@ -540,10 +543,10 @@ function PhysicsHudBody({
                   </div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 10.5, color: cssVar('text-muted') }}>
-                  <span style={{ minWidth: 24 }}>RPM</span>
+                  <span style={{ minWidth: 24 }}>{t('hudB.physics.rpm')}</span>
                   <input
                     type="range"
-                    aria-label={`${bodyLabel(motor.bodyId)} RPM`}
+                    aria-label={t('hudB.physics.bodyRpmAria', { body: bodyLabel(motor.bodyId) })}
                     min={motor.turbo ? 1 : 0}
                     max={motor.turbo ? 10000 : 200}
                     step={motor.turbo ? 50 : 5}
@@ -563,9 +566,9 @@ function PhysicsHudBody({
                   </span>
                   <button
                     type="button"
-                    aria-label={`Dynamite RPM mode for ${bodyLabel(motor.bodyId)}`}
+                    aria-label={t('hudB.physics.dynamiteAria', { body: bodyLabel(motor.bodyId) })}
                     aria-pressed={Boolean(motor.turbo)}
-                    title={motor.turbo ? 'Exit dynamite mode (back to 0–200 RPM)' : 'Dynamite mode: unlock 1–10,000 RPM'}
+                    title={motor.turbo ? t('hudB.physics.dynamiteExitTip') : t('hudB.physics.dynamiteEnterTip')}
                     onClick={() => {
                       const nextTurbo = !motor.turbo;
                       if (nextTurbo) {
@@ -588,7 +591,7 @@ function PhysicsHudBody({
                   </button>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10 }}>
-                  <span style={{ color: cssVar('text-muted') }}>Axis</span>
+                  <span style={{ color: cssVar('text-muted') }}>{t('hudB.physics.axis')}</span>
                   {(['auto', 'x', 'y', 'z'] as MotorAxisMode[]).map((ax) => (
                     <button
                       key={ax}
@@ -601,20 +604,20 @@ function PhysicsHudBody({
                         textTransform: 'uppercase',
                       }}
                     >
-                      {ax}
+                      {ax === 'auto' ? t('common.auto') : ax}
                     </button>
                   ))}
-                  <span style={{ marginLeft: 'auto', color: cssVar('text-muted') }}>Torque</span>
+                  <span style={{ marginLeft: 'auto', color: cssVar('text-muted') }}>{t('hudB.physics.torque')}</span>
                   <input
                     type="range"
-                    aria-label={`${bodyLabel(motor.bodyId)} torque`}
+                    aria-label={t('hudB.physics.bodyTorqueAria', { body: bodyLabel(motor.bodyId) })}
                     min={0.3}
                     max={3.0}
                     step={0.1}
                     value={motor.torqueScale}
                     onChange={(e) => updateMotor(motor.bodyId, { torqueScale: Number(e.target.value) })}
                     style={{ width: 46, accentColor: '#22c55e' }}
-                    title={`Torque ${motor.torqueScale.toFixed(1)}×`}
+                    title={t('hudB.physics.torqueScaleTip', { scale: motor.torqueScale.toFixed(1) })}
                   />
                 </div>
               </div>
@@ -625,17 +628,17 @@ function PhysicsHudBody({
 
       {/* Compact single-line friction slider */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', fontSize: 11, padding: '1px 2px' }}>
-        <span style={{ color: cssVar('text-muted'), minWidth: 42 }}>Friction</span>
+        <span style={{ color: cssVar('text-muted'), minWidth: 42 }}>{t('hudB.physics.friction')}</span>
         <input
           type="range"
-          aria-label="Part friction"
+          aria-label={t('hudB.physics.frictionAria')}
           min={0}
           max={1}
           step={0.01}
           value={frictionOverride ?? 0.03}
           onChange={(e) => setFrictionOverride(Number(e.target.value))}
           style={{ flex: 1, minWidth: 0, accentColor: '#22c55e' }}
-          title="Override part-on-part friction (0.00 = frictionless)"
+          title={t('hudB.physics.frictionTip')}
         />
         <span
           style={{
@@ -646,15 +649,15 @@ function PhysicsHudBody({
             fontSize: 10.5,
           }}
         >
-          {frictionOverride === null ? 'Auto' : frictionOverride.toFixed(2)}
+          {frictionOverride === null ? t('common.auto') : frictionOverride.toFixed(2)}
         </span>
         {frictionOverride !== null ? (
           <button
             type="button"
             onClick={() => setFrictionOverride(null)}
             style={{ ...clearXBtnStyle, width: 18, height: 18 }}
-            title="Restore per-material friction"
-            aria-label="Reset friction to material default"
+            title={t('hudB.physics.restoreFrictionTip')}
+            aria-label={t('hudB.physics.resetFrictionAria')}
           >
             <X size={10} />
           </button>
@@ -681,9 +684,9 @@ function PhysicsHudBody({
             fontSize: 10.5,
             whiteSpace: 'nowrap',
           }}
-          title="Toggle gravity"
+          title={t('hudB.physics.toggleGravityTip')}
         >
-          Grav
+          {t('hudB.physics.gravShort')}
         </button>
         <button
           type="button"
@@ -694,9 +697,9 @@ function PhysicsHudBody({
             fontSize: 10.5,
             whiteSpace: 'nowrap',
           }}
-          title="Toggle floor collider"
+          title={t('hudB.physics.toggleFloorTip')}
         >
-          Floor
+          {t('hudB.physics.floor')}
         </button>
         <button
           type="button"
@@ -710,15 +713,15 @@ function PhysicsHudBody({
             fontSize: 10.5,
             whiteSpace: 'nowrap',
           }}
-          title="Highlight rubbing & overlap zones in red"
+          title={t('hudB.physics.stressTip')}
         >
           <Flame size={11} />
-          Stress
+          {t('hudB.physics.stress')}
         </button>
         <button
           type="button"
           onClick={() => setSoundEnabled(!soundEnabled)}
-          aria-label={soundEnabled ? 'Mute sound' : 'Enable sound'}
+          aria-label={soundEnabled ? t('hudB.physics.muteSound') : t('hudB.physics.enableSound')}
           style={{
             ...hudModeBtnStyle('analysis', soundEnabled),
             display: 'inline-flex',
@@ -729,7 +732,7 @@ function PhysicsHudBody({
             padding: 0,
             flexShrink: 0,
           }}
-          title="Smooth slide & impact sound"
+          title={t('hudB.physics.soundTip')}
         >
           {soundEnabled ? <Volume2 size={12} /> : <VolumeX size={12} />}
         </button>
@@ -737,8 +740,8 @@ function PhysicsHudBody({
         <button
           type="button"
           onClick={onStop}
-          aria-label="Stop and reset"
-          title="Stop and reset all bodies to their CAD positions"
+          aria-label={t('hudB.physics.stopAndResetAria')}
+          title={t('hudB.physics.stopAndResetTip')}
           style={{
             ...hudModeBtnStyle('analysis', false),
             display: 'inline-flex',
@@ -755,8 +758,8 @@ function PhysicsHudBody({
         <button
           type="button"
           onClick={toggleRunning}
-          aria-label={running ? 'Pause' : 'Play'}
-          title={running ? 'Pause simulation' : 'Play simulation'}
+          aria-label={running ? t('hudB.physics.pause') : t('hudB.physics.play')}
+          title={running ? t('hudB.physics.pauseSimTip') : t('hudB.physics.playSimTip')}
           style={{
             ...hudCommitBtnStyle('analysis', false),
             display: 'inline-flex',

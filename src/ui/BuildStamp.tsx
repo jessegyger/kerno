@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Download, ExternalLink, Flame, History, Package, RefreshCw } from 'lucide-react';
 import { AdminBugsSlot } from '../cloud/adminBugsSlot';
+import { t as i18nT, useT } from '../i18n';
 import { cssVar } from './theme';
 import { STAMP_BOTTOM } from './chromeLayout';
 import { ToolHudShell } from './ToolHudShell';
@@ -84,13 +85,13 @@ function ForgeLogoMark() {
 
 function formatRelative(ms: number): string {
   const sec = Math.max(0, Math.floor(ms / 1000));
-  if (sec < 60) return `${sec} second${sec === 1 ? '' : 's'} ago`;
+  if (sec < 60) return i18nT(sec === 1 ? 'ws.stamp.secAgo' : 'ws.stamp.secsAgo', { n: sec });
   const min = Math.floor(sec / 60);
-  if (min < 60) return `${min} min ago`;
+  if (min < 60) return i18nT('ws.stamp.minAgo', { n: min });
   const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr} hour${hr === 1 ? '' : 's'} ago`;
+  if (hr < 24) return i18nT(hr === 1 ? 'ws.stamp.hrAgo' : 'ws.stamp.hrsAgo', { n: hr });
   const days = Math.floor(hr / 24);
-  return `${days} day${days === 1 ? '' : 's'} ago`;
+  return i18nT(days === 1 ? 'ws.stamp.dayAgo' : 'ws.stamp.daysAgo', { n: days });
 }
 
 function formatCommitDate(iso: string, nowMs: number): string {
@@ -120,6 +121,7 @@ function currentMainBundle(): string | null {
 }
 
 export const BuildStamp: React.FC = () => {
+  const t = useT();
   const showVersionStamp = useSettingsStore((s) => s.showVersionStamp);
   const [buildMs, setBuildMs] = useState(INITIAL_BUILD_MS);
   const [kernelVersion, setKernelVersion] = useState(KERNEL_VERSION);
@@ -340,7 +342,7 @@ export const BuildStamp: React.FC = () => {
       {open ? (
         <ToolHudShell
           category="solid"
-          title="What's New"
+          title={t('ws.stamp.whatsNew')}
           toolId="changelog"
           icon={<History size={13} />}
           as="div"
@@ -351,8 +353,8 @@ export const BuildStamp: React.FC = () => {
           variant="panel"
           minimizedSummary={kernelVersion}
           onClose={() => setOpen(false)}
-          closeLabel="Close changelog"
-          closeTitle="Close changelog"
+          closeLabel={t('ws.stamp.closeChangelog')}
+          closeTitle={t('ws.stamp.closeChangelog')}
           dataTestId="changelog-window"
         >
           <div
@@ -378,7 +380,7 @@ export const BuildStamp: React.FC = () => {
               }}
             >
               <span
-                title={`Kerno software version ${APP_VERSION}`}
+                title={t('ws.stamp.kernoVersionTitle', { version: APP_VERSION })}
                 style={{ display: 'inline-flex', alignItems: 'center', gap: 4, lineHeight: 1 }}
               >
                 <KernoLogoMark />
@@ -386,7 +388,7 @@ export const BuildStamp: React.FC = () => {
               </span>
               <span style={{ opacity: 0.4, lineHeight: 1 }}>·</span>
               <span
-                title={`Kernos Forge kernel version ${kernelNumberOf(kernelVersion)}`}
+                title={t('ws.stamp.forgeVersionTitle', { version: kernelNumberOf(kernelVersion) })}
                 style={{ display: 'inline-flex', alignItems: 'center', gap: 3, lineHeight: 1 }}
               >
                 <ForgeLogoMark />
@@ -478,7 +480,7 @@ export const BuildStamp: React.FC = () => {
                       cursor: loadingOlder ? 'default' : 'pointer',
                     }}
                   >
-                    {loadingOlder ? 'Loading older updates…' : 'Load older updates'}
+                    {loadingOlder ? t('ws.stamp.loadingOlder') : t('ws.stamp.loadOlder')}
                   </button>
                 ) : fullChangelog && fullChangelog.length > BUILD_CHANGELOG.length ? (
                   <div
@@ -489,13 +491,13 @@ export const BuildStamp: React.FC = () => {
                       padding: '4px 0 2px',
                     }}
                   >
-                    Showing all {fullChangelog.length} commits
+                    {t('ws.stamp.showingAllCommits', { count: fullChangelog.length })}
                   </div>
                 ) : null}
               </>
             ) : (
               <div style={{ fontSize: 11.5, color: cssVar('text-muted'), padding: '8px 4px', lineHeight: 1.45 }}>
-                View the latest updates and commit history on GitHub.
+                {t('ws.stamp.viewOnGithub')}
               </div>
             )}
           </div>
@@ -521,7 +523,7 @@ export const BuildStamp: React.FC = () => {
             {updatePopoverOpen ? (
               <div
                 role="dialog"
-                aria-label="Update available"
+                aria-label={t('ws.stamp.updateAvailable')}
                 onPointerDown={(e) => e.stopPropagation()}
                 style={{
                   position: 'fixed',
@@ -554,11 +556,11 @@ export const BuildStamp: React.FC = () => {
                   <span>
                     {showLocalRestart
                       ? restarting
-                        ? 'Restarting…'
-                        : 'Update installed'
+                        ? t('ws.stamp.restarting')
+                        : t('ws.stamp.updateInstalled')
                       : showLocalUpdate && behindCount > 0
-                        ? `Update available (${behindCount})`
-                        : 'Update available'}
+                        ? t('ws.stamp.updateAvailableCount', { count: behindCount })
+                        : t('ws.stamp.updateAvailable')}
                   </span>
                 </div>
                 {localError && (showLocalUpdate || showLocalRestart) ? (
@@ -569,7 +571,7 @@ export const BuildStamp: React.FC = () => {
                 <button
                   type="button"
                   disabled={showLocalRestart ? restarting : showLocalUpdate ? applying : false}
-                  title={showLocalUpdate && remoteSummary ? `Latest: ${remoteSummary}` : undefined}
+                  title={showLocalUpdate && remoteSummary ? t('ws.stamp.latestSummary', { summary: remoteSummary }) : undefined}
                   onClick={() => {
                     if (showLocalRestart) {
                       void restartLocalApp();
@@ -600,13 +602,13 @@ export const BuildStamp: React.FC = () => {
                   <span>
                     {showLocalRestart
                       ? restarting
-                        ? 'Restarting…'
-                        : 'Restart Now'
+                        ? t('ws.stamp.restarting')
+                        : t('ws.stamp.restartNow')
                       : showLocalUpdate
                         ? applying
-                          ? 'Updating…'
-                          : 'Update & Restart'
-                        : 'Restart & Update'}
+                          ? t('ws.stamp.updating')
+                          : t('ws.stamp.updateAndRestart')
+                        : t('ws.stamp.restartAndUpdate')}
                   </span>
                 </button>
               </div>
@@ -615,12 +617,12 @@ export const BuildStamp: React.FC = () => {
               type="button"
               title={
                 showLocalRestart
-                  ? 'Update installed — click to restart Kerno'
+                  ? t('ws.stamp.installedTitle')
                   : showLocalUpdate && remoteSummary
-                    ? `Update available — ${remoteSummary}`
-                    : 'Update available — click to restart & update'
+                    ? t('ws.stamp.availableSummaryTitle', { summary: remoteSummary })
+                    : t('ws.stamp.availableClickTitle')
               }
-              aria-label="Update available"
+              aria-label={t('ws.stamp.updateAvailable')}
               aria-expanded={updatePopoverOpen}
               onClick={() => {
                 setUpdatePopoverOpen((v) => {
@@ -651,7 +653,7 @@ export const BuildStamp: React.FC = () => {
         {showVersionStamp ? (
           <button
             type="button"
-            title="Click to view What's New"
+            title={t('ws.stamp.viewWhatsNewTitle')}
             aria-expanded={open}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setOpen((v) => !v)}
@@ -676,7 +678,7 @@ export const BuildStamp: React.FC = () => {
             }}
           >
             <span
-              title={`Kerno software version ${APP_VERSION}`}
+              title={t('ws.stamp.kernoVersionTitle', { version: APP_VERSION })}
               style={{ display: 'inline-flex', alignItems: 'center', gap: 4, lineHeight: 1 }}
             >
               <KernoLogoMark />
@@ -684,7 +686,7 @@ export const BuildStamp: React.FC = () => {
             </span>
             <span style={{ opacity: 0.4, lineHeight: 1 }}>·</span>
             <span
-              title={`Kernos Forge kernel version ${kernelNumberOf(kernelVersion)}`}
+              title={t('ws.stamp.forgeVersionTitle', { version: kernelNumberOf(kernelVersion) })}
               style={{ display: 'inline-flex', alignItems: 'center', gap: 4, lineHeight: 1 }}
             >
               <ForgeLogoMark />
@@ -692,7 +694,7 @@ export const BuildStamp: React.FC = () => {
             </span>
             <span style={{ opacity: 0.4, lineHeight: 1 }}>·</span>
             <span
-              title="Last updated — click to view What's New"
+              title={t('ws.stamp.lastUpdatedTitle')}
               style={{ display: 'inline-block', lineHeight: 1 }}
             >
               {formatRelative(now - buildMs)}

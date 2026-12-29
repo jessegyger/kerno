@@ -5,6 +5,7 @@
  */
 import * as THREE from 'three';
 import { CadCameraController } from './camera';
+import { t, useI18nStore, type I18nKey } from '../i18n';
 import {
   chromeInsets,
   dockedRibbonClearance,
@@ -210,6 +211,7 @@ export class ViewCubeHUD {
 
   private faceMeshes: THREE.Mesh[] = [];
   private faceMaterials: THREE.MeshBasicMaterial[] = [];
+  private unsubI18n: (() => void) | null = null;
   private edgeChamferMeshes: THREE.Mesh[] = [];
   private edgeHoverMeshes: THREE.Mesh[] = [];
   private cornerChamferMeshes: THREE.Mesh[] = [];
@@ -290,6 +292,11 @@ export class ViewCubeHUD {
     this.createAdjustRing();
     this.updateLayout(width, height);
     this.bindEvents();
+    this.unsubI18n = useI18nStore.subscribe((state, prev) => {
+      if (state.locale !== prev.locale || state.bundleVersion !== prev.bundleVersion) {
+        this.refreshFaceLabels();
+      }
+    });
   }
 
   public setShowHomeButton(show: boolean): void {
@@ -352,7 +359,7 @@ export class ViewCubeHUD {
     ctx.translate(size / 2, size / 2);
     ctx.rotate(textRotation);
     const upper = label.toUpperCase();
-    const fontSize = upper.length >= 6 ? 52 : 58;
+    const fontSize = upper.length >= 7 ? 42 : upper.length >= 6 ? 50 : 58;
     ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -366,12 +373,29 @@ export class ViewCubeHUD {
     return tex;
   }
 
+  private localizedFaceLabel(id: (typeof VIEWCUBE_FACE_SPECS)[number]['id']): string {
+    const key = `viewcube.${id.toLowerCase()}` as I18nKey;
+    return t(key);
+  }
+
+  public refreshFaceLabels(): void {
+    VIEWCUBE_FACE_SPECS.forEach((spec, idx) => {
+      const mat = this.faceMaterials[idx];
+      if (!mat) return;
+      const oldMap = mat.map;
+      mat.map = this.createFaceCanvas(this.localizedFaceLabel(spec.id), spec.labelRotation);
+      mat.needsUpdate = true;
+      oldMap?.dispose();
+    });
+    this.onDirty?.();
+  }
+
   private buildGeometry(): void {
     const W = VIEWCUBE_HALF;
     const a = VIEWCUBE_INNER;
 
     VIEWCUBE_FACE_SPECS.forEach((spec, idx) => {
-      const tex = this.createFaceCanvas(spec.id, spec.labelRotation);
+      const tex = this.createFaceCanvas(this.localizedFaceLabel(spec.id), spec.labelRotation);
       const mat = new THREE.MeshBasicMaterial({
         map: tex,
         color: '#ffffff',
@@ -1212,6 +1236,8 @@ export class ViewCubeHUD {
   }
 
   public dispose(): void {
+    this.unsubI18n?.();
+    this.unsubI18n = null;
     this.container.removeEventListener('pointerdown', this.onPointerDown, { capture: true });
     this.container.removeEventListener('pointermove', this.onPointerMove, { capture: true });
     this.container.removeEventListener('contextmenu', this.onContextMenuEvent, { capture: true });

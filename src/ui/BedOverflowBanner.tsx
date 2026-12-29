@@ -1,4 +1,5 @@
 import { AlertTriangle } from 'lucide-react';
+import { useT } from '../i18n';
 import type { BedFitCheck } from '../print/printToolMath';
 
 export function BedOverflowBanner({
@@ -8,11 +9,17 @@ export function BedOverflowBanner({
   check: BedFitCheck | null;
   onSetMax?: (() => void) | null;
 }) {
+  const t = useT();
   if (!check || check.fits) return null;
   return (
     <div
       role="status"
-      title={`Exceeds ${check.printerName} build volume (${check.matchedBedX} × ${check.matchedBedY} × ${check.bedZ} mm)`}
+      title={t('ws.bed.exceedsTitle', {
+        printer: check.printerName,
+        x: check.matchedBedX,
+        y: check.matchedBedY,
+        z: check.bedZ,
+      })}
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -30,7 +37,7 @@ export function BedOverflowBanner({
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
         <AlertTriangle size={12} style={{ flexShrink: 0 }} />
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          Over bed: {check.detail}
+          {t('ws.bed.overBed', { detail: check.detail })}
         </span>
       </span>
       {onSetMax ? (
@@ -51,7 +58,7 @@ export function BedOverflowBanner({
             whiteSpace: 'nowrap',
           }}
         >
-          Set Max
+          {t('ws.bed.setMax')}
         </button>
       ) : null}
     </div>

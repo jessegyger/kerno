@@ -4,6 +4,7 @@
  */
 import { useEffect, useState, type CSSProperties } from 'react';
 import { Check, Copy, RefreshCw, RotateCw } from 'lucide-react';
+import { useT } from '../../i18n';
 import { cssVar } from '../theme';
 import { useAiStore } from './aiStore';
 import { mcpConfigSnippet, mcpEndpointUrl, useMcpStore, type McpBridgeStatus } from './mcpBridge';
@@ -11,16 +12,25 @@ import { AI_THINKING_LEVELS, chatTarget, type AiThinkingLevel } from './settings
 import { AI_PROVIDER_IDS, PROVIDER_LABEL } from './providers';
 import type { AiProviderId } from '../../cloud/aiRelay';
 
-const THINKING_LABEL: Record<AiThinkingLevel, string> = {
-  off: 'Off',
-  minimal: 'Minimal',
-  low: 'Low',
-  medium: 'Medium',
-  high: 'High',
-  xhigh: 'Max (XHigh)',
+const THINKING_LABEL_KEY: Record<
+  AiThinkingLevel,
+  | 'paf.ai.thinking.off'
+  | 'paf.ai.thinking.minimal'
+  | 'paf.ai.thinking.low'
+  | 'paf.ai.thinking.medium'
+  | 'paf.ai.thinking.high'
+  | 'paf.ai.thinking.xhigh'
+> = {
+  off: 'paf.ai.thinking.off',
+  minimal: 'paf.ai.thinking.minimal',
+  low: 'paf.ai.thinking.low',
+  medium: 'paf.ai.thinking.medium',
+  high: 'paf.ai.thinking.high',
+  xhigh: 'paf.ai.thinking.xhigh',
 };
 
 export function AiSettingsPanel() {
+  const t = useT();
   const settings = useAiStore((s) => s.settings);
   const listed = useAiStore((s) => s.listed);
   const listNote = useAiStore((s) => s.listNote);
@@ -56,10 +66,10 @@ export function AiSettingsPanel() {
           checked={settings.enabled}
           onChange={(event) => setEnabled(event.target.checked)}
         />
-        Show AI chat button
+        {t('paf.ai.showChatButton')}
       </label>
       <p style={{ margin: '-8px 0 0 0', fontSize: 12, lineHeight: 1.45, color: cssVar('text-muted') }}>
-        Shows the AI sparkle button in the lower-left corner. Keys stay on this device until you turn on cloud sync.
+        {t('paf.ai.showChatButtonHelp')}
       </p>
       <McpBridgeSection />
       {mcpEnabled ? (
@@ -75,7 +85,9 @@ export function AiSettingsPanel() {
             color: cssVar('text'),
           }}
         >
-          Direct API provider mode is disabled while <strong>Live MCP Bridge</strong> is enabled. Disable MCP Bridge above to switch back to API keys.
+          {t('paf.ai.mcpDisabledNoticeBefore')}
+          <strong>{t('paf.ai.mcpTitle')}</strong>
+          {t('paf.ai.mcpDisabledNoticeAfter')}
         </div>
       ) : null}
       <div
@@ -88,9 +100,9 @@ export function AiSettingsPanel() {
         aria-disabled={mcpEnabled || undefined}
       >
         <label style={field}>
-          Thinking level
+          {t('paf.ai.thinkingLevel')}
           <select
-            aria-label="Thinking level"
+            aria-label={t('paf.ai.thinkingLevel')}
             disabled={mcpEnabled}
             value={settings.thinkingLevel}
             onChange={(event) => setThinkingLevel(event.target.value as AiThinkingLevel)}
@@ -98,15 +110,15 @@ export function AiSettingsPanel() {
           >
             {AI_THINKING_LEVELS.map((level) => (
               <option key={level} value={level}>
-                {THINKING_LABEL[level]}
+                {t(THINKING_LABEL_KEY[level])}
               </option>
             ))}
           </select>
         </label>
         <label style={field}>
-          Provider
+          {t('paf.ai.provider')}
           <select
-            aria-label="AI provider"
+            aria-label={t('paf.ai.providerAria')}
             disabled={mcpEnabled}
             value={settings.provider}
             onChange={(event) => setProvider(event.target.value as AiProviderId)}
@@ -126,14 +138,14 @@ export function AiSettingsPanel() {
             checked={settings.syncApiKeys}
             onChange={(event) => setSyncApiKeys(event.target.checked)}
           />
-          Sync API keys to cloud
+          {t('paf.ai.syncApiKeys')}
         </label>
         <fieldset style={providerBox} disabled={mcpEnabled}>
           <legend style={legend}>{PROVIDER_LABEL[settings.provider]}</legend>
           <label style={field}>
-            API key
+            {t('paf.ai.apiKey')}
             <input
-              aria-label={`${PROVIDER_LABEL[settings.provider]} API key`}
+              aria-label={t('paf.ai.providerApiKeyAria', { provider: PROVIDER_LABEL[settings.provider] })}
               type="password"
               autoComplete="off"
               spellCheck={false}
@@ -158,15 +170,23 @@ export function AiSettingsPanel() {
   );
 }
 
-const MCP_STATUS_LABEL: Record<McpBridgeStatus, string> = {
-  off: 'Off',
-  connecting: 'Connecting…',
-  connected: 'Ready · No agent',
-  reconnecting: 'Reconnecting…',
-  error: 'Attention',
+const MCP_STATUS_KEY: Record<
+  McpBridgeStatus,
+  | 'paf.ai.mcpStatus.off'
+  | 'paf.ai.mcpStatus.connecting'
+  | 'paf.ai.mcpStatus.connected'
+  | 'paf.ai.mcpStatus.reconnecting'
+  | 'paf.ai.mcpStatus.error'
+> = {
+  off: 'paf.ai.mcpStatus.off',
+  connecting: 'paf.ai.mcpStatus.connecting',
+  connected: 'paf.ai.mcpStatus.connected',
+  reconnecting: 'paf.ai.mcpStatus.reconnecting',
+  error: 'paf.ai.mcpStatus.error',
 };
 
 function McpBridgeSection() {
+  const t = useT();
   const enabled = useMcpStore((s) => s.enabled);
   const token = useMcpStore((s) => s.token);
   const status = useMcpStore((s) => s.status);
@@ -185,13 +205,13 @@ function McpBridgeSection() {
   const statusLabel =
     status === 'connected'
       ? busy
-        ? 'Agent working…'
+        ? t('paf.ai.mcpStatus.agentWorking')
         : agentListening
           ? agentName
-            ? `Agent listening (${agentName})`
-            : 'Agent listening'
-          : 'Ready · No agent'
-      : MCP_STATUS_LABEL[status];
+            ? t('paf.ai.mcpStatus.agentListeningNamed', { name: agentName })
+            : t('paf.ai.mcpStatus.agentListening')
+          : t('paf.ai.mcpStatus.connected')
+      : t(MCP_STATUS_KEY[status]);
   const statusColor = agentLive
     ? '#22c55e'
     : status === 'connected' || status === 'connecting' || status === 'reconnecting'
@@ -212,7 +232,7 @@ function McpBridgeSection() {
 
   return (
     <fieldset style={providerBox}>
-      <legend style={legend}>Live MCP Bridge</legend>
+      <legend style={legend}>{t('paf.ai.mcpTitle')}</legend>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <label style={row}>
           <input
@@ -220,7 +240,7 @@ function McpBridgeSection() {
             checked={enabled}
             onChange={(event) => setEnabled(event.target.checked)}
           />
-          Enable MCP Bridge
+          {t('paf.ai.enableMcp')}
         </label>
         <span
           role="status"
@@ -246,12 +266,12 @@ function McpBridgeSection() {
         </span>
       </div>
       <p style={{ margin: 0, fontSize: 12, lineHeight: 1.45, color: cssVar('text-muted') }}>
-        Connect Antigravity, Claude Code, Cursor, or any Streamable HTTP MCP client directly to this live tab. All CAD modeling and screenshots run locally in your browser.
+        {t('paf.ai.mcpDesc')}
       </p>
       <label style={field}>
-        MCP Server URL
+        {t('paf.ai.mcpUrl')}
         <input
-          aria-label="MCP Server URL"
+          aria-label={t('paf.ai.mcpUrl')}
           readOnly
           value={url}
           onFocus={(event) => event.currentTarget.select()}
@@ -265,7 +285,7 @@ function McpBridgeSection() {
           style={mcpActionBtn}
         >
           {copied === 'url' ? <Check size={12} /> : <Copy size={12} />}
-          {copied === 'url' ? 'Copied URL' : 'Copy URL'}
+          {copied === 'url' ? t('paf.ai.copiedUrl') : t('paf.ai.copyUrl')}
         </button>
         <button
           type="button"
@@ -273,21 +293,24 @@ function McpBridgeSection() {
           style={mcpActionBtn}
         >
           {copied === 'config' ? <Check size={12} /> : <Copy size={12} />}
-          {copied === 'config' ? 'Copied JSON' : 'Copy MCP Config'}
+          {copied === 'config' ? t('paf.ai.copiedJson') : t('paf.ai.copyMcpConfig')}
         </button>
         <button
           type="button"
           onClick={rotateToken}
-          title="Generate a new secret token and disconnect old clients"
+          title={t('paf.ai.rotateTokenTitle')}
           style={mcpActionBtn}
         >
           <RotateCw size={12} />
-          Rotate token
+          {t('paf.ai.rotateToken')}
         </button>
       </div>
       {callCount > 0 ? (
         <span style={noteStyle}>
-          {callCount} tool {callCount === 1 ? 'call' : 'calls'} handled{lastToolName ? ` · last: ${lastToolName}` : ''}
+          {callCount === 1
+            ? t('paf.ai.toolCallsOne', { count: callCount })
+            : t('paf.ai.toolCallsMany', { count: callCount })}
+          {lastToolName ? t('paf.ai.lastTool', { name: lastToolName }) : ''}
         </span>
       ) : null}
       {lastError ? (
@@ -318,6 +341,7 @@ function ModelField({
   onModel: (model: string) => void;
   onRefresh: () => void;
 }) {
+  const t = useT();
   const label = PROVIDER_LABEL[provider];
   const loading = note === 'Checking models…';
   const failed = hasKey && models.length === 0 && note !== '' && !loading;
@@ -338,23 +362,23 @@ function ModelField({
   return (
     <div style={field}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-        <span>Model</span>
+        <span>{t('paf.ai.model')}</span>
         {hasKey ? (
           <button
             type="button"
             onClick={onRefresh}
             disabled={loading}
             style={refreshBtn}
-            title={`Fetch available ${label} models from API`}
+            title={t('paf.ai.fetchModelsTitle', { provider: label })}
           >
             <RefreshCw size={11} />
-            {loading ? 'Loading…' : 'Refresh'}
+            {loading ? t('paf.ai.loading') : t('paf.ai.refresh')}
           </button>
         ) : null}
       </div>
       {models.length > 0 ? (
         <select
-          aria-label={`${label} model`}
+          aria-label={t('paf.ai.providerModelAria', { provider: label })}
           value={showCustomInput ? CUSTOM_SENTINEL : trimmed || models[0]}
           onChange={(event) => {
             if (event.target.value === CUSTOM_SENTINEL) {
@@ -371,28 +395,32 @@ function ModelField({
               {id}
             </option>
           ))}
-          <option value={CUSTOM_SENTINEL}>Custom model id…</option>
+          <option value={CUSTOM_SENTINEL}>{t('paf.ai.customModelId')}</option>
         </select>
       ) : null}
       {showCustomInput ? (
         <input
-          aria-label={models.length > 0 ? `${label} custom model` : `${label} model`}
+          aria-label={
+            models.length > 0
+              ? t('paf.ai.providerCustomModelAria', { provider: label })
+              : t('paf.ai.providerModelAria', { provider: label })
+          }
           value={model}
-          placeholder="Model id (e.g. gemini-4-hydrogen)"
+          placeholder={t('paf.ai.modelPlaceholder')}
           spellCheck={false}
           onChange={(event) => onModel(event.target.value)}
           style={input}
         />
       ) : null}
-      {!hasKey ? <span style={noteStyle}>Paste this provider’s key to load its models automatically.</span> : null}
+      {!hasKey ? <span style={noteStyle}>{t('paf.ai.pasteKeyHint')}</span> : null}
       {hasKey && loading ? (
         <span role="status" style={noteStyle}>
-          Checking models…
+          {t('paf.ai.checkingModels')}
         </span>
       ) : null}
       {failed ? (
         <span role="status" style={noteStyle}>
-          {note} Type a model id if the list stays empty.
+          {t('paf.ai.failedModelsHint', { note })}
         </span>
       ) : null}
     </div>

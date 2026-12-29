@@ -4,6 +4,13 @@ import { CLOUD_SYNC_BUILD_ENABLED, formatBytes } from '../cloud/plans';
 import { useCloudStore } from '../cloud/cloudStore';
 import { ExportDialog, ImportDialog, InsertIntoDesignDialog } from './FileDialogs';
 import { useSettingsStore, type SettingsIoMode, type SettingsSection } from './settingsStore';
+import {
+  SUPPORTED_LOCALES,
+  detectBrowserLocale,
+  useI18nStore,
+  useT,
+  type I18nKey,
+} from '../i18n';
 import { useSketchStore } from '../sketch/store';
 import {
   TOKEN_GROUPS,
@@ -108,6 +115,7 @@ const SECTIONS: { id: SettingsSection; label: string; icon: ReactNode; blurb: st
 ];
 
 export function SettingsApp() {
+  const t = useT();
   const open = useSettingsStore((s) => s.open);
   const section = useSettingsStore((s) => s.section);
   const setSection = useSettingsStore((s) => s.setSection);
@@ -183,7 +191,7 @@ export function SettingsApp() {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Settings"
+        aria-label={t('settings.title')}
         style={{
           ...shellStyle,
           position: 'absolute',
@@ -236,11 +244,13 @@ export function SettingsApp() {
                 }}
               />
               <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 15, fontWeight: 600, color: cssVar('text') }}>Kerno Settings</div>
-                <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 2 }}>{active.blurb}</div>
+                <div style={{ fontSize: 15, fontWeight: 600, color: cssVar('text') }}>{t('settings.title')}</div>
+                <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 2 }}>
+                  {SECTION_BLURB_KEYS[active.id] ? t(SECTION_BLURB_KEYS[active.id]!) : active.blurb}
+                </div>
               </div>
             </div>
-            <button type="button" aria-label="Close settings" onClick={closeSettings} style={closeBtnStyle}>
+            <button type="button" aria-label={t('settings.close')} onClick={closeSettings} style={closeBtnStyle}>
               <X size={16} />
             </button>
           </div>
@@ -260,6 +270,36 @@ export function SettingsApp() {
   );
 }
 
+const SECTION_LABEL_KEYS: Partial<Record<SettingsSection, I18nKey>> = {
+  general: 'settings.nav.general',
+  appearance: 'settings.nav.appearance',
+  graphics: 'settings.nav.graphics',
+  navigation: 'settings.nav.navigation',
+  toolbars: 'settings.nav.toolbars',
+  keybindings: 'settings.nav.keybindings',
+  'import-export': 'settings.nav.importExport',
+  account: 'settings.nav.account',
+  network: 'settings.nav.network',
+  ai: 'settings.nav.ai',
+  'fusion-bridge': 'settings.nav.fusionBridge',
+  about: 'settings.nav.about',
+};
+
+const SECTION_BLURB_KEYS: Partial<Record<SettingsSection, I18nKey>> = {
+  general: 'settings.blurb.general',
+  appearance: 'settings.blurb.appearance',
+  graphics: 'settings.blurb.graphics',
+  navigation: 'settings.blurb.navigation',
+  toolbars: 'settings.blurb.toolbars',
+  keybindings: 'settings.blurb.keybindings',
+  'import-export': 'settings.blurb.importExport',
+  account: 'settings.blurb.account',
+  network: 'settings.blurb.network',
+  ai: 'settings.blurb.ai',
+  'fusion-bridge': 'settings.blurb.fusionBridge',
+  about: 'settings.blurb.about',
+};
+
 export function SettingsSectionPane({
   section,
   narrow,
@@ -277,6 +317,7 @@ export function SettingsSectionPane({
   onClose: () => void;
   onChromePointerDown?: (event: ReactPointerEvent<HTMLElement>) => void;
 }) {
+  const t = useT();
   const contentRef = useRef<HTMLDivElement>(null);
   const configured = useCloudStore((s) => s.configured);
   const user = useCloudStore((s) => s.user);
@@ -297,7 +338,7 @@ export function SettingsSectionPane({
       }}
     >
       <nav
-        aria-label="Settings sections"
+        aria-label={t('settings.sectionsAria')}
         className="gcad-scroll"
         onPointerDown={(event) => {
           const target = event.target as HTMLElement | null;
@@ -310,6 +351,8 @@ export function SettingsSectionPane({
       >
         {visibleSections.map((item) => {
           const selected = item.id === section;
+          const labelKey = SECTION_LABEL_KEYS[item.id];
+          const label = labelKey ? t(labelKey) : item.label;
           return (
             <button
               key={item.id}
@@ -321,7 +364,7 @@ export function SettingsSectionPane({
               <span style={{ color: selected ? cssVar('accent') : cssVar('text-faint'), display: 'inline-flex' }}>
                 {item.icon}
               </span>
-              <span>{item.label}</span>
+              <span>{label}</span>
             </button>
           );
         })}
@@ -356,11 +399,12 @@ function ImportExportSection({
   setIoMode: (mode: SettingsIoMode) => void;
   onClose: () => void;
 }) {
+  const t = useT();
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div
         role="tablist"
-        aria-label="Import or export"
+        aria-label={t('settings.io.ariaLabel')}
         style={{
           display: 'inline-flex',
           alignSelf: 'flex-start',
@@ -372,9 +416,9 @@ function ImportExportSection({
         }}
       >
         {([
-          ['import', 'Import'],
-          ['insert', 'Insert'],
-          ['export', 'Export'],
+          ['import', t('settings.io.import')],
+          ['insert', t('settings.io.insert')],
+          ['export', t('settings.io.export')],
         ] as const).map(([id, label]) => {
           const active = ioMode === id;
           return (
@@ -414,6 +458,7 @@ function ImportExportSection({
 }
 
 function AppearanceSection() {
+  const t = useT();
   const mode = useThemeStore((s) => s.mode);
   const overrides = useThemeStore((s) => s.overrides);
   const setMode = useThemeStore((s) => s.setMode);
@@ -446,8 +491,8 @@ function AppearanceSection() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <PlaceholderCard
-        title="Preset"
-        body="Five full palettes. Dark is the default. Choice and any color edits persist in this browser."
+        title={t('settings.appearance.preset.title')}
+        body={t('settings.appearance.preset.body')}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
@@ -467,15 +512,15 @@ function AppearanceSection() {
       </PlaceholderCard>
 
       <PlaceholderCard
-        title="Colors"
-        body="Every listed token drives CSS variables and CAD colors (chrome, solids, construction, analysis, origin planes, sketch, gear). Edits override the current preset and persist until reset."
+        title={t('settings.appearance.colors.title')}
+        body={t('settings.appearance.colors.body')}
       >
         <div style={searchBoxWrapStyle}>
           <Search size={13} style={{ color: cssVar('text-muted'), flex: 'none' }} />
           <input
             type="text"
-            aria-label="Search colors"
-            placeholder="Search colors (e.g. construction, analysis, plane, sketch)..."
+            aria-label={t('settings.appearance.searchAria')}
+            placeholder={t('settings.appearance.searchPlaceholder')}
             value={colorSearch}
             onChange={(e) => setColorSearch(e.target.value)}
             style={searchInputStyle}
@@ -484,7 +529,7 @@ function AppearanceSection() {
           {colorSearch ? (
             <button
               type="button"
-              aria-label="Clear color search"
+              aria-label={t('settings.appearance.clearSearch')}
               onClick={() => setColorSearch('')}
               style={clearSearchBtnStyle}
             >
@@ -495,7 +540,7 @@ function AppearanceSection() {
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, width: '100%' }}>
           <FilterChip
-            label="UI chrome"
+            label={t('settings.appearance.filter.chrome')}
             active={!normalizedQuery && groupFilter === 'chrome'}
             onClick={() => {
               setColorSearch('');
@@ -503,7 +548,7 @@ function AppearanceSection() {
             }}
           />
           <FilterChip
-            label="Viewport"
+            label={t('settings.appearance.filter.viewport')}
             active={!normalizedQuery && groupFilter === 'viewport'}
             onClick={() => {
               setColorSearch('');
@@ -511,7 +556,7 @@ function AppearanceSection() {
             }}
           />
           <FilterChip
-            label="Planes"
+            label={t('settings.appearance.filter.planes')}
             active={!normalizedQuery && groupFilter === 'planes'}
             onClick={() => {
               setColorSearch('');
@@ -519,7 +564,7 @@ function AppearanceSection() {
             }}
           />
           <FilterChip
-            label="Analysis"
+            label={t('settings.appearance.filter.analysis')}
             active={!normalizedQuery && groupFilter === 'analysis'}
             onClick={() => {
               setColorSearch('');
@@ -527,7 +572,7 @@ function AppearanceSection() {
             }}
           />
           <FilterChip
-            label="Sketch"
+            label={t('settings.appearance.filter.sketch')}
             active={!normalizedQuery && groupFilter === 'sketch'}
             onClick={() => {
               setColorSearch('');
@@ -535,7 +580,7 @@ function AppearanceSection() {
             }}
           />
           <FilterChip
-            label="Gear"
+            label={t('settings.appearance.filter.gear')}
             active={!normalizedQuery && groupFilter === 'gear'}
             onClick={() => {
               setColorSearch('');
@@ -543,7 +588,7 @@ function AppearanceSection() {
             }}
           />
           <FilterChip
-            label="All"
+            label={t('settings.appearance.filter.all')}
             active={!normalizedQuery && groupFilter === 'all'}
             onClick={() => {
               setColorSearch('');
@@ -551,9 +596,14 @@ function AppearanceSection() {
             }}
           />
           {overrideCount > 0 ? (
-            <button type="button" onClick={resetAllOverrides} style={resetAllBtnStyle} title="Clear token overrides">
+            <button
+              type="button"
+              onClick={resetAllOverrides}
+              style={resetAllBtnStyle}
+              title={t('settings.appearance.resetOverridesTitle')}
+            >
               <RotateCcw size={12} />
-              Reset {overrideCount} override{overrideCount === 1 ? '' : 's'}
+              {t('settings.appearance.resetOverrides', { count: overrideCount })}
             </button>
           ) : null}
         </div>
@@ -561,7 +611,7 @@ function AppearanceSection() {
         <div className="gcad-scroll" style={tokenListStyle}>
           {visible.length === 0 ? (
             <div style={{ padding: '18px 12px', textAlign: 'center', fontSize: 12, color: cssVar('text-muted') }}>
-              No color tokens match &ldquo;{colorSearch.trim()}&rdquo;.
+              {t('settings.appearance.noMatch', { query: colorSearch.trim() })}
             </div>
           ) : (
             visible.map((meta) => {
@@ -578,6 +628,7 @@ function AppearanceSection() {
                   hint={meta.hint}
                   value={value}
                   overridden={overridden}
+                  editedLabel={t('settings.appearance.edited')}
                   onChange={(next) => setToken(id, next)}
                   onReset={() => resetToken(id)}
                 />
@@ -587,7 +638,7 @@ function AppearanceSection() {
         </div>
 
         <div style={{ fontSize: 11.5, color: cssVar('text-muted'), lineHeight: 1.45, marginTop: 4 }}>
-          Still hardcoded in places (some constraint glyph semantics, ViewCube faces, preview drag arrows).
+          {t('settings.appearance.footnote')}
         </div>
       </PlaceholderCard>
     </div>
@@ -602,6 +653,7 @@ function TokenRow({
   hint,
   value,
   overridden,
+  editedLabel,
   onChange,
   onReset,
 }: {
@@ -612,6 +664,7 @@ function TokenRow({
   hint?: string;
   value: string;
   overridden: boolean;
+  editedLabel: string;
   onChange: (value: string) => void;
   onReset: () => void;
 }) {
@@ -624,7 +677,7 @@ function TokenRow({
         <div style={{ fontSize: 12.5, fontWeight: 600, color: cssVar('text') }}>{label}</div>
         <div style={{ fontSize: 10.5, color: cssVar('text-muted'), marginTop: 2 }}>
           {groupLabel} · <code style={{ fontSize: 10 }}>{id}</code>
-          {overridden ? <span style={{ color: cssVar('accent'), marginLeft: 6 }}>edited</span> : null}
+          {overridden ? <span style={{ color: cssVar('accent'), marginLeft: 6 }}>{editedLabel}</span> : null}
         </div>
         {hint ? (
           <div style={{ fontSize: 10.5, color: cssVar('text-faint'), marginTop: 2 }}>{hint}</div>
@@ -702,6 +755,11 @@ function GeneralSection() {
   const setShowVersionStamp = useSettingsStore((s) => s.setShowVersionStamp);
   const confirmBeforeClose = useSettingsStore((s) => s.confirmBeforeClose);
   const setConfirmBeforeClose = useSettingsStore((s) => s.setConfirmBeforeClose);
+  const t = useT();
+  const localePref = useI18nStore((s) => s.preference);
+  const setLocalePref = useI18nStore((s) => s.setPreference);
+  const detectedCode = detectBrowserLocale();
+  const detectedMeta = SUPPORTED_LOCALES.find((l) => l.code === detectedCode) ?? SUPPORTED_LOCALES[0]!;
   const autoLookAtSketch = useSettingsStore((s) => s.autoLookAtSketch);
   const setAutoLookAtSketch = useSettingsStore((s) => s.setAutoLookAtSketch);
   const showGroundGrid = useSettingsStore((s) => s.showGroundGrid);
@@ -712,181 +770,208 @@ function GeneralSection() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <PlaceholderCard
-        title="Snap to grid"
-        body="Sketch points land on the grid while you draw and drag. Off, the pointer goes where it is."
+        title={t('settings.language.title')}
+        body={t('settings.language.body')}
       >
-        <SwitchRow label="Snap to grid" checked={gridSnap} onChange={setGridSnap} />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            <ModeChip
+              label={t('settings.language.auto', { detected: detectedMeta.nativeName })}
+              active={localePref === 'auto'}
+              onClick={() => setLocalePref('auto')}
+            />
+            {SUPPORTED_LOCALES.map((loc) => (
+              <ModeChip
+                key={loc.code}
+                label={loc.nativeName}
+                active={localePref === loc.code}
+                onClick={() => setLocalePref(loc.code)}
+              />
+            ))}
+          </div>
+          <div style={{ fontSize: 11.5, color: cssVar('text-muted'), lineHeight: 1.4 }}>
+            {t('settings.language.note')}
+          </div>
+        </div>
+      </PlaceholderCard>
+
+      <PlaceholderCard
+        title={t('settings.general.snapGrid.title')}
+        body={t('settings.general.snapGrid.body')}
+      >
+        <SwitchRow label={t('settings.general.snapGrid.title')} checked={gridSnap} onChange={setGridSnap} />
         <span style={{ fontSize: 12, fontWeight: 600, color: gridSnap ? cssVar('accent') : cssVar('text-faint') }}>
-          {gridSnap ? 'On' : 'Off'}
+          {gridSnap ? t('common.on') : t('common.off')}
         </span>
       </PlaceholderCard>
 
       <PlaceholderCard
-        title="Ground plane grid (XY)"
-        body="Keeps a subtle world XY floor grid visible while orbiting in 3D view so you always have a horizon reference. Automatically hides when an active sketch grid is shown."
+        title={t('settings.general.groundGrid.title')}
+        body={t('settings.general.groundGrid.body')}
       >
-        <SwitchRow label="Show ground grid" checked={showGroundGrid} onChange={setShowGroundGrid} />
+        <SwitchRow label={t('settings.general.groundGrid.aria')} checked={showGroundGrid} onChange={setShowGroundGrid} />
         <span style={{ fontSize: 12, fontWeight: 600, color: showGroundGrid ? cssVar('accent') : cssVar('text-faint') }}>
-          {showGroundGrid ? 'On' : 'Off'}
+          {showGroundGrid ? t('common.on') : t('common.off')}
         </span>
       </PlaceholderCard>
 
       <PlaceholderCard
-        title="Camera projection"
-        body="Isometric is always orthographic. Perspective converges edges like a camera. Perspective with Ortho Faces orbits in perspective and snaps to orthographic when viewing a face straight-on."
+        title={t('settings.general.projection.title')}
+        body={t('settings.general.projection.body')}
       >
         <ModeChip
-          label="Isometric"
+          label={t('settings.general.projection.isometric')}
           active={projection === 'isometric'}
           onClick={() => setProjection('isometric')}
         />
         <ModeChip
-          label="Perspective"
+          label={t('settings.general.projection.perspective')}
           active={projection === 'perspective'}
           onClick={() => setProjection('perspective')}
         />
         <ModeChip
-          label="Perspective with Ortho Faces"
+          label={t('settings.general.projection.perspectiveOrtho')}
           active={projection === 'perspective-ortho'}
           onClick={() => setProjection('perspective-ortho')}
         />
       </PlaceholderCard>
 
       <PlaceholderCard
-        title="On-screen shortcut keys (this device only)"
-        body="Skinny right-edge key bar (Esc, L, X, C, R, Q, S…) for tablets, phones, and pen use without a keyboard. Saved locally in this browser — never synced to the cloud."
+        title={t('settings.general.touchKeys.title')}
+        body={t('settings.general.touchKeys.body')}
       >
         <ModeChip
-          label="Auto (Tablet / Phone)"
+          label={t('settings.general.autoTabletPhone')}
           active={touchKeys === 'auto'}
           onClick={() => setTouchKeys('auto')}
         />
         <ModeChip
-          label="Always On"
+          label={t('settings.general.alwaysOn')}
           active={touchKeys === 'on'}
           onClick={() => setTouchKeys('on')}
         />
         <ModeChip
-          label="Off"
+          label={t('common.off')}
           active={touchKeys === 'off'}
           onClick={() => setTouchKeys('off')}
         />
       </PlaceholderCard>
 
       <PlaceholderCard
-        title="Selection quick actions (this device only)"
-        body="Subtle floating icon bar near a tapped face, edge, or sketch line offering quick tools (Push/Pull, Extrude, Move, Fillet, Chamfer, Offset). On automatically for tablets and phones, off on desktop."
+        title={t('settings.general.quickActions.title')}
+        body={t('settings.general.quickActions.body')}
       >
         <ModeChip
-          label="Auto (Tablet / Phone)"
+          label={t('settings.general.autoTabletPhone')}
           active={quickActions === 'auto'}
           onClick={() => setQuickActions('auto')}
         />
         <ModeChip
-          label="Always On"
+          label={t('settings.general.alwaysOn')}
           active={quickActions === 'on'}
           onClick={() => setQuickActions('on')}
         />
         <ModeChip
-          label="Off"
+          label={t('common.off')}
           active={quickActions === 'off'}
           onClick={() => setQuickActions('off')}
         />
       </PlaceholderCard>
 
       <PlaceholderCard
-        title="Edge & curve measurement readout"
-        body="Show a compact length, diameter, or radius readout when you click an edge, line, circle, or arc. Works independently from Quick Actions."
+        title={t('settings.general.edgeReadout.title')}
+        body={t('settings.general.edgeReadout.body')}
       >
         <ModeChip
-          label="Top center"
+          label={t('settings.general.edgeReadout.topCenter')}
           active={edgeReadout === 'top-center'}
           onClick={() => setEdgeReadout('top-center')}
         />
         <ModeChip
-          label="With Quick Actions"
+          label={t('settings.general.edgeReadout.withQuickActions')}
           active={edgeReadout === 'quick-actions'}
           onClick={() => setEdgeReadout('quick-actions')}
         />
         <ModeChip
-          label="Off"
+          label={t('common.off')}
           active={edgeReadout === 'off'}
           onClick={() => setEdgeReadout('off')}
         />
       </PlaceholderCard>
 
       <PlaceholderCard
-        title="Auto look at sketch"
-        body="Automatically rotates the camera face-on whenever you create or edit a sketch. When off, only the first sketch in an empty document rotates face-on."
+        title={t('settings.general.autoLookAtSketch.title')}
+        body={t('settings.general.autoLookAtSketch.body')}
       >
-        <SwitchRow label="Auto look at sketch" checked={autoLookAtSketch} onChange={setAutoLookAtSketch} />
+        <SwitchRow label={t('settings.general.autoLookAtSketch.title')} checked={autoLookAtSketch} onChange={setAutoLookAtSketch} />
         <span style={{ fontSize: 12, fontWeight: 600, color: autoLookAtSketch ? cssVar('accent') : cssVar('text-faint') }}>
-          {autoLookAtSketch ? 'On' : 'Off'}
+          {autoLookAtSketch ? t('common.on') : t('common.off')}
         </span>
       </PlaceholderCard>
 
       <PlaceholderCard
-        title="Performance log"
-        body="Shows a movable, resizable floating window listing recent operation timings in ms, whether the B-Rep kernel or fast mesh preview was used, with Clear and Copy buttons. Saved locally in this browser."
+        title={t('settings.general.perfLog.title')}
+        body={t('settings.general.perfLog.body')}
       >
-        <SwitchRow label="Show performance log" checked={showPerfLog} onChange={setShowPerfLog} />
+        <SwitchRow label={t('settings.general.perfLog.aria')} checked={showPerfLog} onChange={setShowPerfLog} />
         <span style={{ fontSize: 12, fontWeight: 600, color: showPerfLog ? cssVar('accent') : cssVar('text-faint') }}>
-          {showPerfLog ? 'On' : 'Off'}
+          {showPerfLog ? t('common.on') : t('common.off')}
         </span>
       </PlaceholderCard>
 
       <PlaceholderCard
-        title="Version stamp"
-        body="Shows the Kerno and Kernos Forge version numbers and last-updated time in the lower-right corner. Even when hidden, the orange update package icon still appears whenever a new version is available. Saved locally in this browser."
+        title={t('settings.general.versionStamp.title')}
+        body={t('settings.general.versionStamp.body')}
       >
-        <SwitchRow label="Show version stamp" checked={showVersionStamp} onChange={setShowVersionStamp} />
+        <SwitchRow label={t('settings.general.versionStamp.aria')} checked={showVersionStamp} onChange={setShowVersionStamp} />
         <span style={{ fontSize: 12, fontWeight: 600, color: showVersionStamp ? cssVar('accent') : cssVar('text-faint') }}>
-          {showVersionStamp ? 'On' : 'Off'}
+          {showVersionStamp ? t('common.on') : t('common.off')}
         </span>
       </PlaceholderCard>
 
       <PlaceholderCard
-        title="Ask before closing or leaving"
-        body="Shows a browser confirmation dialog before closing the tab/window, reloading, or navigating away so you don't accidentally close Kerno. Turn off if you prefer instant tab closes and reloads. Saved locally in this browser."
+        title={t('settings.general.confirmClose.title')}
+        body={t('settings.general.confirmClose.body')}
       >
-        <SwitchRow label="Ask before closing or leaving" checked={confirmBeforeClose} onChange={setConfirmBeforeClose} />
+        <SwitchRow label={t('settings.general.confirmClose.title')} checked={confirmBeforeClose} onChange={setConfirmBeforeClose} />
         <span style={{ fontSize: 12, fontWeight: 600, color: confirmBeforeClose ? cssVar('accent') : cssVar('text-faint') }}>
-          {confirmBeforeClose ? 'On' : 'Off'}
+          {confirmBeforeClose ? t('common.on') : t('common.off')}
         </span>
       </PlaceholderCard>
 
       <PlaceholderCard
-        title="Default units for new designs"
-        body='Sets the default length unit for newly created designs. You can switch any open design&apos;s units anytime under Browser → Design Settings → Units. Explicit units always work in any input (e.g. 10 mm, 2.5 cm, 1", 3/4", 1 1/2", 5&apos;5").'
+        title={t('settings.general.defaultUnits.title')}
+        body={t('settings.general.defaultUnits.body')}
       >
         <ModeChip
-          label="Millimeters (mm)"
+          label={t('settings.general.units.mm')}
           active={displayUnit === 'mm'}
           onClick={() => setDisplayUnit('mm')}
         />
         <ModeChip
-          label="Centimeters (cm)"
+          label={t('settings.general.units.cm')}
           active={displayUnit === 'cm'}
           onClick={() => setDisplayUnit('cm')}
         />
         <ModeChip
-          label="Inches (in)"
+          label={t('settings.general.units.in')}
           active={displayUnit === 'in'}
           onClick={() => setDisplayUnit('in')}
         />
       </PlaceholderCard>
 
       <PlaceholderCard
-        title="Autosave"
-        body="Documents already snapshot locally while you work. Toggle controls come later."
+        title={t('settings.general.autosave.title')}
+        body={t('settings.general.autosave.body')}
       >
-        <OptionChip active label="On (local)" />
+        <OptionChip active label={t('settings.general.autosave.onLocal')} />
       </PlaceholderCard>
     </div>
   );
 }
 
 function AccountSection({ onClose }: { onClose: () => void }) {
+  const t = useT();
   const user = useCloudStore((s) => s.user);
   const allowance = useCloudStore((s) => s.allowance);
   const usage = useCloudStore((s) => s.usage);
@@ -907,8 +992,8 @@ function AccountSection({ onClose }: { onClose: () => void }) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
         <PlaceholderCard
-          title="Cloud Sync (Optional)"
-          body="Kerno works completely free in your browser with local storage. Sign in with Google or GitHub anytime to sync your themes, settings, and up to 3 designs for free across your computers."
+          title={t('settings.account.optional.title')}
+          body={t('settings.account.optional.body')}
         >
           <button
             type="button"
@@ -918,7 +1003,7 @@ function AccountSection({ onClose }: { onClose: () => void }) {
             }}
             style={optionChipStyle(true, false)}
           >
-            Sign in for free cloud sync
+            {t('settings.account.signInFree')}
           </button>
         </PlaceholderCard>
       </div>
@@ -929,7 +1014,11 @@ function AccountSection({ onClose }: { onClose: () => void }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <PlaceholderCard
         title={user.name || user.email}
-        body={`Signed in with ${user.provider === 'google' ? 'Google' : 'GitHub'} (${user.email}). Current plan: ${allowance.name}.`}
+        body={t('settings.account.signedInBody', {
+          provider: user.provider === 'google' ? 'Google' : 'GitHub',
+          email: user.email,
+          plan: allowance.name,
+        })}
       >
         <button
           type="button"
@@ -939,37 +1028,46 @@ function AccountSection({ onClose }: { onClose: () => void }) {
           }}
           style={optionChipStyle(true, false)}
         >
-          {user.tier === 'pro' ? 'View plan & usage' : 'Upgrade plan'}
+          {user.tier === 'pro' ? t('settings.account.viewPlan') : t('settings.account.upgradePlan')}
         </button>
         {user.tier !== 'free' && billingEnabled ? (
           <button type="button" onClick={() => void openBillingPortal()} style={optionChipStyle(false, false)}>
-            Manage billing
+            {t('settings.account.manageBilling')}
           </button>
         ) : null}
         <button type="button" onClick={() => void signOut()} style={optionChipStyle(false, false)}>
-          Sign out
+          {t('settings.account.signOut')}
         </button>
       </PlaceholderCard>
 
       <PlaceholderCard
-        title="Cloud Storage Allowance"
-        body={`${usage.designCount} of ${allowance.maxDesigns} synced designs used · ${formatBytes(usage.totalBytes)} of ${formatBytes(allowance.maxTotalBytes)} stored (max ${formatBytes(allowance.maxDesignBytes)} per design).`}
+        title={t('settings.account.storage.title')}
+        body={t('settings.account.storage.body', {
+          count: usage.designCount,
+          maxDesigns: allowance.maxDesigns,
+          used: formatBytes(usage.totalBytes),
+          maxTotal: formatBytes(allowance.maxTotalBytes),
+          maxDesign: formatBytes(allowance.maxDesignBytes),
+        })}
       >
-        <OptionChip active label={`${usage.designCount} / ${allowance.maxDesigns} slots`} />
-        <OptionChip label={`${formatBytes(usage.totalBytes)} used`} />
+        <OptionChip
+          active
+          label={t('settings.account.storage.slots', { count: usage.designCount, maxDesigns: allowance.maxDesigns })}
+        />
+        <OptionChip label={t('settings.account.storage.used', { used: formatBytes(usage.totalBytes) })} />
       </PlaceholderCard>
 
       <PlaceholderCard
-        title="Auto-Sync Everything"
+        title={t('settings.account.autoSync.title')}
         body={
           autoSyncAll
-            ? 'On — all new & saved designs, assets, folders, and deletes automatically stay in sync across your devices (within your plan allowance).'
-            : 'Off — designs and assets stay local until you click their cloud icon. Turn this on to automatically sync all designs, assets, folders, and deletes across every device.'
+            ? t('settings.account.autoSync.onBody')
+            : t('settings.account.autoSync.offBody')
         }
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <SwitchRow
-            label="Auto-Sync Everything"
+            label={t('settings.account.autoSync.title')}
             checked={autoSyncAll}
             onChange={(next) => void setAutoSyncAll(next)}
           />
@@ -979,17 +1077,17 @@ function AccountSection({ onClose }: { onClose: () => void }) {
             onClick={() => void syncAllLocalToCloud()}
             style={optionChipStyle(false, false)}
           >
-            {autoSyncBusy ? 'Uploading…' : 'Sync all local files now'}
+            {autoSyncBusy ? t('settings.account.autoSync.uploading') : t('settings.account.autoSync.syncAllNow')}
           </button>
         </div>
       </PlaceholderCard>
 
       <PlaceholderCard
-        title="Settings & Workspace Sync"
+        title={t('settings.account.prefs.title')}
         body={
           lastPrefsSyncedAt
-            ? `Themes, custom color tokens, projection mode, drawer layout, and sketch snap settings sync automatically. Last synced: ${new Date(lastPrefsSyncedAt).toLocaleString()}.`
-            : 'Themes, custom color tokens, projection mode, and layout sync automatically whenever you change them.'
+            ? t('settings.account.prefs.syncedBody', { when: new Date(lastPrefsSyncedAt).toLocaleString() })
+            : t('settings.account.prefs.defaultBody')
         }
       >
         <button
@@ -1001,9 +1099,19 @@ function AccountSection({ onClose }: { onClose: () => void }) {
           }}
           style={optionChipStyle(prefsSyncStatus === 'synced', false)}
         >
-          {prefsSyncStatus === 'syncing' || autoSyncBusy ? 'Syncing…' : 'Sync settings now'}
+          {prefsSyncStatus === 'syncing' || autoSyncBusy
+            ? t('settings.account.prefs.syncing')
+            : t('settings.account.prefs.syncNow')}
         </button>
-        <OptionChip label={prefsSyncStatus === 'error' ? 'Sync error' : prefsSyncStatus === 'synced' ? 'Up to date' : 'Ready'} />
+        <OptionChip
+          label={
+            prefsSyncStatus === 'error'
+              ? t('settings.account.prefs.statusError')
+              : prefsSyncStatus === 'synced'
+                ? t('settings.account.prefs.statusSynced')
+                : t('settings.account.prefs.statusReady')
+          }
+        />
       </PlaceholderCard>
     </div>
   );

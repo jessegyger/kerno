@@ -30,6 +30,7 @@ import {
   useSurfaceZIndex,
 } from './windowFocus';
 import { usePrintStore } from '../print/printStore';
+import { useT } from '../i18n';
 import {
   COMMON_NOZZLE_SIZES_MM,
   NO_PRINT_PROFILE_ID,
@@ -314,6 +315,7 @@ export function shouldSwapBrowserSections(opts: {
 }
 
 export function Browser() {
+  const t = useT();
   const surfaceId = 'chrome:browser';
   const surfaceZ = useSurfaceZIndex(surfaceId);
   const browserAsideRef = useRef<HTMLElement | null>(null);
@@ -988,7 +990,7 @@ export function Browser() {
             onClick={() => setOpen((s) => ({ ...s, settings: !s.settings }))}
           >
             {open.settings ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-            Design Settings
+            {t('browser.designSettings')}
           </button>
           <button
             type="button"
@@ -1072,7 +1074,7 @@ export function Browser() {
                 pointerEvents: 'auto',
               }}
             >
-              <span>Units</span>
+              <span>{t('browser.units')}</span>
               <div style={{ display: 'inline-flex', gap: 2 }}>
                 {(['mm', 'cm', 'in'] as const).map((unit) => {
                   const active = docLengthUnit === unit;
@@ -1123,7 +1125,7 @@ export function Browser() {
                   pointerEvents: 'auto',
                 }}
               >
-                <span style={{ whiteSpace: 'nowrap' }}>Print Profiles</span>
+                <span style={{ whiteSpace: 'nowrap' }}>{t('browser.printProfiles')}</span>
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                   <button
                     type="button"
@@ -1515,7 +1517,7 @@ export function Browser() {
               }}
             >
               {open.sketches ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-              Sketches
+              {t('browser.sketches')}
             </button>
             <GroupEye
               label="sketches"
@@ -2127,7 +2129,7 @@ export function Browser() {
               }}
             >
               {open.bodies ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-              Bodies
+              {t('browser.bodies')}
             </button>
             <GroupEye
               label="bodies"
@@ -2858,7 +2860,7 @@ export function Browser() {
               onClick={() => setOpen((s) => ({ ...s, construction: !s.construction }))}
             >
               {open.construction ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-              Construction
+              {t('browser.construction')}
             </button>
             <GroupEye
               label="construction"
@@ -2958,7 +2960,7 @@ export function Browser() {
               onClick={() => setOpen((s) => ({ ...s, analysis: !s.analysis }))}
             >
               {open.analysis ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-              Analysis
+              {t('browser.analyses')}
             </button>
           </div>
           {open.analysis &&

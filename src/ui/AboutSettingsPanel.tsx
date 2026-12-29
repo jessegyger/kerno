@@ -1,6 +1,7 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, Download, Power, RefreshCw, RotateCw } from 'lucide-react';
 import { KERNEL_VERSION } from './BuildStamp';
+import { useT } from '../i18n';
 import { cssVar } from './theme';
 import { AUTO_CHECK_INTERVAL_OPTIONS, useUpdateStore } from './updateStore';
 
@@ -76,6 +77,7 @@ function formatTimestamp(ms: number | null): string {
 }
 
 export function AboutSettingsPanel() {
+  const t = useT();
   const [licensesOpen, setLicensesOpen] = useState(false);
   const localAvailable = useUpdateStore((s) => s.localAvailable);
   const statusLoaded = useUpdateStore((s) => s.statusLoaded);
@@ -138,7 +140,7 @@ export function AboutSettingsPanel() {
               style={{ display: 'block', maxWidth: '100%', height: 'auto' }}
             />
             <div style={{ fontSize: 12, color: cssVar('text-muted') }}>
-              Version {version} · {KERNEL_VERSION}
+              {t('settings.about.version', { version, kernel: KERNEL_VERSION })}
             </div>
           </div>
           {localAvailable && currentCommit ? (
@@ -159,21 +161,19 @@ export function AboutSettingsPanel() {
           ) : null}
         </div>
         <div style={{ fontSize: 12, color: cssVar('text-muted'), lineHeight: 1.5 }}>
-          Open-source, browser-first parametric 3D CAD powered by the Kernos WebAssembly kernel. Native format:{' '}
-          <code>.krno</code> (also opens <code>.gcad</code>).
+          {t('settings.about.tagline')}
         </div>
       </div>
 
       {/* Software Updates */}
       <div style={cardStyle}>
-        <div style={{ fontSize: 13.5, fontWeight: 700, color: cssVar('text') }}>Software Updates</div>
+        <div style={{ fontSize: 13.5, fontWeight: 700, color: cssVar('text') }}>{t('settings.about.updatesTitle')}</div>
 
         {!statusLoaded ? (
-          <div style={{ fontSize: 12, color: cssVar('text-muted') }}>Checking local server status…</div>
+          <div style={{ fontSize: 12, color: cssVar('text-muted') }}>{t('settings.about.checkingStatus')}</div>
         ) : !localAvailable ? (
           <div style={{ fontSize: 12, color: cssVar('text-muted'), lineHeight: 1.5 }}>
-            You are running the hosted web build — updates are deployed automatically. Reload your browser tab to
-            pick up the latest release.
+            {t('settings.about.hostedUpdates')}
           </div>
         ) : (
           <>
@@ -202,7 +202,7 @@ export function AboutSettingsPanel() {
                   onChange={(e) => setAutoCheckUpdates(e.target.checked)}
                   style={{ width: 15, height: 15, accentColor: cssVar('accent'), cursor: 'pointer' }}
                 />
-                <span>Automatically check for updates every</span>
+                <span>{t('settings.about.autoCheck')}</span>
               </label>
               <select
                 aria-label="Automatic update check interval"
@@ -237,7 +237,7 @@ export function AboutSettingsPanel() {
                 style={secondaryBtnStyle}
               >
                 <RefreshCw size={13} />
-                <span>{checking ? 'Checking…' : 'Check for Updates'}</span>
+                <span>{checking ? t('settings.about.checking') : t('settings.about.checkUpdates')}</span>
               </button>
 
               {updateAvailable && !needsRestart ? (
@@ -250,23 +250,22 @@ export function AboutSettingsPanel() {
                   <Download size={13} />
                   <span>
                     {applying
-                      ? 'Updating…'
-                      : `Update Now (${behindCount} new ${behindCount === 1 ? 'commit' : 'commits'})`}
+                      ? t('settings.about.updating')
+                      : t('settings.about.updateNow', { count: behindCount })}
                   </span>
                 </button>
               ) : null}
 
               {lastCheckedAt ? (
                 <span style={{ fontSize: 11.5, color: cssVar('text-muted') }}>
-                  Last checked: {formatTimestamp(lastCheckedAt)}
+                  {t('settings.about.lastChecked', { time: formatTimestamp(lastCheckedAt) })}
                 </span>
               ) : null}
             </div>
 
             {dirty ? (
               <div style={warnBoxStyle}>
-                Local uncommitted changes detected in this repository. Commit or stash them before applying an
-                update.
+                {t('settings.about.dirtyWarn')}
               </div>
             ) : null}
 
@@ -279,7 +278,7 @@ export function AboutSettingsPanel() {
                     Update installed ({currentCommit}){depsInstalled ? ' + dependencies updated' : ''}
                   </div>
                   <div style={{ fontSize: 12, color: cssVar('text-muted') }}>
-                    Restart Kerno now to load the latest changes?
+                    {t('settings.about.restartPrompt')}
                   </div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
@@ -290,7 +289,7 @@ export function AboutSettingsPanel() {
                     style={primaryBtnStyle}
                   >
                     <RotateCw size={13} />
-                    <span>{restarting ? 'Restarting…' : 'Restart Now'}</span>
+                    <span>{restarting ? t('settings.net.restarting') : t('settings.about.restartNow')}</span>
                   </button>
                 </div>
               </div>
@@ -316,7 +315,7 @@ export function AboutSettingsPanel() {
                 }}
               >
                 <CheckCircle2 size={14} style={{ color: '#22c55e' }} />
-                <span>Kerno is up to date.</span>
+                <span>{t('settings.about.upToDate')}</span>
               </div>
             ) : null}
           </>
@@ -326,7 +325,7 @@ export function AboutSettingsPanel() {
       {/* Local Launcher & Server Control */}
       {localAvailable ? (
         <div style={cardStyle}>
-          <div style={{ fontSize: 13.5, fontWeight: 700, color: cssVar('text') }}>Local App Launchers</div>
+          <div style={{ fontSize: 13.5, fontWeight: 700, color: cssVar('text') }}>{t('settings.about.launchersTitle')}</div>
           <div style={{ fontSize: 12, color: cssVar('text-muted'), lineHeight: 1.55 }}>
             Double-click <strong>Start Kerno.command</strong> (macOS) or <strong>Start Kerno.bat</strong> (Windows)
             in your Kerno folder to launch the app, and <strong>Stop Kerno</strong> to shut it down.{' '}
@@ -341,7 +340,7 @@ export function AboutSettingsPanel() {
               style={secondaryBtnStyle}
             >
               <RotateCw size={13} />
-              <span>{restarting ? 'Restarting…' : 'Restart Local Server'}</span>
+              <span>{restarting ? t('settings.net.restarting') : t('settings.about.restartLocal')}</span>
             </button>
             <button
               type="button"
@@ -350,7 +349,13 @@ export function AboutSettingsPanel() {
               style={dangerBtnStyle}
             >
               <Power size={13} />
-              <span>{stopped ? 'Server Stopped' : stopping ? 'Stopping…' : 'Stop Local Server'}</span>
+              <span>
+                {stopped
+                  ? t('settings.about.serverStopped')
+                  : stopping
+                    ? t('settings.about.stopping')
+                    : t('settings.about.stopLocal')}
+              </span>
             </button>
             {stopped ? (
               <span style={{ fontSize: 12, color: cssVar('text-muted') }}>
@@ -381,7 +386,7 @@ export function AboutSettingsPanel() {
             textAlign: 'left',
           }}
         >
-          <span>Open-Source License &amp; Third-Party Notices</span>
+          <span>{t('settings.about.licensesTitle')}</span>
           {licensesOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
         </button>
         <div style={{ fontSize: 12, color: cssVar('text-muted'), lineHeight: 1.55 }}>

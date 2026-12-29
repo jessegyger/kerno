@@ -10,15 +10,16 @@ import type { PrimitivePlane } from '../solid/sphere';
 import { MenuItem, menuPanelStyle } from './Menu';
 import { useHudLayout } from './ToolHudShell';
 import { cssVar } from './theme';
+import { useT, type I18nKey } from '../i18n';
 
-const QUICK_PLANE_OPTIONS: { kind: QuickPlaneKind; label: string; hint: string }[] = [
-  { kind: 'midplane', label: 'Midplane', hint: 'Between 2 faces' },
-  { kind: 'offset', label: 'Offset Plane', hint: 'Face + distance' },
-  { kind: 'angle', label: 'Plane at Angle', hint: 'Edge/axis + angle' },
-  { kind: 'threePoints', label: '3 Points', hint: 'Through 3 points' },
-  { kind: 'twoEdges', label: '2 Edges', hint: 'Through 2 edges' },
-  { kind: 'alongPath', label: 'Along Path', hint: 'Normal to curve' },
-  { kind: 'tangent', label: 'Tangent Plane', hint: 'To cylinder face' },
+const QUICK_PLANE_OPTIONS: { kind: QuickPlaneKind; labelKey: I18nKey; hintKey: I18nKey }[] = [
+  { kind: 'midplane', labelKey: 'hudB.cplane.title.midplane', hintKey: 'hudB.quickPlane.hint.midplane' },
+  { kind: 'offset', labelKey: 'hudB.cplane.title.offset', hintKey: 'hudB.quickPlane.hint.offset' },
+  { kind: 'angle', labelKey: 'hudB.cplane.title.angle', hintKey: 'hudB.quickPlane.hint.angle' },
+  { kind: 'threePoints', labelKey: 'hudB.quickPlane.label.threePoints', hintKey: 'hudB.quickPlane.hint.threePoints' },
+  { kind: 'twoEdges', labelKey: 'hudB.quickPlane.label.twoEdges', hintKey: 'hudB.quickPlane.hint.twoEdges' },
+  { kind: 'alongPath', labelKey: 'hudB.quickPlane.label.alongPath', hintKey: 'hudB.quickPlane.hint.alongPath' },
+  { kind: 'tangent', labelKey: 'hudB.cplane.title.tangent', hintKey: 'hudB.quickPlane.hint.tangent' },
 ];
 
 function PlanePlusIcon({ size = 16 }: { size?: number }) {
@@ -54,12 +55,14 @@ function PlanePlusIcon({ size = 16 }: { size?: number }) {
 export function QuickPlaneButton({
   toolLabel,
   onLaunch,
-  title = 'New construction plane (returns here with it selected)',
+  title,
 }: {
   toolLabel: string;
   onLaunch: (kind: QuickPlaneKind) => void;
   title?: string;
 }) {
+  const t = useT();
+  const resolvedTitle = title ?? t('hudB.quickPlane.defaultTip');
   const layout = useHudLayout();
   const size = layout === 'vertical' ? 30 : 26;
   const [open, setOpen] = useState(false);
@@ -107,7 +110,7 @@ export function QuickPlaneButton({
           <div
             ref={menuRef}
             role="menu"
-            aria-label={`New plane for ${toolLabel}`}
+            aria-label={t('hudB.quickPlane.menuAria', { tool: toolLabel })}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
             style={{
@@ -133,7 +136,7 @@ export function QuickPlaneButton({
                 color: cssVar('text-faint'),
               }}
             >
-              Quick Plane → {toolLabel}
+              {t('hudB.quickPlane.header', { tool: toolLabel })}
             </div>
             {QUICK_PLANE_OPTIONS.map((opt) => (
               <MenuItem
@@ -143,8 +146,8 @@ export function QuickPlaneButton({
                   onLaunch(opt.kind);
                 }}
               >
-                <span style={{ flex: 1, fontWeight: 600 }}>{opt.label}</span>
-                <span style={{ fontSize: 10, color: cssVar('text-faint') }}>{opt.hint}</span>
+                <span style={{ flex: 1, fontWeight: 600 }}>{t(opt.labelKey)}</span>
+                <span style={{ fontSize: 10, color: cssVar('text-faint') }}>{t(opt.hintKey)}</span>
               </MenuItem>
             ))}
           </div>,
@@ -157,8 +160,8 @@ export function QuickPlaneButton({
       <button
         ref={btnRef}
         type="button"
-        title={title}
-        aria-label="New construction plane"
+        title={resolvedTitle}
+        aria-label={t('hudB.quickPlane.buttonAria')}
         aria-haspopup="menu"
         aria-expanded={open}
         onMouseDown={(event) => event.preventDefault()}

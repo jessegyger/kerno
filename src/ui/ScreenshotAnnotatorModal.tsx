@@ -10,6 +10,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
+import { useT } from '../i18n';
 import { cssVar } from './theme';
 
 export type AnnotationTool = 'pen' | 'arrow';
@@ -23,14 +24,24 @@ export interface AnnotationStroke {
   points: Array<{ x: number; y: number }>;
 }
 
-const PRESET_COLORS: ReadonlyArray<{ hex: string; label: string }> = [
-  { hex: '#ef4444', label: 'Red' },
-  { hex: '#facc15', label: 'Yellow' },
-  { hex: '#22c55e', label: 'Green' },
-  { hex: '#38bdf8', label: 'Blue' },
-  { hex: '#f97316', label: 'Orange' },
-  { hex: '#ffffff', label: 'White' },
-  { hex: '#111827', label: 'Black' },
+const PRESET_COLORS: ReadonlyArray<{
+  hex: string;
+  labelKey:
+    | 'paf.annotator.colorRed'
+    | 'paf.annotator.colorYellow'
+    | 'paf.annotator.colorGreen'
+    | 'paf.annotator.colorBlue'
+    | 'paf.annotator.colorOrange'
+    | 'paf.annotator.colorWhite'
+    | 'paf.annotator.colorBlack';
+}> = [
+  { hex: '#ef4444', labelKey: 'paf.annotator.colorRed' },
+  { hex: '#facc15', labelKey: 'paf.annotator.colorYellow' },
+  { hex: '#22c55e', labelKey: 'paf.annotator.colorGreen' },
+  { hex: '#38bdf8', labelKey: 'paf.annotator.colorBlue' },
+  { hex: '#f97316', labelKey: 'paf.annotator.colorOrange' },
+  { hex: '#ffffff', labelKey: 'paf.annotator.colorWhite' },
+  { hex: '#111827', labelKey: 'paf.annotator.colorBlack' },
 ];
 
 const PRESET_SIZES: ReadonlyArray<{ label: string; sizePx: number }> = [
@@ -173,6 +184,7 @@ export const ScreenshotAnnotatorModal: React.FC<ScreenshotAnnotatorModalProps> =
   onNavigate,
   onClose,
 }) => {
+  const t = useT();
   const [tool, setTool] = useState<AnnotationTool>('pen');
   const [color, setColor] = useState<string>('#ef4444');
   const [sizePx, setSizePx] = useState<number>(6);
@@ -385,7 +397,7 @@ export const ScreenshotAnnotatorModal: React.FC<ScreenshotAnnotatorModalProps> =
     <div
       data-bug-report-ignore="true"
       role="dialog"
-      aria-label="Annotate screenshot"
+      aria-label={t('paf.annotator.dialogAria')}
       onClick={handleDone}
       style={{
         position: 'fixed',
@@ -422,20 +434,20 @@ export const ScreenshotAnnotatorModal: React.FC<ScreenshotAnnotatorModalProps> =
           <button
             type="button"
             onClick={() => setTool('pen')}
-            title="Freehand pen (circle or highlight)"
+            title={t('paf.annotator.penTitle')}
             style={toolBtnStyle(tool === 'pen')}
           >
             <Pen size={12.5} />
-            <span>Pen</span>
+            <span>{t('paf.annotator.pen')}</span>
           </button>
           <button
             type="button"
             onClick={() => setTool('arrow')}
-            title="Arrow (point at something)"
+            title={t('paf.annotator.arrowTitle')}
             style={toolBtnStyle(tool === 'arrow')}
           >
             <ArrowUpRight size={13} />
-            <span>Arrow</span>
+            <span>{t('paf.annotator.arrow')}</span>
           </button>
         </div>
 
@@ -445,13 +457,14 @@ export const ScreenshotAnnotatorModal: React.FC<ScreenshotAnnotatorModalProps> =
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
           {PRESET_COLORS.map((c) => {
             const active = color.toLowerCase() === c.hex.toLowerCase();
+            const label = t(c.labelKey);
             return (
               <button
                 key={c.hex}
                 type="button"
                 onClick={() => setColor(c.hex)}
-                title={c.label}
-                aria-label={`Color ${c.label}`}
+                title={label}
+                aria-label={t('paf.annotator.colorAria', { label })}
                 style={{
                   width: 19,
                   height: 19,
@@ -468,7 +481,7 @@ export const ScreenshotAnnotatorModal: React.FC<ScreenshotAnnotatorModalProps> =
             );
           })}
           <label
-            title="Custom color"
+            title={t('paf.annotator.customColor')}
             style={{
               position: 'relative',
               display: 'inline-flex',
@@ -488,7 +501,7 @@ export const ScreenshotAnnotatorModal: React.FC<ScreenshotAnnotatorModalProps> =
               type="color"
               value={color}
               onChange={(e) => setColor(e.target.value)}
-              aria-label="Custom pen color"
+              aria-label={t('paf.annotator.customPenColorAria')}
               style={{
                 position: 'absolute',
                 inset: 0,
@@ -512,7 +525,7 @@ export const ScreenshotAnnotatorModal: React.FC<ScreenshotAnnotatorModalProps> =
                 key={s.label}
                 type="button"
                 onClick={() => setSizePx(s.sizePx)}
-                title={`Size ${s.label} (${s.sizePx}px)`}
+                title={t('paf.annotator.sizeTitle', { label: s.label, sizePx: s.sizePx })}
                 style={{
                   ...toolBtnStyle(active),
                   padding: '3px 7px',
@@ -533,8 +546,8 @@ export const ScreenshotAnnotatorModal: React.FC<ScreenshotAnnotatorModalProps> =
             type="button"
             disabled={historyStack.length === 0}
             onClick={handleUndo}
-            title="Undo (Ctrl+Z)"
-            aria-label="Undo"
+            title={t('paf.annotator.undoTitle')}
+            aria-label={t('paf.annotator.undoAria')}
             style={iconBtnStyle(historyStack.length === 0)}
           >
             <Undo2 size={13} />
@@ -543,8 +556,8 @@ export const ScreenshotAnnotatorModal: React.FC<ScreenshotAnnotatorModalProps> =
             type="button"
             disabled={redoStack.length === 0}
             onClick={handleRedo}
-            title="Redo (Ctrl+Y / Ctrl+Shift+Z)"
-            aria-label="Redo"
+            title={t('paf.annotator.redoTitle')}
+            aria-label={t('paf.annotator.redoAria')}
             style={iconBtnStyle(redoStack.length === 0)}
           >
             <Redo2 size={13} />
@@ -553,11 +566,11 @@ export const ScreenshotAnnotatorModal: React.FC<ScreenshotAnnotatorModalProps> =
             type="button"
             disabled={strokes.length === 0}
             onClick={handleClear}
-            title="Clear all drawings"
+            title={t('paf.annotator.clearTitle')}
             style={iconBtnStyle(strokes.length === 0)}
           >
             <Trash2 size={12.5} />
-            <span>Clear</span>
+            <span>{t('paf.annotator.clear')}</span>
           </button>
         </div>
       </div>
@@ -618,7 +631,7 @@ export const ScreenshotAnnotatorModal: React.FC<ScreenshotAnnotatorModalProps> =
               style={iconBtnStyle(false)}
             >
               <ChevronLeft size={12} />
-              <span>Prev</span>
+              <span>{t('paf.annotator.prev')}</span>
             </button>
             <span style={{ fontSize: 11.5, color: '#cbd5e1', fontVariantNumeric: 'tabular-nums' }}>
               {index + 1} / {total}
@@ -631,18 +644,22 @@ export const ScreenshotAnnotatorModal: React.FC<ScreenshotAnnotatorModalProps> =
               }}
               style={iconBtnStyle(false)}
             >
-              <span>Next</span>
+              <span>{t('paf.annotator.next')}</span>
               <ChevronRight size={12} />
             </button>
           </>
         ) : null}
         <span style={{ fontSize: 11, color: '#94a3b8' }}>
           {metaLabel}
-          {strokes.length > 0 ? ` · ${strokes.length} mark${strokes.length === 1 ? '' : 's'}` : ''}
+          {strokes.length > 0
+            ? strokes.length === 1
+              ? t('paf.annotator.markOne')
+              : t('paf.annotator.markMany', { count: strokes.length })
+            : ''}
         </span>
         <button type="button" onClick={onRemove} style={iconBtnStyle(false)}>
           <Trash2 size={12} />
-          <span>Remove</span>
+          <span>{t('paf.annotator.remove')}</span>
         </button>
         <button
           type="button"
@@ -663,7 +680,7 @@ export const ScreenshotAnnotatorModal: React.FC<ScreenshotAnnotatorModalProps> =
           }}
         >
           {strokes.length > 0 ? <Check size={12.5} /> : <X size={12} />}
-          <span>{strokes.length > 0 ? 'Save & Close' : 'Close'}</span>
+          <span>{strokes.length > 0 ? t('paf.annotator.saveAndClose') : t('common.close')}</span>
         </button>
       </div>
     </div>

@@ -28,22 +28,24 @@ import {
 import { QuickPlaneButton, launchQuickPlane, resolveQuickPrimitivePlane } from './QuickPlaneButton';
 import { VariableOfferInput } from './VariableOfferInput';
 import { LengthUnitLabel } from './UnitLabel';
+import { useT, type I18nKey } from '../i18n';
 
-const OPERATIONS: { value: PrimitiveOperation; label: string }[] = [
-  { value: 'new_body', label: 'New' },
-  { value: 'join', label: 'Join' },
-  { value: 'cut', label: 'Cut' },
-  { value: 'intersect', label: 'Intersect' },
+const OPERATIONS: { value: PrimitiveOperation; labelKey: I18nKey }[] = [
+  { value: 'new_body', labelKey: 'hudB.prim.op.new' },
+  { value: 'join', labelKey: 'hudB.prim.op.join' },
+  { value: 'cut', labelKey: 'hudB.prim.op.cut' },
+  { value: 'intersect', labelKey: 'hudB.prim.op.intersect' },
 ];
 
-function planeLabel(plane: PrimitivePlane | null): string {
-  if (!plane) return 'Pick plane';
+function planeLabel(plane: PrimitivePlane | null, t: ReturnType<typeof useT>): string {
+  if (!plane) return t('hudB.prim.pickPlane');
   if (plane.kind === 'datum') return `${(plane.datum ?? 'xy').toUpperCase()}`;
-  if (plane.kind === 'construction') return 'Plane';
-  return 'Face';
+  if (plane.kind === 'construction') return t('hudB.prim.plane');
+  return t('hudB.prim.face');
 }
 
 export function BoxHud() {
+  const t = useT();
   const active = useBoxStore((s) => s.active);
   const editingId = useBoxStore((s) => s.editingId);
   const step = useBoxStore((s) => s.step);
@@ -125,7 +127,7 @@ export function BoxHud() {
 
   const handleQuickPlane = (kind: Parameters<typeof launchQuickPlane>[0]) => {
     const prevPlane = useBoxStore.getState().plane;
-    launchQuickPlane(kind, 'Box', (planeId) => {
+    launchQuickPlane(kind, t('hudB.box.title'), (planeId) => {
       const store = useBoxStore.getState();
       store.open();
       const nextPlane = resolveQuickPrimitivePlane(planeId) ?? prevPlane;
@@ -137,10 +139,10 @@ export function BoxHud() {
     <ToolHudShell
       category="primitives"
       toolId="box"
-      title={editingId ? 'Edit Box' : 'Box'}
+      title={editingId ? t('hudB.box.editTitle') : t('hudB.box.title')}
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel box"
+      closeLabel={t('hudB.box.cancel')}
       error={error}
     >
       <BoxHudBody
@@ -220,6 +222,7 @@ function BoxHudBody({
   onSetBedMax,
   onQuickPlane,
 }: BoxHudBodyProps) {
+  const t = useT();
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const isPhoneHorizontal = useIsPhoneHorizontal();
@@ -239,12 +242,12 @@ function BoxHudBody({
     ? `${formatSketchMm(cornerUv[0])}, ${formatSketchMm(cornerUv[1])}`
     : corner
       ? `${formatSketchMm(corner[0])}, ${formatSketchMm(corner[1])}, ${formatSketchMm(corner[2])}`
-      : 'Pick corner';
+      : t('hudB.prim.pickCorner');
 
   const stepsRow = (
     <HudPair gap={5} fullWidthInVertical>
       <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
-        <HudSteps ariaLabel="Box placement step">
+        <HudSteps ariaLabel={t('hudB.box.stepsAria')}>
           <span
             data-step-state={hasPlane ? 'done' : 'active'}
             style={hudStepSegmentStateStyle('primitives', planeActive, hasPlane, false, isVertical)}
@@ -257,19 +260,19 @@ function BoxHudBody({
               aria-required={!hasPlane ? true : undefined}
               title={
                 hasPlane
-                  ? 'Step 1 complete — click to choose a different plane or planar face'
-                  : 'Required — Step 1: Click a datum plane, construction plane, or flat face'
+                  ? t('hudB.prim.step1Done')
+                  : t('hudB.prim.step1Required')
               }
               style={hudStepHitStateBtnStyle('primitives', planeActive, hasPlane)}
             >
               <HudStepBadge step={1} active={planeActive} done={hasPlane} />
-              <span style={hudStepTextStyle}>{planeLabel(plane)}</span>
+              <span style={hudStepTextStyle}>{planeLabel(plane, t)}</span>
             </button>
             {hasPlane ? (
               <button
                 type="button"
-                aria-label="Clear plane"
-                title="Choose a different plane"
+                aria-label={t('hudB.prim.clearPlane')}
+                title={t('hudB.prim.chooseDifferentPlane')}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={repickPlane}
                 style={clearBtnStyle}
@@ -291,10 +294,10 @@ function BoxHudBody({
               aria-required={!hasCorner ? true : undefined}
               title={
                 hasCorner
-                  ? 'Step 2 complete — click to reposition the first corner'
+                  ? t('hudB.box.step2Done')
                   : hasPlane
-                    ? 'Required — Step 2: Click or drag the box base rectangle on the plane'
-                    : 'Pick a plane first'
+                    ? t('hudB.box.step2Required')
+                    : t('hudB.prim.pickPlaneFirst')
               }
               style={{
                 ...hudStepHitStateBtnStyle('primitives', cornerActive, hasCorner),
@@ -307,8 +310,8 @@ function BoxHudBody({
             {hasCorner ? (
               <button
                 type="button"
-                aria-label="Clear corner"
-                title="Reposition box corner"
+                aria-label={t('hudB.box.clearCorner')}
+                title={t('hudB.box.repositionCorner')}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={repickCorner}
                 style={clearBtnStyle}
@@ -319,7 +322,7 @@ function BoxHudBody({
           </span>
         </HudSteps>
       </div>
-      {onQuickPlane ? <QuickPlaneButton toolLabel="Box" onLaunch={onQuickPlane} /> : null}
+      {onQuickPlane ? <QuickPlaneButton toolLabel={t('hudB.box.title')} onLaunch={onQuickPlane} /> : null}
     </HudPair>
   );
 
@@ -334,12 +337,12 @@ function BoxHudBody({
       )}
 
       {step === 'pick-corner2' || step === 'size' ? (
-        <HudSection title="Size">
-          <HudField label="Length">
+        <HudSection title={t('hudB.prim.size')}>
+          <HudField label={t('hudB.prim.length')}>
             <label style={adaptiveFieldBoxStyle('primitives', hotField === 'length', layout)}>
               <VariableOfferInput
                 ref={lengthRef}
-                aria-label="Box length"
+                aria-label={t('hudB.box.lengthAria')}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -353,11 +356,11 @@ function BoxHudBody({
               <LengthUnitLabel style={hudUnitStyle} />
             </label>
           </HudField>
-          <HudField label="Width">
+          <HudField label={t('hudB.prim.width')}>
             <label style={adaptiveFieldBoxStyle('primitives', hotField === 'width', layout)}>
               <VariableOfferInput
                 ref={widthRef}
-                aria-label="Box width"
+                aria-label={t('hudB.box.widthAria')}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -372,11 +375,11 @@ function BoxHudBody({
             </label>
           </HudField>
           {step === 'size' ? (
-            <HudField label="Height">
+            <HudField label={t('hudB.prim.height')}>
               <label style={adaptiveFieldBoxStyle('primitives', hotField === 'height', layout)}>
                 <VariableOfferInput
                   ref={heightRef}
-                  aria-label="Box height"
+                  aria-label={t('hudB.box.heightAria')}
                   inputMode="decimal"
                   autoComplete="off"
                   spellCheck={false}
@@ -395,8 +398,8 @@ function BoxHudBody({
       ) : null}
 
       {step === 'size' ? (
-        <HudSection title="Operation">
-          <HudSegmented connected ariaLabel="Box operation">
+        <HudSection title={t('hudB.prim.operation')}>
+          <HudSegmented connected ariaLabel={t('hudB.box.opAria')}>
             {OPERATIONS.map((opt) => (
               <button
                 key={opt.value}
@@ -411,7 +414,7 @@ function BoxHudBody({
                   fontSize: isVertical || isPhoneHorizontal ? 11 : 11.5,
                 }}
               >
-                {opt.label}
+                {t(opt.labelKey)}
               </button>
             ))}
           </HudSegmented>
@@ -427,15 +430,15 @@ function BoxHudBody({
           style={hudCommitBtnStyle('primitives', !canCommit)}
           title={
             !hasPlane
-              ? 'Select a plane first'
+              ? t('hudB.prim.selectPlaneFirst')
               : !hasCorner
-                ? 'Pick a corner on the plane first'
+                ? t('hudB.box.pickCornerFirst')
                 : step === 'pick-corner2'
-                  ? 'Set footprint (Enter)'
-                  : 'Create box (Enter)'
+                  ? t('hudB.box.setFootprint')
+                  : t('hudB.box.create')
           }
         >
-          {step === 'pick-corner2' ? 'Next' : 'OK'}
+          {step === 'pick-corner2' ? t('hudB.prim.next') : t('common.ok')}
         </button>
       </HudActions>
     </>

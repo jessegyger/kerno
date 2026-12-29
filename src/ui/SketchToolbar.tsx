@@ -21,6 +21,7 @@ import { useTouchShiftStore } from './touchShiftStore';
 import { ToolbarAddPicker } from './ToolbarAddPicker';
 import { buildExtraToolbarTools, toolColorFor, useCanUndoRedo } from './toolbarCatalog';
 import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
+import { tTool, useT } from '../i18n';
 import '../sketch/lineTool';
 import '../sketch/rectTool';
 import '../sketch/circleTool';
@@ -203,6 +204,7 @@ export function SketchToolbar() {
   // The toolbar is a focus surface too: clicking it lifts it (and its open menu) above
   // any floating window, instead of the window always winning by a fixed z-index.
   const surfaceId = 'toolbar:compact';
+  useT();
   const surfaceZ = useSurfaceZIndex(surfaceId);
   const raiseToolbar = () => raiseSurface(surfaceId);
   useLayoutEffect(() => {
@@ -1680,7 +1682,8 @@ export function SketchToolbar() {
                 const isHistoryDisabled =
                   (tool.id === 'edit:undo' && !canUndo) ||
                   (tool.id === 'edit:redo' && !canRedo);
-                const tooltip = tool.shortcut ? `${tool.label} (${tool.shortcut})` : tool.label;
+                const localizedLabel = tTool(tool.id, tool.label);
+                const tooltip = tool.shortcut ? `${localizedLabel} (${tool.shortcut})` : localizedLabel;
 
                 return (
                   <div
@@ -2005,7 +2008,7 @@ export function SketchToolbar() {
                   }}
                 >
                   {entry.tool.icon}
-                  <span>{entry.tool.label}</span>
+                  <span>{tTool(entry.tool.id, entry.tool.label)}</span>
                 </MenuItem>
                 {dividerAfter ? <div style={menuDividerStyle} /> : null}
               </div>
@@ -2152,7 +2155,7 @@ export function SketchToolbar() {
                   <span style={{ display: 'inline-flex', alignItems: 'center', color, flex: 'none' }}>
                     {tool.icon}
                   </span>
-                  <span style={{ flex: 1 }}>{tool.label}</span>
+                  <span style={{ flex: 1 }}>{tTool(tool.id, tool.label)}</span>
                   {customizing ? (
                     <span style={{ fontSize: 10, color: cssVar('text-faint') }}>Drag</span>
                   ) : tool.shortcut ? (
