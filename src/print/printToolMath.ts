@@ -270,3 +270,116 @@ export function checkSolidBedFit(
   };
 }
 
+/**
+ * Live bed-fit check for an in-progress Sketch Extrude or Face Extrude / Push-Pull
+ * even before a kernel B-Rep preview (`previewSolids`) is built.
+ */
+export function checkLiveExtrudeBedFit(params: {
+  profile: DocumentPrintProfile;
+  upAxis: Vec3;
+  baseSolid?: { faces: readonly { positions: Float32Array }[] } | null;
+  operation: 'new' | 'join' | 'cut';
+  span: 'one' | 'symmetric' | 'two';
+  distance1Mm: number;
+  distance2Mm?: number;
+  /** World-space 3D points of selected sketch loop(s) + sketch normal, when extruding a sketch. */
+  sketchPoints?: readonly Vec3[];
+  /** Extrude or face-pull unit normal direction in world space. */
+  normal: Vec3;
+}): (BedFitCheck & { u: [number, number, number]; v: [number, number, number]; up: [number, number, number] }) | null {
+  const { profile, upAxis, baseSolid, operation, span, distance1Mm, distance2Mm = 0, sketchPoints, normal } = params;
+  const frame = printBedFrame(upAxis);
+  const nLen = Math.hypot(normal[0], normal[1], normal[2]);
+  if (nLen < 1e-6) return null;
+  const nx = normal[0] / nLen;
+  const ny = normal[1] / nLen;
+  const nz = normal[2] / nLen;
+
+  let minU = Infinity;
+  let maxU = -Infinity;
+  let minV = Infinity;
+  let maxV = -Infinity;
+  let minW = Infinity;
+  let maxW = -Infinity;
+  let hasPts = false;
+
+  const includePt = (px: number, py: number, pz: number) => {
+    const pu = px * frame.u[0] + py * frame.u[1] + pz * frame.u[2];
+    const pv = px * frame.v[0] + py * frame.v[1] + pz * frame.v[2];
+    const pw = px * frame.up[0] + py * frame.up[1] + pz * frame.up[2];
+    if (pu < minU) minU = pu;
+    if (pu > maxU) maxU = pu;
+    if (pv < minV) minV = pv;
+    if (pv > maxV) maxV = pv;
+    if (pw < minW) minW = pw;
+    if (pw > maxW) maxW = pw;
+    hasPts = true;
+  };
+
+  const includeSolid = (solid: { faces: readonly { positions: Float32Array }[] } | null | undefined) => {
+    if (!solid) return;
+    for (const f of solid.faces) {
+      const pos = f.positions;
+      for (let i = 0; i + 2 < pos.length; i += 3) {
+        includePt(pos[i]!, pos[i + 1]!, pos[i + 2]!);
+      }
+    }
+  };
+
+  const offsets: number[] =
+    span === 'symmetric'
+      ? [-distance1Mm, distance1Mm]
+      : span === 'two'
+        ? [-distance2Mm, distance1Mm]
+        : [0, distance1Mm];
+
+  if (sketchPoints && sketchPoints.length > 0) {
+    if (operation === 'cut') {
+      includeSolid(baseSolid);
+    } else {
+      if (operation === 'join') includeSolid(baseSolid);
+      for (const p of sketchPoints) {
+        for (const off of offsets) {
+          includePt(p[0] + nx * off, p[1] + ny * off, p[2] + nz * off);
+        }
+      }
+    }
+  } else if (baseSolid && baseSolid.faces.length > 0) {
+    includeSolid(baseSolid);
+    if (operation !== 'cut' && hasPts) {
+      // Expand existing solid bounds along any axis pushed outward by the face extrude / pull.
+      const du = nx * frame.u[0] + ny * frame.u[1] + nz * frame.u[2];
+      const dv = nx * frame.v[0] + ny * frame.v[1] + nz * frame.v[2];
+      const dw = nx * frame.up[0] + ny * frame.up[1] + nz * frame.up[2];
+      const expand = (dist: number) => {
+        if (!(dist > 0)) return;
+        const eu = du * dist;
+        const ev = dv * dist;
+        const ew = dw * dist;
+        if (eu > 0) maxU += eu;
+        else minU += eu;
+        if (ev > 0) maxV += ev;
+        else minV += ev;
+        if (ew > 0) maxW += ew;
+        else minW += ew;
+      };
+      if (span === 'symmetric') {
+        expand(Math.abs(distance1Mm));
+      } else if (span === 'two') {
+        expand(distance1Mm);
+        expand(distance2Mm);
+      } else {
+        expand(distance1Mm);
+      }
+    }
+  }
+
+  if (!hasPts) return null;
+  return {
+    ...checkBedFit(Math.max(0, maxU - minU), Math.max(0, maxV - minV), Math.max(0, maxW - minW), profile),
+    u: frame.u,
+    v: frame.v,
+    up: frame.up,
+  };
+}
+

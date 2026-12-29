@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   checkBedFit,
+  checkLiveExtrudeBedFit,
   classifyFdmFit,
   formatCountRatio,
   isAlignedWithPrintUp,
@@ -84,5 +85,45 @@ describe('printToolMath', () => {
     expect(out.positions.length).toBe(9); // Only 1 triangle (3 verts * 3 coords)
     expect(out.stats.criticalAreaMm2).toBeCloseTo(50, 2);
     expect(out.stats.marginalAreaMm2).toBe(0);
+  });
+
+  it('detects bed overflow live for sketch extrudes and face pulls without needing previewSolids or overhangs', () => {
+    const profile = createDocumentPrintProfile(PRINTER_PRESETS[0]!, FILAMENT_PRESETS[0]!);
+    const bedZ = profile.printer.bedZ;
+    const bedX = profile.printer.bedX;
+    // 1. Brand-new sketch extrude (no existing solid, no overhang): 40x40 square extruded past bedZ
+    const sketchPts: [number, number, number][] = [
+      [0, 0, 0],
+      [40, 0, 0],
+      [40, 40, 0],
+      [0, 40, 0],
+    ];
+    const overSketch = checkLiveExtrudeBedFit({
+      profile,
+      upAxis: [0, 0, 1],
+      operation: 'new',
+      span: 'one',
+      distance1Mm: bedZ + 44,
+      sketchPoints: sketchPts,
+      normal: [0, 0, 1],
+    });
+    expect(overSketch).not.toBeNull();
+    expect(overSketch!.fits).toBe(false);
+    expect(overSketch!.overflowZ).toBeCloseTo(44, 2);
+
+    // 2. Existing 100x100x100 box pushed outward past bedX along +X
+    const boxPos = new Float32Array([0, 0, 0, 100, 100, 100]);
+    const overPull = checkLiveExtrudeBedFit({
+      profile,
+      upAxis: [0, 0, 1],
+      baseSolid: { faces: [{ positions: boxPos }] },
+      operation: 'join',
+      span: 'one',
+      distance1Mm: bedX - 100 + 30,
+      normal: [1, 0, 0],
+    });
+    expect(overPull).not.toBeNull();
+    expect(overPull!.fits).toBe(false);
+    expect(overPull!.overflowX).toBeCloseTo(30, 2);
   });
 });

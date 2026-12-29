@@ -6,6 +6,7 @@ import { formatLengthNumber } from '../core/expressions/units';
 import { useKernelStore } from '../kernel/client';
 import { computeOverhangOverlay, useOverhangStore } from '../print/overhangAnalysis';
 import {
+  checkLiveExtrudeBedFit,
   checkSolidBedFit,
   formatCountRatio,
   isAlignedWithPrintUp,
@@ -205,27 +206,68 @@ export function ExtrudeHud() {
     return null;
   }, [active, doc, face, selectedKeys]);
 
+  const currentDistance2Mm = useMemo(() => {
+    if (!active || span !== 'two' || !distance2.trim()) return 0;
+    try {
+      const val = userLengthMm(distance2, parameterContext(doc));
+      return Number.isFinite(val) ? val : 0;
+    } catch {
+      return 0;
+    }
+  }, [active, span, distance2, doc]);
+
   const bedOverflow = useMemo(() => {
     if (!active) return null;
-    const activeSolids = previewSolids && previewSolids.length > 0 ? previewSolids : solids;
+    const hasPreview = Boolean(previewSolids && previewSolids.length > 0);
+    const activeSolids = hasPreview ? previewSolids! : solids;
     const bodyId = face?.bodyId ?? activeSolids[0]?.bodyId ?? null;
     const ctx = resolveToolPrintContext(doc, bodyId);
     if (!ctx) return null;
     const targetSolid = bodyId ? activeSolids.find((s) => s.bodyId === bodyId) : activeSolids[0];
-    const check = checkSolidBedFit(targetSolid, ctx.profile, ctx.upAxis);
-    if (!check || check.fits) return null;
-    // Compute how much overflow lies along the active extrude/pull direction so Set Max can clamp Distance.
+
     let dir: [number, number, number] | null = null;
+    let sketchPoints: [number, number, number][] | undefined;
     if (face) {
       dir = [face.normal[0], face.normal[1], face.normal[2]];
     } else if (selectedKeys.length > 0) {
-      const loops = documentLoops(doc);
-      const first = loops.find((l) => selectedKeys.includes(l.key));
+      const loops = documentLoops(doc).filter((l) => selectedKeys.includes(l.key));
+      const first = loops[0];
       if (first) {
         const frame = frameVectors(first.plane, first.placement);
         dir = [frame.normal.x, frame.normal.y, frame.normal.z];
+        if (!hasPreview) {
+          sketchPoints = [];
+          for (const loop of loops) {
+            const lf = frameVectors(loop.plane, loop.placement);
+            for (const [u, v] of loop.uv) {
+              sketchPoints.push([
+                lf.origin.x + lf.x.x * u + lf.y.x * v,
+                lf.origin.y + lf.x.y * u + lf.y.y * v,
+                lf.origin.z + lf.x.z * u + lf.y.z * v,
+              ]);
+            }
+          }
+        }
       }
     }
+
+    const check = hasPreview
+      ? checkSolidBedFit(targetSolid, ctx.profile, ctx.upAxis)
+      : dir && Math.abs(currentDistanceMm) > 1e-4
+        ? checkLiveExtrudeBedFit({
+            profile: ctx.profile,
+            upAxis: ctx.upAxis,
+            baseSolid: targetSolid,
+            operation,
+            span,
+            distance1Mm: currentDistanceMm,
+            distance2Mm: currentDistance2Mm,
+            sketchPoints,
+            normal: dir,
+          })
+        : checkSolidBedFit(targetSolid, ctx.profile, ctx.upAxis);
+    if (!check || check.fits) return null;
+    // Compute how much overflow lies along the active extrude/pull direction so Set Max can clamp Distance.
     let setMaxDistMm: number | null = null;
     if (dir && Math.abs(currentDistanceMm) > 1e-4) {
       const dLen = Math.hypot(dir[0], dir[1], dir[2]) || 1;
@@ -244,7 +286,7 @@ export function ExtrudeHud() {
       }
     }
     return { check, setMaxDistMm };
-  }, [active, previewSolids, solids, face, doc, selectedKeys, currentDistanceMm, span]);
+  }, [active, previewSolids, solids, face, doc, selectedKeys, currentDistanceMm, currentDistance2Mm, span, operation]);
 
   const extrudePreviewWarn = useOverhangStore((s) => s.extrudePreviewWarn);
 
