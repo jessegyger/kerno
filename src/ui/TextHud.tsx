@@ -90,6 +90,7 @@ function FontFamilyPicker({
   onSelect: (nextFontId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [focused, setFocused] = useState(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [menuRect, setMenuRect] = useState<{
     left: number;
@@ -100,6 +101,7 @@ function FontFamilyPicker({
   } | null>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const optionRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const committedFontRef = useRef(fontId);
@@ -341,29 +343,53 @@ function FontFamilyPicker({
       style={{
         display: 'flex',
         alignItems: 'center',
-        flex: isVertical ? 1 : undefined,
+        flex: isVertical ? 1 : '0 0 176px',
+        width: isVertical ? undefined : 176,
         minWidth: 0,
-        maxWidth: isVertical ? '100%' : 185,
+        maxWidth: isVertical ? '100%' : 176,
         height: 28,
-        background: cssVar('chrome'),
-        border: `1px solid ${open ? accent : cssVar('border')}`,
+        background: focused && !open ? `color-mix(in srgb, ${accent} 10%, ${cssVar('chrome')})` : cssVar('chrome'),
+        border: `1px solid ${open || focused ? accent : cssVar('border')}`,
+        boxShadow: open || focused ? `0 0 0 2px color-mix(in srgb, ${accent} 26%, transparent)` : 'none',
         borderRadius: 6,
         paddingLeft: 7,
         paddingRight: 3,
         gap: 2,
         boxSizing: 'border-box',
         opacity: loading ? 0.72 : 1,
+        transition: 'border-color 120ms ease, box-shadow 120ms ease, background 120ms ease',
       }}
     >
       <button
+        ref={buttonRef}
         type="button"
         role="combobox"
         aria-label="Font family"
         aria-haspopup="listbox"
         aria-expanded={open}
-        title="Click to browse fonts (hover to preview live)"
-        onMouseDown={(e) => e.preventDefault()}
+        title="Click to browse fonts (hover to preview live, Up/Down arrows cycle fonts when focused)"
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onKeyDown={(e) => {
+          if (open) return;
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            e.stopPropagation();
+            cycleFont(1);
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            e.stopPropagation();
+            cycleFont(-1);
+          } else if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            committedFontRef.current = fontId;
+            setHoveredId(fontId);
+            setOpen(true);
+          }
+        }}
         onClick={() => {
+          buttonRef.current?.focus();
           if (open) {
             closeAndRevert();
           } else {
@@ -382,6 +408,7 @@ function FontFamilyPicker({
           height: '100%',
           padding: 0,
           border: 'none',
+          outline: 'none',
           background: 'transparent',
           color: cssVar('text'),
           fontSize: 12,
@@ -411,9 +438,12 @@ function FontFamilyPicker({
           type="button"
           tabIndex={-1}
           aria-label="Previous font"
-          title="Previous font"
+          title="Previous font (Up arrow)"
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => cycleFont(-1)}
+          onClick={() => {
+            buttonRef.current?.focus();
+            cycleFont(-1);
+          }}
           style={nudgeBtnStyle}
         >
           ▲
@@ -422,9 +452,12 @@ function FontFamilyPicker({
           type="button"
           tabIndex={-1}
           aria-label="Next font"
-          title="Next font"
+          title="Next font (Down arrow)"
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => cycleFont(1)}
+          onClick={() => {
+            buttonRef.current?.focus();
+            cycleFont(1);
+          }}
           style={nudgeBtnStyle}
         >
           ▼
@@ -914,50 +947,58 @@ function TextHudBody({
           onSelect={(nextId) => void applyStylePatch({ fontId: nextId })}
         />
 
-        {hasBold && (
-          <button
-            type="button"
-            aria-pressed={bold}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => void applyStylePatch({ bold: !bold })}
-            style={{
-              ...hudModeBtnStyle(category, bold),
-              height: 28,
-              minWidth: 28,
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontWeight: 700,
-              padding: '0 8px',
-              flexShrink: 0,
-            }}
-            title="Bold"
-          >
-            B
-          </button>
-        )}
-        {hasItalic && (
-          <button
-            type="button"
-            aria-pressed={italic}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => void applyStylePatch({ italic: !italic })}
-            style={{
-              ...hudModeBtnStyle(category, italic),
-              height: 28,
-              minWidth: 28,
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontStyle: 'italic',
-              padding: '0 8px',
-              flexShrink: 0,
-            }}
-            title="Italic"
-          >
-            I
-          </button>
-        )}
+        <button
+          type="button"
+          disabled={!hasBold}
+          aria-pressed={hasBold ? bold : false}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            if (hasBold) void applyStylePatch({ bold: !bold });
+          }}
+          style={{
+            ...hudModeBtnStyle(category, hasBold && bold),
+            width: 28,
+            height: 28,
+            minWidth: 28,
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontWeight: 700,
+            padding: 0,
+            flexShrink: 0,
+            opacity: hasBold ? 1 : 0.3,
+            cursor: hasBold ? 'pointer' : 'default',
+          }}
+          title={hasBold ? 'Bold' : 'Bold not available for this font'}
+        >
+          B
+        </button>
+        <button
+          type="button"
+          disabled={!hasItalic}
+          aria-pressed={hasItalic ? italic : false}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            if (hasItalic) void applyStylePatch({ italic: !italic });
+          }}
+          style={{
+            ...hudModeBtnStyle(category, hasItalic && italic),
+            width: 28,
+            height: 28,
+            minWidth: 28,
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontStyle: 'italic',
+            padding: 0,
+            flexShrink: 0,
+            opacity: hasItalic ? 1 : 0.3,
+            cursor: hasItalic ? 'pointer' : 'default',
+          }}
+          title={hasItalic ? 'Italic' : 'Italic not available for this font'}
+        >
+          I
+        </button>
       </HudPair>
 
       {hasPlacedText ? (

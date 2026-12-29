@@ -160,6 +160,21 @@ export function LineToolHud() {
   const sketchFilletRadius = useSketchStore((s) => s.sketchFilletRadius);
   const sketchFilletRadiusTyped = useSketchStore((s) => s.sketchFilletRadiusTyped);
   const setSketchFilletRadius = useSketchStore((s) => s.setSketchFilletRadius);
+  const sketchFilletType = useSketchStore((s) => s.sketchFilletType);
+  const setSketchFilletType = useSketchStore((s) => s.setSketchFilletType);
+  const sketchFilletDist2 = useSketchStore((s) => s.sketchFilletDist2);
+  const setSketchFilletDist2 = useSketchStore((s) => s.setSketchFilletDist2);
+  const swapSketchFilletDistances = useSketchStore((s) => s.swapSketchFilletDistances);
+  const sketchFilletContinuity = useSketchStore((s) => s.sketchFilletContinuity);
+  const setSketchFilletContinuity = useSketchStore((s) => s.setSketchFilletContinuity);
+  const sketchFilletFullness = useSketchStore((s) => s.sketchFilletFullness);
+  const setSketchFilletFullness = useSketchStore((s) => s.setSketchFilletFullness);
+  const sketchFilletSkew = useSketchStore((s) => s.sketchFilletSkew);
+  const setSketchFilletSkew = useSketchStore((s) => s.setSketchFilletSkew);
+  const sketchFilletPrintFlip = useSketchStore((s) => s.sketchFilletPrintFlip);
+  const toggleSketchFilletPrintFlip = useSketchStore((s) => s.toggleSketchFilletPrintFlip);
+  const sketchFilletPrintAngle = useSketchStore((s) => s.sketchFilletPrintAngle);
+  const setSketchFilletPrintAngle = useSketchStore((s) => s.setSketchFilletPrintAngle);
   const confirmSketchFillet = useSketchStore((s) => s.confirmSketchFillet);
   const chamferMode = useSketchStore((s) => s.chamferMode);
   const setChamferMode = useSketchStore((s) => s.setChamferMode);
@@ -234,6 +249,7 @@ export function LineToolHud() {
   const offsetInputRef = useRef<HTMLInputElement>(null);
   const offsetInput2Ref = useRef<HTMLInputElement>(null);
   const filletRadiusRef = useRef<HTMLInputElement>(null);
+  const filletDist2Ref = useRef<HTMLInputElement>(null);
   const chamferD1Ref = useRef<HTMLInputElement>(null);
   const chamferD2Ref = useRef<HTMLInputElement>(null);
   const sketchMoveInputRef = useRef<HTMLInputElement>(null);
@@ -248,6 +264,7 @@ export function LineToolHud() {
   const [offsetHot, setOffsetHot] = useState(false);
   const [offset2Hot, setOffset2Hot] = useState(false);
   const [filletHot, setFilletHot] = useState(false);
+  const [filletDist2Hot, setFilletDist2Hot] = useState(false);
   const [chamferHot, setChamferHot] = useState<'d1' | 'd2' | null>(null);
   const [sketchMoveHot, setSketchMoveHot] = useState(false);
   const [patternHot, setPatternHot] = useState<'d1' | 'd2' | null>(null);
@@ -366,7 +383,12 @@ export function LineToolHud() {
 
   useEffect(() => {
     if (mode !== 'draw' || tool !== 'sketchFillet') return;
-    return bindDraggedInput('sketch-fillet-radius', () => filletRadiusRef.current);
+    const unbindR = bindDraggedInput('sketch-fillet-radius', () => filletRadiusRef.current);
+    const unbindD2 = bindDraggedInput('sketch-fillet-d2', () => filletDist2Ref.current);
+    return () => {
+      unbindR();
+      unbindD2();
+    };
   }, [mode, tool]);
 
   useEffect(() => {
@@ -1566,8 +1588,18 @@ export function LineToolHud() {
     const sk = sketchId ? sketchById(documentState, sketchId) : null;
     const ctx = parameterContext(documentState);
     const radiusVal = parseSketchLength(sketchFilletRadius, 0);
+    const d2Val = parseSketchLength(sketchFilletDist2, 0);
+    const filletOpts = {
+      filletType: sketchFilletType,
+      distance2: d2Val,
+      continuity: sketchFilletContinuity,
+      fullness: sketchFilletFullness,
+      skew: sketchFilletSkew,
+      printFlip: sketchFilletPrintFlip,
+      printAngle: sketchFilletPrintAngle,
+    };
     const preview = sk
-      ? previewActiveCornerTool(sk, editingCornerId, 'sketchFillet', cornerPicks, radiusVal, 'equal', 0, 0, ctx)
+      ? previewActiveCornerTool(sk, editingCornerId, 'sketchFillet', cornerPicks, radiusVal, 'equal', 0, 0, ctx, filletOpts)
       : null;
     const canOk = Boolean(cornerPicks.length > 0 && preview?.valid);
     const hintText =
@@ -1578,6 +1610,12 @@ export function LineToolHud() {
           : 'Click or swipe corners';
     const filletError =
       cornerPicks.length > 0 && preview && !preview.valid && preview.error ? preview.error : null;
+    const maxLimit =
+      preview?.maxAllowed && Number.isFinite(preview.maxAllowed) && preview.maxAllowed > 0.05
+        ? Math.floor(preview.maxAllowed * 100) / 100
+        : null;
+    const unitSuffix =
+      sketchFilletType === 'chordLength' ? 'mm C' : sketchFilletType === 'twoDistances' ? 'mm D1' : 'mm R';
 
     return (
       <ToolHudShell
@@ -1627,24 +1665,295 @@ export function LineToolHud() {
           ) : null}
         </AdaptivePill>
 
-        <HudField label="Radius" hideLabelInHorizontal>
-          <SketchBoxLabel hot={filletHot}>
-            <SketchOfferInput
-              ref={filletRadiusRef}
-              horizontalWidth={56}
-              value={sketchFilletRadius.replace(/mm$/i, '')}
-              placeholder="2"
-              aria-label="Fillet radius in millimeters"
-              inputMode="decimal"
-              autoComplete="off"
-              spellCheck={false}
-              onFocus={() => setFilletHot(true)}
-              onBlur={() => setFilletHot(false)}
-              onChange={(event) => setSketchFilletRadius(event.target.value, 'type')}
-            />
-            <span style={{ paddingRight: 8, color: cssVar('text-muted'), fontSize: 11 }}>mm R</span>
-          </SketchBoxLabel>
+        <HudSegmented ariaLabel="Fillet type">
+          {(
+            [
+              ['constant', 'Constant', 'Constant radius arc or smooth profile'],
+              ['twoDistances', '2 Distance', 'Independent setback along each leg'],
+              ['chordLength', 'Chord', 'Constant chord width across the corner'],
+            ] as const
+          ).map(([id, label, tooltip]) => (
+            <AdaptiveSketchBtn
+              key={id}
+              on={sketchFilletType === id}
+              ariaPressed={sketchFilletType === id}
+              title={tooltip}
+              onClick={() => setSketchFilletType(id)}
+            >
+              {label}
+            </AdaptiveSketchBtn>
+          ))}
+        </HudSegmented>
+
+        <HudField
+          label={sketchFilletType === 'twoDistances' ? 'Dist 1' : sketchFilletType === 'chordLength' ? 'Chord' : 'Radius'}
+          hideLabelInHorizontal
+        >
+          <HudPair>
+            <SketchBoxLabel hot={filletHot}>
+              <SketchOfferInput
+                ref={filletRadiusRef}
+                horizontalWidth={52}
+                value={sketchFilletRadius.replace(/mm$/i, '')}
+                placeholder="2"
+                aria-label={
+                  sketchFilletType === 'twoDistances'
+                    ? 'Fillet distance 1 in millimeters'
+                    : sketchFilletType === 'chordLength'
+                      ? 'Fillet chord length in millimeters'
+                      : 'Fillet radius in millimeters'
+                }
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
+                onFocus={() => setFilletHot(true)}
+                onBlur={() => setFilletHot(false)}
+                onChange={(event) => setSketchFilletRadius(event.target.value, 'type')}
+              />
+              <span style={{ paddingRight: 8, color: cssVar('text-muted'), fontSize: 11 }}>{unitSuffix}</span>
+            </SketchBoxLabel>
+
+            {maxLimit !== null ? (
+              <button
+                type="button"
+                title={`Set to max allowed (${maxLimit} mm)`}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setSketchFilletRadius(String(maxLimit), 'type')}
+                style={{
+                  display: 'inline-flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  height: 28,
+                  padding: '0 6px',
+                  borderRadius: 6,
+                  border: `1px solid ${cssVar('border-strong')}`,
+                  background: cssVar('section-bg'),
+                  color: cssVar('text-muted'),
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                  lineHeight: 1.05,
+                }}
+              >
+                <span style={{ fontSize: 9.5, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
+                  {Number(maxLimit.toFixed(2))}
+                </span>
+                <span style={{ fontSize: 7.5, fontWeight: 700, letterSpacing: '0.06em' }}>MAX</span>
+              </button>
+            ) : null}
+
+            {sketchFilletType === 'twoDistances' ? (
+              <button
+                type="button"
+                aria-label="Swap fillet distances"
+                title="Swap D1 and D2 distances"
+                onPointerDown={(event) => event.preventDefault()}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={(event) => {
+                  event.currentTarget.blur();
+                  swapSketchFilletDistances();
+                }}
+                style={{
+                  width: 28,
+                  height: 28,
+                  padding: 0,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                  borderRadius: 6,
+                  border: `1px solid ${cssVar('border')}`,
+                  background: cssVar('section-bg'),
+                  color: cssVar('text'),
+                  cursor: 'pointer',
+                  outline: 'none',
+                }}
+              >
+                <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
+                  <path
+                    d="M2.5 5.2h10.2M10 2.5l2.8 2.7L10 7.9M13.5 10.8H3.3M6 8.1 3.2 10.8 6 13.5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.45"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+            ) : null}
+          </HudPair>
         </HudField>
+
+        {sketchFilletType === 'twoDistances' ? (
+          <HudField label="Dist 2" hideLabelInHorizontal>
+            <SketchBoxLabel hot={filletDist2Hot}>
+              <SketchOfferInput
+                ref={filletDist2Ref}
+                horizontalWidth={52}
+                value={sketchFilletDist2.replace(/mm$/i, '')}
+                placeholder="4"
+                aria-label="Fillet distance 2 in millimeters"
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
+                onFocus={() => setFilletDist2Hot(true)}
+                onBlur={() => setFilletDist2Hot(false)}
+                onChange={(event) => setSketchFilletDist2(event.target.value, 'type')}
+              />
+              <span style={{ paddingRight: 8, color: cssVar('text-muted'), fontSize: 11 }}>mm D2</span>
+            </SketchBoxLabel>
+          </HudField>
+        ) : null}
+
+        <HudSegmented ariaLabel="Fillet profile">
+          {(
+            [
+              ['circular', 'Circ', 'Circular arc (or smooth ellipse for 2-Distance)'],
+              ['G2', 'G2', 'Curvature-continuous squircle spline blend'],
+              ['G3', 'G3', 'Ultra-smooth Class-A G3 spline blend'],
+              ['print', 'Printable', '3D-Print hybrid: angled chamfer into tangent circular arc'],
+              ['custom', 'Custom', 'Custom tangency fullness & skew spline blend'],
+            ] as const
+          ).map(([id, label, tooltip]) => (
+            <AdaptiveSketchBtn
+              key={id}
+              on={sketchFilletContinuity === id}
+              ariaPressed={sketchFilletContinuity === id}
+              title={tooltip}
+              onClick={() => setSketchFilletContinuity(id)}
+            >
+              {label}
+            </AdaptiveSketchBtn>
+          ))}
+        </HudSegmented>
+
+        {sketchFilletContinuity === 'print' ? (
+          <HudPair>
+            <AdaptiveSketchBtn
+              on={sketchFilletPrintFlip}
+              ariaPressed={sketchFilletPrintFlip}
+              title="Flip which leg gets the angled chamfer"
+              onClick={() => toggleSketchFilletPrintFlip()}
+            >
+              Flip
+            </AdaptiveSketchBtn>
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                height: 28,
+                padding: '0 4px 0 7px',
+                borderRadius: 6,
+                border: `1px solid ${cssVar('border')}`,
+                background: cssVar('section-bg'),
+              }}
+              title="Chamfer angle (15°–75°, Shift+click arrows for 5°)"
+            >
+              <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>Angle</span>
+              <input
+                type="text"
+                inputMode="decimal"
+                aria-label="Printable chamfer angle in degrees"
+                value={String(sketchFilletPrintAngle)}
+                onChange={(event) => {
+                  const n = Number.parseFloat(event.target.value);
+                  if (Number.isFinite(n)) setSketchFilletPrintAngle(n);
+                }}
+                style={{
+                  width: 30,
+                  border: 'none',
+                  outline: 'none',
+                  background: 'transparent',
+                  color: cssVar('text'),
+                  fontSize: 12,
+                  textAlign: 'right',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              />
+              <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>°</span>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                <button
+                  type="button"
+                  aria-label="Increase printable angle"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => setSketchFilletPrintAngle(sketchFilletPrintAngle + (event.shiftKey ? 5 : 1))}
+                  style={{
+                    width: 14,
+                    height: 11,
+                    padding: 0,
+                    border: 'none',
+                    borderRadius: 2,
+                    background: 'transparent',
+                    color: cssVar('text-muted'),
+                    fontSize: 8,
+                    lineHeight: 1,
+                    cursor: 'pointer',
+                  }}
+                >
+                  ▲
+                </button>
+                <button
+                  type="button"
+                  aria-label="Decrease printable angle"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => setSketchFilletPrintAngle(sketchFilletPrintAngle - (event.shiftKey ? 5 : 1))}
+                  style={{
+                    width: 14,
+                    height: 11,
+                    padding: 0,
+                    border: 'none',
+                    borderRadius: 2,
+                    background: 'transparent',
+                    color: cssVar('text-muted'),
+                    fontSize: 8,
+                    lineHeight: 1,
+                    cursor: 'pointer',
+                  }}
+                >
+                  ▼
+                </button>
+              </div>
+            </div>
+          </HudPair>
+        ) : null}
+
+        {sketchFilletContinuity === 'custom' ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: cssVar('text-muted') }}>
+              <span>Full</span>
+              <input
+                type="range"
+                min={0.25}
+                max={1.65}
+                step={0.05}
+                aria-label="Custom fillet fullness"
+                value={sketchFilletFullness}
+                onChange={(event) => setSketchFilletFullness(Number(event.target.value))}
+                style={{ width: 68 }}
+              />
+              <span style={{ minWidth: 28, fontVariantNumeric: 'tabular-nums', color: cssVar('text') }}>
+                {sketchFilletFullness.toFixed(2)}
+              </span>
+            </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: cssVar('text-muted') }}>
+              <span>Skew</span>
+              <input
+                type="range"
+                min={-0.75}
+                max={0.75}
+                step={0.05}
+                aria-label="Custom fillet skew"
+                value={sketchFilletSkew}
+                onChange={(event) => setSketchFilletSkew(Number(event.target.value))}
+                style={{ width: 60 }}
+              />
+              <span style={{ minWidth: 32, fontVariantNumeric: 'tabular-nums', color: cssVar('text') }}>
+                {sketchFilletSkew.toFixed(2)}
+              </span>
+            </label>
+          </div>
+        ) : null}
 
         <HudActions>
           <button

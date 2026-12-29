@@ -344,6 +344,7 @@ let trackedSolidTextId: string | null = null;
 let textSessionGen = 0;
 const solidIdByGen = new Map<number, string>();
 let editEpoch = 0;
+let previewEpoch = 0;
 let editQueue: Promise<void> = Promise.resolve();
 let pendingEdits = 0;
 let beforeTextUndo: () => boolean = () => false;
@@ -1400,6 +1401,68 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
       gen: textSessionGen,
       sketchId: state.sketchId,
     };
+    const myPreviewEpoch = ++previewEpoch;
+    if (isPreview) {
+      // Latest-wins non-blocking preview so hovering across fonts never queues behind slow downloads.
+      const myEditEpoch = editEpoch;
+      void (async () => {
+        try {
+          const fromDoc =
+            mode === 'solid'
+              ? textForWrappedCommit(captured)
+              : captured.sketchId && fallback
+                ? sketchTextInDoc(captured.sketchId, fallback.id)
+                : null;
+          const current = findActiveTextItem(useTextSession.getState()) ?? fromDoc ?? fallback;
+          if (!current) return;
+          const fontId = patch.fontId ?? current.fontId;
+          const bold = patch.bold ?? current.bold;
+          const italic = patch.italic ?? current.italic;
+          const contentRaw = patch.content !== undefined ? patch.content : current.content;
+          const content = contentRaw.trim() ? contentRaw : 'Text';
+          const tracking = patch.tracking !== undefined ? patch.tracking : current.tracking;
+          const angleDeg = patch.angleDeg !== undefined ? patch.angleDeg : ((current.angle ?? 0) * 180) / Math.PI;
+          const sizeMm = Math.max(0.5, patch.sizeMm ?? current.sizeMm);
+          const angle = (angleDeg * Math.PI) / 180;
+          const font = fontById(fontId);
+          const fontUrl = fontFileUrl(font, bold, italic);
+          const style = {
+            content,
+            fontId: font.id,
+            fontFamily: font.family,
+            fontUrl,
+            sizeMm,
+            bold,
+            italic,
+            tracking,
+            lineHeight: current.lineHeight,
+            scaleY: current.scaleY,
+            angle,
+          };
+          const cached = getCachedFont(fontUrl);
+          if (!cached) useTextSession.setState({ loading: true });
+          const geometry = cached
+            ? recomputeTextSync(style, current.origin, cached)
+            : await recomputeText(style, current.origin);
+          if (myEditEpoch !== editEpoch || myPreviewEpoch !== previewEpoch) return;
+          const updated: SketchText = { ...current, ...style, contours: geometry.contours, bbox: geometry.bbox };
+          if (captured.gen === textSessionGen && useTextSession.getState().active) {
+            if (mode === 'solid') {
+              useTextSession.setState({ solidText: updated, liveText: null, loading: false });
+            } else {
+              useTextSession.setState({ liveText: updated, loading: false });
+            }
+          }
+        } catch (err) {
+          if (myEditEpoch !== editEpoch || myPreviewEpoch !== previewEpoch) return;
+          useTextSession.setState({
+            loading: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      })();
+      return;
+    }
     enqueueTextEdit(async (epoch) => {
       const fromDoc =
         mode === 'solid'

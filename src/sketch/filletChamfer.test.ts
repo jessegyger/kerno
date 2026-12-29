@@ -1183,5 +1183,87 @@ describe('sketch fillet and chamfer', () => {
     expect(hit2).toHaveLength(1);
     expect([hit2[0].line1Id, hit2[0].line2Id].sort()).toEqual(['l3', 'l4']);
   });
+
+  it('supports 2-Distance, Chord, G2, G3, Custom, and Printable sketch fillet profiles with closed loops and re-editing', () => {
+    // 1. 2-Distance fillet (asymmetric smooth spline + closed loop + editCorner round-trip)
+    makeConstrainedRect('sk_2d', 40, 30, true);
+    useSketchStore.getState().openSketch('sk_2d');
+    useSketchStore.getState().startSketchFillet();
+    useSketchStore.getState().clickCornerLine('l1');
+    useSketchStore.getState().clickCornerLine('l2');
+    useSketchStore.getState().setSketchFilletType('twoDistances');
+    useSketchStore.getState().setSketchFilletRadius('3', 'type');
+    useSketchStore.getState().setSketchFilletDist2('7', 'type');
+    expect(useSketchStore.getState().confirmSketchFillet()).toBe(true);
+
+    let doc = useDocumentStore.getState().document;
+    let sk = sketchById(doc, 'sk_2d')!;
+    expect(sk.splines).toHaveLength(1);
+    expect(sk.arcs).toHaveLength(0);
+    expect(documentLoops(doc).filter((l) => l.sketchId === 'sk_2d').length).toBeGreaterThanOrEqual(1);
+    const relId = sk.cornerRelations![0].id;
+    expect(useSketchStore.getState().editCorner('sk_2d', relId)).toBe(true);
+    expect(useSketchStore.getState().sketchFilletType).toBe('twoDistances');
+    expect(useSketchStore.getState().sketchFilletRadius).toBe('3');
+    expect(useSketchStore.getState().sketchFilletDist2).toBe('7');
+    useSketchStore.getState().cancel();
+
+    // 2. G2, G3, Custom spline profiles + Chord length
+    for (const continuity of ['G2', 'G3', 'custom'] as const) {
+      useDocumentStore.getState().reset();
+      useSketchStore.getState().finishSketch();
+      const id = `sk_${continuity}`;
+      makeConstrainedRect(id, 40, 30, true);
+      useSketchStore.getState().openSketch(id);
+      useSketchStore.getState().startSketchFillet();
+      useSketchStore.getState().clickCornerLine('l1');
+      useSketchStore.getState().clickCornerLine('l2');
+      useSketchStore.getState().setSketchFilletType('chordLength');
+      useSketchStore.getState().setSketchFilletRadius('6', 'type');
+      useSketchStore.getState().setSketchFilletContinuity(continuity);
+      if (continuity === 'custom') {
+        useSketchStore.getState().setSketchFilletFullness(1.3);
+        useSketchStore.getState().setSketchFilletSkew(0.2);
+      }
+      expect(useSketchStore.getState().confirmSketchFillet()).toBe(true);
+      doc = useDocumentStore.getState().document;
+      sk = sketchById(doc, id)!;
+      expect(sk.splines).toHaveLength(1);
+      expect(documentLoops(doc).filter((l) => l.sketchId === id).length).toBeGreaterThanOrEqual(1);
+    }
+
+    // 3. Printable profile: 1 straight chamfer line + 1 tangent circular arc, supports Flip & Angle, and restores cleanly on edit
+    useDocumentStore.getState().reset();
+    useSketchStore.getState().finishSketch();
+    makeConstrainedRect('sk_print', 40, 30, true);
+    useSketchStore.getState().openSketch('sk_print');
+    useSketchStore.getState().startSketchFillet();
+    useSketchStore.getState().clickCornerLine('l1');
+    useSketchStore.getState().clickCornerLine('l2');
+    useSketchStore.getState().setSketchFilletRadius('5', 'type');
+    useSketchStore.getState().setSketchFilletContinuity('print');
+    useSketchStore.getState().setSketchFilletPrintAngle(45);
+    useSketchStore.getState().toggleSketchFilletPrintFlip();
+    expect(useSketchStore.getState().confirmSketchFillet()).toBe(true);
+
+    doc = useDocumentStore.getState().document;
+    sk = sketchById(doc, 'sk_print')!;
+    expect(sk.arcs).toHaveLength(1);
+    // Original 4 rectangle lines + 1 printable chamfer lead-in line = 5 lines
+    expect(sk.lines).toHaveLength(5);
+    expect(documentLoops(doc).filter((l) => l.sketchId === 'sk_print').length).toBeGreaterThanOrEqual(1);
+
+    // Re-editing restores cleanly and switches back to circular without leftover chamfer line
+    const printRelId = sk.cornerRelations![0].id;
+    expect(useSketchStore.getState().editCorner('sk_print', printRelId)).toBe(true);
+    expect(useSketchStore.getState().sketchFilletContinuity).toBe('print');
+    expect(useSketchStore.getState().sketchFilletPrintFlip).toBe(true);
+    useSketchStore.getState().setSketchFilletContinuity('circular');
+    expect(useSketchStore.getState().confirmSketchFillet()).toBe(true);
+    doc = useDocumentStore.getState().document;
+    sk = sketchById(doc, 'sk_print')!;
+    expect(sk.arcs).toHaveLength(1);
+    expect(sk.lines).toHaveLength(4);
+  });
 });
 

@@ -184,11 +184,20 @@ export interface SketchCornerSnap {
  * original is rebuilt on every linked copy. Sketches filleted before this record
  * existed have no entry, and that baked geometry stays as it is.
  */
+export type SketchFilletType = 'constant' | 'twoDistances' | 'chordLength';
+export type SketchFilletContinuity = 'circular' | 'G2' | 'G3' | 'print' | 'custom';
+
 export interface SketchCornerRelation {
   id: string;
   kind: 'fillet' | 'chamfer';
   corners: Array<{ line1Id: string; line2Id: string; swapped?: boolean }>;
   radius?: number;
+  filletType?: SketchFilletType;
+  continuity?: SketchFilletContinuity;
+  fullness?: number;
+  skew?: number;
+  printFlip?: boolean;
+  printAngle?: number;
   mode?: 'equal' | 'twoDistance';
   distance1?: number;
   distance2?: number;
@@ -1574,6 +1583,23 @@ function readCornerRelations(value: unknown): SketchCornerRelation[] {
       kind: rel.kind,
       corners,
       ...(rel.kind === 'fillet' && Number.isFinite(Number(rel.radius)) ? { radius: Number(rel.radius) } : {}),
+      ...(rel.kind === 'fillet' &&
+      (rel.filletType === 'constant' || rel.filletType === 'twoDistances' || rel.filletType === 'chordLength')
+        ? { filletType: rel.filletType }
+        : {}),
+      ...(rel.kind === 'fillet' && Number.isFinite(Number(rel.distance2)) ? { distance2: Number(rel.distance2) } : {}),
+      ...(rel.kind === 'fillet' &&
+      (rel.continuity === 'circular' ||
+        rel.continuity === 'G2' ||
+        rel.continuity === 'G3' ||
+        rel.continuity === 'print' ||
+        rel.continuity === 'custom')
+        ? { continuity: rel.continuity }
+        : {}),
+      ...(rel.kind === 'fillet' && Number.isFinite(Number(rel.fullness)) ? { fullness: Number(rel.fullness) } : {}),
+      ...(rel.kind === 'fillet' && Number.isFinite(Number(rel.skew)) ? { skew: Number(rel.skew) } : {}),
+      ...(rel.kind === 'fillet' && rel.printFlip === true ? { printFlip: true } : {}),
+      ...(rel.kind === 'fillet' && Number.isFinite(Number(rel.printAngle)) ? { printAngle: Number(rel.printAngle) } : {}),
       ...(rel.kind === 'chamfer' && (rel.mode === 'equal' || rel.mode === 'twoDistance') ? { mode: rel.mode } : {}),
       ...(rel.kind === 'chamfer' && Number.isFinite(Number(rel.distance1)) ? { distance1: Number(rel.distance1) } : {}),
       ...(rel.kind === 'chamfer' && Number.isFinite(Number(rel.distance2)) ? { distance2: Number(rel.distance2) } : {}),

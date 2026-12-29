@@ -27,6 +27,8 @@ import {
   samePoint,
   SketchHost,
   sketchById,
+  type SketchFilletContinuity,
+  type SketchFilletType,
   SketchParams,
   SketchRecord,
   solveSketchParams,
@@ -78,11 +80,12 @@ import {
 import type { OffsetMode, OffsetTarget } from './offset';
 import {
   computeChamferGeometry,
-  computeFilletGeometry,
+  previewFilletCorners,
   resolveCornerCandidate,
   sameCornerPick,
   type ChamferMode,
   type CornerPick,
+  type SketchFilletOptions,
 } from './filletChamfer';
 import { nearestSplineInsert, splineCloseTolerance } from './spline';
 import { clampPolygonSides, DEFAULT_POLYGON_SIDES, findPolygonForDrag, polygonHasArea, type PolygonMode } from './polygon';
@@ -332,10 +335,24 @@ interface SketchState {
   cornerActiveUv: [number, number] | null;
   /** Hovered line or node-of-2-lines for Fillet/Chamfer preview. */
   cornerHover: CornerHoverState;
-  /** Sketch Fillet radius string in mm. */
+  /** Sketch Fillet radius string in mm (or Dist 1 / Chord depending on sketchFilletType). */
   sketchFilletRadius: string;
   /** Whether fillet radius was explicitly typed or dragged. */
   sketchFilletRadiusTyped: boolean;
+  /** Sketch Fillet type: constant radius, two distances, or chord length. */
+  sketchFilletType: SketchFilletType;
+  /** Second distance string in mm for twoDistances fillet mode. */
+  sketchFilletDist2: string;
+  /** Sketch Fillet profile continuity (circular, G2, G3, print, custom). */
+  sketchFilletContinuity: SketchFilletContinuity;
+  /** Custom profile fullness (0.25–1.65, default 1.0). */
+  sketchFilletFullness: number;
+  /** Custom profile skew (-0.75–0.75, default 0). */
+  sketchFilletSkew: number;
+  /** Printable profile: flip which leg gets the angled chamfer. */
+  sketchFilletPrintFlip: boolean;
+  /** Printable profile chamfer angle in degrees (15–75, default 45). */
+  sketchFilletPrintAngle: number;
   /** Sketch Chamfer mode. */
   chamferMode: ChamferMode;
   /** Sketch Chamfer distance 1 (or equal distance) in mm. */
@@ -465,6 +482,14 @@ interface SketchState {
   clearCornerPicks: () => void;
   setCornerHover: (hover: CornerHoverState) => void;
   setSketchFilletRadius: (value: string, source?: 'drag' | 'type') => void;
+  setSketchFilletType: (type: SketchFilletType) => void;
+  setSketchFilletDist2: (value: string, source?: 'drag' | 'type') => void;
+  swapSketchFilletDistances: () => void;
+  setSketchFilletContinuity: (continuity: SketchFilletContinuity) => void;
+  setSketchFilletFullness: (fullness: number) => void;
+  setSketchFilletSkew: (skew: number) => void;
+  toggleSketchFilletPrintFlip: () => void;
+  setSketchFilletPrintAngle: (angleDeg: number) => void;
   setChamferMode: (mode: ChamferMode) => void;
   setChamferDist1: (value: string, source?: 'drag' | 'type' | 'swap') => void;
   setChamferDist2: (value: string, source?: 'drag' | 'type' | 'swap') => void;
@@ -792,6 +817,13 @@ export const useSketchStore = create<SketchState>((set, get) => ({
   cornerHover: null,
   sketchFilletRadius: '2',
   sketchFilletRadiusTyped: false,
+  sketchFilletType: 'constant',
+  sketchFilletDist2: '2',
+  sketchFilletContinuity: 'circular',
+  sketchFilletFullness: 1,
+  sketchFilletSkew: 0,
+  sketchFilletPrintFlip: false,
+  sketchFilletPrintAngle: 45,
   chamferMode: 'equal',
   chamferDist1: '2',
   chamferDist2: '4',
@@ -1603,6 +1635,13 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       cornerHover: null,
       sketchFilletRadius: '2',
       sketchFilletRadiusTyped: false,
+      sketchFilletType: 'constant',
+      sketchFilletDist2: '2',
+      sketchFilletContinuity: 'circular',
+      sketchFilletFullness: 1,
+      sketchFilletSkew: 0,
+      sketchFilletPrintFlip: false,
+      sketchFilletPrintAngle: 45,
     });
   },
   startChamfer: () => {
@@ -1735,6 +1774,34 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       sketchFilletRadius: value,
       sketchFilletRadiusTyped: source === 'type' ? true : get().sketchFilletRadiusTyped,
     }),
+  setSketchFilletType: (sketchFilletType) =>
+    set((s) => ({
+      sketchFilletType,
+      ...(sketchFilletType === 'twoDistances' && s.sketchFilletType !== 'twoDistances'
+        ? { sketchFilletDist2: s.sketchFilletRadius }
+        : {}),
+    })),
+  setSketchFilletDist2: (value, source = 'type') =>
+    set({
+      sketchFilletDist2: value,
+      sketchFilletRadiusTyped: source === 'type' ? true : get().sketchFilletRadiusTyped,
+    }),
+  swapSketchFilletDistances: () => {
+    const { sketchFilletRadius, sketchFilletDist2 } = get();
+    set({
+      sketchFilletRadius: sketchFilletDist2,
+      sketchFilletDist2: sketchFilletRadius,
+      sketchFilletRadiusTyped: true,
+    });
+  },
+  setSketchFilletContinuity: (sketchFilletContinuity) => set({ sketchFilletContinuity }),
+  setSketchFilletFullness: (fullness) =>
+    set({ sketchFilletFullness: Math.max(0.25, Math.min(1.65, fullness)) }),
+  setSketchFilletSkew: (skew) =>
+    set({ sketchFilletSkew: Math.max(-0.75, Math.min(0.75, skew)) }),
+  toggleSketchFilletPrintFlip: () => set((s) => ({ sketchFilletPrintFlip: !s.sketchFilletPrintFlip })),
+  setSketchFilletPrintAngle: (angleDeg) =>
+    set({ sketchFilletPrintAngle: Math.max(15, Math.min(75, Math.round(angleDeg))) }),
   setChamferMode: (chamferMode) => set({ chamferMode }),
   setChamferDist1: (value, source = 'type') =>
     set({
@@ -1755,21 +1822,45 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     });
   },
   confirmSketchFillet: () => {
-    const { sketchId, cornerPicks, sketchFilletRadius } = get();
+    const {
+      sketchId,
+      cornerPicks,
+      sketchFilletRadius,
+      sketchFilletType,
+      sketchFilletDist2,
+      sketchFilletContinuity,
+      sketchFilletFullness,
+      sketchFilletSkew,
+      sketchFilletPrintFlip,
+      sketchFilletPrintAngle,
+    } = get();
     if (!sketchId || cornerPicks.length === 0) return false;
     const doc = useDocumentStore.getState().document;
     const rawSketch = sketchById(doc, sketchId);
     if (!rawSketch) return false;
     const ctx = parameterContext(doc);
     const sk = sketchForCornerTool(rawSketch, get().editingCornerId, ctx);
-    let r = 0;
-    try {
-      r = lengthMm(sketchFilletRadius || '0', ctx);
-    } catch {
-      r = Number(sketchFilletRadius);
-    }
+    const parseLen = (raw: string) => {
+      try {
+        return lengthMm(raw || '0', ctx);
+      } catch {
+        return Number(raw);
+      }
+    };
+    const r = parseLen(sketchFilletRadius);
+    const d2 = sketchFilletType === 'twoDistances' ? parseLen(sketchFilletDist2) : r;
     if (!Number.isFinite(r) || r <= 0.02) return false;
-    if (!computeFilletGeometry(sk, cornerPicks, r, ctx)) return false;
+    if (sketchFilletType === 'twoDistances' && (!Number.isFinite(d2) || d2 <= 0.02)) return false;
+    const filletOpts: SketchFilletOptions = {
+      filletType: sketchFilletType,
+      distance2: d2,
+      continuity: sketchFilletContinuity,
+      fullness: sketchFilletFullness,
+      skew: sketchFilletSkew,
+      printFlip: sketchFilletPrintFlip,
+      printAngle: sketchFilletPrintAngle,
+    };
+    if (!previewFilletCorners(sk, cornerPicks, r, ctx, filletOpts).valid) return false;
     dispatchSketch({
       type: 'sketch.fillet',
       version: 1,
@@ -1777,6 +1868,15 @@ export const useSketchStore = create<SketchState>((set, get) => ({
         sketch: sketchId,
         corners: cornerPicks,
         radius: r,
+        ...(sketchFilletType !== 'constant' ? { filletType: sketchFilletType } : {}),
+        ...(sketchFilletType === 'twoDistances' ? { distance2: d2 } : {}),
+        ...(sketchFilletContinuity !== 'circular' ? { continuity: sketchFilletContinuity } : {}),
+        ...(sketchFilletContinuity === 'custom' ? { fullness: sketchFilletFullness } : {}),
+        ...(sketchFilletContinuity === 'custom' && Math.abs(sketchFilletSkew) > 1e-3 ? { skew: sketchFilletSkew } : {}),
+        ...(sketchFilletContinuity === 'print' && sketchFilletPrintFlip ? { printFlip: true } : {}),
+        ...(sketchFilletContinuity === 'print' && Math.abs(sketchFilletPrintAngle - 45) > 0.05
+          ? { printAngle: sketchFilletPrintAngle }
+          : {}),
         ...(get().editingCornerId ? { cornerId: get().editingCornerId } : {}),
       },
       meta: { source: 'ui', label: 'Sketch Fillet' },
@@ -1866,6 +1966,13 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       cornerHover: null,
       sketchFilletRadius: spacingText(relation.radius),
       sketchFilletRadiusTyped: true,
+      sketchFilletType: relation.filletType ?? 'constant',
+      sketchFilletDist2: spacingText(relation.distance2 ?? relation.radius),
+      sketchFilletContinuity: relation.continuity ?? 'circular',
+      sketchFilletFullness: relation.fullness ?? 1,
+      sketchFilletSkew: relation.skew ?? 0,
+      sketchFilletPrintFlip: Boolean(relation.printFlip),
+      sketchFilletPrintAngle: relation.printAngle ?? 45,
     });
     return get().mode === 'draw' && get().tool === 'sketchFillet';
   },

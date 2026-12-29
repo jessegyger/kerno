@@ -1386,6 +1386,14 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
   const offsetMode = useSketchStore((s) => s.offsetMode);
   const chamferDist1 = useSketchStore((s) => s.chamferDist1);
   const chamferDist2 = useSketchStore((s) => s.chamferDist2);
+  const sketchFilletRadius = useSketchStore((s) => s.sketchFilletRadius);
+  const sketchFilletType = useSketchStore((s) => s.sketchFilletType);
+  const sketchFilletDist2 = useSketchStore((s) => s.sketchFilletDist2);
+  const sketchFilletContinuity = useSketchStore((s) => s.sketchFilletContinuity);
+  const sketchFilletFullness = useSketchStore((s) => s.sketchFilletFullness);
+  const sketchFilletSkew = useSketchStore((s) => s.sketchFilletSkew);
+  const sketchFilletPrintFlip = useSketchStore((s) => s.sketchFilletPrintFlip);
+  const sketchFilletPrintAngle = useSketchStore((s) => s.sketchFilletPrintAngle);
   const cornerPicks = useSketchStore((s) => s.cornerPicks);
   const toggleCornerSwap = useSketchStore((s) => s.toggleCornerSwap);
   const constraintPicks = useSketchStore((s) => s.constraintPicks);
@@ -2090,12 +2098,15 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
 
   const chamferSwapBadges = useMemo(() => {
     void camStamp;
+    const isChamferSwap = drawTool === 'chamfer' && chamferMode === 'twoDistance';
+    const isFilletSwap =
+      drawTool === 'sketchFillet' &&
+      (sketchFilletType === 'twoDistances' || sketchFilletContinuity === 'print');
     if (
       hidden ||
       !camera ||
       sketchMode !== 'draw' ||
-      drawTool !== 'chamfer' ||
-      chamferMode !== 'twoDistance' ||
+      (!isChamferSwap && !isFilletSwap) ||
       !activeSketchId ||
       cornerPicks.length === 0
     ) {
@@ -2113,13 +2124,24 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
     const preview = previewActiveCornerTool(
       active.sketch,
       editingCornerId,
-      'chamfer',
+      isFilletSwap ? 'sketchFillet' : 'chamfer',
       cornerPicks,
-      0,
+      parseSketchLength(sketchFilletRadius, 0),
       chamferMode,
       d1,
       d2,
       ctx,
+      isFilletSwap
+        ? {
+            filletType: sketchFilletType,
+            distance2: parseSketchLength(sketchFilletDist2, 0),
+            continuity: sketchFilletContinuity,
+            fullness: sketchFilletFullness,
+            skew: sketchFilletSkew,
+            printFlip: sketchFilletPrintFlip,
+            printAngle: sketchFilletPrintAngle,
+          }
+        : undefined,
     );
     const badges = preview.cornerBadges ?? [];
     if (badges.length === 0) return [];
@@ -2182,6 +2204,14 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
     cornerPicks,
     chamferDist1,
     chamferDist2,
+    sketchFilletRadius,
+    sketchFilletType,
+    sketchFilletDist2,
+    sketchFilletContinuity,
+    sketchFilletFullness,
+    sketchFilletSkew,
+    sketchFilletPrintFlip,
+    sketchFilletPrintAngle,
     editingCornerId,
   ]);
 

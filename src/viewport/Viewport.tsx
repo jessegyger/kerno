@@ -2248,6 +2248,13 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const cornerActiveLineId = useSketchStore((s) => s.cornerActiveLineId);
   const cornerHover = useSketchStore((s) => s.cornerHover);
   const sketchFilletRadius = useSketchStore((s) => s.sketchFilletRadius);
+  const sketchFilletType = useSketchStore((s) => s.sketchFilletType);
+  const sketchFilletDist2 = useSketchStore((s) => s.sketchFilletDist2);
+  const sketchFilletContinuity = useSketchStore((s) => s.sketchFilletContinuity);
+  const sketchFilletFullness = useSketchStore((s) => s.sketchFilletFullness);
+  const sketchFilletSkew = useSketchStore((s) => s.sketchFilletSkew);
+  const sketchFilletPrintFlip = useSketchStore((s) => s.sketchFilletPrintFlip);
+  const sketchFilletPrintAngle = useSketchStore((s) => s.sketchFilletPrintAngle);
   const chamferMode = useSketchStore((s) => s.chamferMode);
   const chamferDist1 = useSketchStore((s) => s.chamferDist1);
   const chamferDist2 = useSketchStore((s) => s.chamferDist2);
@@ -2350,8 +2357,36 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       parseSketchLength(chamferDist1, 0),
       parseSketchLength(chamferDist2, 0),
       ctx,
+      {
+        filletType: sketchFilletType,
+        distance2: parseSketchLength(sketchFilletDist2, 0),
+        continuity: sketchFilletContinuity,
+        fullness: sketchFilletFullness,
+        skew: sketchFilletSkew,
+        printFlip: sketchFilletPrintFlip,
+        printAngle: sketchFilletPrintAngle,
+      },
     );
-  }, [cornerToolActive, drawTool, sketchPlane, activeSketchId, document, cornerPicks, sketchFilletRadius, chamferMode, chamferDist1, chamferDist2, editingCornerId]);
+  }, [
+    cornerToolActive,
+    drawTool,
+    sketchPlane,
+    activeSketchId,
+    document,
+    cornerPicks,
+    sketchFilletRadius,
+    sketchFilletType,
+    sketchFilletDist2,
+    sketchFilletContinuity,
+    sketchFilletFullness,
+    sketchFilletSkew,
+    sketchFilletPrintFlip,
+    sketchFilletPrintAngle,
+    chamferMode,
+    chamferDist1,
+    chamferDist2,
+    editingCornerId,
+  ]);
 
   const cornerHoverPreview = useMemo(() => {
     if (!cornerToolActive || !sketchPlane || !activeSketchId || !cornerHover) return null;
@@ -2369,7 +2404,15 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     const ctx = parameterContext(document);
     const toolSketch = sketchForCornerTool(sk, editingCornerId, ctx);
     if (drawTool === 'sketchFillet') {
-      return previewFilletCorners(toolSketch, [hoverPick], parseSketchLength(sketchFilletRadius, 0), ctx);
+      return previewFilletCorners(toolSketch, [hoverPick], parseSketchLength(sketchFilletRadius, 0), ctx, {
+        filletType: sketchFilletType,
+        distance2: parseSketchLength(sketchFilletDist2, 0),
+        continuity: sketchFilletContinuity,
+        fullness: sketchFilletFullness,
+        skew: sketchFilletSkew,
+        printFlip: sketchFilletPrintFlip,
+        printAngle: sketchFilletPrintAngle,
+      });
     }
     return previewChamferCorners(
       toolSketch,
@@ -2379,7 +2422,26 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       parseSketchLength(chamferDist2, 0),
       ctx,
     );
-  }, [cornerToolActive, drawTool, sketchPlane, activeSketchId, document, cornerHover, sketchFilletRadius, chamferMode, chamferDist1, chamferDist2, editingCornerId]);
+  }, [
+    cornerToolActive,
+    drawTool,
+    sketchPlane,
+    activeSketchId,
+    document,
+    cornerHover,
+    sketchFilletRadius,
+    sketchFilletType,
+    sketchFilletDist2,
+    sketchFilletContinuity,
+    sketchFilletFullness,
+    sketchFilletSkew,
+    sketchFilletPrintFlip,
+    sketchFilletPrintAngle,
+    chamferMode,
+    chamferDist1,
+    chamferDist2,
+    editingCornerId,
+  ]);
 
   useEffect(() => {
     setInferenceArmListener((tracked) => useSketchStore.getState().setTracked(tracked));
@@ -9877,6 +9939,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
           rendererRef.current.domElement.clientHeight,
         );
       }
+      markSceneDirtyRef.current();
     };
     sync();
     const unsubText = useTextSession.subscribe(sync);

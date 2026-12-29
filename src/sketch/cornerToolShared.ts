@@ -15,6 +15,7 @@ import {
   type ChamferMode,
   type CornerPick,
   type CornerPreviewResult,
+  type SketchFilletOptions,
   type SketchToolArrowFrame,
 } from './filletChamfer';
 import type { ToolGestureHost, ToolPointer } from './gesture';
@@ -26,7 +27,7 @@ import { useSketchStore, type CornerHoverState } from './store';
 
 interface CornerArrowDrag {
   tool: 'sketchFillet' | 'chamfer';
-  inputId: 'sketch-fillet-radius' | 'sketch-chamfer-d1' | 'sketch-chamfer-d2';
+  inputId: 'sketch-fillet-radius' | 'sketch-fillet-d2' | 'sketch-chamfer-d1' | 'sketch-chamfer-d2';
   arrow: ExtrudeArrow;
   arrowId: number;
   origin: THREE.Vector3;
@@ -268,12 +269,13 @@ export function previewActiveCornerTool(
   distance1: number,
   distance2: number,
   ctx: EvalContext,
+  filletOpts?: SketchFilletOptions,
 ): CornerPreviewResult {
   const toolSketch = sketchForCornerTool(sketch, editingId, ctx);
   const owned = [...picks];
   const base =
     tool === 'sketchFillet'
-      ? previewFilletCorners(toolSketch, owned, radiusMm, ctx)
+      ? previewFilletCorners(toolSketch, owned, radiusMm, ctx, filletOpts)
       : previewChamferCorners(toolSketch, owned, chamferMode, distance1, distance2, ctx);
   const expandedParams: SketchParams = {
     plane: toolSketch.plane,
@@ -289,7 +291,7 @@ export function previewActiveCornerTool(
   if (extraPicks.length === 0) return base;
   const extra =
     tool === 'sketchFillet'
-      ? previewFilletCorners(toolSketch, extraPicks, radiusMm, ctx)
+      ? previewFilletCorners(toolSketch, extraPicks, radiusMm, ctx, filletOpts)
       : previewChamferCorners(toolSketch, extraPicks, chamferMode, distance1, distance2, ctx);
   return mergeCopyPreview(base, extra);
 }
@@ -302,6 +304,15 @@ export function currentCornerPreview(): CornerPreviewResult | null {
   const raw = sketchById(doc, s.sketchId);
   if (!raw) return null;
   const ctx = parameterContext(doc);
+  const filletOpts: SketchFilletOptions = {
+    filletType: s.sketchFilletType,
+    distance2: parseSketchLength(s.sketchFilletDist2, 0),
+    continuity: s.sketchFilletContinuity,
+    fullness: s.sketchFilletFullness,
+    skew: s.sketchFilletSkew,
+    printFlip: s.sketchFilletPrintFlip,
+    printAngle: s.sketchFilletPrintAngle,
+  };
   return previewActiveCornerTool(
     raw,
     s.editingCornerId,
@@ -312,6 +323,7 @@ export function currentCornerPreview(): CornerPreviewResult | null {
     parseSketchLength(s.chamferDist1, 0),
     parseSketchLength(s.chamferDist2, 0),
     ctx,
+    filletOpts,
   );
 }
 
@@ -478,7 +490,9 @@ export function cornerToolPointerDown(
     if (hit) {
       const inputId: CornerArrowDrag['inputId'] =
         expectedTool === 'sketchFillet'
-          ? 'sketch-fillet-radius'
+          ? hit.side === 2
+            ? 'sketch-fillet-d2'
+            : 'sketch-fillet-radius'
           : hit.side === 2
             ? 'sketch-chamfer-d2'
             : 'sketch-chamfer-d1';
@@ -489,9 +503,11 @@ export function cornerToolPointerDown(
       const startVal =
         inputId === 'sketch-fillet-radius'
           ? parseSketchLength(s.sketchFilletRadius, 2)
-          : inputId === 'sketch-chamfer-d2'
-            ? parseSketchLength(s.chamferDist2, 4)
-            : parseSketchLength(s.chamferDist1, 2);
+          : inputId === 'sketch-fillet-d2'
+            ? parseSketchLength(s.sketchFilletDist2, 4)
+            : inputId === 'sketch-chamfer-d2'
+              ? parseSketchLength(s.chamferDist2, 4)
+              : parseSketchLength(s.chamferDist1, 2);
       const axis = hit.direction.clone().normalize();
       const screen = screenAlong(hit.origin, axis, host);
       activeDrag = {
@@ -585,6 +601,8 @@ export function cornerToolPointerMove(
     const formatted = formatSketchMm(nextVal);
     if (activeDrag.inputId === 'sketch-fillet-radius') {
       s.setSketchFilletRadius(formatted, 'drag');
+    } else if (activeDrag.inputId === 'sketch-fillet-d2') {
+      s.setSketchFilletDist2(formatted, 'drag');
     } else if (activeDrag.inputId === 'sketch-chamfer-d2') {
       s.setChamferDist2(formatted, 'drag');
     } else {

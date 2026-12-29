@@ -1973,6 +1973,13 @@ const SketchFilletSchema = z.object({
   corners: z.array(CornerPickSchema).min(1),
   /** "2", "2 mm", 2, or { expr, unit }. */
   radius: ExprInputSchema,
+  filletType: z.enum(['constant', 'twoDistances', 'chordLength']).optional(),
+  distance2: ExprInputSchema.optional(),
+  continuity: z.enum(['circular', 'G2', 'G3', 'print', 'custom']).optional(),
+  fullness: z.number().min(0.1).max(2.5).optional(),
+  skew: z.number().min(-0.85).max(0.85).optional(),
+  printFlip: z.boolean().optional(),
+  printAngle: z.number().min(15).max(75).optional(),
   /** Set when editing an existing fillet. The same recipe is replaced. */
   cornerId: z.string().optional(),
 });
@@ -2017,6 +2024,10 @@ globalCommandRegistry.register({
       return updateSketchFeatureWithSolve(doc, found.feature, rawParams);
     }
     const relationId = params.cornerId ?? mintId('fil_');
+    const distance2 =
+      params.filletType === 'twoDistances' && params.distance2 !== undefined
+        ? lengthMm(params.distance2, ctx)
+        : undefined;
     const relation = {
       id: relationId,
       kind: 'fillet' as const,
@@ -2026,6 +2037,19 @@ globalCommandRegistry.register({
         ...(corner.swapped ? { swapped: true } : {}),
       })),
       radius,
+      ...(params.filletType && params.filletType !== 'constant' ? { filletType: params.filletType } : {}),
+      ...(distance2 !== undefined ? { distance2 } : {}),
+      ...(params.continuity && params.continuity !== 'circular' ? { continuity: params.continuity } : {}),
+      ...(params.continuity === 'custom' && typeof params.fullness === 'number' ? { fullness: params.fullness } : {}),
+      ...(params.continuity === 'custom' && typeof params.skew === 'number' && Math.abs(params.skew) > 1e-3
+        ? { skew: params.skew }
+        : {}),
+      ...(params.continuity === 'print' && params.printFlip ? { printFlip: true } : {}),
+      ...(params.continuity === 'print' &&
+      typeof params.printAngle === 'number' &&
+      Math.abs(params.printAngle - 45) > 0.05
+        ? { printAngle: params.printAngle }
+        : {}),
     };
     const removed = cornersRemovedBy(found.sketch, relation);
     const cornerRelations = upsertCornerRelation(found.sketch, relation);

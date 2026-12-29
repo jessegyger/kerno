@@ -36,6 +36,8 @@ import {
   lineUv,
   type SketchArc,
   type SketchCircle,
+  type SketchFilletContinuity,
+  type SketchFilletType,
   type SketchLine,
   type SketchRecord,
   type SketchSpline,
@@ -53,6 +55,16 @@ export interface CornerPick {
 }
 
 export type ChamferMode = 'equal' | 'twoDistance';
+
+export interface SketchFilletOptions {
+  filletType?: SketchFilletType;
+  distance2?: number;
+  continuity?: SketchFilletContinuity;
+  fullness?: number;
+  skew?: number;
+  printFlip?: boolean;
+  printAngle?: number;
+}
 
 export type CornerPreviewShape =
   | { kind: 'line'; a: Uv; b: Uv; invalid?: boolean; cornerIndex?: number }
@@ -490,6 +502,163 @@ interface PlannedCorner {
   t1: Uv;
   t2: Uv;
   filletCenter?: Uv;
+  filletRadius?: number;
+  printChamfer?: { chamferStart: Uv; pJoin: Uv; arcEnd: Uv };
+  useSpline?: boolean;
+}
+
+function lerpUv(a: Uv, b: Uv, t: number): Uv {
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+}
+
+function evalBezierUv(pts: readonly Uv[], t: number): Uv {
+  let cur: Uv[] = pts.map((p) => [p[0], p[1]]);
+  while (cur.length > 1) {
+    const next: Uv[] = [];
+    for (let i = 0; i < cur.length - 1; i += 1) {
+      next.push(lerpUv(cur[i], cur[i + 1], t));
+    }
+    cur = next;
+  }
+  return cur[0];
+}
+
+function evalRationalQuadUv(p0: Uv, p1: Uv, p2: Uv, w: number, t: number): Uv {
+  const u = 1 - t;
+  const b0 = u * u;
+  const b1 = 2 * w * u * t;
+  const b2 = t * t;
+  const denom = b0 + b1 + b2;
+  if (Math.abs(denom) < 1e-12) return p0;
+  return [
+    (b0 * p0[0] + b1 * p1[0] + b2 * p2[0]) / denom,
+    (b0 * p0[1] + b1 * p1[1] + b2 * p2[1]) / denom,
+  ];
+}
+
+function tangentIntersectionUv(t1: Uv, dir1: Uv, t2: Uv, dir2: Uv, fallback: Uv): Uv {
+  const denom = cross2(dir1, dir2);
+  if (Math.abs(denom) < 1e-6) return fallback;
+  const diff: Uv = [t2[0] - t1[0], t2[1] - t1[1]];
+  const k = cross2(diff, dir2) / denom;
+  if (!Number.isFinite(k) || k <= 0 || k > 1e4) return fallback;
+  return [t1[0] + dir1[0] * k, t1[1] + dir1[1] * k];
+}
+
+function sampleFilletProfilePoints(
+  item: PlannedCorner,
+  continuity: SketchFilletContinuity,
+  fullness: number,
+  skew: number,
+  steps: number,
+): Uv[] {
+  const e1 = evalLegAtS(item.resolved.leg1, item.setback1);
+  const e2 = evalLegAtS(item.resolved.leg2, item.setback2);
+  const dir1: Uv = [-e1.tangent[0], -e1.tangent[1]];
+  const dir2: Uv = [-e2.tangent[0], -e2.tangent[1]];
+  const vCtrl = tangentIntersectionUv(item.t1, dir1, item.t2, dir2, item.resolved.vertex);
+
+  const pts: Uv[] = [];
+  if (continuity === 'G2') {
+    const ctrl: Uv[] = [
+      item.t1,
+      lerpUv(item.t1, vCtrl, 1 / 3),
+      lerpUv(item.t1, vCtrl, 2 / 3),
+      lerpUv(item.t2, vCtrl, 2 / 3),
+      lerpUv(item.t2, vCtrl, 1 / 3),
+      item.t2,
+    ];
+    for (let i = 0; i <= steps; i += 1) pts.push(evalBezierUv(ctrl, i / steps));
+    return pts;
+  }
+  if (continuity === 'G3') {
+    const ctrl: Uv[] = [
+      item.t1,
+      lerpUv(item.t1, vCtrl, 0.25),
+      lerpUv(item.t1, vCtrl, 0.5),
+      lerpUv(item.t1, vCtrl, 0.75),
+      lerpUv(item.t2, vCtrl, 0.75),
+      lerpUv(item.t2, vCtrl, 0.5),
+      lerpUv(item.t2, vCtrl, 0.25),
+      item.t2,
+    ];
+    for (let i = 0; i <= steps; i += 1) pts.push(evalBezierUv(ctrl, i / steps));
+    return pts;
+  }
+  if (continuity === 'custom') {
+    const clampedFull = Math.max(0.25, Math.min(1.65, fullness));
+    const clampedSkew = Math.max(-0.75, Math.min(0.75, skew));
+    const f1 = Math.max(0.08, Math.min(0.96, 0.55 * clampedFull * (1 - clampedSkew)));
+    const f2 = Math.max(0.08, Math.min(0.96, 0.55 * clampedFull * (1 + clampedSkew)));
+    const ctrl: Uv[] = [item.t1, lerpUv(item.t1, vCtrl, f1), lerpUv(item.t2, vCtrl, f2), item.t2];
+    for (let i = 0; i <= steps; i += 1) pts.push(evalBezierUv(ctrl, i / steps));
+    return pts;
+  }
+  // Circular / conic (used for asymmetric two-distance fillets: exact quarter-ellipse on 90 deg corners)
+  const w = Math.max(0.15, Math.min(0.99, Math.sin(item.resolved.halfTheta)));
+  for (let i = 0; i <= steps; i += 1) {
+    pts.push(evalRationalQuadUv(item.t1, vCtrl, item.t2, w, i / steps));
+  }
+  return pts;
+}
+
+function solvePrintableCorner(
+  resolved: ResolvedGeneralCorner,
+  radius: number,
+  printAngleDeg: number,
+  printFlip: boolean,
+): {
+  center: Uv;
+  radius: number;
+  s1: number;
+  s2: number;
+  t1: Uv;
+  t2: Uv;
+  chamferStart: Uv;
+  pJoin: Uv;
+  arcEnd: Uv;
+} | null {
+  const solved = solveFilletLegs(resolved.leg1, resolved.leg2, radius);
+  if (!solved) return null;
+  const bedLeg = printFlip ? resolved.leg2 : resolved.leg1;
+  const wallLeg = printFlip ? resolved.leg1 : resolved.leg2;
+  const sWall = printFlip ? solved.s1 : solved.s2;
+  const tWall = printFlip ? solved.t1 : solved.t2;
+  const uBed = bedLeg.t0;
+  const uWall = wallLeg.t0;
+  const proj = dot2(uWall, uBed);
+  const nBed = norm2([uWall[0] - proj * uBed[0], uWall[1] - proj * uBed[1]]);
+  if (!nBed) return null;
+  const maxBeta = Math.max(0.15, resolved.theta - 0.08);
+  const beta = Math.min(maxBeta, (Math.max(15, Math.min(75, printAngleDeg)) * Math.PI) / 180);
+  const sinB = Math.sin(beta);
+  const cosB = Math.cos(beta);
+  if (sinB < 1e-4) return null;
+  const center = solved.center;
+  const pJoin: Uv = [
+    center[0] + radius * (-sinB * uBed[0] - cosB * nBed[0]),
+    center[1] + radius * (-sinB * uBed[1] - cosB * nBed[1]),
+  ];
+  const rel: Uv = [pJoin[0] - resolved.vertex[0], pJoin[1] - resolved.vertex[1]];
+  const h = dot2(rel, nBed);
+  if (h <= 1e-4) return null;
+  const chamferDir: Uv = [cosB * uBed[0] - sinB * nBed[0], cosB * uBed[1] - sinB * nBed[1]];
+  const dist = h / sinB;
+  const tBedLine: Uv = [pJoin[0] + dist * chamferDir[0], pJoin[1] + dist * chamferDir[1]];
+  const sBed = dot2([tBedLine[0] - resolved.vertex[0], tBedLine[1] - resolved.vertex[1]], uBed);
+  if (!(sBed > MIN_SETBACK_MM) || sBed > bedLeg.avail - MIN_REMAINING_MM) return null;
+  const tBed = evalLegAtS(bedLeg, sBed).pt;
+  return {
+    center,
+    radius,
+    s1: printFlip ? sWall : sBed,
+    s2: printFlip ? sBed : sWall,
+    t1: printFlip ? tWall : tBed,
+    t2: printFlip ? tBed : tWall,
+    chamferStart: tBed,
+    pJoin,
+    arcEnd: tWall,
+  };
 }
 
 interface PlanValidation {
@@ -507,6 +676,7 @@ function validateAndPlanCorners(
   val1: number,
   val2: number,
   ctx: EvalContext,
+  filletOpts?: SketchFilletOptions,
 ): PlanValidation {
   const planned: PlannedCorner[] = [];
   const perCornerInvalid = new Set<number>();
@@ -514,15 +684,32 @@ function validateAndPlanCorners(
   let error: string | undefined;
   let maxAllowed = Infinity;
 
+  const filletType: SketchFilletType = mode === 'fillet' ? (filletOpts?.filletType ?? 'constant') : 'constant';
+  const continuity: SketchFilletContinuity = mode === 'fillet' ? (filletOpts?.continuity ?? 'circular') : 'circular';
+  const effectiveVal2 =
+    mode === 'fillet' && filletType === 'twoDistances'
+      ? (filletOpts?.distance2 ?? val2)
+      : val2;
+
   if (!Number.isFinite(val1) || val1 <= MIN_SETBACK_MM) {
     return {
       planned: [],
       perCornerInvalid: new Set(picks.map((_, i) => i)),
-      error: mode === 'fillet' ? 'Radius must be greater than 0.' : 'Distance must be greater than 0.',
+      error:
+        mode === 'fillet'
+          ? filletType === 'chordLength'
+            ? 'Chord length must be greater than 0.'
+            : filletType === 'twoDistances'
+              ? 'Distance must be greater than 0.'
+              : 'Radius must be greater than 0.'
+          : 'Distance must be greater than 0.',
       invalidLineIds,
     };
   }
-  if (mode === 'chamferTwoDistance' && (!Number.isFinite(val2) || val2 <= MIN_SETBACK_MM)) {
+  if (
+    (mode === 'chamferTwoDistance' || (mode === 'fillet' && filletType === 'twoDistances')) &&
+    (!Number.isFinite(effectiveVal2) || effectiveVal2 <= MIN_SETBACK_MM)
+  ) {
     return {
       planned: [],
       perCornerInvalid: new Set(picks.map((_, i) => i)),
@@ -554,24 +741,130 @@ function validateAndPlanCorners(
     let t1: Uv = resolved.vertex;
     let t2: Uv = resolved.vertex;
     let filletCenter: Uv | undefined;
+    let filletRadius: number | undefined;
+    let printChamfer: PlannedCorner['printChamfer'];
+    let useSpline = false;
     let cornerFailed = false;
 
     if (mode === 'fillet') {
-      const estMax = estimateMaxFilletRadius(resolved.leg1, resolved.leg2, resolved.halfTheta);
-      maxAllowed = Math.min(maxAllowed, estMax);
-      const solved = solveFilletLegs(resolved.leg1, resolved.leg2, val1);
-      if (!solved) {
-        cornerFailed = true;
-        s1 = Math.min(resolved.leg1.avail, val1 / Math.max(0.1, Math.tan(resolved.halfTheta)));
-        s2 = Math.min(resolved.leg2.avail, val1 / Math.max(0.1, Math.tan(resolved.halfTheta)));
-        t1 = evalLegAtS(resolved.leg1, s1).pt;
-        t2 = evalLegAtS(resolved.leg2, s2).pt;
+      const tanHalf = Math.max(0.05, Math.tan(resolved.halfTheta));
+      const sinHalf = Math.max(0.05, Math.sin(resolved.halfTheta));
+      const cosHalf = Math.max(0.05, Math.cos(resolved.halfTheta));
+      const estMaxR = estimateMaxFilletRadius(resolved.leg1, resolved.leg2, resolved.halfTheta);
+      if (filletType === 'chordLength') {
+        maxAllowed = Math.min(maxAllowed, estMaxR * 2 * cosHalf);
+      } else if (filletType === 'twoDistances') {
+        maxAllowed = Math.min(
+          maxAllowed,
+          resolved.leg1.avail - MIN_REMAINING_MM,
+          resolved.leg2.avail - MIN_REMAINING_MM,
+        );
       } else {
-        s1 = solved.s1;
-        s2 = solved.s2;
-        t1 = solved.t1;
-        t2 = solved.t2;
-        filletCenter = solved.center;
+        maxAllowed = Math.min(maxAllowed, estMaxR);
+      }
+
+      if (filletType === 'twoDistances') {
+        s1 = pick.swapped ? effectiveVal2 : val1;
+        s2 = pick.swapped ? val1 : effectiveVal2;
+        if (continuity === 'print') {
+          const printFlip = Boolean(filletOpts?.printFlip) !== Boolean(pick.swapped);
+          const printAngle = filletOpts?.printAngle ?? 45;
+          const wallS = printFlip ? s1 : s2;
+          const rEff = Math.max(MIN_SETBACK_MM * 2, wallS * tanHalf);
+          const solvedPrint = solvePrintableCorner(resolved, rEff, printAngle, printFlip);
+          if (!solvedPrint) {
+            cornerFailed = true;
+            t1 = evalLegAtS(resolved.leg1, Math.min(s1, resolved.leg1.avail)).pt;
+            t2 = evalLegAtS(resolved.leg2, Math.min(s2, resolved.leg2.avail)).pt;
+          } else {
+            s1 = solvedPrint.s1;
+            s2 = solvedPrint.s2;
+            t1 = solvedPrint.t1;
+            t2 = solvedPrint.t2;
+            filletCenter = solvedPrint.center;
+            filletRadius = solvedPrint.radius;
+            printChamfer = {
+              chamferStart: solvedPrint.chamferStart,
+              pJoin: solvedPrint.pJoin,
+              arcEnd: solvedPrint.arcEnd,
+            };
+          }
+        } else {
+          t1 = evalLegAtS(resolved.leg1, Math.min(s1, resolved.leg1.avail)).pt;
+          t2 = evalLegAtS(resolved.leg2, Math.min(s2, resolved.leg2.avail)).pt;
+          if (s1 > resolved.leg1.avail - MIN_REMAINING_MM || s2 > resolved.leg2.avail - MIN_REMAINING_MM) {
+            cornerFailed = true;
+          }
+          if (continuity === 'circular' && Math.abs(s1 - s2) <= 1e-4) {
+            const rEq = s1 * tanHalf;
+            const solved = solveFilletLegs(resolved.leg1, resolved.leg2, rEq);
+            if (solved) {
+              s1 = solved.s1;
+              s2 = solved.s2;
+              t1 = solved.t1;
+              t2 = solved.t2;
+              filletCenter = solved.center;
+              filletRadius = rEq;
+            } else {
+              useSpline = true;
+            }
+          } else {
+            useSpline = true;
+          }
+        }
+      } else {
+        const rEff = filletType === 'chordLength' ? val1 / (2 * cosHalf) : val1;
+        if (continuity === 'print') {
+          const printFlip = Boolean(filletOpts?.printFlip) !== Boolean(pick.swapped);
+          const printAngle = filletOpts?.printAngle ?? 45;
+          const solvedPrint = solvePrintableCorner(resolved, rEff, printAngle, printFlip);
+          if (!solvedPrint) {
+            cornerFailed = true;
+            s1 = Math.min(resolved.leg1.avail, rEff / tanHalf);
+            s2 = Math.min(resolved.leg2.avail, rEff / tanHalf);
+            t1 = evalLegAtS(resolved.leg1, s1).pt;
+            t2 = evalLegAtS(resolved.leg2, s2).pt;
+          } else {
+            s1 = solvedPrint.s1;
+            s2 = solvedPrint.s2;
+            t1 = solvedPrint.t1;
+            t2 = solvedPrint.t2;
+            filletCenter = solvedPrint.center;
+            filletRadius = solvedPrint.radius;
+            printChamfer = {
+              chamferStart: solvedPrint.chamferStart,
+              pJoin: solvedPrint.pJoin,
+              arcEnd: solvedPrint.arcEnd,
+            };
+          }
+        } else if (continuity === 'circular') {
+          const solved = solveFilletLegs(resolved.leg1, resolved.leg2, rEff);
+          if (!solved) {
+            cornerFailed = true;
+            s1 = Math.min(resolved.leg1.avail, rEff / tanHalf);
+            s2 = Math.min(resolved.leg2.avail, rEff / tanHalf);
+            t1 = evalLegAtS(resolved.leg1, s1).pt;
+            t2 = evalLegAtS(resolved.leg2, s2).pt;
+          } else {
+            s1 = solved.s1;
+            s2 = solved.s2;
+            t1 = solved.t1;
+            t2 = solved.t2;
+            filletCenter = solved.center;
+            filletRadius = rEff;
+          }
+        } else {
+          // G2, G3, or Custom spline profile
+          const sSym = filletType === 'chordLength' ? val1 / (2 * sinHalf) : rEff / tanHalf;
+          s1 = sSym;
+          s2 = sSym;
+          t1 = evalLegAtS(resolved.leg1, Math.min(s1, resolved.leg1.avail)).pt;
+          t2 = evalLegAtS(resolved.leg2, Math.min(s2, resolved.leg2.avail)).pt;
+          if (s1 > resolved.leg1.avail - MIN_REMAINING_MM || s2 > resolved.leg2.avail - MIN_REMAINING_MM) {
+            cornerFailed = true;
+          }
+          useSpline = true;
+        }
       }
     } else {
       if (mode === 'chamferEqual') {
@@ -594,7 +887,18 @@ function validateAndPlanCorners(
     }
 
     const cornerIdx = planned.length;
-    planned.push({ pick, resolved, setback1: s1, setback2: s2, t1, t2, filletCenter });
+    planned.push({
+      pick,
+      resolved,
+      setback1: s1,
+      setback2: s2,
+      t1,
+      t2,
+      filletCenter,
+      filletRadius,
+      printChamfer,
+      useSpline,
+    });
 
     if (cornerFailed) {
       perCornerInvalid.add(cornerIdx);
@@ -843,8 +1147,9 @@ export function cornerSetbacks(
   val1: number,
   val2: number,
   ctx: EvalContext,
+  filletOpts?: SketchFilletOptions,
 ): Array<{ lineId: string; end: 'p1' | 'p2'; setback: number }> {
-  const plan = validateAndPlanCorners(sketch, picks, mode, val1, val2, ctx);
+  const plan = validateAndPlanCorners(sketch, picks, mode, val1, val2, ctx, filletOpts);
   const out: Array<{ lineId: string; end: 'p1' | 'p2'; setback: number }> = [];
   plan.planned.forEach((item, index) => {
     if (plan.perCornerInvalid.has(index)) return;
@@ -866,6 +1171,7 @@ export function previewFilletCorners(
   picks: CornerPick[],
   radiusMm: number,
   ctx: EvalContext,
+  filletOpts?: SketchFilletOptions,
 ): CornerPreviewResult {
   if (picks.length === 0) {
     return {
@@ -879,18 +1185,25 @@ export function previewFilletCorners(
       invalidLineIds: [],
     };
   }
-  const plan = validateAndPlanCorners(sketch, picks, 'fillet', radiusMm, radiusMm, ctx);
+  const filletType: SketchFilletType = filletOpts?.filletType ?? 'constant';
+  const continuity: SketchFilletContinuity = filletOpts?.continuity ?? 'circular';
+  const d2Mm = filletType === 'twoDistances' ? (filletOpts?.distance2 ?? radiusMm) : radiusMm;
+  const fullness = filletOpts?.fullness ?? 1;
+  const skew = filletOpts?.skew ?? 0;
+  const plan = validateAndPlanCorners(sketch, picks, 'fillet', radiusMm, d2Mm, ctx, filletOpts);
   const shapes: CornerPreviewShape[] = [];
   const guides: Array<[Uv, Uv]> = [];
   const trimmedEndSegments: Array<[Uv, Uv]> = [];
   const arrows: SketchToolArrowFrame[] = [];
+  const cornerBadges: ChamferCornerBadge[] = [];
+  const showSwapBadges = filletType === 'twoDistances' || continuity === 'print';
 
   for (let i = 0; i < plan.planned.length; i += 1) {
     const item = plan.planned[i];
     const isInvalid = plan.perCornerInvalid.has(i);
     const pickIdx = picks.indexOf(item.pick);
     const cornerIndex = pickIdx >= 0 ? pickIdx : i;
-    if (isInvalid || !item.filletCenter) {
+    if (isInvalid || (!item.filletCenter && !item.useSpline)) {
       shapes.push({
         kind: 'line',
         a: item.resolved.vertex,
@@ -898,32 +1211,88 @@ export function previewFilletCorners(
         invalid: true,
         cornerIndex,
       });
-    } else {
+    } else if (item.printChamfer && item.filletCenter) {
+      const { chamferStart, pJoin, arcEnd } = item.printChamfer;
+      const rEff = item.filletRadius ?? radiusMm;
+      shapes.push({ kind: 'line', a: chamferStart, b: pJoin, cornerIndex });
       const center = item.filletCenter;
+      const cross = cross2(
+        [pJoin[0] - center[0], pJoin[1] - center[1]],
+        [arcEnd[0] - center[0], arcEnd[1] - center[1]],
+      );
+      const pStart = cross >= 0 ? pJoin : arcEnd;
+      const pEnd = cross >= 0 ? arcEnd : pJoin;
+      shapes.push({ kind: 'polyline', points: filletArcPolyline(center, rEff, pStart, pEnd, 16), cornerIndex });
+    } else if (item.useSpline) {
+      shapes.push({
+        kind: 'polyline',
+        points: sampleFilletProfilePoints(item, continuity, fullness, skew, 20),
+        cornerIndex,
+      });
+    } else if (item.filletCenter) {
+      const center = item.filletCenter;
+      const rEff = item.filletRadius ?? radiusMm;
       const cross = cross2(
         [item.t1[0] - center[0], item.t1[1] - center[1]],
         [item.t2[0] - center[0], item.t2[1] - center[1]],
       );
       const pStart = cross >= 0 ? item.t1 : item.t2;
       const pEnd = cross >= 0 ? item.t2 : item.t1;
-      shapes.push({ kind: 'polyline', points: filletArcPolyline(center, radiusMm, pStart, pEnd, 20), cornerIndex });
+      shapes.push({ kind: 'polyline', points: filletArcPolyline(center, rEff, pStart, pEnd, 20), cornerIndex });
+    }
+    if (showSwapBadges && !isInvalid) {
+      const midPt: Uv = item.printChamfer
+        ? item.printChamfer.pJoin
+        : [(item.t1[0] + item.t2[0]) * 0.5, (item.t1[1] + item.t2[1]) * 0.5];
+      cornerBadges.push({
+        index: cornerIndex,
+        pick: item.pick,
+        vertex: item.resolved.vertex,
+        chamferMid: midPt,
+        bisector: item.resolved.bisector,
+        theta: item.resolved.theta,
+        swapped: Boolean(item.pick.swapped),
+      });
     }
     if (i === plan.planned.length - 1) {
-      const safeR = isInvalid ? Math.max(0.2, Math.min(radiusMm, plan.maxAllowed ?? radiusMm)) : radiusMm;
-      const axis =
-        item.filletCenter
-          ? norm2([item.filletCenter[0] - item.resolved.vertex[0], item.filletCenter[1] - item.resolved.vertex[1]]) ??
-            item.resolved.bisector
-          : item.resolved.bisector;
-      arrows.push({
-        id: 1,
-        origin: item.resolved.vertex,
-        axis,
-        travel: Math.max(0.01, safeR),
-        scale: 1,
-        convex: true,
-        ...(plan.maxAllowed && Number.isFinite(plan.maxAllowed) ? { maxAllowed: plan.maxAllowed } : {}),
-      });
+      if (filletType === 'twoDistances') {
+        const leg1ArrowId: 1 | 2 = item.pick.swapped ? 2 : 1;
+        const leg2ArrowId: 1 | 2 = item.pick.swapped ? 1 : 2;
+        arrows.push({
+          id: leg1ArrowId,
+          origin: item.resolved.vertex,
+          axis: item.resolved.leg1.t0,
+          travel: Math.max(0.01, Math.min(item.setback1, item.resolved.leg1.avail)),
+          scale: 1,
+          convex: false,
+          maxAllowed: Math.max(0.2, item.resolved.leg1.avail - MIN_REMAINING_MM),
+        });
+        arrows.push({
+          id: leg2ArrowId,
+          origin: item.resolved.vertex,
+          axis: item.resolved.leg2.t0,
+          travel: Math.max(0.01, Math.min(item.setback2, item.resolved.leg2.avail)),
+          scale: 1,
+          convex: false,
+          maxAllowed: Math.max(0.2, item.resolved.leg2.avail - MIN_REMAINING_MM),
+        });
+      } else {
+        const safeR = isInvalid ? Math.max(0.2, Math.min(radiusMm, plan.maxAllowed ?? radiusMm)) : radiusMm;
+        const axis =
+          item.filletCenter
+            ? norm2([item.filletCenter[0] - item.resolved.vertex[0], item.filletCenter[1] - item.resolved.vertex[1]]) ??
+              item.resolved.bisector
+            : item.resolved.bisector;
+        arrows.push({
+          id: 1,
+          origin: item.resolved.vertex,
+          axis,
+          travel: Math.max(0.01, safeR),
+          scale: 1,
+          convex: true,
+          ...(plan.maxAllowed && Number.isFinite(plan.maxAllowed) ? { maxAllowed: plan.maxAllowed } : {}),
+        });
+      }
     }
   }
 
@@ -937,6 +1306,7 @@ export function previewFilletCorners(
     trimmedEndSegments,
     trimmedLines: trimmed.trimmedLines,
     trimmedCurves: trimmed.trimmedCurves,
+    ...(cornerBadges.length > 0 ? { cornerBadges } : {}),
     arrows,
     invalidLineIds: [...plan.invalidLineIds],
   };
@@ -1941,10 +2311,11 @@ export function cutCornerGeometry(
   curveIds: string[],
   ctx: EvalContext,
   replacementId?: (index: number) => string,
+  filletOpts?: SketchFilletOptions,
 ): FilletChamferResult | null {
   if (picks.length === 0 || curveIds.length < picks.length) return null;
   const planMode = kind === 'fillet' ? 'fillet' : mode === 'equal' ? 'chamferEqual' : 'chamferTwoDistance';
-  const plan = validateAndPlanCorners(sketch, picks, planMode, distance1, distance2, ctx);
+  const plan = validateAndPlanCorners(sketch, picks, planMode, distance1, distance2, ctx, filletOpts);
   if (plan.perCornerInvalid.size > 0 || plan.planned.length !== picks.length) return null;
 
   let replacement = 0;
@@ -1962,30 +2333,78 @@ export function cutCornerGeometry(
 
   const addedArcs: SketchArc[] = [];
   const addedLines: SketchLine[] = [];
+  const addedSplines: SketchSpline[] = [];
+  const continuity: SketchFilletContinuity = filletOpts?.continuity ?? 'circular';
+  const fullness = filletOpts?.fullness ?? 1;
+  const skew = filletOpts?.skew ?? 0;
+
   if (kind === 'fillet') {
     for (let i = 0; i < plan.planned.length; i += 1) {
       const item = plan.planned[i];
-      const center = item.filletCenter;
-      if (!center) return null;
-      const cross = cross2(
-        [item.t1[0] - center[0], item.t1[1] - center[1]],
-        [item.t2[0] - center[0], item.t2[1] - center[1]],
-      );
-      const t1IsStart = cross >= 0;
-      const arcStart = t1IsStart ? item.t1 : item.t2;
-      const arcEnd = t1IsStart ? item.t2 : item.t1;
-      const mid = minorArcMidpoint(center, distance1, arcStart, arcEnd);
-      if (!fitArc(arcStart, arcEnd, mid)) return null;
-      const arcId = curveIds[i];
-      addedArcs.push({
-        id: arcId,
-        start: [round6(arcStart[0]), round6(arcStart[1])],
-        end: [round6(arcEnd[0]), round6(arcEnd[1])],
-        mid: [round6(mid[0]), round6(mid[1])],
-        p1: `${arcId}_p1`,
-        p2: `${arcId}_p2`,
-        centerId: `${arcId}_c`,
-      });
+      const baseId = curveIds[i];
+      if (item.printChamfer && item.filletCenter) {
+        const { chamferStart, pJoin, arcEnd } = item.printChamfer;
+        const rEff = item.filletRadius ?? distance1;
+        const chamferId = `${baseId}__chamfer`;
+        addedLines.push(
+          lineFromEndpoints(chamferId, chamferStart, pJoin, `${chamferId}_p1`, `${chamferId}_p2`, false),
+        );
+        const center = item.filletCenter;
+        const cross = cross2(
+          [pJoin[0] - center[0], pJoin[1] - center[1]],
+          [arcEnd[0] - center[0], arcEnd[1] - center[1]],
+        );
+        const arcStart = cross >= 0 ? pJoin : arcEnd;
+        const arcEndPt = cross >= 0 ? arcEnd : pJoin;
+        const mid = minorArcMidpoint(center, rEff, arcStart, arcEndPt);
+        if (!fitArc(arcStart, arcEndPt, mid)) return null;
+        addedArcs.push({
+          id: baseId,
+          start: [round6(arcStart[0]), round6(arcStart[1])],
+          end: [round6(arcEndPt[0]), round6(arcEndPt[1])],
+          mid: [round6(mid[0]), round6(mid[1])],
+          p1: `${baseId}_p1`,
+          p2: `${baseId}_p2`,
+          centerId: `${baseId}_c`,
+        });
+      } else if (item.useSpline) {
+        const pts = sampleFilletProfilePoints(item, continuity, fullness, skew, 8).map(
+          (p): [number, number] => [round6(p[0]), round6(p[1])],
+        );
+        const ptIds = pts.map((_, k) => `${baseId}_p${k}`);
+        addedSplines.push({
+          id: baseId,
+          points: pts,
+          ptIds,
+        });
+        entities[baseId] = {
+          id: baseId,
+          kind: 'spline',
+          ptIds,
+        };
+      } else {
+        const center = item.filletCenter;
+        if (!center) return null;
+        const rEff = item.filletRadius ?? distance1;
+        const cross = cross2(
+          [item.t1[0] - center[0], item.t1[1] - center[1]],
+          [item.t2[0] - center[0], item.t2[1] - center[1]],
+        );
+        const t1IsStart = cross >= 0;
+        const arcStart = t1IsStart ? item.t1 : item.t2;
+        const arcEnd = t1IsStart ? item.t2 : item.t1;
+        const mid = minorArcMidpoint(center, rEff, arcStart, arcEnd);
+        if (!fitArc(arcStart, arcEnd, mid)) return null;
+        addedArcs.push({
+          id: baseId,
+          start: [round6(arcStart[0]), round6(arcStart[1])],
+          end: [round6(arcEnd[0]), round6(arcEnd[1])],
+          mid: [round6(mid[0]), round6(mid[1])],
+          p1: `${baseId}_p1`,
+          p2: `${baseId}_p2`,
+          centerId: `${baseId}_c`,
+        });
+      }
     }
   } else {
     for (let i = 0; i < plan.planned.length; i += 1) {
@@ -1997,6 +2416,7 @@ export function cutCornerGeometry(
 
   const lines = [...trimmed.lines, ...addedLines];
   const arcs = [...trimmed.arcs, ...addedArcs];
+  const splines = [...trimmed.splines, ...addedSplines];
   for (const line of lines) {
     try {
       const uv = lineUv(line, ctx);
@@ -2017,7 +2437,7 @@ export function cutCornerGeometry(
     }
   }
   for (const arc of arcs) rememberArc(entities, solved, arc);
-  for (const spline of trimmed.splines) {
+  for (const spline of splines) {
     const ids = spline.ptIds ?? [];
     for (let i = 0; i < spline.points.length; i += 1) {
       const pointId = ids[i];
@@ -2029,7 +2449,7 @@ export function cutCornerGeometry(
     lines,
     circles: trimmed.circles,
     arcs,
-    splines: trimmed.splines,
+    splines,
     entities,
     constraints: sketch.constraints,
     dimensions: sketch.dimensions,

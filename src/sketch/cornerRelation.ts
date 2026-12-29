@@ -13,7 +13,7 @@ import type { DocumentModel, FeatureNode } from '../core/document/types';
 import type { EvalContext } from '../core/expressions/evaluator';
 import { lengthMm, toExpression } from '../core/expressions/parameters';
 import { fitArc } from './arc';
-import { cornerKey, cornerSetbacks, cutCornerGeometry, type CornerPick } from './filletChamfer';
+import { cornerKey, cornerSetbacks, cutCornerGeometry, type CornerPick, type SketchFilletOptions } from './filletChamfer';
 import type { SketchDimension } from './constraints';
 import { lineUv, type SketchArc, type SketchCornerRelation, type SketchLine, type SketchParams, type SketchRecord } from './model';
 import { useSelectionStore } from '../session/selection';
@@ -325,7 +325,7 @@ function generatedCurves(params: SketchParams, relationId: string): string[] {
 function pairFromGenerated(relationId: string, curveId: string): [string, string] | null {
   const prefix = cornerPrefix(relationId);
   if (!curveId.startsWith(prefix)) return null;
-  const rest = curveId.slice(prefix.length);
+  const rest = curveId.slice(prefix.length).replace(/__chamfer$/, '');
   if (rest.startsWith('repl::')) return null;
   const bar = rest.indexOf('|');
   if (bar <= 0) return null;
@@ -523,6 +523,19 @@ function breakReferencedCopyArcs(params: SketchParams): SketchParams {
  * those setbacks or confirm shortens the whole line.
  * The returned map is only for the solver. The stored dimension stays trimmed.
  */
+function filletOptionsOf(relation: SketchCornerRelation): SketchFilletOptions | undefined {
+  if (relation.kind !== 'fillet') return undefined;
+  return {
+    filletType: relation.filletType ?? 'constant',
+    distance2: relation.distance2,
+    continuity: relation.continuity ?? 'circular',
+    fullness: relation.fullness,
+    skew: relation.skew,
+    printFlip: relation.printFlip,
+    printAngle: relation.printAngle,
+  };
+}
+
 export function inflateTrimmedLineDimensions(
   params: SketchParams,
   dimensions: Record<string, SketchDimension>,
@@ -535,7 +548,11 @@ export function inflateTrimmedLineDimensions(
   for (const relation of relations) {
     const spec =
       relation.kind === 'fillet'
-        ? { mode: 'fillet' as const, val1: relation.radius ?? 0, val2: relation.radius ?? 0 }
+        ? {
+            mode: 'fillet' as const,
+            val1: relation.radius ?? 0,
+            val2: relation.filletType === 'twoDistances' ? (relation.distance2 ?? relation.radius ?? 0) : (relation.radius ?? 0),
+          }
         : relation.mode === 'twoDistance'
           ? {
               mode: 'chamferTwoDistance' as const,
@@ -549,7 +566,7 @@ export function inflateTrimmedLineDimensions(
       (pick) => !broken.has(cornerGeneratedId(relation.id, pick.line1Id, pick.line2Id)),
     );
     if (picks.length === 0) continue;
-    for (const item of cornerSetbacks(sketch, picks, spec.mode, spec.val1, spec.val2, ctx)) {
+    for (const item of cornerSetbacks(sketch, picks, spec.mode, spec.val1, spec.val2, ctx, filletOptionsOf(relation))) {
       along.set(item.lineId, (along.get(item.lineId) ?? 0) + item.setback);
     }
   }
@@ -686,7 +703,12 @@ export function regenerateCornerRelations(
     let replacement = 0;
     const record = recordFromParams(feature.id, current);
     const distance1 = relation.kind === 'fillet' ? relation.radius ?? 0 : relation.distance1 ?? 0;
-    const distance2 = relation.kind === 'fillet' ? distance1 : relation.distance2 ?? distance1;
+    const distance2 =
+      relation.kind === 'fillet'
+        ? relation.filletType === 'twoDistances'
+          ? (relation.distance2 ?? distance1)
+          : distance1
+        : (relation.distance2 ?? distance1);
     const cut = cutCornerGeometry(
       record,
       picks,
@@ -697,6 +719,7 @@ export function regenerateCornerRelations(
       ids,
       ctx,
       () => `${cornerPrefix(relation.id)}repl::${replacement++}`,
+      filletOptionsOf(relation),
     );
     if (!cut) {
       const title = cornerDisplayTitle(relation.kind, cornerKindIndex(relations, relation.id));
