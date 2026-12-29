@@ -158,9 +158,9 @@ export function KeybindingsSettingsPanel() {
         addKeybinding(target.actionId, captured, target.currentBindings);
       }
       setRecording(null);
-      setNotice(`Bound ${target.label} to ${formatBindingLabel(captured)}`);
+      setNotice(t('chrB.kb.notice.bound', { label: target.label, binding: formatBindingLabel(captured) }));
     },
-    [addKeybinding, setKeybindings],
+    [addKeybinding, setKeybindings, t],
   );
 
   // Capture the next keyboard key/chord, extra mouse button, or Samsung S Pen side button
@@ -324,7 +324,7 @@ export function KeybindingsSettingsPanel() {
               type="button"
               onClick={() => {
                 applyKeybindingsPreset(FUSION_360_KEYBINDINGS);
-                setNotice('Applied Fusion 360 shortcut preset (L, R, C, A, T, O, D, X, E, F, H, M, I).');
+                setNotice(t('chrB.kb.notice.appliedFusion'));
               }}
               style={secondaryBtnStyle}
             >
@@ -336,7 +336,7 @@ export function KeybindingsSettingsPanel() {
               disabled={overrideCount === 0}
               onClick={() => {
                 resetAllKeybindings();
-                setNotice('Reset all keybindings to default.');
+                setNotice(t('chrB.kb.notice.resetAll'));
               }}
               style={{
                 ...secondaryBtnStyle,
@@ -385,7 +385,7 @@ export function KeybindingsSettingsPanel() {
           {query ? (
             <button
               type="button"
-              aria-label="Clear search"
+              aria-label={t('chrB.kb.aria.clearSearch')}
               onClick={() => setQuery('')}
               style={{
                 position: 'absolute',
@@ -519,7 +519,7 @@ export function KeybindingsSettingsPanel() {
 
                   {rowHasConflict ? (
                     <span
-                      title="Multiple commands share one of these bindings"
+                      title={t('chrB.kb.tip.conflict')}
                       style={{
                         display: 'inline-flex',
                         alignItems: 'center',
@@ -562,14 +562,14 @@ export function KeybindingsSettingsPanel() {
                           }}
                           title={
                             isShadowedDefault
-                              ? `${formatBindingLabel(binding)} is currently overridden by another command`
-                              : `Click to rebind ${formatBindingLabel(binding)}`
+                              ? t('chrB.kb.tip.shadowed', { binding: formatBindingLabel(binding) })
+                              : t('chrB.kb.tip.rebind', { binding: formatBindingLabel(binding) })
                           }
                         >
                           <button
                             type="button"
                             data-kb-recorder-control="true"
-                            aria-label={`Change binding ${formatBindingLabel(binding)} for ${row.label}`}
+                            aria-label={t('chrB.kb.aria.changeBinding', { binding: formatBindingLabel(binding), label: row.label })}
                             onClick={() =>
                               setRecording(
                                 isReplacingThis
@@ -605,11 +605,11 @@ export function KeybindingsSettingsPanel() {
                           <button
                             type="button"
                             data-kb-recorder-control="true"
-                            aria-label={`Remove ${formatBindingLabel(binding)} from ${row.label}`}
-                            title={`Remove ${formatBindingLabel(binding)}`}
+                            aria-label={t('chrB.kb.aria.removeBinding', { binding: formatBindingLabel(binding), label: row.label })}
+                            title={t('chrB.kb.tip.removeBinding', { binding: formatBindingLabel(binding) })}
                             onClick={() => {
                               removeKeybinding(row.id, binding, bindings);
-                              setNotice(`Removed ${formatBindingLabel(binding)} from ${row.label}`);
+                              setNotice(t('chrB.kb.notice.removed', { binding: formatBindingLabel(binding), label: row.label }));
                             }}
                             style={{
                               display: 'inline-flex',
@@ -635,8 +635,8 @@ export function KeybindingsSettingsPanel() {
                     <button
                       type="button"
                       data-kb-recorder-control="true"
-                      aria-label={`Add binding for ${row.label}`}
-                      title={`Add key, mouse button, or S Pen binding for ${row.label}`}
+                      aria-label={t('chrB.kb.aria.addBinding', { label: row.label })}
+                      title={t('chrB.kb.tip.addBinding', { label: row.label })}
                       onClick={() =>
                         setRecording(
                           isRecordingRow && recording.replaceIndex === null
@@ -686,11 +686,11 @@ export function KeybindingsSettingsPanel() {
                     {isOverridden ? (
                       <button
                         type="button"
-                        title={`Reset to default (${row.defaults.map(formatBindingLabel).join(', ') || 'none'})`}
-                        aria-label={`Reset shortcut for ${row.label}`}
+                        title={t('chrB.kb.tip.resetDefault', { defaults: row.defaults.map(formatBindingLabel).join(', ') || t('chrB.kb.noneLower') })}
+                        aria-label={t('chrB.kb.aria.resetShortcut', { label: row.label })}
                         onClick={() => {
                           resetKeybinding(row.id);
-                          setNotice(`Reset ${row.label} to default.`);
+                          setNotice(t('chrB.kb.notice.resetOne', { label: row.label }));
                         }}
                         style={{
                           width: 24,

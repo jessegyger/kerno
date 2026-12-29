@@ -748,23 +748,23 @@ export function FusionRibbon() {
 
   const buildToolbarContextMenuItems = (at?: { x: number; y: number }): ContextMenuState['items'] => [
     {
-      label: isLocked ? 'Unlock Toolbar' : 'Lock Toolbar',
+      label: isLocked ? t('chrB.ribbon.unlockToolbar') : t('chrB.ribbon.lockToolbar'),
       icon: isLocked ? <Unlock size={14} /> : <Lock size={14} />,
       onClick: toggleLocked,
     },
     {
-      label: 'Ribbon Appearance…',
+      label: t('chrB.ribbon.appearanceEllipsis'),
       icon: <SlidersHorizontal size={14} />,
       onClick: () => openStylePopoverAt(at?.x),
     },
     {
-      label: pos.dockedTop ? 'Undock to Floating Ribbon' : 'Dock Full-Width at Top',
+      label: pos.dockedTop ? t('chrB.ribbon.undockFloating') : t('chrB.ribbon.dockFullWidth'),
       icon: <PanelTop size={14} />,
       disabled: isLocked,
       onClick: toggleDockedTop,
     },
     {
-      label: 'Reset Ribbon Layout & Tools',
+      label: t('chrB.ribbon.resetLayoutTools'),
       icon: <RotateCcw size={14} />,
       disabled: isLocked,
       onClick: resetRibbon,
@@ -1620,7 +1620,7 @@ export function FusionRibbon() {
           <>
             <div
               role="separator"
-              aria-label="Resize ribbon left edge"
+              aria-label={t('chrB.ribbon.aria.resizeLeft')}
               title={t('ribbon.tip.resizeWidth')}
               onPointerDown={(e) => beginResize('left', e)}
               onDoubleClick={() => {
@@ -1640,7 +1640,7 @@ export function FusionRibbon() {
             />
             <div
               role="separator"
-              aria-label="Resize ribbon right edge"
+              aria-label={t('chrB.ribbon.aria.resizeRight')}
               title={t('ribbon.tip.resizeWidth')}
               onPointerDown={(e) => beginResize('right', e)}
               onDoubleClick={() => {
@@ -1664,7 +1664,7 @@ export function FusionRibbon() {
         {/* Top workspace tabs — ANY open space in this header row drags the ribbon (unless locked) */}
         <div
           role="tablist"
-          aria-label="Ribbon workspaces"
+          aria-label={t('chrB.ribbon.aria.workspaces')}
           onPointerDown={beginDrag}
           onDoubleClick={(e) => {
             if (isLocked) return;
@@ -1693,8 +1693,8 @@ export function FusionRibbon() {
             aria-hidden="true"
             title={
               isLocked
-                ? 'Toolbar is locked (right-click to unlock)'
-                : 'Drag header to move ribbon (double-click to snap top-center)'
+                ? t('ribbon.tip.locked')
+                : t('chrB.ribbon.tip.dragHeader')
             }
             style={{
               display: 'inline-flex',
@@ -1769,7 +1769,7 @@ export function FusionRibbon() {
                     key={`topbar-free:${group.id}`}
                     type="button"
                     aria-expanded={isOpen}
-                    aria-label={`${group.title} menu`}
+                    aria-label={t('chrB.ribbon.aria.groupMenu', { title: group.title })}
                     title={isLocked ? t('ribbon.tip.toolsMenu', { label }) : t('ribbon.tip.toolsMenuDragPos', { label })}
                     onPointerDown={(ev) => beginTopbarFreeDrag(group.id, ev)}
                     onClick={(e) => {
@@ -1871,7 +1871,7 @@ export function FusionRibbon() {
                           <button
                             type="button"
                             aria-expanded={isOpen}
-                            aria-label={`${group.title} menu`}
+                            aria-label={t('chrB.ribbon.aria.groupMenu', { title: group.title })}
                             title={isLocked ? t('ribbon.tip.toolsMenu', { label }) : t('ribbon.tip.toolsMenuDragReorder', { label })}
                             onPointerDown={(ev) =>
                               beginRibbonItemDrag(
@@ -1963,7 +1963,7 @@ export function FusionRibbon() {
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, marginRight: 2 }}>
               <button
                 type="button"
-                aria-label="Look at sketch"
+                aria-label={t('chrB.ribbon.aria.lookAtSketch')}
                 title={t('toolbar.tip.lookAtSketch')}
                 onClick={() => window.dispatchEvent(new CustomEvent('gcad:look-at-sketch'))}
                 style={{
@@ -1984,7 +1984,7 @@ export function FusionRibbon() {
               </button>
               <button
                 type="button"
-                aria-label="Finish Sketch"
+                aria-label={t('ribbon.finishSketch')}
                 onClick={finishSketch}
                 title={t('ribbon.finishSketch')}
                 style={{
@@ -2006,14 +2006,14 @@ export function FusionRibbon() {
                 }}
               >
                 <Check size={12} strokeWidth={2.8} />
-                <span>FINISH</span>
+                <span>{t('chrB.ribbon.finishShort')}</span>
               </button>
             </div>
           ) : null}
 
           <button
             type="button"
-            aria-label="Insert menu"
+            aria-label={t('chrB.ribbon.aria.insertMenu')}
             aria-expanded={openDropdown?.groupId === 'insert'}
             onClick={(e) => toggleGroupDropdown('insert', e.currentTarget)}
             style={{
@@ -2034,7 +2034,7 @@ export function FusionRibbon() {
 
           <button
             type="button"
-            aria-label="File menu"
+            aria-label={t('chrB.ribbon.aria.fileMenu')}
             aria-expanded={openDropdown?.groupId === 'file'}
             onClick={(e) => toggleGroupDropdown('file', e.currentTarget)}
             style={{
@@ -2055,7 +2055,7 @@ export function FusionRibbon() {
 
           <button
             type="button"
-            aria-label={isLocked ? 'Unlock toolbar' : 'Lock toolbar'}
+            aria-label={isLocked ? t('ribbon.tip.unlock') : t('ribbon.tip.lock')}
             aria-pressed={isLocked}
             title={isLocked ? t('ribbon.tip.unlock') : t('ribbon.tip.lock')}
             onClick={toggleLocked}
@@ -2079,14 +2079,14 @@ export function FusionRibbon() {
           <button
             type="button"
             disabled={isLocked}
-            aria-label={pos.dockedTop ? 'Undock ribbon to floating' : 'Dock ribbon full-width at top'}
+            aria-label={pos.dockedTop ? t('chrB.ribbon.aria.undockFloating') : t('chrB.ribbon.aria.dockFullWidth')}
             aria-pressed={pos.dockedTop === true}
             title={
               isLocked
-                ? 'Unlock toolbar to change dock mode'
+                ? t('chrB.ribbon.tip.unlockToChangeDock')
                 : pos.dockedTop
-                  ? 'Undock to floating ribbon'
-                  : 'Dock full-width at top'
+                  ? t('chrB.ribbon.tip.undockFloating')
+                  : t('chrB.ribbon.tip.dockFullWidth')
             }
             onClick={toggleDockedTop}
             style={{
@@ -2111,7 +2111,7 @@ export function FusionRibbon() {
         {/* Curated Ribbon Groups Row + Pinned non-scrolling FINISH SKETCH */}
         <div
           role="toolbar"
-          aria-label="Fusion style CAD ribbon"
+          aria-label={t('chrB.ribbon.aria.fusionRibbon')}
           style={{
             display: 'flex',
             alignItems: 'stretch',
@@ -2190,7 +2190,7 @@ export function FusionRibbon() {
                       <button
                         type="button"
                         aria-expanded={isOpen}
-                        aria-label={`${group.title} menu`}
+                        aria-label={t('chrB.ribbon.aria.groupMenu', { title: group.title })}
                         title={t('ribbon.tip.toolsMenuDragMove', { label })}
                         onPointerDown={(ev) =>
                           beginRibbonItemDrag(
@@ -2339,7 +2339,7 @@ export function FusionRibbon() {
                     ) : null}
                     <button
                       type="button"
-                      aria-label={tool.label}
+                      aria-label={tTool(tool.id, tool.label)}
                       aria-pressed={active}
                       title={tooltip}
                       onPointerDown={(ev) =>
@@ -2349,7 +2349,7 @@ export function FusionRibbon() {
                             tab,
                             index: idx,
                             item: entry,
-                            label: tool.label,
+                            label: tTool(tool.id, tool.label),
                             icon: tool.icon,
                             color,
                             tool,
@@ -2368,7 +2368,7 @@ export function FusionRibbon() {
                         if (isContextSuppressed()) return;
                         openContextMenuAt(ev.clientX, ev.clientY, [
                           {
-                            label: `Remove "${tool.label}" from Ribbon`,
+                            label: t('chrB.ribbon.removeToolFromRibbon', { label: tTool(tool.id, tool.label) }),
                             icon: <Trash2 size={14} />,
                             danger: true,
                             disabled: isLocked,
@@ -2492,7 +2492,7 @@ export function FusionRibbon() {
                     <button
                       type="button"
                       aria-expanded={isOpen}
-                      aria-label={`${group.title} menu`}
+                      aria-label={t('chrB.ribbon.aria.groupMenu', { title: group.title })}
                       title={t('ribbon.tip.toolsMenu', { label: groupLabel })}
                       onClick={(e) => toggleGroupDropdown(group.id, e.currentTarget)}
                       onContextMenu={(ev) => {
@@ -2620,7 +2620,7 @@ export function FusionRibbon() {
                         ) : null}
                         <button
                           type="button"
-                          aria-label={tool.label}
+                          aria-label={tTool(tool.id, tool.label)}
                           aria-pressed={active}
                           title={tooltip}
                           onPointerDown={(ev) =>
@@ -2640,7 +2640,7 @@ export function FusionRibbon() {
                             if (isContextSuppressed()) return;
                             openContextMenuAt(ev.clientX, ev.clientY, [
                               {
-                                label: `Remove "${tool.label}" from Ribbon`,
+                                label: t('chrB.ribbon.removeToolFromRibbon', { label: tTool(tool.id, tool.label) }),
                                 icon: <Trash2 size={14} />,
                                 danger: true,
                                 disabled: isLocked,
@@ -2737,7 +2737,7 @@ export function FusionRibbon() {
                   <button
                     type="button"
                     aria-expanded={isOpen}
-                    aria-label={`${group.title} menu`}
+                    aria-label={t('chrB.ribbon.aria.groupMenu', { title: group.title })}
                     onClick={(e) => toggleGroupDropdown(group.id, e.currentTarget)}
                     style={{
                       marginTop: chrome.phone ? 1 : 2,
@@ -2762,11 +2762,11 @@ export function FusionRibbon() {
                 <div
                   role="separator"
                   aria-orientation="vertical"
-                  aria-label={`Resize ${group.title} section`}
+                  aria-label={t('chrB.ribbon.aria.resizeSection', { title: group.title })}
                   title={
                     isLocked
-                      ? 'Toolbar is locked (right-click to unlock)'
-                      : `Drag left/right to show fewer or more ${group.title} tools (double-click to reset)`
+                      ? t('ribbon.tip.locked')
+                      : t('chrB.ribbon.tip.dragResizeSection', { title: group.title })
                   }
                   onPointerDown={isLocked ? undefined : (e) => beginDividerDrag(group, e)}
                   onDoubleClick={isLocked ? undefined : () => resetGroupDivider(group.id)}
@@ -2822,7 +2822,7 @@ export function FusionRibbon() {
               <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                 <button
                   type="button"
-                  aria-label="Look at sketch"
+                  aria-label={t('chrB.ribbon.aria.lookAtSketch')}
                   title={t('toolbar.tip.lookAtSketch')}
                   onClick={() => window.dispatchEvent(new CustomEvent('gcad:look-at-sketch'))}
                   style={{
@@ -2842,11 +2842,11 @@ export function FusionRibbon() {
                   }}
                 >
                   <Eye size={16} />
-                  <span style={{ fontSize: 9.5, lineHeight: 1.1, color: cssVar('text-muted') }}>Look At</span>
+                  <span style={{ fontSize: 9.5, lineHeight: 1.1, color: cssVar('text-muted') }}>{t('chrB.ribbon.lookAt')}</span>
                 </button>
                 <button
                   type="button"
-                  aria-label="Finish Sketch"
+                  aria-label={t('ribbon.finishSketch')}
                   onClick={finishSketch}
                   title={t('ribbon.finishSketch')}
                   style={{
@@ -2890,7 +2890,7 @@ export function FusionRibbon() {
         <div
           ref={dropdownRef}
           role="menu"
-          aria-label={`${openGroupDef.title} tools`}
+          aria-label={t('chrB.ribbon.aria.groupTools', { title: openGroupDef.title })}
           className="gcad-fusion-menu"
           style={computeDropdownStyle(openDropdown)}
           onPointerDownCapture={raiseRibbon}
@@ -2929,7 +2929,7 @@ export function FusionRibbon() {
                   openContextMenuAt(ev.clientX, ev.clientY, [
                     isPinned
                       ? {
-                          label: 'Remove from Ribbon',
+                          label: t('chrB.ribbon.removeFromRibbon'),
                           icon: <Trash2 size={14} />,
                           danger: true,
                           disabled: isLocked,
@@ -2939,7 +2939,7 @@ export function FusionRibbon() {
                               : unpinToolInGroup(openGroupDef.id, tool.id),
                         }
                       : {
-                          label: `Pin to ${openGroupDef.title} Ribbon`,
+                          label: t('chrB.ribbon.pinToGroupRibbon', { title: openGroupDef.title }),
                           icon: <Pin size={14} />,
                           disabled: isLocked,
                           onClick: () =>
@@ -2950,7 +2950,7 @@ export function FusionRibbon() {
                     ...(isLocked
                       ? [
                           {
-                            label: 'Unlock Toolbar',
+                            label: t('chrB.ribbon.unlockToolbar'),
                             icon: <Unlock size={14} />,
                             onClick: toggleLocked,
                           },
@@ -2997,28 +2997,28 @@ export function FusionRibbon() {
         <div
           ref={dropdownRef}
           role="menu"
-          aria-label="Insert"
+          aria-label={t('chrB.ribbon.aria.insert')}
           style={computeDropdownStyle(openDropdown)}
           onPointerDownCapture={raiseRibbon}
         >
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); openSettings('import-export', 'import'); }}>
-            <FolderUp size={15} /><span>Import…</span>
+            <FolderUp size={15} /><span>{t('chrB.menu.importEllipsis')}</span>
           </MenuItem>
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); openSettings('import-export', 'insert'); }}>
-            <PackagePlus size={15} /><span>Insert into Design…</span>
+            <PackagePlus size={15} /><span>{t('chrB.menu.insertIntoDesign')}</span>
           </MenuItem>
           <div style={menuDividerStyle} />
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); void useFusionLibraryStore.getState().openPage(); }}>
-            <FusionLibraryIcon size={15} /><span>My Fusion Library…</span>
+            <FusionLibraryIcon size={15} /><span>{t('chrB.menu.myFusionLibrary')}</span>
           </MenuItem>
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); useAssetStore.getState().openPage(); }}>
-            <AssetsIcon size={15} /><span>Assets…</span>
+            <AssetsIcon size={15} /><span>{t('chrB.menu.assetsEllipsis')}</span>
           </MenuItem>
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); usePrintProfileStore.getState().openPage(); }}>
-            <PrintProfilesIcon size={15} /><span>Print Profiles…</span>
+            <PrintProfilesIcon size={15} /><span>{t('chrB.menu.printProfilesEllipsis')}</span>
           </MenuItem>
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); usePrintStore.getState().open(); }}>
-            <PrintIcon size={15} /><span>3D Print…</span>
+            <PrintIcon size={15} /><span>{t('chrB.menu.print3dEllipsis')}</span>
           </MenuItem>
         </div>
       ) : null}
@@ -3028,26 +3028,26 @@ export function FusionRibbon() {
         <div
           ref={dropdownRef}
           role="menu"
-          aria-label="File and export"
+          aria-label={t('toolbar.menu.file')}
           style={computeDropdownStyle(openDropdown)}
           onPointerDownCapture={raiseRibbon}
         >
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); void newGcadDocument(); }}>
-            <FilePlus2 size={15} /><span>New Part</span>
+            <FilePlus2 size={15} /><span>{t('chrB.menu.newPart')}</span>
           </MenuItem>
           <div style={menuDividerStyle} />
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); void exportGcadFile(); }}>
-            <Save size={15} /><span>Export .krno</span>
+            <Save size={15} /><span>{t('chrB.menu.exportKrno')}</span>
           </MenuItem>
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); openSettings('import-export', 'export'); }}>
-            <Download size={15} /><span>Export…</span>
+            <Download size={15} /><span>{t('chrB.menu.exportEllipsis')}</span>
           </MenuItem>
           <div style={menuDividerStyle} />
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); useVariablesWindow.getState().show(); }}>
             <span style={{ display: 'inline-flex', color: cssVar('palette-analysis') }}>
               <FxMark size={15} />
             </span>
-            <span>Variables</span>
+            <span>{t('chrB.menu.variables')}</span>
           </MenuItem>
         </div>
       ) : null}
@@ -3083,7 +3083,7 @@ export function FusionRibbon() {
           <span>
             {itemDrag.source.kind === 'inline' || itemDrag.source.kind === 'topbar-dd'
               ? itemDrag.source.label
-              : itemDrag.source.tool.label}
+              : tTool(itemDrag.source.tool.id, itemDrag.source.tool.label)}
           </span>
           <span
             style={{
@@ -3094,12 +3094,12 @@ export function FusionRibbon() {
           >
             {itemDrag.dropReady
               ? itemDrag.dropTarget
-                ? 'Release to place'
+                ? t('chrB.drag.releaseToPlace')
                 : itemDrag.source.kind === 'pinned' ||
                     (itemDrag.source.kind === 'inline' && itemDrag.source.item.kind === 'tool')
-                  ? 'Release to remove'
-                  : 'Cancel'
-              : 'Hold…'}
+                  ? t('chrB.drag.releaseToRemove')
+                  : t('common.cancel')
+              : t('chrB.drag.hold')}
           </span>
         </div>
       ) : null}
@@ -3109,7 +3109,7 @@ export function FusionRibbon() {
         <div
           ref={stylePopoverRef}
           role="dialog"
-          aria-label="Fusion Ribbon Appearance"
+          aria-label={t('chrB.ribbon.aria.appearance')}
           onPointerDownCapture={raiseRibbon}
           style={{
             ...menuPanelStyle,
@@ -3138,7 +3138,7 @@ export function FusionRibbon() {
           >
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
               <GripVertical size={13} style={{ color: cssVar('text-faint') }} />
-              <span style={{ fontSize: 12, fontWeight: 700, color: cssVar('text') }}>Ribbon Appearance</span>
+              <span style={{ fontSize: 12, fontWeight: 700, color: cssVar('text') }}>{t('chrB.ribbon.appearance')}</span>
             </div>
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
               <button
@@ -3159,11 +3159,11 @@ export function FusionRibbon() {
                 }}
               >
                 <RotateCcw size={11} />
-                <span>Reset</span>
+                <span>{t('common.reset')}</span>
               </button>
               <button
                 type="button"
-                aria-label="Close Ribbon Appearance"
+                aria-label={t('chrB.ribbon.aria.closeAppearance')}
                 title={t('common.close')}
                 onClick={() => setStylePopover(null)}
                 style={{
@@ -3197,7 +3197,7 @@ export function FusionRibbon() {
               cursor: 'pointer',
             }}
           >
-            <span>Show text labels</span>
+            <span>{t('chrB.ribbon.showTextLabels')}</span>
             <input
               type="checkbox"
               checked={ribbonStyle.showLabels}
@@ -3207,12 +3207,12 @@ export function FusionRibbon() {
           </label>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-            <span style={{ fontSize: 11.5, color: cssVar('text-muted') }}>Category dropdowns</span>
+            <span style={{ fontSize: 11.5, color: cssVar('text-muted') }}>{t('chrB.ribbon.categoryDropdowns')}</span>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
               {([
-                ['bottom', 'Below'],
-                ['inline', 'Inline'],
-                ['topbar', 'Top bar'],
+                ['bottom', t('chrB.ribbon.placement.below')],
+                ['inline', t('chrB.ribbon.placement.inline')],
+                ['topbar', t('chrB.ribbon.placement.topbar')],
               ] as const).map(([id, label]) => {
                 const active = ribbonStyle.dropdownPlacement === id;
                 return (
@@ -3252,7 +3252,7 @@ export function FusionRibbon() {
                 cursor: 'pointer',
               }}
             >
-              <span>Group tools (drag edge to expand)</span>
+              <span>{t('chrB.ribbon.groupToolsExpand')}</span>
               <input
                 type="checkbox"
                 checked={ribbonStyle.inlineGrouped}
@@ -3274,7 +3274,7 @@ export function FusionRibbon() {
                   cursor: 'pointer',
                 }}
               >
-                <span>Show category names</span>
+                <span>{t('chrB.ribbon.showCategoryNames')}</span>
                 <input
                   type="checkbox"
                   checked={ribbonStyle.topbarShowLabels}
@@ -3292,7 +3292,7 @@ export function FusionRibbon() {
                   cursor: 'pointer',
                 }}
               >
-                <span>Free-move across top bar</span>
+                <span>{t('chrB.ribbon.freeMoveTopBar')}</span>
                 <input
                   type="checkbox"
                   checked={ribbonStyle.topbarFreeMove}
@@ -3305,12 +3305,12 @@ export function FusionRibbon() {
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
-              <span style={{ color: cssVar('text-muted') }}>Icon size</span>
+              <span style={{ color: cssVar('text-muted') }}>{t('chrB.ribbon.iconSize')}</span>
               <span style={{ fontFamily: 'ui-monospace, monospace', color: cssVar('text') }}>{buttonSize} px</span>
             </div>
             <input
               type="range"
-              aria-label="Ribbon icon size"
+              aria-label={t('chrB.ribbon.aria.iconSize')}
               min={MIN_TOOLBAR_BUTTON_SIZE}
               max={MAX_TOOLBAR_BUTTON_SIZE}
               step={1}
@@ -3322,12 +3322,12 @@ export function FusionRibbon() {
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, opacity: ribbonStyle.showLabels ? 1 : 0.45 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
-              <span style={{ color: cssVar('text-muted') }}>Text size</span>
+              <span style={{ color: cssVar('text-muted') }}>{t('chrB.ribbon.textSize')}</span>
               <span style={{ fontFamily: 'ui-monospace, monospace', color: cssVar('text') }}>{ribbonStyle.labelSize} px</span>
             </div>
             <input
               type="range"
-              aria-label="Ribbon text size"
+              aria-label={t('chrB.ribbon.aria.textSize')}
               min={6}
               max={24}
               step={1}
@@ -3340,12 +3340,12 @@ export function FusionRibbon() {
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
-              <span style={{ color: cssVar('text-muted') }}>Icon spacing</span>
+              <span style={{ color: cssVar('text-muted') }}>{t('chrB.ribbon.iconSpacing')}</span>
               <span style={{ fontFamily: 'ui-monospace, monospace', color: cssVar('text') }}>{ribbonStyle.iconSpacing} px</span>
             </div>
             <input
               type="range"
-              aria-label="Ribbon icon spacing"
+              aria-label={t('chrB.ribbon.aria.iconSpacing')}
               min={0}
               max={32}
               step={1}
@@ -3357,12 +3357,12 @@ export function FusionRibbon() {
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
-              <span style={{ color: cssVar('text-muted') }}>Background opacity</span>
+              <span style={{ color: cssVar('text-muted') }}>{t('chrB.ribbon.bgOpacity')}</span>
               <span style={{ fontFamily: 'ui-monospace, monospace', color: cssVar('text') }}>{ribbonStyle.opacity}%</span>
             </div>
             <input
               type="range"
-              aria-label="Ribbon background opacity"
+              aria-label={t('chrB.ribbon.aria.bgOpacity')}
               min={0}
               max={100}
               step={5}
@@ -3380,7 +3380,7 @@ export function FusionRibbon() {
         <div
           ref={contextMenuRef}
           role="menu"
-          aria-label="Ribbon options"
+          aria-label={t('chrB.ribbon.aria.options')}
           onPointerDownCapture={raiseRibbon}
           style={{
             ...menuPanelStyle,

@@ -140,7 +140,7 @@ export function toggleFeatureRepresentation(feature: FeatureNode): void {
   });
   if (deps.length > 0) {
     toast(
-      `Switched to Mesh — ${deps.join(', ')} depend on its faces until switched back to B-Rep.`,
+      i18nT('ws.featureMenu.switchedToMeshToast', { deps: deps.join(', ') }),
       { ms: 4200 },
     );
   }
@@ -792,7 +792,7 @@ export function FeatureMenu({
         }}
       >
         <Pencil size={13} style={{ flex: 'none', opacity: 0.9 }} />
-        <span>Rename</span>
+        <span>{t('common.rename')}</span>
       </MenuItem>,
     );
   }

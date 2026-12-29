@@ -220,6 +220,7 @@ function PatternBrowserRow({
   onHover?: () => void;
   onLeave?: () => void;
 }) {
+  const t = useT();
   return (
     <div
       style={{ ...chip(selected, hidden), marginLeft: 19 }}
@@ -230,7 +231,7 @@ function PatternBrowserRow({
       <button
         type="button"
         aria-label={title}
-        title={`${title} (double-click to edit)`}
+        title={t('chrA.browser.doubleClickEdit', { title })}
         onClick={onSelect}
         onDoubleClick={(event) => {
           event.preventDefault();
@@ -939,7 +940,7 @@ export function Browser() {
   return (
     <aside
       ref={browserAsideRef}
-      aria-label="Browser"
+      aria-label={t('browser.title')}
       onPointerDownCapture={raiseBrowser}
       style={{
         ...panel,
@@ -994,9 +995,9 @@ export function Browser() {
           </button>
           <button
             type="button"
-            aria-label="Undo"
+            aria-label={t('browser.undo')}
             disabled={waiting || !canUndo}
-            title={waiting ? 'Waiting for the model' : 'Undo (Ctrl+Z) · Right-click for history'}
+            title={waiting ? t('chrA.waitingForModel') : t('chrA.browser.undoTitle')}
             onClick={() => {
               setHistoryMenu(null);
               if (useTextSession.getState().active) void stepTextUndo();
@@ -1015,9 +1016,9 @@ export function Browser() {
           </button>
           <button
             type="button"
-            aria-label="Redo"
+            aria-label={t('browser.redo')}
             disabled={waiting || !canRedo}
-            title={waiting ? 'Waiting for the model' : 'Redo (Ctrl+Shift+Z, Ctrl+Y) · Right-click for history'}
+            title={waiting ? t('chrA.waitingForModel') : t('chrA.browser.redoTitle')}
             onClick={() => {
               setHistoryMenu(null);
               redo();
@@ -1035,11 +1036,11 @@ export function Browser() {
           </button>
           <button
             type="button"
-            aria-label="Undo / Redo History"
+            aria-label={t('chrA.browser.historyAria')}
             aria-haspopup="menu"
             aria-expanded={historyMenu !== null}
             disabled={waiting || (!canUndo && !canRedo)}
-            title={waiting ? 'Waiting for the model' : 'Undo / Redo history'}
+            title={waiting ? t('chrA.waitingForModel') : t('chrA.browser.historyTitle')}
             onClick={(e) => {
               if (historyMenu) {
                 setHistoryMenu(null);
@@ -1129,8 +1130,8 @@ export function Browser() {
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                   <button
                     type="button"
-                    title="Manage Printers & Filaments"
-                    aria-label="Manage Print Profiles"
+                    title={t('chrA.browser.managePrintersTitle')}
+                    aria-label={t('chrA.browser.managePrintProfiles')}
                     onClick={() => usePrintProfileStore.getState().openPage()}
                     style={{
                       display: 'inline-flex',
@@ -1150,8 +1151,8 @@ export function Browser() {
                   </button>
                   <button
                     type="button"
-                    title="Add Print Profile to Design Settings"
-                    aria-label="Add Print Profile"
+                    title={t('chrA.browser.addPrintProfileTitle')}
+                    aria-label={t('chrA.browser.addPrintProfile')}
                     onClick={(e) => {
                       const rect = e.currentTarget.getBoundingClientRect();
                       setPrintProfileQuickAdd({ x: rect.left, y: rect.bottom + 4 });
@@ -1244,7 +1245,7 @@ export function Browser() {
                           <ChevronRight size={10} color={cssVar('text-muted')} style={{ flex: 'none' }} />
                         )}
                         <span
-                          title={`${documentProfileLabel(dp)} (right-click to edit or remove)`}
+                          title={t('chrA.browser.rightClickEditRemove', { label: documentProfileLabel(dp) })}
                           style={{
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
@@ -1258,7 +1259,7 @@ export function Browser() {
                         </span>
                         {(document.printProfiles?.length ?? 0) >= 2 && isDefault ? (
                           <span
-                            title="Default print profile"
+                            title={t('chrA.browser.defaultPrintProfile')}
                             style={{ display: 'inline-flex', alignItems: 'center', flex: 'none', color: cssVar('accent') }}
                           >
                             <Star size={9.5} fill="currentColor" />
@@ -1267,8 +1268,8 @@ export function Browser() {
                       </button>
                       <button
                         type="button"
-                        title="Edit Print Profile"
-                        aria-label={`Edit ${documentProfileLabel(dp)}`}
+                        title={t('chrA.browser.editPrintProfile')}
+                        aria-label={t('chrA.browser.editItem', { name: documentProfileLabel(dp) })}
                         onClick={(e) => {
                           e.stopPropagation();
                           const rect = e.currentTarget.getBoundingClientRect();
@@ -1302,8 +1303,10 @@ export function Browser() {
                             key={`${dp.id}_${mat.id}_${matIdx}`}
                             title={
                               profileMaterials(dp).length > 1
-                                ? `${mat.name}${matIdx === 0 ? ' (default filament)' : ''} — double-click to edit, right-click for options`
-                                : `${mat.name} — double-click to edit in Print Profiles`
+                                ? matIdx === 0
+                                  ? t('chrA.browser.materialDefaultMultiTitle', { name: mat.name })
+                                  : t('chrA.browser.materialMultiTitle', { name: mat.name })
+                                : t('chrA.browser.materialSingleTitle', { name: mat.name })
                             }
                             onDoubleClick={(e) => {
                               e.stopPropagation();
@@ -1364,7 +1367,7 @@ export function Browser() {
                             </span>
                             {profileMaterials(dp).length > 1 && matIdx === 0 ? (
                               <span
-                                title="Default filament"
+                                title={t('chrA.browser.defaultFilament')}
                                 style={{ display: 'inline-flex', alignItems: 'center', flex: 'none', color: cssVar('accent') }}
                               >
                                 <Star size={8.5} fill="currentColor" />
@@ -1375,7 +1378,7 @@ export function Browser() {
                         {dp.printer.type !== 'resin' ? (
                           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}>
                             <select
-                              aria-label="Nozzle size"
+                              aria-label={t('chrA.browser.nozzleSize')}
                               value={String(effNozzle)}
                               onChange={(e) => {
                                 const val = Number(e.target.value);
@@ -1416,7 +1419,7 @@ export function Browser() {
                                 ))}
                             </select>
                             <select
-                              aria-label="Layer height"
+                              aria-label={t('chrA.browser.layerHeight')}
                               value={String(effLayer)}
                               onChange={(e) => {
                                 const val = Number(e.target.value);
@@ -1505,8 +1508,8 @@ export function Browser() {
               title={
                 canSwapSections
                   ? bodiesFirst
-                    ? 'Click to toggle · Drag above Bodies to reorder'
-                    : 'Click to toggle · Drag below Bodies to reorder'
+                    ? t('chrA.browser.dragAboveBodies')
+                    : t('chrA.browser.dragBelowBodies')
                   : undefined
               }
               aria-expanded={open.sketches}
@@ -1520,7 +1523,8 @@ export function Browser() {
               {t('browser.sketches')}
             </button>
             <GroupEye
-              label="sketches"
+              showLabel={t('chrA.browser.showAllSketches')}
+              hideLabel={t('chrA.browser.hideAllSketches')}
               hidden={sketches.every((sketch) => sketch.visible === false)}
               onClick={() =>
                 setFeaturesVisible(
@@ -1617,8 +1621,8 @@ export function Browser() {
                     {hasAssets ? (
                       <button
                         type="button"
-                        aria-label={isExpanded ? `Collapse ${sketch.name}` : `Expand ${sketch.name}`}
-                        title={isExpanded ? 'Collapse placed assets' : 'Expand placed assets'}
+                        aria-label={isExpanded ? t('chrA.browser.collapseItem', { name: sketch.name }) : t('chrA.browser.expandItem', { name: sketch.name })}
+                        title={isExpanded ? t('chrA.browser.collapseAssets') : t('chrA.browser.expandAssets')}
                         onClick={(e) => {
                           e.stopPropagation();
                           setExpandedSketches((prev) => ({ ...prev, [sketch.id]: !isExpanded }));
@@ -1630,8 +1634,8 @@ export function Browser() {
                     ) : null}
                     <button
                       type="button"
-                      aria-label={sketch.visible === false ? `Show ${sketch.name}` : `Hide ${sketch.name}`}
-                      title={sketch.visible === false ? 'Show' : 'Hide'}
+                      aria-label={sketch.visible === false ? t('chrA.browser.showItem', { name: sketch.name }) : t('chrA.browser.hideItem', { name: sketch.name })}
+                      title={sketch.visible === false ? t('chrA.browser.show') : t('chrA.browser.hide')}
                       onClick={() => setFeatureVisible(sketch.id, sketch.visible === false)}
                       style={eye}
                     >
@@ -1643,7 +1647,7 @@ export function Browser() {
                         <input
                           ref={renameInputRef}
                           type="text"
-                          aria-label={`Rename ${sketch.name}`}
+                          aria-label={t('chrA.browser.renameItem', { name: sketch.name })}
                           value={renameDraft}
                           onChange={(e) => setRenameDraft(e.target.value)}
                           onClick={(e) => e.stopPropagation()}
@@ -1666,8 +1670,8 @@ export function Browser() {
                     ) : (
                       <button
                         type="button"
-                        aria-label={fullyConstrained ? `${sketch.name}, fully constrained` : sketch.name}
-                        title={fullyConstrained ? `${sketch.name} — fully constrained` : sketch.name}
+                        aria-label={fullyConstrained ? t('chrA.browser.fullyConstrainedAria', { name: sketch.name }) : sketch.name}
+                        title={fullyConstrained ? t('chrA.browser.fullyConstrainedTitle', { name: sketch.name }) : sketch.name}
                         data-fully-constrained={fullyConstrained ? 'true' : 'false'}
                         onClick={(event) => {
                           if (event.shiftKey) {
@@ -1711,8 +1715,8 @@ export function Browser() {
                               color: cssVar('accent'),
                               flex: 'none',
                             }}
-                            title="Fully constrained"
-                            aria-label="Fully constrained"
+                            title={t('chrA.browser.fullyConstrained')}
+                            aria-label={t('chrA.browser.fullyConstrained')}
                             data-testid="sketch-fully-constrained"
                           >
                             <Lock size={10} strokeWidth={2.2} aria-hidden="true" />
@@ -1725,7 +1729,7 @@ export function Browser() {
                   {hasAssets && isExpanded ? (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                       {texts.map((textItem) => {
-                        const displayText = textItem.content.replace(/\s+/g, ' ').trim() || 'Text';
+                        const displayText = textItem.content.replace(/\s+/g, ' ').trim() || t('chrA.browser.textFallback');
                         const textSelected = curvesOf(selectionItems).some(
                           (item) => item.kind === 'line' && item.sketchId === sketch.id && item.lineId === textItem.id,
                         );
@@ -1754,8 +1758,8 @@ export function Browser() {
                           >
                             <button
                               type="button"
-                              aria-label={`Text: ${displayText}`}
-                              title={`"${displayText}" — double-click to edit`}
+                              aria-label={t('chrA.browser.textAria', { text: displayText })}
+                              title={t('chrA.browser.textTitle', { text: displayText })}
                               onClick={() => {
                                 useSelectionStore
                                   .getState()
@@ -1815,7 +1819,7 @@ export function Browser() {
                           <button
                             type="button"
                             aria-label={svgGroup.name}
-                            title={`${svgGroup.name} (SVG · ${svgGroup.lineIds.length} lines — double-click to edit placement)`}
+                            title={t('chrA.browser.svgTitle', { name: svgGroup.name, count: svgGroup.lineIds.length })}
                             onClick={() => select(sketch.id)}
                             onDoubleClick={() => {
                               if (!kernelAcceptsModelEdits()) return;
@@ -2030,7 +2034,7 @@ export function Browser() {
                           <button
                             type="button"
                             aria-label={canvas.name}
-                            title={`${canvas.name} (Image — double-click to edit placement)`}
+                            title={t('chrA.browser.imageTitle', { name: canvas.name })}
                             onClick={() => select(sketch.id)}
                             onDoubleClick={() => {
                               if (!kernelAcceptsModelEdits()) return;
@@ -2117,8 +2121,8 @@ export function Browser() {
               title={
                 canSwapSections
                   ? bodiesFirst
-                    ? 'Click to toggle · Drag below Sketches to reorder'
-                    : 'Click to toggle · Drag above Sketches to reorder'
+                    ? t('chrA.browser.dragBelowSketches')
+                    : t('chrA.browser.dragAboveSketches')
                   : undefined
               }
               aria-expanded={open.bodies}
@@ -2132,7 +2136,8 @@ export function Browser() {
               {t('browser.bodies')}
             </button>
             <GroupEye
-              label="bodies"
+              showLabel={t('chrA.browser.showAllBodies')}
+              hideLabel={t('chrA.browser.hideAllBodies')}
               hidden={bodyList.every((body) => !body.visible)}
               onClick={() =>
                 setBodiesVisible(
@@ -2144,8 +2149,8 @@ export function Browser() {
             {appearanceAssignments.length > 0 ? (
               <button
                 type="button"
-                aria-label={appearanceHideAll ? 'Show all appearances' : 'Hide all appearances'}
-                title={appearanceHideAll ? 'Show all appearances' : 'Hide all appearances'}
+                aria-label={appearanceHideAll ? t('chrA.browser.showAllAppearances') : t('chrA.browser.hideAllAppearances')}
+                title={appearanceHideAll ? t('chrA.browser.showAllAppearances') : t('chrA.browser.hideAllAppearances')}
                 onClick={toggleHideAllAppearances}
                 style={{
                   ...eye,
@@ -2352,8 +2357,8 @@ export function Browser() {
                 {hasBodyChildren ? (
                   <button
                     type="button"
-                    aria-label={isBodyExpanded ? `Collapse ${body.name}` : `Expand ${body.name}`}
-                    title={isBodyExpanded ? 'Collapse' : 'Expand'}
+                    aria-label={isBodyExpanded ? t('chrA.browser.collapseItem', { name: body.name }) : t('chrA.browser.expandItem', { name: body.name })}
+                    title={isBodyExpanded ? t('chrA.browser.collapse') : t('chrA.browser.expand')}
                     onClick={(e) => {
                       e.stopPropagation();
                       setExpandedBodies((prev) => ({ ...prev, [body.id]: !isBodyExpanded }));
@@ -2365,8 +2370,8 @@ export function Browser() {
                 ) : null}
                 <button
                   type="button"
-                  aria-label={body.visible ? `Hide ${body.name}` : `Show ${body.name}`}
-                  title={body.visible ? 'Hide' : 'Show'}
+                  aria-label={body.visible ? t('chrA.browser.hideItem', { name: body.name }) : t('chrA.browser.showItem', { name: body.name })}
+                  title={body.visible ? t('chrA.browser.hide') : t('chrA.browser.show')}
                   onClick={() => setBodyVisible(body.id, !body.visible)}
                   style={eye}
                 >
@@ -2378,7 +2383,7 @@ export function Browser() {
                     <input
                       ref={renameInputRef}
                       type="text"
-                      aria-label={`Rename ${body.name}`}
+                      aria-label={t('chrA.browser.renameItem', { name: body.name })}
                       value={renameDraft}
                       onChange={(e) => setRenameDraft(e.target.value)}
                       onClick={(e) => e.stopPropagation()}
@@ -2405,7 +2410,7 @@ export function Browser() {
                     title={
                       combineActive || splitBodyActive || (mirrorActive && mirrorType === 'bodies')
                         ? body.name
-                        : `${body.name} (double-click to rename)`
+                        : t('chrA.browser.doubleClickRename', { name: body.name })
                     }
                     onClick={(event) => {
                       const additive = event.shiftKey || event.ctrlKey || event.metaKey;
@@ -2477,19 +2482,19 @@ export function Browser() {
                     {(() => {
                       const s = solids.find((item) => item.bodyId === body.id);
                       return s && s.faces.length > 0 && s.faces.every((f) => f.isMeshFeature) ? (
-                        <span style={roleBadgeStyle}>Mesh</span>
+                        <span style={roleBadgeStyle}>{t('chrA.browser.badgeMesh')}</span>
                       ) : null;
                     })()}
                     {isCombineTarget ? (
-                      <span style={roleBadgeStyle}>Target</span>
+                      <span style={roleBadgeStyle}>{t('chrA.browser.badgeTarget')}</span>
                     ) : isCombineTool ? (
-                      <span style={roleBadgeStyle}>Tool</span>
+                      <span style={roleBadgeStyle}>{t('chrA.browser.badgeTool')}</span>
                     ) : isSplitTarget ? (
-                      <span style={roleBadgeStyle}>Split</span>
+                      <span style={roleBadgeStyle}>{t('chrA.browser.badgeSplit')}</span>
                     ) : isMirrorBody ? (
-                      <span style={roleBadgeStyle}>Mirror</span>
+                      <span style={roleBadgeStyle}>{t('chrA.browser.badgeMirror')}</span>
                     ) : isPatternBody ? (
-                      <span style={roleBadgeStyle}>Pattern</span>
+                      <span style={roleBadgeStyle}>{t('chrA.browser.badgePattern')}</span>
                     ) : null}
                   </button>
                 )}
@@ -2498,13 +2503,13 @@ export function Browser() {
                     type="button"
                     aria-label={
                       document.bodies[body.id]?.printOrientation
-                        ? `Change Print Bottom for ${body.name}`
-                        : `Set Print Bottom for ${body.name}`
+                        ? t('chrA.browser.changePrintBottomAria', { name: body.name })
+                        : t('chrA.browser.setPrintBottomAria', { name: body.name })
                     }
                     title={
                       document.bodies[body.id]?.printOrientation
-                        ? 'Print Bottom set — click to change'
-                        : 'Set Print Bottom'
+                        ? t('chrA.browser.printBottomSetTitle')
+                        : t('chrA.browser.setPrintBottom')
                     }
                     onClick={(e) => {
                       e.stopPropagation();
@@ -2581,7 +2586,7 @@ export function Browser() {
                       >
                         <button
                           type="button"
-                          title={`${rawContent || feat.name} (click to select, double-click to edit)`}
+                          title={t('chrA.browser.selectOrEditTitle', { name: rawContent || feat.name })}
                           onClick={(e) => {
                             e.stopPropagation();
                             select(feat.id);
@@ -2600,7 +2605,7 @@ export function Browser() {
                           <Type size={11} style={{ flex: 'none', color: cssVar('accent') }} />
                           <span style={label}>{textLabel}</span>
                           {feat.params.representation === 'mesh' ? (
-                            <span style={roleBadgeStyle}>Mesh</span>
+                            <span style={roleBadgeStyle}>{t('chrA.browser.badgeMesh')}</span>
                           ) : null}
                         </button>
                       </div>
@@ -2654,8 +2659,8 @@ export function Browser() {
                       >
                         <button
                           type="button"
-                          aria-label={isGroupHidden ? `Show ${appLabel}` : `Hide ${appLabel}`}
-                          title={isGroupHidden ? `Show ${appLabel}` : `Hide ${appLabel}`}
+                          aria-label={isGroupHidden ? t('chrA.browser.showItem', { name: appLabel }) : t('chrA.browser.hideItem', { name: appLabel })}
+                          title={isGroupHidden ? t('chrA.browser.showItem', { name: appLabel }) : t('chrA.browser.hideItem', { name: appLabel })}
                           onClick={(e) => {
                             e.stopPropagation();
                             toggleAppearanceGroupHidden(appItem.id);
@@ -2666,7 +2671,7 @@ export function Browser() {
                         </button>
                         <button
                           type="button"
-                          title={`${appLabel} (click to highlight, double-click to edit)`}
+                          title={t('chrA.browser.highlightOrEditTitle', { label: appLabel })}
                           onClick={(e) => {
                             e.stopPropagation();
                             if (appearanceActive) {
@@ -2808,7 +2813,7 @@ export function Browser() {
                         setDropPrinterGroupId(dp.id);
                         setDropBodyTarget(null);
                       }}
-                      title={`${documentProfileLabel(dp)} — drag a body here to assign`}
+                      title={t('chrA.browser.dragBodyToAssign', { label: documentProfileLabel(dp) })}
                       style={{
                         ...chip(isPrinterDropHot, false),
                         marginLeft: 7,
@@ -2863,7 +2868,8 @@ export function Browser() {
               {t('browser.construction')}
             </button>
             <GroupEye
-              label="construction"
+              showLabel={t('chrA.browser.showAllConstruction')}
+              hideLabel={t('chrA.browser.hideAllConstruction')}
               hidden={constructionPlanes.every((plane) => plane.visible === false)}
               onClick={() =>
                 setFeaturesVisible(
@@ -2894,8 +2900,8 @@ export function Browser() {
                 >
                   <button
                     type="button"
-                    aria-label={hidden ? `Show ${plane.name}` : `Hide ${plane.name}`}
-                    title={hidden ? 'Show' : 'Hide'}
+                    aria-label={hidden ? t('chrA.browser.showItem', { name: plane.name }) : t('chrA.browser.hideItem', { name: plane.name })}
+                    title={hidden ? t('chrA.browser.show') : t('chrA.browser.hide')}
                     onClick={() => setFeatureVisible(plane.id, hidden)}
                     style={eye}
                   >
@@ -2904,7 +2910,7 @@ export function Browser() {
                   <button
                     type="button"
                     aria-label={plane.name}
-                    title={`${plane.name} (double-click or right-click to edit)`}
+                    title={t('chrA.browser.doubleOrRightClickEdit', { name: plane.name })}
                     onClick={(event) => {
                       if (splitBodyActive && splitBodyPick === 'tool') {
                         const datum = useDocumentStore.getState().document.datums[plane.id];
@@ -2978,8 +2984,8 @@ export function Browser() {
                 >
                   <button
                     type="button"
-                    aria-label={item.visible ? `Hide ${item.name}` : `Show ${item.name}`}
-                    title={item.visible ? 'Hide' : 'Show'}
+                    aria-label={item.visible ? t('chrA.browser.hideItem', { name: item.name }) : t('chrA.browser.showItem', { name: item.name })}
+                    title={item.visible ? t('chrA.browser.hide') : t('chrA.browser.show')}
                     onClick={() => setAnalysisVisible(item.id, !item.visible)}
                     style={eye}
                   >
@@ -2988,7 +2994,7 @@ export function Browser() {
                   <button
                     type="button"
                     aria-label={item.name}
-                    title={`${item.name} (double-click or right-click to edit)`}
+                    title={t('chrA.browser.doubleOrRightClickEdit', { name: item.name })}
                     onDoubleClick={() => {
                       if (!kernelAcceptsModelEdits()) return;
                       useSectionAnalysisStore.getState().edit(item);
@@ -3017,7 +3023,7 @@ export function Browser() {
                 : menu.kind === 'construction'
                   ? menu.feature.name
                   : menu.kind === 'sketchText'
-                    ? menu.text.content || 'Text'
+                    ? menu.text.content || t('chrA.browser.textFallback')
                   : menu.kind === 'svgGroup'
                     ? menu.group.name
                     : menu.kind === 'canvas'
@@ -3026,10 +3032,10 @@ export function Browser() {
                         ? menu.title
                         : menu.kind === 'section'
                           ? menu.section === 'settings'
-                            ? 'Design Settings'
+                            ? t('browser.designSettings')
                             : menu.section === 'sketches'
-                              ? 'Sketches'
-                              : 'Bodies'
+                              ? t('browser.sketches')
+                              : t('browser.bodies')
                           : menu.name
           }
           onPointerDown={(e) => e.stopPropagation()}
@@ -3073,7 +3079,7 @@ export function Browser() {
                 }}
               >
                 <ArrowDownToLine size={13} style={{ flex: 'none', color: cssVar('accent') }} />
-                <span>Print Orientation…</span>
+                <span>{t('chrA.browser.menu.printOrientation')}</span>
               </MenuItem>
               {document.bodies[menu.bodyId]?.printOrientation ? (
                 <MenuItem
@@ -3087,7 +3093,7 @@ export function Browser() {
                     setMenu(null);
                   }}
                 >
-                  Reset Print Orientation
+                  {t('chrA.browser.menu.resetPrintOrientation')}
                 </MenuItem>
               ) : null}
               <MenuItem
@@ -3102,7 +3108,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Unassign from Body
+                {t('chrA.browser.menu.unassignFromBody')}
               </MenuItem>
             </>
           ) : menu.kind === 'printProfile' ? (
@@ -3118,7 +3124,7 @@ export function Browser() {
                 }}
               >
                 <Pencil size={12} style={{ flex: 'none', opacity: 0.9 }} />
-                <span>Edit Print Profile…</span>
+                <span>{t('chrA.browser.menu.editPrintProfile')}</span>
               </MenuItem>
               {typeof menu.materialIdx === 'number' && menu.materialIdx > 0 ? (
                 <MenuItem
@@ -3146,7 +3152,7 @@ export function Browser() {
                   }}
                 >
                   <Star size={12} style={{ flex: 'none', color: cssVar('accent') }} />
-                  <span>Set as Default Filament</span>
+                  <span>{t('chrA.browser.menu.setDefaultFilament')}</span>
                 </MenuItem>
               ) : null}
               {(document.printProfiles?.length ?? 0) >= 2 && !menu.isDefault ? (
@@ -3161,7 +3167,7 @@ export function Browser() {
                     setMenu(null);
                   }}
                 >
-                  Set as Default
+                  {t('chrA.browser.menu.setAsDefault')}
                 </MenuItem>
               ) : null}
               <MenuItem
@@ -3176,7 +3182,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Remove from Design
+                {t('chrA.browser.menu.removeFromDesign')}
               </MenuItem>
             </>
           ) : menu.kind === 'section' ? (
@@ -3201,7 +3207,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Expand All
+                {t('chrA.browser.menu.expandAll')}
               </MenuItem>
               <MenuItem
                 onClick={() => {
@@ -3221,7 +3227,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Collapse All
+                {t('chrA.browser.menu.collapseAll')}
               </MenuItem>
               {canSwapSections && (menu.section === 'sketches' || menu.section === 'bodies') && (
                 <>
@@ -3234,7 +3240,7 @@ export function Browser() {
                   >
                     <ArrowUpDown size={13} style={{ flex: 'none', opacity: 0.85 }} />
                     <span>
-                      {bodiesFirst ? 'Move Sketches Above Bodies' : 'Move Bodies Above Sketches'}
+                      {bodiesFirst ? t('chrA.browser.menu.moveSketchesAbove') : t('chrA.browser.menu.moveBodiesAbove')}
                     </span>
                   </MenuItem>
                 </>
@@ -3249,7 +3255,7 @@ export function Browser() {
                   useTextSession.getState().editSolidFeature(feat);
                 }}
               >
-                Edit Text
+                {t('chrA.browser.menu.editText')}
               </MenuItem>
               <MenuItem
                 onClick={() => {
@@ -3258,7 +3264,7 @@ export function Browser() {
                   toggleFeatureRepresentation(feat);
                 }}
               >
-                {menu.feature.params.representation === 'mesh' ? 'Switch to B-Rep' : 'Switch to Mesh'}
+                {menu.feature.params.representation === 'mesh' ? t('ws.featureMenu.switchToBrep') : t('ws.featureMenu.switchToMesh')}
               </MenuItem>
               <MenuItem
                 onClick={() => {
@@ -3269,7 +3275,7 @@ export function Browser() {
                   if (copy) select(copy.id);
                 }}
               >
-                Duplicate
+                {t('common.duplicate')}
               </MenuItem>
               <div style={menuDividerStyle} />
               <MenuItem
@@ -3293,7 +3299,7 @@ export function Browser() {
                   }
                 }}
               >
-                Delete
+                {t('common.delete')}
               </MenuItem>
             </>
           ) : menu.kind === 'appearance' ? (
@@ -3305,7 +3311,7 @@ export function Browser() {
                   useAppearanceStore.getState().editGroup(id);
                 }}
               >
-                Edit Appearance
+                {t('chrA.browser.menu.editAppearance')}
               </MenuItem>
               <div style={menuDividerStyle} />
               <MenuItem
@@ -3320,7 +3326,7 @@ export function Browser() {
                   }
                 }}
               >
-                {menu.isLinked ? `Delete from ${menu.bodyName}` : 'Delete Appearance'}
+                {menu.isLinked ? t('chrA.browser.menu.deleteFromBody', { name: menu.bodyName }) : t('chrA.browser.menu.deleteAppearance')}
               </MenuItem>
               {menu.isLinked ? (
                 <MenuItem
@@ -3331,7 +3337,7 @@ export function Browser() {
                     useAppearanceStore.getState().deleteGroup(id);
                   }}
                 >
-                  Delete from all linked bodies
+                  {t('chrA.browser.menu.deleteFromAllLinked')}
                 </MenuItem>
               ) : null}
             </>
@@ -3344,7 +3350,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Edit
+                {t('common.edit')}
               </MenuItem>
               <MenuItem
                 onClick={() => {
@@ -3359,12 +3365,12 @@ export function Browser() {
                       meta: { source: 'ui', label: `Unhook ${menu.title}` },
                     });
                   } catch (err) {
-                    toast(err instanceof Error ? err.message : `Could not unhook ${menu.title}.`, { kind: 'error' });
+                    toast(err instanceof Error ? err.message : t('chrA.browser.toast.unhookFailed', { title: menu.title }), { kind: 'error' });
                   }
                   setMenu(null);
                 }}
               >
-                Unhook
+                {t('chrA.browser.menu.unhook')}
               </MenuItem>
               <MenuItem
                 danger
@@ -3380,12 +3386,12 @@ export function Browser() {
                       meta: { source: 'ui', label: `Delete ${menu.title}` },
                     });
                   } catch (err) {
-                    toast(err instanceof Error ? err.message : `Could not delete ${menu.title}.`, { kind: 'error' });
+                    toast(err instanceof Error ? err.message : t('chrA.browser.toast.deleteFailed', { title: menu.title }), { kind: 'error' });
                   }
                   setMenu(null);
                 }}
               >
-                Delete
+                {t('common.delete')}
               </MenuItem>
             </>
           ) : menu.kind === 'mirror' ? (
@@ -3397,7 +3403,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Edit
+                {t('common.edit')}
               </MenuItem>
               <MenuItem
                 onClick={() => {
@@ -3412,12 +3418,12 @@ export function Browser() {
                       meta: { source: 'ui', label: `Unhook ${menu.title}` },
                     });
                   } catch (err) {
-                    toast(err instanceof Error ? err.message : `Could not unhook ${menu.title}.`, { kind: 'error' });
+                    toast(err instanceof Error ? err.message : t('chrA.browser.toast.unhookFailed', { title: menu.title }), { kind: 'error' });
                   }
                   setMenu(null);
                 }}
               >
-                Unhook
+                {t('chrA.browser.menu.unhook')}
               </MenuItem>
               <MenuItem
                 danger
@@ -3431,12 +3437,12 @@ export function Browser() {
                       meta: { source: 'ui', label: `Delete ${menu.title}` },
                     });
                   } catch (err) {
-                    toast(err instanceof Error ? err.message : `Could not delete ${menu.title}.`, { kind: 'error' });
+                    toast(err instanceof Error ? err.message : t('chrA.browser.toast.deleteFailed', { title: menu.title }), { kind: 'error' });
                   }
                   setMenu(null);
                 }}
               >
-                Delete
+                {t('common.delete')}
               </MenuItem>
             </>
           ) : menu.kind === 'corner' ? (
@@ -3448,7 +3454,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Edit
+                {t('common.edit')}
               </MenuItem>
               <MenuItem
                 danger
@@ -3462,12 +3468,12 @@ export function Browser() {
                     meta: { source: 'ui', label: `Delete ${menu.title}` },
                   });
                   } catch (err) {
-                    toast(err instanceof Error ? err.message : `Could not delete ${menu.title}.`, { kind: 'error' });
+                    toast(err instanceof Error ? err.message : t('chrA.browser.toast.deleteFailed', { title: menu.title }), { kind: 'error' });
                   }
                   setMenu(null);
                 }}
               >
-                Delete
+                {t('common.delete')}
               </MenuItem>
             </>
           ) : menu.kind === 'pattern' ? (
@@ -3483,7 +3489,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Edit
+                {t('common.edit')}
               </MenuItem>
               <MenuItem
                 onClick={() => {
@@ -3498,12 +3504,12 @@ export function Browser() {
                       meta: { source: 'ui', label: `Unhook ${menu.title}` },
                     });
                   } catch (err) {
-                    toast(err instanceof Error ? err.message : `Could not unhook ${menu.title}.`, { kind: 'error' });
+                    toast(err instanceof Error ? err.message : t('chrA.browser.toast.unhookFailed', { title: menu.title }), { kind: 'error' });
                   }
                   setMenu(null);
                 }}
               >
-                Unhook
+                {t('chrA.browser.menu.unhook')}
               </MenuItem>
               <MenuItem
                 danger
@@ -3517,12 +3523,12 @@ export function Browser() {
                       meta: { source: 'ui', label: 'Delete pattern' },
                     });
                   } catch (err) {
-                    toast(err instanceof Error ? err.message : 'Could not delete that pattern.', { kind: 'error' });
+                    toast(err instanceof Error ? err.message : t('chrA.browser.toast.deletePatternFailed'), { kind: 'error' });
                   }
                   setMenu(null);
                 }}
               >
-                Delete
+                {t('common.delete')}
               </MenuItem>
             </>
           ) : menu.kind === 'sketch' ? (
@@ -3535,9 +3541,9 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Edit Sketch
+                {t('ws.featureMenu.editSketch')}
               </MenuItem>
-              <MenuItem onClick={() => startSketchRename(menu.id, menu.name)}>Rename</MenuItem>
+              <MenuItem onClick={() => startSketchRename(menu.id, menu.name)}>{t('common.rename')}</MenuItem>
               {(() => {
                 const selectedSketchIds = selectedFeatureIds.filter((fid) =>
                   sketches.some((s) => s.id === fid),
@@ -3557,15 +3563,15 @@ export function Browser() {
                     >
                       {targets.length > 1
                         ? anyVis
-                          ? `Hide ${targets.length} Sketches`
-                          : `Show ${targets.length} Sketches`
+                          ? t('chrA.browser.menu.hideSketches', { count: targets.length })
+                          : t('chrA.browser.menu.showSketches', { count: targets.length })
                         : anyVis
-                          ? 'Hide Sketch'
-                          : 'Show Sketch'}
+                          ? t('chrA.browser.menu.hideSketch')
+                          : t('chrA.browser.menu.showSketch')}
                     </MenuItem>
                     <div style={menuDividerStyle} />
                     <MenuItem danger onClick={() => deleteSketches(targets)}>
-                      {targets.length > 1 ? `Delete ${targets.length} Sketches` : 'Delete Sketch'}
+                      {targets.length > 1 ? t('chrA.browser.menu.deleteSketches', { count: targets.length }) : t('ws.featureMenu.deleteSketch')}
                     </MenuItem>
                   </>
                 );
@@ -3581,7 +3587,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Edit
+                {t('common.edit')}
               </MenuItem>
               <MenuItem
                 onClick={() => {
@@ -3595,7 +3601,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Duplicate
+                {t('common.duplicate')}
               </MenuItem>
               <MenuItem
                 danger
@@ -3610,7 +3616,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Delete
+                {t('common.delete')}
               </MenuItem>
             </>
           ) : menu.kind === 'svgGroup' ? (
@@ -3623,7 +3629,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Edit Placement
+                {t('chrA.browser.menu.editPlacement')}
               </MenuItem>
               {(menu.group.initialPolylines && menu.group.initialPolylines.length > 0) ||
               menu.group.assetId ? (
@@ -3635,7 +3641,7 @@ export function Browser() {
                     void resetSvgGroupFromAsset(sketchId, group);
                   }}
                 >
-                  Reset to Original Asset
+                  {t('chrA.browser.menu.resetOriginalAsset')}
                 </MenuItem>
               ) : null}
               <MenuItem
@@ -3650,7 +3656,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Convert to Plain Lines
+                {t('chrA.browser.menu.convertPlainLines')}
               </MenuItem>
               <div style={menuDividerStyle} />
               <MenuItem
@@ -3666,7 +3672,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Delete SVG
+                {t('chrA.browser.menu.deleteSvg')}
               </MenuItem>
             </>
           ) : menu.kind === 'canvas' ? (
@@ -3679,7 +3685,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Edit Placement
+                {t('chrA.browser.menu.editPlacement')}
               </MenuItem>
               <MenuItem
                 onClick={() => {
@@ -3700,7 +3706,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Reset Aspect Ratio
+                {t('chrA.browser.menu.resetAspectRatio')}
               </MenuItem>
               <div style={menuDividerStyle} />
               <MenuItem
@@ -3716,7 +3722,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Delete Image
+                {t('chrA.browser.menu.deleteImage')}
               </MenuItem>
             </>
           ) : menu.kind === 'analysis' ? (
@@ -3728,7 +3734,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Edit Section
+                {t('chrA.browser.menu.editSection')}
               </MenuItem>
               <MenuItem
                 onClick={() => {
@@ -3742,7 +3748,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Flip Side
+                {t('chrA.browser.menu.flipSide')}
               </MenuItem>
               <MenuItem
                 onClick={() => {
@@ -3750,11 +3756,11 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                {menu.item.visible ? 'Hide Section' : 'Show Section'}
+                {menu.item.visible ? t('chrA.browser.menu.hideSection') : t('chrA.browser.menu.showSection')}
               </MenuItem>
               <div style={menuDividerStyle} />
               <MenuItem danger onClick={() => deleteAnalysis(menu.item.id)}>
-                Delete Section
+                {t('chrA.browser.menu.deleteSection')}
               </MenuItem>
             </>
           ) : menu.kind === 'construction' ? (
@@ -3766,7 +3772,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                Edit Plane
+                {t('chrA.browser.menu.editPlane')}
               </MenuItem>
               {(() => {
                 const selectedPlaneIds = selectedFeatureIds.filter((fid) =>
@@ -3789,15 +3795,15 @@ export function Browser() {
                     >
                       {targets.length > 1
                         ? anyVis
-                          ? `Hide ${targets.length} Planes`
-                          : `Show ${targets.length} Planes`
+                          ? t('chrA.browser.menu.hidePlanes', { count: targets.length })
+                          : t('chrA.browser.menu.showPlanes', { count: targets.length })
                         : anyVis
-                          ? 'Hide Plane'
-                          : 'Show Plane'}
+                          ? t('chrA.browser.menu.hidePlane')
+                          : t('chrA.browser.menu.showPlane')}
                     </MenuItem>
                     <div style={menuDividerStyle} />
                     <MenuItem danger onClick={() => deleteConstructions(targets)}>
-                      {targets.length > 1 ? `Delete ${targets.length} Planes` : 'Delete Plane'}
+                      {targets.length > 1 ? t('chrA.browser.menu.deletePlanes', { count: targets.length }) : t('chrA.browser.menu.deletePlane')}
                     </MenuItem>
                   </>
                 );
@@ -3812,7 +3818,7 @@ export function Browser() {
                 }}
               >
                 <Orbit size={14} style={{ flex: 'none', color: cssVar('palette-primitives') }} />
-                <span>Center Orbit</span>
+                <span>{t('ws.featureMenu.centerOrbit')}</span>
               </MenuItem>
               <MenuItem
                 onClick={() => {
@@ -3821,7 +3827,7 @@ export function Browser() {
                 }}
               >
                 <Focus size={14} style={{ flex: 'none', color: cssVar('palette-primitives') }} />
-                <span>Reset Orbit</span>
+                <span>{t('ws.featureMenu.resetOrbit')}</span>
               </MenuItem>
               <MenuItem
                 onClick={() => {
@@ -3831,7 +3837,7 @@ export function Browser() {
                 }}
               >
                 <Printer size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                <span>3D Print…</span>
+                <span>{t('tool.file:print')}</span>
               </MenuItem>
               {(() => {
                 const targets =
@@ -3848,7 +3854,7 @@ export function Browser() {
                       onClick={() => setPrintProfileSubmenuOpen((v) => !v)}
                     >
                       <SlidersHorizontal size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                      <span style={{ flex: 1 }}>Print Profile</span>
+                      <span style={{ flex: 1 }}>{t('chrA.browser.menu.printProfile')}</span>
                       {printProfileSubmenuOpen ? (
                         <ChevronDown size={12} style={{ opacity: 0.7 }} />
                       ) : (
@@ -3893,7 +3899,7 @@ export function Browser() {
                               >
                                 <span style={{ fontWeight: 500, whiteSpace: 'nowrap' }}>
                                   {dp.printer.name}
-                                  {dp.isDefault && docProfiles.length > 1 ? ' (Default)' : ''}
+                                  {dp.isDefault && docProfiles.length > 1 ? ` ${t('chrA.browser.menu.defaultParen')}` : ''}
                                 </span>
                                 <span
                                   style={{
@@ -3950,7 +3956,7 @@ export function Browser() {
                             }}
                           >
                             <Palette size={12} style={{ flex: 'none', opacity: 0.9 }} />
-                            <span>Apply Filament Color</span>
+                            <span>{t('chrA.browser.menu.applyFilamentColor')}</span>
                           </MenuItem>
                         ) : null}
                         <MenuItem
@@ -3962,7 +3968,7 @@ export function Browser() {
                           }}
                         >
                           <ArrowDownToLine size={12} style={{ flex: 'none', color: cssVar('accent') }} />
-                          <span>Print Orientation…</span>
+                          <span>{t('chrA.browser.menu.printOrientation')}</span>
                         </MenuItem>
                         {document.bodies[menu.id]?.printOrientation ? (
                           <MenuItem
@@ -3976,7 +3982,7 @@ export function Browser() {
                               setMenu(null);
                             }}
                           >
-                            Reset Print Orientation
+                            {t('chrA.browser.menu.resetPrintOrientation')}
                           </MenuItem>
                         ) : null}
                         {document.bodies[menu.id]?.printProfileId !== NO_PRINT_PROFILE_ID ? (
@@ -3991,7 +3997,7 @@ export function Browser() {
                               setMenu(null);
                             }}
                           >
-                            Not 3D Printed (Hardware)
+                            {t('chrA.browser.menu.not3dPrinted')}
                           </MenuItem>
                         ) : null}
                         {hasExplicitOverride && document.bodies[menu.id]?.printProfileId !== NO_PRINT_PROFILE_ID ? (
@@ -4007,7 +4013,7 @@ export function Browser() {
                               setMenu(null);
                             }}
                           >
-                            Unassign from Body
+                            {t('chrA.browser.menu.unassignFromBody')}
                           </MenuItem>
                         ) : null}
                       </div>
@@ -4022,21 +4028,21 @@ export function Browser() {
                 }}
               >
                 <Download size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                <span>Export…</span>
+                <span>{t('tool.file:export')}</span>
               </MenuItem>
               <MenuItem
                 onClick={() => {
                   const { id, name } = menu;
                   setMenu(null);
                   void newDesignFromBody(id, name).catch((err) => {
-                    toast(err instanceof Error ? err.message : `Could not open ${name} in a new design.`, {
+                    toast(err instanceof Error ? err.message : t('chrA.browser.toast.openNewDesignFailed', { name }), {
                       kind: 'error',
                     });
                   });
                 }}
               >
                 <FilePlus2 size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                <span>New Design with Part</span>
+                <span>{t('chrA.browser.menu.newDesignWithPart')}</span>
               </MenuItem>
               <div style={menuDividerStyle} />
               {(() => {
@@ -4049,10 +4055,10 @@ export function Browser() {
                   <>
                     <MenuItem onClick={() => duplicateBodies(targets)}>
                       <Copy size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                      <span>{targets.length > 1 ? `Duplicate ${targets.length} Bodies` : 'Duplicate'}</span>
+                      <span>{targets.length > 1 ? t('chrA.browser.menu.duplicateBodies', { count: targets.length }) : t('common.duplicate')}</span>
                     </MenuItem>
                     <MenuItem onClick={() => startBodyRename(menu.id, menu.name)}>
-                      Rename
+                      {t('common.rename')}
                     </MenuItem>
                     <MenuItem
                       onClick={() => {
@@ -4062,15 +4068,15 @@ export function Browser() {
                     >
                       {targets.length > 1
                         ? anyVis
-                          ? `Hide ${targets.length} Bodies`
-                          : `Show ${targets.length} Bodies`
+                          ? t('chrA.browser.menu.hideBodies', { count: targets.length })
+                          : t('chrA.browser.menu.showBodies', { count: targets.length })
                         : anyVis
-                          ? 'Hide Body'
-                          : 'Show Body'}
+                          ? t('chrA.browser.menu.hideBody')
+                          : t('chrA.browser.menu.showBody')}
                     </MenuItem>
                     {menu.deletable && (
                       <MenuItem danger onClick={() => deleteBodies(targets)}>
-                        {targets.length > 1 ? `Delete ${targets.length} Bodies` : 'Delete Body'}
+                        {targets.length > 1 ? t('chrA.browser.menu.deleteBodies', { count: targets.length }) : t('chrA.browser.menu.deleteBody')}
                       </MenuItem>
                     )}
                   </>
@@ -4134,14 +4140,14 @@ export function Browser() {
             {sectionDrag.swapReady
               ? sectionDrag.section === 'bodies'
                 ? bodiesFirst
-                  ? 'Place Bodies below Sketches'
-                  : 'Place Bodies above Sketches'
+                  ? t('chrA.browser.placeBodiesBelow')
+                  : t('chrA.browser.placeBodiesAbove')
                 : bodiesFirst
-                  ? 'Place Sketches above Bodies'
-                  : 'Place Sketches below Bodies'
+                  ? t('chrA.browser.placeSketchesAbove')
+                  : t('chrA.browser.placeSketchesBelow')
               : sectionDrag.section === 'bodies'
-                ? 'Bodies'
-                : 'Sketches'}
+                ? t('browser.bodies')
+                : t('browser.sketches')}
           </span>
         </div>
       )}
@@ -4220,8 +4226,8 @@ function historyBtn(enabled: boolean): CSSProperties {
   };
 }
 
-function GroupEye({ label, hidden, onClick }: { label: string; hidden: boolean; onClick: () => void }) {
-  const text = hidden ? `Show all ${label}` : `Hide all ${label}`;
+function GroupEye({ showLabel, hideLabel, hidden, onClick }: { showLabel: string; hideLabel: string; hidden: boolean; onClick: () => void }) {
+  const text = hidden ? showLabel : hideLabel;
   return (
     <button
       type="button"

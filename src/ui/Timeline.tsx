@@ -577,7 +577,7 @@ export const Timeline: React.FC = () => {
       role="toolbar"
       aria-label={t('timeline.title')}
       aria-disabled={waiting || undefined}
-      title={waiting ? 'Waiting for the model' : undefined}
+      title={waiting ? t('chrA.waitingForModel') : undefined}
       onPointerDownCapture={raiseTimeline}
       style={{
         position: 'absolute',
@@ -618,10 +618,10 @@ export const Timeline: React.FC = () => {
       <div style={{ display: 'inline-flex', alignItems: 'center', gap: 1, flex: 'none' }}>
         <button
           type="button"
-          aria-label={playbackOpen ? 'Hide playback controls' : 'Show playback controls'}
+          aria-label={playbackOpen ? t('chrA.timeline.hidePlayback') : t('chrA.timeline.showPlayback')}
           aria-expanded={playbackOpen}
           onClick={() => setPlaybackOpen((open) => !open)}
-          title={playbackOpen ? 'Hide playback controls' : 'Show playback controls'}
+          title={playbackOpen ? t('chrA.timeline.hidePlayback') : t('chrA.timeline.showPlayback')}
           style={{
             ...navBtn(true),
             width: 16,
@@ -644,7 +644,7 @@ export const Timeline: React.FC = () => {
               aria-label={t('timeline.rollStart')}
               onClick={jumpStart}
               disabled={waiting || count === 0 || playIndex === 0}
-              title={waiting ? 'Waiting for the model' : t('timeline.rollStart')}
+              title={waiting ? t('chrA.waitingForModel') : t('timeline.rollStart')}
               style={navBtn(!waiting && count > 0 && playIndex > 0)}
             >
               <SkipBack size={12} />
@@ -654,7 +654,7 @@ export const Timeline: React.FC = () => {
               aria-label={t('timeline.stepBack')}
               onClick={stepBack}
               disabled={waiting || count === 0 || playIndex === 0}
-              title={waiting ? 'Waiting for the model' : t('timeline.stepBack')}
+              title={waiting ? t('chrA.waitingForModel') : t('timeline.stepBack')}
               style={navBtn(!waiting && count > 0 && playIndex > 0)}
             >
               <ChevronLeft size={13} />
@@ -665,7 +665,7 @@ export const Timeline: React.FC = () => {
               aria-pressed={playing}
               onClick={togglePlay}
               disabled={waiting || count === 0}
-              title={waiting ? 'Waiting for the model' : playing ? t('timeline.pause') : t('timeline.play')}
+              title={waiting ? t('chrA.waitingForModel') : playing ? t('timeline.pause') : t('timeline.play')}
               style={{
                 ...navBtn(!waiting && count > 0),
                 ...(playing ? { color: cssVar('accent') } : {}),
@@ -678,7 +678,7 @@ export const Timeline: React.FC = () => {
               aria-label={t('timeline.stepForward')}
               onClick={stepForward}
               disabled={waiting || count === 0 || playIndex >= count}
-              title={waiting ? 'Waiting for the model' : t('timeline.stepForward')}
+              title={waiting ? t('chrA.waitingForModel') : t('timeline.stepForward')}
               style={navBtn(!waiting && count > 0 && playIndex < count)}
             >
               <ChevronRight size={13} />
@@ -688,7 +688,7 @@ export const Timeline: React.FC = () => {
               aria-label={t('timeline.rollEnd')}
               onClick={jumpEnd}
               disabled={waiting || count === 0 || playIndex >= count}
-              title={waiting ? 'Waiting for the model' : t('timeline.rollEnd')}
+              title={waiting ? t('chrA.waitingForModel') : t('timeline.rollEnd')}
               style={navBtn(!waiting && count > 0 && playIndex < count)}
             >
               <SkipForward size={12} />
@@ -715,8 +715,8 @@ export const Timeline: React.FC = () => {
           aria-valuemin={0}
           aria-valuemax={Math.max(0, metrics.scrollWidth - metrics.clientWidth)}
           aria-valuenow={Math.round(metrics.scrollLeft)}
-          aria-label="Timeline scroll"
-          title="Drag to scroll the timeline"
+          aria-label={t('chrA.timeline.scroll')}
+          title={t('chrA.timeline.dragScroll')}
           onPointerDown={(event) => {
             if (event.target !== event.currentTarget) return;
             scrollFromTrackX(event.clientX);
@@ -797,11 +797,11 @@ export const Timeline: React.FC = () => {
               aria-pressed={selected}
               title={
                 feature.type !== 'sketch' && hidden
-                  ? `${feature.name} (hidden)`
+                  ? t('chrA.timeline.featureHidden', { name: feature.name })
                   : report?.statusMessage
                     ? `${feature.name}: ${report.statusMessage}`
                     : eligibleForMirror
-                      ? `${feature.name} (click to toggle for Mirror)`
+                      ? t('chrA.timeline.featureMirrorToggle', { name: feature.name })
                       : feature.name
               }
               onMouseEnter={() => {
@@ -831,7 +831,7 @@ export const Timeline: React.FC = () => {
                   } else {
                     useMirrorStore
                       .getState()
-                      .setError(`${feature.name} cannot be mirrored.`);
+                      .setError(t('chrA.timeline.cannotMirror', { name: feature.name }));
                   }
                   return;
                 }
@@ -924,11 +924,11 @@ export const Timeline: React.FC = () => {
         ) : null}
         <div
           role="slider"
-          aria-label="Playhead"
+          aria-label={t('chrA.timeline.playhead')}
           aria-valuemin={0}
           aria-valuemax={count}
           aria-valuenow={playIndex}
-          title="Drag to roll the timeline"
+          title={t('chrA.timeline.dragRoll')}
           onPointerDown={onPlayDown}
           onPointerMove={onPlayMove}
           onPointerUp={onPlayUp}

@@ -270,6 +270,7 @@ export function ToolHudShell({
 }: ToolHudShellProps) {
   const t = useT();
   const localizedTitle = title;
+  const effectiveCloseLabel = closeLabel === 'Close tool' ? t('chrA.hud.closeTool') : closeLabel;
   const effectiveCloseTitle = closeTitle === 'Close (Esc)' ? t('hud.closeTitle') : closeTitle;
   const layoutKey = toolId ?? title.toLowerCase();
   const setHudError = useHudErrorStore((s) => s.setHudError);
@@ -855,8 +856,8 @@ export function ToolHudShell({
 
   const numpadToggleButton = showToolNumpadBtn ? (
     <HudWindowButton
-      ariaLabel={numpadOpen ? 'Hide number keypad' : 'Show number keypad'}
-      title={numpadOpen ? 'Hide number keypad' : 'Open number keypad'}
+      ariaLabel={numpadOpen ? t('chrA.hud.hideNumpad') : t('chrA.hud.showNumpad')}
+      title={numpadOpen ? t('chrA.hud.hideNumpad') : t('chrA.hud.openNumpad')}
       pressed={numpadOpen}
       keepInputFocus
       onClick={handleToggleToolNumpad}
@@ -983,8 +984,8 @@ export function ToolHudShell({
               <button
                 type="button"
                 onClick={handleHudErrorClick}
-                title={copiedHudError ? 'Copied error' : `${error}\n(Click to copy)`}
-                aria-label={copiedHudError ? 'Copied error' : 'Copy error'}
+                title={copiedHudError ? t('chrA.hud.copiedError') : t('chrA.hud.errorClickCopy', { error })}
+                aria-label={copiedHudError ? t('chrA.hud.copiedError') : t('chrA.hud.copyError')}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -1003,12 +1004,12 @@ export function ToolHudShell({
                 {copiedHudError ? (
                   <>
                     <Check size={10} strokeWidth={2.4} />
-                    <span>Copied</span>
+                    <span>{t('common.copied')}</span>
                   </>
                 ) : (
                   <>
                     <AlertTriangle size={10} strokeWidth={2.2} />
-                    <span>Error</span>
+                    <span>{t('common.error')}</span>
                   </>
                 )}
               </button>
@@ -1034,15 +1035,15 @@ export function ToolHudShell({
             {isPanel ? (
               <>
                 <HudWindowButton
-                  ariaLabel="Minimize window"
-                  title="Minimize to the bottom tray"
+                  ariaLabel={t('chrA.hud.minimizeWindow')}
+                  title={t('hud.minimize')}
                   onClick={() => setMinimized(true)}
                 >
                   <Minus size={14} />
                 </HudWindowButton>
                 <HudWindowButton
-                  ariaLabel={panelMaximized ? 'Restore window size' : 'Maximize window'}
-                  title={panelMaximized ? 'Restore window size' : 'Maximize window'}
+                  ariaLabel={panelMaximized ? t('hud.restore') : t('hud.maximize')}
+                  title={panelMaximized ? t('hud.restore') : t('hud.maximize')}
                   pressed={panelMaximized}
                   onClick={toggleMaximized}
                 >
@@ -1052,7 +1053,7 @@ export function ToolHudShell({
             ) : null}
             {resetToolButton}
             {onClose ? (
-              <HudCloseButton onClick={onClose} title={effectiveCloseTitle} ariaLabel={closeLabel} />
+              <HudCloseButton onClick={onClose} title={effectiveCloseTitle} ariaLabel={effectiveCloseLabel} />
             ) : null}
           </span>
         ) : null}
@@ -1070,8 +1071,8 @@ export function ToolHudShell({
           <button
             type="button"
             onClick={handleHudErrorClick}
-            title={copiedHudError ? 'Copied error' : `${error}\n(Click to copy)`}
-            aria-label={copiedHudError ? 'Copied error' : 'Copy error'}
+            title={copiedHudError ? t('chrA.hud.copiedError') : t('chrA.hud.errorClickCopy', { error })}
+            aria-label={copiedHudError ? t('chrA.hud.copiedError') : t('chrA.hud.copyError')}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -1095,7 +1096,7 @@ export function ToolHudShell({
       {!hasTopHeaderBar && resetToolButton}
 
       {!hasTopHeaderBar && onClose ? (
-        <HudCloseButton onClick={onClose} title={effectiveCloseTitle} ariaLabel={closeLabel} />
+        <HudCloseButton onClick={onClose} title={effectiveCloseTitle} ariaLabel={effectiveCloseLabel} />
       ) : null}
 
       {!panelMaximized
@@ -1976,6 +1977,7 @@ export function HudQtyStepper({
   title?: string;
   onChange: (next: string) => void;
 }) {
+  const t = useT();
   const layout = useHudLayout();
   const isPhoneHorizontal = useIsPhoneHorizontal();
   const isVertical = layout === 'vertical';
@@ -2018,7 +2020,7 @@ export function HudQtyStepper({
     >
       <button
         type="button"
-        aria-label={`Decrease ${ariaLabel}`}
+        aria-label={t('chrA.hud.decrease', { label: ariaLabel })}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => step(-1)}
         style={btnStyle}
@@ -2047,7 +2049,7 @@ export function HudQtyStepper({
       />
       <button
         type="button"
-        aria-label={`Increase ${ariaLabel}`}
+        aria-label={t('chrA.hud.increase', { label: ariaLabel })}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => step(1)}
         style={btnStyle}

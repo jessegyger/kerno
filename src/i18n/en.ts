@@ -2,6 +2,8 @@ import { HUDS_A_EN } from './domains/hudsA.en';
 import { HUDS_B_EN } from './domains/hudsB.en';
 import { WORKSPACE_EN } from './domains/workspace.en';
 import { PRINT_AI_FUSION_EN } from './domains/printAiFusion.en';
+import { CHROME_A_EN } from './domains/chromeA.en';
+import { CHROME_B_EN } from './domains/chromeB.en';
 
 /**
  * Canonical English (en) UI dictionary.
@@ -16,6 +18,8 @@ export const EN_MESSAGES = {
   ...HUDS_B_EN,
   ...WORKSPACE_EN,
   ...PRINT_AI_FUSION_EN,
+  ...CHROME_A_EN,
+  ...CHROME_B_EN,
   // Common actions
   'common.ok': 'OK',
   'common.cancel': 'Cancel',

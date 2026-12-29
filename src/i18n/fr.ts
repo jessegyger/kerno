@@ -3,6 +3,8 @@ import { HUDS_A_FR } from './domains/hudsA.fr';
 import { HUDS_B_FR } from './domains/hudsB.fr';
 import { WORKSPACE_FR } from './domains/workspace.fr';
 import { PRINT_AI_FUSION_FR } from './domains/printAiFusion.fr';
+import { CHROME_A_FR } from './domains/chromeA.fr';
+import { CHROME_B_FR } from './domains/chromeB.fr';
 
 /**
  * French (fr) UI dictionary for Kerno CAD.
@@ -13,6 +15,8 @@ export const FR_MESSAGES: TranslationDict = {
   ...HUDS_B_FR,
   ...WORKSPACE_FR,
   ...PRINT_AI_FUSION_FR,
+  ...CHROME_A_FR,
+  ...CHROME_B_FR,
   // Common actions
   'common.ok': 'OK',
   'common.cancel': 'Annuler',

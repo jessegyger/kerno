@@ -254,7 +254,7 @@ function DesignTabStrip({ phone }: { phone: boolean }) {
   };
 
   const nameForTab = (id: string) =>
-    id === activeId ? activeDocName : designById(index, id)?.name ?? 'Untitled';
+    id === activeId ? activeDocName : designById(index, id)?.name ?? t('chrA.designBar.untitled');
 
   return (
     <div style={stripRow} data-save-state={status} data-design-id={activeId ?? ''}>
@@ -362,7 +362,7 @@ function DesignTabStrip({ phone }: { phone: boolean }) {
         ref={scrollRef}
         className="gcad-tab-scroll"
         role="tablist"
-        aria-label="Open designs"
+        aria-label={t('chrA.designBar.openDesigns')}
         style={tabScroll}
         onWheel={(event) => {
           const el = scrollRef.current;
@@ -439,7 +439,7 @@ function DesignTabStrip({ phone }: { phone: boolean }) {
                   <input
                     ref={inputRef}
                     value={draft}
-                    aria-label="Design name"
+                    aria-label={t('chrA.designBar.designName')}
                     aria-invalid={liveError ? true : undefined}
                     autoComplete="off"
                     spellCheck={false}
@@ -473,7 +473,7 @@ function DesignTabStrip({ phone }: { phone: boolean }) {
                 <span style={tabLabelWrap}>
                   <span style={tabLabel}>{tabName}</span>
                   {isDirty ? (
-                    <span aria-label="Unsaved changes" style={dirtyStar}>
+                    <span aria-label={t('chrA.designBar.unsavedChanges')} style={dirtyStar}>
                       *
                     </span>
                   ) : null}
@@ -484,8 +484,8 @@ function DesignTabStrip({ phone }: { phone: boolean }) {
                 <button
                   type="button"
                   className="gcad-tab-close"
-                  aria-label={`Close ${tabName}`}
-                  title={`Close ${tabName}`}
+                  aria-label={t('chrA.designBar.closeTab', { name: tabName })}
+                  title={t('chrA.designBar.closeTab', { name: tabName })}
                   onClick={(event) => {
                     event.stopPropagation();
                     void requestCloseTab(id);
@@ -504,9 +504,9 @@ function DesignTabStrip({ phone }: { phone: boolean }) {
           <button
             type="button"
             className="gcad-tab-icon-btn"
-            aria-label={`All open tabs (${tabIds.length})`}
+            aria-label={t('chrA.designBar.allOpenTabs', { count: tabIds.length })}
             aria-expanded={overflowOpen}
-            title={`All open tabs (${tabIds.length})`}
+            title={t('chrA.designBar.allOpenTabs', { count: tabIds.length })}
             onClick={() => setOverflowOpen((prev) => !prev)}
           >
             <ChevronDown size={13} strokeWidth={1.9} aria-hidden="true" />
@@ -538,7 +538,7 @@ function DesignTabStrip({ phone }: { phone: boolean }) {
                     </span>
                     <button
                       type="button"
-                      aria-label={`Close ${tabName}`}
+                      aria-label={t('chrA.designBar.closeTab', { name: tabName })}
                       style={overflowCloseBtn}
                       onClick={(event) => {
                         event.stopPropagation();
@@ -570,6 +570,7 @@ function DesignTabStrip({ phone }: { phone: boolean }) {
 }
 
 function TabStatusIcon({ id }: { id: string }) {
+  const t = useT();
   const configured = useCloudStore((s) => s.configured);
   const user = useCloudStore((s) => s.user);
   const isOnline = useCloudStore((s) => s.isOnline);
@@ -597,8 +598,8 @@ function TabStatusIcon({ id }: { id: string }) {
     return (
       <span
         role="status"
-        aria-label="Save error"
-        title={saveStatusMessage ?? 'Not saved'}
+        aria-label={t('chrA.designBar.saveError')}
+        title={saveStatusMessage ?? t('chrA.designBar.notSaved')}
         style={{ ...tabIconBtnStyle, color: cssVar('danger'), cursor: 'default' }}
       >
         <AlertCircle size={11} />
@@ -610,7 +611,7 @@ function TabStatusIcon({ id }: { id: string }) {
     return (
       <button
         type="button"
-        aria-label="Save design"
+        aria-label={t('chrA.designBar.saveDesign')}
         onClick={(event) => {
           event.stopPropagation();
           if (!isNamed(id)) openNamePrompt();
@@ -618,8 +619,8 @@ function TabStatusIcon({ id }: { id: string }) {
         }}
         title={
           isSyncedDesign
-            ? 'Unsaved changes — Click or press Ctrl+S to save locally and to the cloud'
-            : 'Unsaved changes — Click or press Ctrl+S to save'
+            ? t('chrA.designBar.unsavedCloudTitle')
+            : t('chrA.designBar.unsavedLocalTitle')
         }
         style={{ ...tabIconBtnStyle, color: cssVar('accent') }}
       >
@@ -631,7 +632,7 @@ function TabStatusIcon({ id }: { id: string }) {
   if (!cloudAvailable) {
     if (saveStatus === 'saved') {
       return (
-        <span role="status" aria-label="Saved" title="Saved" style={{ ...tabIconBtnStyle, color: cssVar('accent'), cursor: 'default' }}>
+        <span role="status" aria-label={t('chrA.designBar.saved')} title={t('chrA.designBar.saved')} style={{ ...tabIconBtnStyle, color: cssVar('accent'), cursor: 'default' }}>
           <Check size={11} />
         </span>
       );
@@ -646,12 +647,12 @@ function TabStatusIcon({ id }: { id: string }) {
     return (
       <button
         type="button"
-        aria-label="Sync to cloud"
+        aria-label={t('chrA.designBar.syncToCloud')}
         onClick={(event) => {
           event.stopPropagation();
           void toggleDesignCloudSync(id);
         }}
-        title="Only saved in this browser. Click to sync this design to the cloud."
+        title={t('chrA.designBar.syncToCloudTitle')}
         style={{ ...tabIconBtnStyle, color: cssVar('text-muted'), opacity: 0.72 }}
       >
         <CloudUpload size={11} />
@@ -663,8 +664,8 @@ function TabStatusIcon({ id }: { id: string }) {
     return (
       <span
         role="status"
-        aria-label="Offline"
-        title="Offline — saved locally and queued for cloud backup when back online."
+        aria-label={t('chrA.designBar.offline')}
+        title={t('chrA.designBar.offlineTitle')}
         style={{ ...tabIconBtnStyle, color: cssVar('text-muted'), cursor: 'default' }}
       >
         <CloudOff size={11} />
@@ -676,12 +677,12 @@ function TabStatusIcon({ id }: { id: string }) {
     return (
       <button
         type="button"
-        aria-label="Cloud sync failed — click to retry"
+        aria-label={t('chrA.designBar.cloudSyncFailed')}
         onClick={(event) => {
           event.stopPropagation();
           void flushDesignSync(id, { forceThumb: true });
         }}
-        title={errorMsg ? `${errorMsg} — Click to retry` : 'Cloud sync error — Click to retry'}
+        title={errorMsg ? t('chrA.designBar.cloudSyncErrorDetail', { error: errorMsg }) : t('chrA.designBar.cloudSyncError')}
         style={{ ...tabIconBtnStyle, color: cssVar('danger') }}
       >
         <AlertCircle size={11} />
@@ -693,8 +694,8 @@ function TabStatusIcon({ id }: { id: string }) {
     return (
       <span
         role="status"
-        aria-label="Syncing to cloud"
-        title="Uploading latest changes to cloud vault…"
+        aria-label={t('chrA.designBar.syncingToCloud')}
+        title={t('chrA.designBar.uploadingCloud')}
         style={{ ...tabIconBtnStyle, color: cssVar('accent'), cursor: 'default' }}
       >
         <RefreshCw size={11} />
@@ -708,15 +709,15 @@ function TabStatusIcon({ id }: { id: string }) {
   return (
     <button
       type="button"
-      aria-label="Cloud saved"
+      aria-label={t('chrA.designBar.cloudSaved')}
       onClick={(event) => {
         event.stopPropagation();
         void flushDesignSync(id, { forceUpload: true });
       }}
       title={
         syncedTime
-          ? `Cloud saved (${syncedTime}). Click to force check.`
-          : 'Cloud saved. Click to force check.'
+          ? t('chrA.designBar.cloudSavedAt', { time: syncedTime })
+          : t('chrA.designBar.cloudSavedForce')
       }
       style={{ ...tabIconBtnStyle, color: cssVar('accent'), opacity: 0.85 }}
     >
@@ -750,6 +751,7 @@ const tabIconBtnStyle: React.CSSProperties = {
  * Used inside `DesignDrawer`'s header when the drawer is open.
  */
 export function DesignIdentity() {
+  const t = useT();
   const name = useDocumentStore((s) => s.document.name);
   const index = useDesignStore((s) => s.index);
   const activeId = useDesignStore((s) => s.activeId);
@@ -840,9 +842,9 @@ export function DesignIdentity() {
       <button
         type="button"
         className="gcad-design-lib"
-        aria-label="Designs"
+        aria-label={t('designBar.designs')}
         aria-pressed={drawerOpen}
-        title="Designs"
+        title={t('designBar.designs')}
         onClick={() => toggleDrawer()}
       >
         {drawerOpen ? (
@@ -857,7 +859,7 @@ export function DesignIdentity() {
           <input
             ref={inputRef}
             value={draft}
-            aria-label="Design name"
+            aria-label={t('chrA.designBar.designName')}
             aria-invalid={liveError ? true : undefined}
             autoComplete="off"
             spellCheck={false}
@@ -888,8 +890,8 @@ export function DesignIdentity() {
         <button
           type="button"
           className="gcad-design-name"
-          aria-label={`${name}. Double-click to rename.`}
-          title="Double-click to rename"
+          aria-label={t('chrA.designBar.doubleClickRenameAria', { name })}
+          title={t('chrA.designBar.doubleClickRename')}
           onDoubleClick={begin}
           onKeyDown={(event) => {
             if (event.key === 'Enter' || event.key === 'F2') {
@@ -917,19 +919,20 @@ function SaveState({
   status: 'clean' | 'pending' | 'saved' | 'error';
   message: string | null;
 }) {
+  const t = useT();
   if (status === 'error') {
     return (
       <span
         role="status"
-        aria-label="Not saved"
-        title={message ?? 'Not saved'}
+        aria-label={t('chrA.designBar.notSaved')}
+        title={message ?? t('chrA.designBar.notSaved')}
         style={{ ...dot, background: cssVar('danger') }}
       />
     );
   }
   if (status === 'saved') {
     return (
-      <span role="status" aria-label="Saved" title="Saved" style={savedMark}>
+      <span role="status" aria-label={t('chrA.designBar.saved')} title={t('chrA.designBar.saved')} style={savedMark}>
         <Check size={12} />
       </span>
     );

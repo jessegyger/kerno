@@ -21,7 +21,7 @@ import { useTouchShiftStore } from './touchShiftStore';
 import { ToolbarAddPicker } from './ToolbarAddPicker';
 import { buildExtraToolbarTools, toolColorFor, useCanUndoRedo } from './toolbarCatalog';
 import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
-import { tTool, useT } from '../i18n';
+import { tSection, tTool, useT } from '../i18n';
 import '../sketch/lineTool';
 import '../sketch/rectTool';
 import '../sketch/circleTool';
@@ -448,33 +448,33 @@ export function SketchToolbar() {
     const isVertical = bar.orientation === 'vertical';
     const menuItems: ContextMenuState['items'] = [
       {
-        label: customizing ? 'Finish Customizing' : 'Customize Toolbars…',
+        label: customizing ? t('chrB.tb.finishCustomizing') : t('chrB.tb.customizeEllipsis'),
         icon: <SlidersHorizontal size={14} />,
         onClick: () => setCustomizing(!customizing),
       },
       {
-        label: 'Add Divider',
+        label: t('chrB.tb.addDivider'),
         icon: <Plus size={14} />,
         onClick: () => addDivider(bar.id),
       },
     ];
     if (bar.dock === 'float') {
       menuItems.push({
-        label: isVertical ? 'Flip to Horizontal' : 'Flip to Vertical',
+        label: isVertical ? t('chrB.tb.flipHorizontal') : t('chrB.tb.flipVertical'),
         icon: <RotateCw size={14} />,
         onClick: () => rotateToolbar(bar.id),
       });
     }
     if (toolbars.length > 1) {
       menuItems.push({
-        label: 'Remove Toolbar',
+        label: t('chrB.tb.removeToolbar'),
         icon: <Trash2 size={14} />,
         danger: true,
         onClick: () => removeToolbar(bar.id),
       });
     }
     menuItems.push({
-      label: 'Reset All Toolbars',
+      label: t('chrB.tb.resetAllToolbars'),
       icon: <RotateCcw size={14} />,
       onClick: () => resetToolbars(),
     });
@@ -1119,7 +1119,7 @@ export function SketchToolbar() {
           >
             <div
               role="toolbar"
-              aria-label={bar.id === 'main' ? 'CAD tools' : 'Custom CAD toolbar'}
+              aria-label={bar.id === 'main' ? t('chrB.tb.aria.cadTools') : t('chrB.tb.aria.customToolbar')}
               onPointerDown={(event) => {
                 if ((event.target as HTMLElement).closest('button, [data-tb-item-idx], [data-toolbar-grip]')) {
                   return;
@@ -1149,7 +1149,7 @@ export function SketchToolbar() {
               <div
                 role="button"
                 tabIndex={-1}
-                aria-label="Move toolbar or open toolbar menu"
+                aria-label={t('chrB.tb.aria.moveOrMenu')}
                 title={t('toolbar.tip.dragMove')}
                 data-toolbar-grip={bar.id}
                 onPointerDown={(event) => beginBarDrag(bar, event, { openMenuOnTap: true })}
@@ -1228,7 +1228,7 @@ export function SketchToolbar() {
                             toolbarId: bar.id,
                             index: idx,
                             item,
-                            label: 'Divider',
+                            label: t('chrB.tb.divider'),
                             icon: <span style={{ fontSize: 12, fontWeight: 700 }}>|</span>,
                           },
                           ev,
@@ -1240,13 +1240,13 @@ export function SketchToolbar() {
                         if (isContextSuppressed()) return;
                         openContextMenuAt(ev.clientX, ev.clientY, [
                           {
-                            label: 'Remove Divider',
+                            label: t('chrB.tb.removeDivider'),
                             icon: <Trash2 size={14} />,
                             danger: true,
                             onClick: () => removeItem(bar.id, idx),
                           },
                           {
-                            label: customizing ? 'Finish Customizing' : 'Customize Toolbars…',
+                            label: customizing ? t('chrB.tb.finishCustomizing') : t('chrB.tb.customizeEllipsis'),
                             icon: <SlidersHorizontal size={14} />,
                             onClick: () => setCustomizing(!customizing),
                           },
@@ -1274,7 +1274,7 @@ export function SketchToolbar() {
                       {showRemoveBadge ? (
                         <button
                           type="button"
-                          aria-label="Remove divider"
+                          aria-label={t('chrB.tb.aria.removeDivider')}
                           onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -1350,8 +1350,8 @@ export function SketchToolbar() {
                             menuItems.push({
                               label:
                                 item.menuId === 'construction'
-                                  ? 'Tear Off Tools as Toolbar'
-                                  : `Tear Off ${grp.section} Tools as Toolbar`,
+                                  ? t('chrB.tb.tearOffTools')
+                                  : t('chrB.tb.tearOffSectionTools', { section: tSection(grp.section) }),
                               icon: <SquareArrowOutUpRight size={14} />,
                               onClick: () =>
                                 tearOffMenu(
@@ -1362,25 +1362,25 @@ export function SketchToolbar() {
                             });
                           }
                           menuItems.push({
-                            label: 'Add Divider After',
+                            label: t('chrB.tb.addDividerAfter'),
                             icon: <Plus size={14} />,
                             onClick: () => addDivider(bar.id, idx + 1),
                           });
                           menuItems.push({
-                            label: customizing ? 'Finish Customizing' : 'Customize Toolbars…',
+                            label: customizing ? t('chrB.tb.finishCustomizing') : t('chrB.tb.customizeEllipsis'),
                             icon: <SlidersHorizontal size={14} />,
                             onClick: () => setCustomizing(!customizing),
                           });
                           if (bar.items.length > 1 || toolbars.length > 1) {
                             menuItems.push({
-                              label: 'Remove from Toolbar',
+                              label: t('chrB.tb.removeFromToolbar'),
                               icon: <Trash2 size={14} />,
                               danger: true,
                               onClick: () => removeItem(bar.id, idx),
                             });
                           }
                           menuItems.push({
-                            label: 'Reset All Toolbars',
+                            label: t('chrB.tb.resetAllToolbars'),
                             icon: <RotateCcw size={14} />,
                             onClick: () => resetToolbars(),
                           });
@@ -1418,7 +1418,7 @@ export function SketchToolbar() {
                       {showRemoveBadge && (bar.items.length > 1 || toolbars.length > 1) ? (
                         <button
                           type="button"
-                          aria-label={`Remove ${meta.label}`}
+                          aria-label={t('chrB.tb.aria.removeItem', { label: meta.label })}
                           onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -1474,7 +1474,7 @@ export function SketchToolbar() {
                             {chrome.phone || isVertical ? (
                               <Check size={Math.max(15, barIconSize)} strokeWidth={2.8} />
                             ) : (
-                              'Finish Sketch'
+                              t('ribbon.finishSketch')
                             )}
                           </button>
                           <button
@@ -1592,24 +1592,24 @@ export function SketchToolbar() {
                           const menuItems: ContextMenuState['items'] = [];
                           if (bar.items.length > 1) {
                             menuItems.push({
-                              label: 'Pop Out as New Toolbar',
+                              label: t('chrB.tb.popOutNewToolbar'),
                               icon: <SquareArrowOutUpRight size={14} />,
                               onClick: () => tearOffItem(bar.id, idx, { x: ev.clientX, y: ev.clientY + 12 }),
                             });
                           }
                           menuItems.push({
-                            label: 'Add Divider After',
+                            label: t('chrB.tb.addDividerAfter'),
                             icon: <Plus size={14} />,
                             onClick: () => addDivider(bar.id, idx + 1),
                           });
                           menuItems.push({
-                            label: 'Remove from Toolbar',
+                            label: t('chrB.tb.removeFromToolbar'),
                             icon: <Trash2 size={14} />,
                             danger: true,
                             onClick: () => removeItem(bar.id, idx),
                           });
                           menuItems.push({
-                            label: customizing ? 'Finish Customizing' : 'Customize Toolbars…',
+                            label: customizing ? t('chrB.tb.finishCustomizing') : t('chrB.tb.customizeEllipsis'),
                             icon: <SlidersHorizontal size={14} />,
                             onClick: () => setCustomizing(!customizing),
                           });
@@ -1656,7 +1656,7 @@ export function SketchToolbar() {
                       {showRemoveBadge ? (
                         <button
                           type="button"
-                          aria-label={`Remove ${spec.label}`}
+                          aria-label={t('chrB.tb.aria.removeItem', { label: spec.label })}
                           onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -1696,7 +1696,7 @@ export function SketchToolbar() {
                     {dropSlotBar}
                     <button
                       type="button"
-                      aria-label={tool.label}
+                      aria-label={localizedLabel}
                       aria-pressed={active}
                       aria-disabled={!customizing && isHistoryDisabled ? true : undefined}
                       title={tooltip}
@@ -1708,7 +1708,7 @@ export function SketchToolbar() {
                             toolbarId: bar.id,
                             index: idx,
                             item,
-                            label: tool.label,
+                            label: localizedLabel,
                             icon: tool.icon,
                             color,
                           },
@@ -1726,24 +1726,24 @@ export function SketchToolbar() {
                         const menuItems: ContextMenuState['items'] = [];
                         if (bar.items.length > 1) {
                           menuItems.push({
-                            label: 'Pop Out as New Toolbar',
+                            label: t('chrB.tb.popOutNewToolbar'),
                             icon: <SquareArrowOutUpRight size={14} />,
                             onClick: () => tearOffItem(bar.id, idx, { x: ev.clientX, y: ev.clientY + 12 }),
                           });
                         }
                         menuItems.push({
-                          label: 'Add Divider After',
+                          label: t('chrB.tb.addDividerAfter'),
                           icon: <Plus size={14} />,
                           onClick: () => addDivider(bar.id, idx + 1),
                         });
                         menuItems.push({
-                          label: 'Remove from Toolbar',
+                          label: t('chrB.tb.removeFromToolbar'),
                           icon: <Trash2 size={14} />,
                           danger: true,
                           onClick: () => removeItem(bar.id, idx),
                         });
                         menuItems.push({
-                          label: customizing ? 'Finish Customizing' : 'Customize Toolbars…',
+                          label: customizing ? t('chrB.tb.finishCustomizing') : t('chrB.tb.customizeEllipsis'),
                           icon: <SlidersHorizontal size={14} />,
                           onClick: () => setCustomizing(!customizing),
                         });
@@ -1780,7 +1780,7 @@ export function SketchToolbar() {
                     {showRemoveBadge ? (
                       <button
                         type="button"
-                        aria-label={`Remove ${tool.label}`}
+                        aria-label={t('chrB.tb.aria.removeItem', { label: localizedLabel })}
                         onPointerDown={(e) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1813,7 +1813,7 @@ export function SketchToolbar() {
               {customizing ? (
                 <button
                   type="button"
-                  aria-label="Add button to toolbar"
+                  aria-label={t('chrB.tb.aria.addButton')}
                   title={t('toolbar.tip.addButton')}
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
@@ -1931,7 +1931,7 @@ export function SketchToolbar() {
                   }
             }
           >
-            {chrome.phone ? <Check size={Math.max(15, iconSize)} strokeWidth={2.8} /> : 'Finish Sketch'}
+            {chrome.phone ? <Check size={Math.max(15, iconSize)} strokeWidth={2.8} /> : t('ribbon.finishSketch')}
           </button>
           <button
             type="button"
@@ -1958,7 +1958,7 @@ export function SketchToolbar() {
         <div
           ref={menuPanelRef}
           role="menu"
-          aria-label="File and export"
+          aria-label={t('toolbar.menu.file')}
           className="gcad-toolbar-menu"
           style={computeMenuStyle(openMenu)}
           onPointerDownCapture={raiseToolbar}
@@ -1987,7 +1987,7 @@ export function SketchToolbar() {
                       {
                         kind: 'catalog-tool',
                         toolId: id,
-                        label: entry.tool.label,
+                        label: tTool(entry.tool.id, entry.tool.label),
                         icon: entry.tool.icon,
                         color: entry.color,
                       },
@@ -2022,7 +2022,7 @@ export function SketchToolbar() {
         <div
           ref={menuPanelRef}
           role="menu"
-          aria-label={openMenu.menuId === 'construction' ? 'Tools' : `${activeGroup.section} tools`}
+          aria-label={openMenu.menuId === 'construction' ? t('toolbar.menu.construction') : t('chrB.ribbon.aria.groupTools', { title: tSection(activeGroup.section) })}
           className="gcad-toolbar-menu"
           style={computeMenuStyle(openMenu)}
           onPointerDownCapture={raiseToolbar}
@@ -2046,7 +2046,7 @@ export function SketchToolbar() {
                     <button
                       type="button"
                       role="menuitem"
-                      aria-label="Variables"
+                      aria-label={t('chrB.menu.variables')}
                       aria-pressed={variablesOpen}
                       onMouseEnter={() => setHoveredItemId('variables')}
                       onMouseLeave={() => setHoveredItemId(null)}
@@ -2055,7 +2055,7 @@ export function SketchToolbar() {
                           {
                             kind: 'catalog-tool',
                             toolId: 'variables',
-                            label: 'Variables',
+                            label: t('chrB.menu.variables'),
                             icon: <FxMark size={15} />,
                             color: cssVar('palette-analysis'),
                           },
@@ -2089,7 +2089,7 @@ export function SketchToolbar() {
                       >
                         <FxMark size={15} />
                       </span>
-                      <span style={{ flex: 1 }}>Variables</span>
+                      <span style={{ flex: 1 }}>{t('chrB.menu.variables')}</span>
                     </button>
                   </>
                 ) : null}
@@ -2104,7 +2104,7 @@ export function SketchToolbar() {
                       {
                         kind: 'catalog-tool',
                         toolId: tool.id,
-                        label: tool.label,
+                        label: tTool(tool.id, tool.label),
                         icon: tool.icon,
                         color,
                       },
@@ -2120,7 +2120,7 @@ export function SketchToolbar() {
                     ev.stopPropagation();
                     openContextMenuAt(ev.clientX, ev.clientY, [
                       {
-                        label: 'Pin to Main Toolbar',
+                        label: t('chrB.tb.pinToMain'),
                         icon: <Pin size={14} />,
                         onClick: () => {
                           pinToolToMain(tool.id);
@@ -2128,7 +2128,7 @@ export function SketchToolbar() {
                         },
                       },
                       {
-                        label: 'Pop Out as New Toolbar',
+                        label: t('chrB.tb.popOutNewToolbar'),
                         icon: <SquareArrowOutUpRight size={14} />,
                         onClick: () => {
                           popOutTool(tool.id, { x: ev.clientX + 12, y: ev.clientY });
@@ -2136,7 +2136,7 @@ export function SketchToolbar() {
                         },
                       },
                       {
-                        label: customizing ? 'Finish Customizing' : 'Customize Toolbars…',
+                        label: customizing ? t('chrB.tb.finishCustomizing') : t('chrB.tb.customizeEllipsis'),
                         icon: <SlidersHorizontal size={14} />,
                         onClick: () => setCustomizing(!customizing),
                       },
@@ -2157,7 +2157,7 @@ export function SketchToolbar() {
                   </span>
                   <span style={{ flex: 1 }}>{tTool(tool.id, tool.label)}</span>
                   {customizing ? (
-                    <span style={{ fontSize: 10, color: cssVar('text-faint') }}>Drag</span>
+                    <span style={{ fontSize: 10, color: cssVar('text-faint') }}>{t('chrB.tb.drag')}</span>
                   ) : tool.shortcut ? (
                     <kbd
                       style={{
@@ -2185,7 +2185,7 @@ export function SketchToolbar() {
               <button
                 type="button"
                 role="menuitem"
-                aria-label="Variables"
+                aria-label={t('chrB.menu.variables')}
                 aria-pressed={variablesOpen}
                 onClick={() => {
                   setOpenMenu(null);
@@ -2208,7 +2208,7 @@ export function SketchToolbar() {
                 >
                   <FxMark size={15} />
                 </span>
-                <span style={{ flex: 1 }}>Variables</span>
+                <span style={{ flex: 1 }}>{t('chrB.menu.variables')}</span>
               </button>
             </>
           ) : null}
@@ -2260,7 +2260,7 @@ export function SketchToolbar() {
             setSizeOpen(false);
             setCustomizing(false);
           }}
-          closeLabel="Done customizing"
+          closeLabel={t('chrB.tb.doneCustomizing')}
         >
           <div
             style={{
@@ -2275,14 +2275,14 @@ export function SketchToolbar() {
               <button
                 type="button"
                 title={t('toolbar.tip.addDivider')}
-                onPointerDown={(ev) => beginItemDrag({ kind: 'catalog-divider', label: 'Divider' }, ev)}
+                onPointerDown={(ev) => beginItemDrag({ kind: 'catalog-divider', label: t('chrB.tb.divider') }, ev)}
                 onClick={() => {
                   if (primaryBarId) addDivider(primaryBarId);
                 }}
                 style={customizePillBtn}
               >
                 <Plus size={12} />
-                <span>Divider</span>
+                <span>{t('chrB.tb.divider')}</span>
               </button>
               <button
                 type="button"
@@ -2299,7 +2299,7 @@ export function SketchToolbar() {
                     : null),
                 }}
               >
-                Size
+                {t('chrB.tb.size')}
               </button>
               <button
                 type="button"
@@ -2307,7 +2307,7 @@ export function SketchToolbar() {
                 style={customizePillBtn}
               >
                 <RotateCcw size={12} />
-                <span>Reset</span>
+                <span>{t('common.reset')}</span>
               </button>
               <button
                 type="button"
@@ -2324,7 +2324,7 @@ export function SketchToolbar() {
                   fontWeight: 600,
                 }}
               >
-                Done
+                {t('common.done')}
               </button>
             </div>
             {sizeOpen ? (
@@ -2339,7 +2339,7 @@ export function SketchToolbar() {
               >
                 <input
                   type="range"
-                  aria-label="Toolbar button size"
+                  aria-label={t('chrB.tb.aria.buttonSize')}
                   min={MIN_TOOLBAR_BUTTON_SIZE}
                   max={MAX_TOOLBAR_BUTTON_SIZE}
                   step={1}
@@ -2367,7 +2367,7 @@ export function SketchToolbar() {
                   }}
                   style={{ ...customizePillBtn, padding: '2px 6px', fontSize: 11 }}
                 >
-                  More…
+                  {t('chrB.tb.moreEllipsis')}
                 </button>
               </div>
             ) : null}
@@ -2413,9 +2413,9 @@ export function SketchToolbar() {
           >
             {itemDrag.dropReady
               ? itemDrag.dropTarget
-                ? 'Release to place'
-                : 'Release to create toolbar'
-              : 'Hold…'}
+                ? t('chrB.drag.releaseToPlace')
+                : t('chrB.drag.releaseToCreateToolbar')
+              : t('chrB.drag.hold')}
           </span>
         </div>
       ) : null}
@@ -2430,7 +2430,7 @@ export function SketchToolbar() {
           <div
             ref={contextMenuRef}
             role="menu"
-            aria-label="Toolbar options"
+            aria-label={t('chrB.tb.aria.options')}
             onPointerDownCapture={raiseToolbar}
             style={{
               ...menuPanelStyle,
@@ -2453,10 +2453,10 @@ export function SketchToolbar() {
                   marginBottom: 2,
                 }}
               >
-                <span style={{ fontSize: 11, fontWeight: 600, color: cssVar('text-muted') }}>Size</span>
+                <span style={{ fontSize: 11, fontWeight: 600, color: cssVar('text-muted') }}>{t('chrB.tb.size')}</span>
                 <input
                   type="range"
-                  aria-label="This toolbar button size"
+                  aria-label={t('chrB.tb.aria.thisButtonSize')}
                   min={MIN_TOOLBAR_BUTTON_SIZE}
                   max={MAX_TOOLBAR_BUTTON_SIZE}
                   step={1}
@@ -2491,7 +2491,7 @@ export function SketchToolbar() {
                       cursor: 'pointer',
                     }}
                   >
-                    Auto
+                    {t('common.auto')}
                   </button>
                 ) : null}
               </div>
