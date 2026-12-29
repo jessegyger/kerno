@@ -866,4 +866,67 @@ describe('Kernos Forge Tier 1 rolling-ball fillets', () => {
     // Guard against cascading retry hangs while allowing parallel CI CPU contention.
     expect(failMs).toBeLessThan(15000);
   });
+
+  it('supports per-edge swapped two-distance fillets on single, opposite, and adjacent box edges', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    const box = adapter.createBox('box', 30, 30, 20);
+    const tbl = box.nameTable;
+    const topEdges = [...tbl.edges.values()].filter((item) => item.name.includes('box/cap.end'));
+    expect(topEdges).toHaveLength(4);
+
+    // 1. Single edge: swapped: [false] vs swapped: [true] actually flips which leg is 8 mm vs 2 mm
+    const e0 = topEdges[0]!;
+    const { part: pNorm } = adapter.filletNamedEdges(box.shape, 8, [e0.name], 'f_norm', {
+      filletType: 'twoDistances',
+      distance2: 2,
+      swapped: [false],
+    });
+    const { part: pSwap } = adapter.filletNamedEdges(box.shape, 8, [e0.name], 'f_swap', {
+      filletType: 'twoDistances',
+      distance2: 2,
+      swapped: [true],
+    });
+    expect(pNorm.isValid()).toBe(true);
+    expect(pSwap.isValid()).toBe(true);
+    const blendNorm = [...pNorm.faces()].find((f) => f.geomType !== 'plane')!;
+    const blendSwap = [...pSwap.faces()].find((f) => f.geomType !== 'plane')!;
+    const zSpanNorm = blendNorm.bbox().max.z - blendNorm.bbox().min.z;
+    const zSpanSwap = blendSwap.bbox().max.z - blendSwap.bbox().min.z;
+    expect(Math.abs(zSpanNorm - zSpanSwap)).toBeGreaterThan(4.5);
+
+    // 2. Two opposite top edges with mixed swapped: [false, true]
+    const eOpp = topEdges.find(
+      (item) =>
+        item.name !== e0.name &&
+        Math.hypot(
+          item.signature.centroid[0] - e0.signature.centroid[0],
+          item.signature.centroid[1] - e0.signature.centroid[1],
+        ) > 25,
+    )!;
+    expect(eOpp).toBeDefined();
+    const { part: pOpp } = adapter.filletNamedEdges(box.shape, 7, [e0.name, eOpp.name], 'f_opp', {
+      filletType: 'twoDistances',
+      distance2: 2,
+      swapped: [false, true],
+    });
+    expect(pOpp.isValid()).toBe(true);
+    const oppBlends = [...pOpp.faces()].filter((f) => f.geomType !== 'plane');
+    expect(oppBlends).toHaveLength(2);
+    const oppZSpans = oppBlends.map((f) => f.bbox().max.z - f.bbox().min.z).sort((a, b) => a - b);
+    expect(oppZSpans[0]).toBeCloseTo(2, 0);
+    expect(oppZSpans[1]).toBeCloseTo(7, 0);
+
+    // 3. Two adjacent top edges with mixed swapped: [false, true]
+    const eAdj = topEdges.find((item) => item.name !== e0.name && item.name !== eOpp.name)!;
+    expect(eAdj).toBeDefined();
+    const { part: pAdj } = adapter.filletNamedEdges(box.shape, 6, [e0.name, eAdj.name], 'f_adj', {
+      filletType: 'twoDistances',
+      distance2: 2,
+      swapped: [false, true],
+    });
+    expect(pAdj.isValid()).toBe(true);
+    expect(pAdj.volume).toBeLessThan(30 * 30 * 20 - 100);
+  });
 });

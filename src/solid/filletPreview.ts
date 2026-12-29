@@ -43,7 +43,7 @@ export function filletPreviewDocument(
   opts?: {
     filletType?: FilletType;
     distance2Mm?: number;
-    swapped?: boolean;
+    swapped?: boolean | boolean[];
     radiusEndMm?: number;
     continuity?: FilletContinuity;
     printFlip?: boolean;
@@ -75,7 +75,10 @@ export function filletPreviewDocument(
           ...(opts?.filletType === 'twoDistances' && opts.distance2Mm && opts.distance2Mm > 0
             ? { distance2: `${opts.distance2Mm}mm` }
             : {}),
-          ...(opts?.filletType === 'twoDistances' && opts.swapped ? { swapped: true } : {}),
+          ...(opts?.filletType === 'twoDistances' &&
+          (opts.swapped === true || (Array.isArray(opts.swapped) && opts.swapped.some(Boolean)))
+            ? { swapped: opts.swapped }
+            : {}),
           ...(opts?.filletType === 'variable' && opts.radiusEndMm && opts.radiusEndMm > 0
             ? { radiusEnd: `${opts.radiusEndMm}mm` }
             : {}),

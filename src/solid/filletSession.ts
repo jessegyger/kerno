@@ -68,6 +68,24 @@ export function setMaxFilletFinder(finder: MaxFilletFinder | null): void {
   maxFilletFinderOverride = finder;
 }
 
+function syncEdgeSwapped(
+  prevEdges: readonly FilletEdgeRef[],
+  prevSwapped: readonly boolean[],
+  nextEdges: readonly FilletEdgeRef[],
+  defaultFlag: boolean,
+): boolean[] {
+  return nextEdges.map((edge) => {
+    const idx = prevEdges.findIndex((p) => sameEdge(p, edge));
+    return idx >= 0 ? Boolean(prevSwapped[idx]) : defaultFlag;
+  });
+}
+
+function serializeFilletSwapped(edgeSwapped: readonly boolean[]): boolean | boolean[] | undefined {
+  if (!edgeSwapped.some(Boolean)) return undefined;
+  if (edgeSwapped.every(Boolean)) return true;
+  return edgeSwapped.map(Boolean);
+}
+
 function sameEdge(a: FilletEdgeRef, b: FilletEdgeRef): boolean {
   return a.body === b.body && a.name === b.name;
 }
@@ -281,7 +299,7 @@ function scheduleSettlePreview(radiusMm: number, delayMs: number): void {
   if (!(radiusMm > 0)) return;
   const state = useFilletStore.getState();
   if (!state.active || (state.edges.length === 0 && state.vertices.length === 0)) return;
-  if (state.edges.length > 0 && state.maxRadiusMm !== null) {
+  if (state.edges.length > 0 && state.maxRadiusMm !== null && state.maxRadiusMm > 0) {
     const limit = state.radiusTyped ? state.maxRadiusMm * 1.05 + 0.25 : state.maxRadiusMm + 1e-4;
     if (radiusMm > limit) return;
   }
@@ -295,7 +313,7 @@ function scheduleSettlePreview(radiusMm: number, delayMs: number): void {
     if (!latest.active || (latest.edges.length === 0 && latest.vertices.length === 0)) return;
     const curR = parseRadiusMm(latest.radius);
     if (!(curR > 0)) return;
-    if (latest.edges.length > 0 && latest.maxRadiusMm !== null) {
+    if (latest.edges.length > 0 && latest.maxRadiusMm !== null && latest.maxRadiusMm > 0) {
       const limit = latest.radiusTyped ? latest.maxRadiusMm * 1.05 + 0.25 : latest.maxRadiusMm + 1e-4;
       if (curR > limit) return;
     }
@@ -316,7 +334,7 @@ function scheduleSettlePreview(radiusMm: number, delayMs: number): void {
           {
             filletType: latest.filletType,
             distance2Mm,
-            swapped: latest.filletType === 'twoDistances' ? latest.swapped : undefined,
+            swapped: latest.filletType === 'twoDistances' ? serializeFilletSwapped(latest.edgeSwapped) : undefined,
             radiusEndMm,
             continuity: latest.continuity,
             printFlip: latest.continuity === 'print' ? latest.printFlip : undefined,
@@ -515,6 +533,7 @@ interface FilletSession {
   filletType: FilletType;
   distance2: string;
   swapped: boolean;
+  edgeSwapped: boolean[];
   radiusEnd: string;
   continuity: FilletContinuity;
   /** When `continuity === 'print'`, flips which adjacent face gets the 45° chamfer. */
@@ -575,6 +594,7 @@ interface FilletSession {
   setFilletType: (filletType: FilletType) => void;
   setDistance2: (distance2: string, source?: 'drag' | 'type') => void;
   swapDistances: () => void;
+  toggleEdgeSwap: (index: number) => void;
   setRadiusEnd: (radiusEnd: string, source?: 'drag' | 'type') => void;
   setContinuity: (continuity: FilletContinuity) => void;
   togglePrintFlip: () => void;
@@ -613,6 +633,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
   filletType: 'constant',
   distance2: '2',
   swapped: false,
+  edgeSwapped: [],
   radiusEnd: '2',
   continuity: 'circular',
   printFlip: false,
@@ -751,6 +772,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       filletType: 'constant',
       distance2: '2',
       swapped: false,
+      edgeSwapped: initial.edges.map(() => false),
       radiusEnd: '2',
       continuity: 'circular',
       printFlip: false,
@@ -805,6 +827,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       filletType: 'constant',
       distance2: radiusStr !== '0' ? radiusStr : '2',
       swapped: false,
+      edgeSwapped: edges.map(() => false),
       radiusEnd: '2',
       continuity: 'circular',
       printFlip: false,
@@ -856,7 +879,13 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
         ? feature.params.filletType
         : 'constant';
     const distance2 = asExprString((feature.params.distance2 as ExpressionInput | undefined) ?? radius);
-    const swapped = feature.params.swapped === true;
+    const rawSwappedParam = feature.params.swapped;
+    const edgeSwapped = Array.isArray(rawSwappedParam)
+      ? edges.map((_, i) => rawSwappedParam[i] === true)
+      : rawSwappedParam === true
+        ? edges.map(() => true)
+        : edges.map(() => false);
+    const swapped = edgeSwapped.length > 0 && edgeSwapped.every(Boolean);
     const radiusEnd = asExprString((feature.params.radiusEnd as ExpressionInput | undefined) ?? '2');
     const continuity: FilletContinuity =
       feature.params.continuity === 'G2' ||
@@ -923,6 +952,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       filletType,
       distance2,
       swapped,
+      edgeSwapped,
       radiusEnd,
       continuity,
       printFlip,
@@ -1006,7 +1036,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     const radiusMm = parseRadiusMm(state.radius);
     if (!(radiusMm > 0)) return;
     if (maxSearchInFlightVer === selectionVersion && overshotDragRadiusMm !== null) return;
-    if (state.edges.length > 0 && state.maxRadiusMm !== null) {
+    if (state.edges.length > 0 && state.maxRadiusMm !== null && state.maxRadiusMm > 0) {
     const limit = state.radiusTyped ? state.maxRadiusMm * 1.05 + 0.25 : state.maxRadiusMm + 1e-4;
     if (radiusMm > limit) return;
   }
@@ -1175,10 +1205,11 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     const radiusMm = parseRadiusMm(radius);
     const keepPreview = next.length > 0 && radiusMm > 0;
     resetPreviewTracking(!keepPreview);
-    set({
+    set((prev) => ({
       edges: next,
+      edgeSwapped: syncEdgeSwapped(prev.edges, prev.edgeSwapped, next, prev.swapped),
       seedEdges: nextSeeds,
-      anchor: anchor ?? get().anchor,
+      anchor: anchor ?? prev.anchor,
       anchorEdge,
       error: null,
       maxRadiusMm: null,
@@ -1186,7 +1217,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       limitWarning: null,
       previewSuppressed: false,
       settledRadiusMm: null,
-    });
+    }));
 
     useSelectionStore.getState().replaceEdges(next);
     if (next.length > 0) {
@@ -1203,8 +1234,9 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     const radiusMm = parseRadiusMm(get().radius);
     const keepPreview = edges.length > 0 && radiusMm > 0;
     resetPreviewTracking(!keepPreview);
-    set({
+    set((prev) => ({
       edges,
+      edgeSwapped: syncEdgeSwapped(prev.edges, prev.edgeSwapped, edges, prev.swapped),
       anchorEdge: edges[edges.length - 1] ?? null,
       error: null,
       maxRadiusMm: null,
@@ -1212,7 +1244,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       limitWarning: null,
       previewSuppressed: false,
       settledRadiusMm: null,
-    });
+    }));
     useSelectionStore.getState().replaceEdges(edges);
     if (edges.length > 0) {
       startMaxRadiusSearch(edges);
@@ -1367,6 +1399,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     if (useKernelStore.getState().previewError !== null) useKernelStore.setState({ previewError: null });
     set((prev) => ({
       swapped: !prev.swapped,
+      edgeSwapped: prev.edges.map((_, i) => !(prev.edgeSwapped[i] ?? prev.swapped)),
       maxRadiusMm: null,
       atMaxLimit: false,
       error: null,
@@ -1374,6 +1407,31 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       previewSuppressed: false,
       settledRadiusMm: null,
     }));
+    const radiusMm = parseRadiusMm(get().radius);
+    if (radiusMm > 0 && get().edges.length > 0) {
+      scheduleSettlePreview(radiusMm, 0);
+    }
+  },
+
+  toggleEdgeSwap: (index) => {
+    const s = get();
+    if (s.filletType !== 'twoDistances' || index < 0 || index >= s.edges.length) return;
+    resetPreviewTracking(false);
+    if (useKernelStore.getState().previewError !== null) useKernelStore.setState({ previewError: null });
+    set((prev) => {
+      const next = prev.edges.map((_, i) => Boolean(prev.edgeSwapped[i]));
+      next[index] = !next[index];
+      return {
+        edgeSwapped: next,
+        swapped: next.length > 0 && next.every(Boolean),
+        maxRadiusMm: null,
+        atMaxLimit: false,
+        error: null,
+        limitWarning: null,
+        previewSuppressed: false,
+        settledRadiusMm: null,
+      };
+    });
     const radiusMm = parseRadiusMm(get().radius);
     if (radiusMm > 0 && get().edges.length > 0) {
       scheduleSettlePreview(radiusMm, 0);
@@ -1584,6 +1642,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     if (useKernelStore.getState().previewError !== null) useKernelStore.setState({ previewError: null });
     set({
       edges: [],
+      edgeSwapped: [],
       seedEdges: [],
       anchor: null,
       anchorEdge: null,
@@ -1626,9 +1685,10 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     }
     resetPreviewTracking(false);
     if (useKernelStore.getState().previewError !== null) useKernelStore.setState({ previewError: null });
-    set({
+    set((prev) => ({
       tangentChain,
       edges: nextEdges,
+      edgeSwapped: syncEdgeSwapped(prev.edges, prev.edgeSwapped, nextEdges, prev.swapped),
       seedEdges: baseSeeds,
       anchorEdge: nextEdges[0] ?? null,
       maxRadiusMm: null,
@@ -1637,7 +1697,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       limitWarning: null,
       previewSuppressed: false,
       settledRadiusMm: null,
-    });
+    }));
     useSelectionStore.getState().replaceEdges(nextEdges);
     const radiusMm = parseRadiusMm(radius);
     if (nextEdges.length > 0) {
@@ -1741,11 +1801,13 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     const vertices = state.vertices;
     const vertexStyle = state.vertexStyle;
     const editingId = state.editingId;
+    const serializedSwapped =
+      filletType === 'twoDistances' ? serializeFilletSwapped(state.edgeSwapped) : undefined;
     const editParams: Record<string, unknown> = {
       radius: radiusExpr,
       filletType: filletType !== 'constant' ? filletType : undefined,
       distance2: filletType === 'twoDistances' ? distance2Expr : undefined,
-      swapped: filletType === 'twoDistances' && state.swapped ? true : undefined,
+      swapped: serializedSwapped,
       radiusEnd: filletType === 'variable' ? radiusEndExpr : undefined,
       continuity: continuity !== 'circular' ? continuity : undefined,
       printFlip: continuity === 'print' && get().printFlip ? true : undefined,
@@ -1781,7 +1843,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
             radius,
             ...(filletType !== 'constant' ? { filletType } : {}),
             ...(filletType === 'twoDistances' && distance2Expr ? { distance2: distance2Expr.expr } : {}),
-            ...(filletType === 'twoDistances' && state.swapped ? { swapped: true } : {}),
+            ...(serializedSwapped !== undefined ? { swapped: serializedSwapped } : {}),
             ...(filletType === 'variable' && radiusEndExpr ? { radiusEnd: radiusEndExpr.expr } : {}),
             ...(continuity !== 'circular' ? { continuity } : {}),
             ...(continuity === 'custom' ? { fullness: get().fullness } : {}),

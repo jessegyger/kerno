@@ -5518,6 +5518,7 @@ export class SMLibKernelAdapter {
     options?: {
       filletType?: 'constant' | 'twoDistances' | 'chordLength' | 'variable';
       distance2?: number;
+      swapped?: boolean[];
       radiusEnd?: number;
       continuity?: 'circular' | 'G2' | 'G3' | 'custom' | 'print';
       printFlip?: boolean;
@@ -19895,6 +19896,7 @@ function filletWithOverlapRetry(
   options?: {
     filletType?: 'constant' | 'twoDistances' | 'chordLength' | 'variable';
     distance2?: number;
+    swapped?: boolean[];
     radiusEnd?: number;
     continuity?: 'circular' | 'G2' | 'G3' | 'custom' | 'print';
     printFlip?: boolean;
@@ -19940,35 +19942,114 @@ function filletWithOverlapRetry(
     typeof options?.distance2 === 'number' &&
     Number.isFinite(options.distance2) &&
     options.distance2 > 0;
-  // Align two-distance (d1, d2) with the alphabetical face order [faceA, faceB] used by
-  // `chamferGizmoFrame` in the viewport so Arrow 1 (Dist 1) always drives Face A and Arrow 2 (Dist 2) always drives Face B.
+  const isKernelFace0FaceB = (edge: Edge): boolean => {
+    const fs = [...edge.faces()];
+    if (fs.length !== 2) return false;
+    const n0 = fs[0]!.name ?? '';
+    const n1 = fs[1]!.name ?? '';
+    const isCircCylPlane =
+      edge.geomType === 'circle' ||
+      (fs.some((f) => f.isPlanar) && fs.some((f) => f.geomType === 'cylinder'));
+    if (isCircCylPlane) {
+      const fPlane = fs.find((f) => f.isPlanar);
+      const fCyl = fs.find((f) => f !== fPlane);
+      return Boolean(fPlane && fCyl && (fCyl.name ?? '') < (fPlane.name ?? ''));
+    }
+    return n0 > n1;
+  };
+  const reResolveTrimmedTwoDistEdges = (targetPart: SmlibPart, targets: Edge[]): Edge[] => {
+    const candidates = [...targetPart.edges()];
+    const used = new Set<number>();
+    const out: Edge[] = [];
+    for (const target of targets) {
+      const s = target.start;
+      const en = target.end;
+      const dx = en.x - s.x;
+      const dy = en.y - s.y;
+      const dz = en.z - s.z;
+      const len = Math.hypot(dx, dy, dz);
+      let bestIdx = -1;
+      if (target.geomType === 'line' && len > 1e-4) {
+        const ux = dx / len;
+        const uy = dy / len;
+        const uz = dz / len;
+        let bestErr = 0.08;
+        for (let j = 0; j < candidates.length; j += 1) {
+          if (used.has(j)) continue;
+          const cand = candidates[j]!;
+          if (cand.geomType !== 'line') continue;
+          const cs = cand.start;
+          const ce = cand.end;
+          const cdx = ce.x - cs.x;
+          const cdy = ce.y - cs.y;
+          const cdz = ce.z - cs.z;
+          const clen = Math.hypot(cdx, cdy, cdz);
+          if (clen < 1e-4) continue;
+          const dot = Math.abs((cdx * ux + cdy * uy + cdz * uz) / clen);
+          if (dot < 0.995) continue;
+          const cm = cand.pointAt(0.5);
+          const rx = cm.x - s.x;
+          const ry = cm.y - s.y;
+          const rz = cm.z - s.z;
+          const proj = rx * ux + ry * uy + rz * uz;
+          if (proj < -0.1 || proj > len + 0.1) continue;
+          const px = rx - proj * ux;
+          const py = ry - proj * uy;
+          const pz = rz - proj * uz;
+          const perp = Math.hypot(px, py, pz);
+          if (perp < bestErr) {
+            bestErr = perp;
+            bestIdx = j;
+          }
+        }
+      }
+      if (bestIdx >= 0) {
+        used.add(bestIdx);
+        out.push(candidates[bestIdx]!);
+      } else {
+        const fallback = reResolveEdgesOnPart(targetPart, [target]);
+        if (fallback[0]) out.push(fallback[0]);
+      }
+    }
+    return out;
+  };
+  // Align two-distance (d1, d2) per edge with the alphabetical face order [faceA, faceB] used by
+  // `chamferGizmoFrame` in the viewport, XORed with each edge's per-edge `swapped[i]` flag.
   let twoDistD1 = radius;
   let twoDistD2 = isTwoDist ? options!.distance2! : undefined;
   if (isTwoDist && activeSelected.length > 0) {
-    const e0 = activeSelected[0]!;
-    const fs = [...e0.faces()];
-    if (fs.length === 2) {
-      const n0 = fs[0]!.name ?? '';
-      const n1 = fs[1]!.name ?? '';
-      const isCircCylPlane =
-        e0.geomType === 'circle' ||
-        (fs.some((f) => f.isPlanar) && fs.some((f) => f.geomType === 'cylinder'));
-      let kernelFace0IsFaceB = false;
-      if (isCircCylPlane) {
-        // Forge's buildCircularEdgeFilletFromSpec applies `radius` radially on fPlane and `distance2` axially on fCyl.
-        const fPlane = fs.find((f) => f.isPlanar);
-        const fCyl = fs.find((f) => f !== fPlane);
-        if (fPlane && fCyl && (fCyl.name ?? '') < (fPlane.name ?? '')) {
-          kernelFace0IsFaceB = true;
+    const normalEdges: Edge[] = [];
+    const flippedEdges: Edge[] = [];
+    for (let i = 0; i < activeSelected.length; i += 1) {
+      const e = activeSelected[i]!;
+      const userSwapped = Boolean(options?.swapped?.[i]);
+      const effectiveSwap = userSwapped !== isKernelFace0FaceB(e);
+      if (effectiveSwap) flippedEdges.push(e);
+      else normalEdges.push(e);
+    }
+    if (normalEdges.length > 0 && flippedEdges.length > 0) {
+      const buildPassOpts = (d2: number) => {
+        const o: Record<string, unknown> = { propagate: false, distance2: d2 };
+        if (options?.continuity && options.continuity !== 'circular') {
+          if (options.continuity === 'custom') {
+            o.continuity = 'G1';
+            if (typeof options.fullness === 'number' && Number.isFinite(options.fullness)) o.fullness = options.fullness;
+            if (typeof options.skew === 'number' && Number.isFinite(options.skew) && Math.abs(options.skew) > 1e-3) o.skew = options.skew;
+          } else {
+            o.continuity = options.continuity;
+            if (options.continuity === 'G3') o.fullness = 0.9;
+          }
         }
-      } else if (n0 > n1) {
-        // Forge's planar fillet applies `radius` to fs[0] and `distance2` to fs[1].
-        kernelFace0IsFaceB = true;
-      }
-      if (kernelFace0IsFaceB) {
-        twoDistD1 = options!.distance2!;
-        twoDistD2 = radius;
-      }
+        return o;
+      };
+      const pass1 = work.fillet(normalEdges, radius as never, buildPassOpts(options!.distance2!) as never);
+      const nextEdges = reResolveTrimmedTwoDistEdges(pass1, flippedEdges);
+      if (nextEdges.length === 0) return pass1;
+      return pass1.fillet(nextEdges, options!.distance2! as never, buildPassOpts(radius) as never);
+    }
+    if (flippedEdges.length > 0) {
+      twoDistD1 = options!.distance2!;
+      twoDistD2 = radius;
     }
   }
   const radiusArg: number | number[] | { start: number; end: number } = isVariable

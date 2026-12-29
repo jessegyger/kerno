@@ -290,7 +290,7 @@ import {
   buildAlignMidpointTriangle,
   buildAlignReticleObject,
 } from './alignGlyph';
-import { edgeWirePointAtFraction, filletGizmoFrame, FilletGizmoFrame } from '../solid/filletGizmo';
+import { edgeWireMidpoint, edgeWirePointAtFraction, filletGizmoFrame, FilletGizmoFrame } from '../solid/filletGizmo';
 import { chamferGizmoFrame } from '../solid/chamferGizmo';
 import { capFacePreviewDocument, FACE_PULL_PREVIEW_ID, screenSolids, sketchFacePreviewDocument } from '../solid/filletPreview';
 import { topoEdgeRef } from '../solid/fillet';
@@ -1767,6 +1767,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const filletType = useFilletStore((s) => s.filletType);
   const filletDistance2 = useFilletStore((s) => s.distance2);
   const filletSwapped = useFilletStore((s) => s.swapped);
+  const filletEdgeSwapped = useFilletStore((s) => s.edgeSwapped);
   const filletRadiusEnd = useFilletStore((s) => s.radiusEnd);
   const filletDragging = useFilletStore((s) => s.dragging);
   const filletPreviewSuppressed = useFilletStore((s) => s.previewSuppressed);
@@ -9390,10 +9391,12 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         filletArrowRef.current = null;
         return;
       }
-      const dir1 = filletSwapped ? cFrame.uB : cFrame.uA;
-      const n1 = filletSwapped ? cFrame.nB : cFrame.nA;
-      const dir2 = filletSwapped ? cFrame.uA : cFrame.uB;
-      const n2 = filletSwapped ? cFrame.nA : cFrame.nB;
+      const edgeIdx = filletEdges.findIndex((e) => e.body === activeEdge.body && e.name === activeEdge.name);
+      const isSwapped = edgeIdx >= 0 ? Boolean(filletEdgeSwapped[edgeIdx]) : filletSwapped;
+      const dir1 = isSwapped ? cFrame.uB : cFrame.uA;
+      const n1 = isSwapped ? cFrame.nB : cFrame.nA;
+      const dir2 = isSwapped ? cFrame.uA : cFrame.uB;
+      const n2 = isSwapped ? cFrame.nA : cFrame.nB;
       const specs = [
         { origin: cFrame.origin, direction: dir1, normal: n1, convex: cFrame.convex, travel: travelMm, side: 1 as const },
         { origin: cFrame.origin, direction: dir2, normal: n2, convex: cFrame.convex, travel: d2Mm, side: 2 as const },
@@ -9419,7 +9422,27 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     if (cameraController) {
       poseExtrudeArrows([arrow], cameraController.camera, containerRef.current?.clientHeight ?? 720);
     }
-  }, [filletActive, filletEdges, filletVertices, filletAnchor, filletAnchorEdge, solids, filletRadius, filletType, filletDistance2, filletSwapped, filletRadiusEnd, document, cameraController]);
+  }, [filletActive, filletEdges, filletVertices, filletAnchor, filletAnchorEdge, solids, filletRadius, filletType, filletDistance2, filletSwapped, filletEdgeSwapped, filletRadiusEnd, document, cameraController]);
+
+  const filletSwapBadges = useMemo<ChamferSwapBadgeAnchor[]>(() => {
+    if (!filletActive || filletType !== 'twoDistances' || filletEdges.length === 0) return [];
+    const out: ChamferSwapBadgeAnchor[] = [];
+    for (let i = 0; i < filletEdges.length; i += 1) {
+      const ref = filletEdges[i]!;
+      const solid = solids.find((s) => s.bodyId === ref.body);
+      if (!solid) continue;
+      const wire = solid.edges.find((e) => e.edgeName === ref.name);
+      if (!wire || wire.points.length < 6) continue;
+      const mid = edgeWireMidpoint(wire.points);
+      if (!mid) continue;
+      out.push({
+        index: i,
+        worldPos: [mid.x, mid.y, mid.z],
+        swapped: Boolean(filletEdgeSwapped[i]),
+      });
+    }
+    return out;
+  }, [filletActive, filletType, filletEdges, filletEdgeSwapped, solids]);
 
   useEffect(() => {
     const group = chamferPreviewRef.current;
@@ -19791,6 +19814,13 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         badges={chamferSwapBadges}
         active={chamferActive && solidChamferMode === 'twoDistance'}
         onSwap={(idx) => useChamferStore.getState().toggleEdgeSwap(idx)}
+      />
+      <SolidChamferSwapBadges
+        camera={viewCamera}
+        containerRef={containerRef}
+        badges={filletSwapBadges}
+        active={filletActive && filletType === 'twoDistances'}
+        onSwap={(idx) => useFilletStore.getState().toggleEdgeSwap(idx)}
       />
       <MeasureOverlay
         camera={viewCamera}

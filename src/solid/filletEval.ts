@@ -77,17 +77,12 @@ registerFeatureEvaluator('solid.fillet', (adapter, doc, feature, bodies, ctx) =>
     filletType === 'twoDistances' && feature.params.distance2 !== undefined
       ? lengthMm(feature.params.distance2 as ExpressionInput, ctx)
       : undefined;
-  const swapped = filletType === 'twoDistances' && feature.params.swapped === true;
-  const effectiveRadius =
-    filletType === 'twoDistances' && rawDistance2 !== undefined && rawDistance2 > 0 && swapped
-      ? rawDistance2
-      : radius;
-  const effectiveDistance2 =
-    filletType === 'twoDistances' && rawDistance2 !== undefined && rawDistance2 > 0
-      ? swapped
-        ? radius
-        : rawDistance2
-      : undefined;
+  const rawSwappedParam = filletType === 'twoDistances' ? feature.params.swapped : undefined;
+  const edgeSwappedFlags: boolean[] = Array.isArray(rawSwappedParam)
+    ? refs.map((_, i) => rawSwappedParam[i] === true)
+    : rawSwappedParam === true
+      ? refs.map(() => true)
+      : refs.map(() => false);
   const radiusEnd =
     filletType === 'variable' && feature.params.radiusEnd !== undefined
       ? lengthMm(feature.params.radiusEnd as ExpressionInput, ctx)
@@ -120,27 +115,26 @@ registerFeatureEvaluator('solid.fillet', (adapter, doc, feature, bodies, ctx) =>
   const concentricWallRef: ConcentricWallRef =
     feature.params.concentricWallRef === 'inner' ? 'inner' : 'outer';
 
-  const refsByBody = new Map<string, Extract<Ref, { kind: 'topo' }>[]>();
-  for (const ref of refs) {
+  const refsByBody = new Map<string, { refs: Extract<Ref, { kind: 'topo' }>[]; swapped: boolean[] }>();
+  for (let i = 0; i < refs.length; i += 1) {
+    const ref = refs[i]!;
     const host = bodies.find((body) => body.bodyId === ref.body) ?? (bodies.length === 1 ? bodies[0] : undefined);
     if (!host) throw new Error('Fillet needs the solid that owns the edge.');
-    const list = refsByBody.get(host.bodyId) ?? [];
-    list.push(ref);
-    refsByBody.set(host.bodyId, list);
+    const entry = refsByBody.get(host.bodyId) ?? { refs: [], swapped: [] };
+    entry.refs.push(ref);
+    entry.swapped.push(edgeSwappedFlags[i] ?? false);
+    refsByBody.set(host.bodyId, entry);
   }
 
   const next = bodies.slice();
   const touched: string[] = [];
   let warning: string | undefined;
-  for (const [bodyId, group] of refsByBody) {
+  for (const [bodyId, entry] of refsByBody) {
     const index = next.findIndex((body) => body.bodyId === bodyId);
     if (index < 0) throw new Error('Fillet needs the solid that owns the edge.');
     const host = next[index]!;
-    const resolved = resolveFilletEdges(host, group);
-    if (resolved.warning) warning = resolved.warning;
-    const built = adapter.filletNamedEdges(host.shape, effectiveRadius, resolved.names, feature.id, {
+    const baseOpts = {
       filletType,
-      distance2: effectiveDistance2,
       radiusEnd,
       continuity,
       printFlip: feature.params.printFlip === true,
@@ -156,6 +150,15 @@ registerFeatureEvaluator('solid.fillet', (adapter, doc, feature, bodies, ctx) =>
       concentricWallRef,
       propagate: feature.params.tangentChain !== false,
       exactPreview: feature.params.exactPreview === true,
+    };
+
+    const isTwoDist = filletType === 'twoDistances' && rawDistance2 !== undefined && rawDistance2 > 0;
+    const resolved = resolveFilletEdges(host, entry.refs, entry.swapped);
+    if (resolved.warning) warning = resolved.warning;
+    const built = adapter.filletNamedEdges(host.shape, radius, resolved.names, feature.id, {
+      ...baseOpts,
+      distance2: isTwoDist ? rawDistance2 : undefined,
+      swapped: isTwoDist ? resolved.swapped : undefined,
     });
     next[index] = { bodyId: host.bodyId, shape: built.shape, nameTable: built.nameTable };
     touched.push(host.bodyId);
@@ -181,12 +184,16 @@ function topoEdgeRefs(feature: FeatureNode): Extract<Ref, { kind: 'topo' }>[] {
 export function resolveFilletEdges(
   host: BuiltBody,
   refs: Extract<Ref, { kind: 'topo' }>[],
-): { names: string[]; warning?: string } {
+  rawSwapped?: readonly boolean[],
+): { names: string[]; swapped: boolean[]; warning?: string } {
   const names: string[] = [];
+  const swapped: boolean[] = [];
   const missing: string[] = [];
   let firstError: string | undefined;
   let warning: string | undefined;
-  for (const ref of refs) {
+  for (let i = 0; i < refs.length; i += 1) {
+    const ref = refs[i]!;
+    const isSwapped = Boolean(rawSwapped?.[i]);
     const result = resolveTopoRef(ref.name, ref.signature, ref.policy, host.nameTable);
     if (result.status === 'error' || result.entities.length === 0) {
       missing.push(ref.name);
@@ -198,7 +205,10 @@ export function resolveFilletEdges(
     }
     if (result.status === 'warning' && result.message) warning = result.message;
     for (const entity of result.entities) {
-      if (!names.includes(entity.name)) names.push(entity.name);
+      if (!names.includes(entity.name)) {
+        names.push(entity.name);
+        swapped.push(isSwapped);
+      }
     }
   }
   if (names.length === 0) {
@@ -211,5 +221,5 @@ export function resolveFilletEdges(
         : `${missing.length} edges no longer exist and were skipped.`;
     warning = warning ? `${warning} ${skipMsg}` : skipMsg;
   }
-  return { names, warning };
+  return { names, swapped, warning };
 }

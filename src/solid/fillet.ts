@@ -67,7 +67,7 @@ const FilletSchema = z
     radius: ExprInputSchema,
     filletType: z.enum(['constant', 'twoDistances', 'chordLength', 'variable']).optional(),
     distance2: ExprInputSchema.optional(),
-    swapped: z.boolean().optional(),
+    swapped: z.union([z.boolean(), z.array(z.boolean())]).optional(),
     radiusEnd: ExprInputSchema.optional(),
     continuity: z.enum(['circular', 'G2', 'G3', 'custom', 'print']).optional(),
     printFlip: z.boolean().optional(),
@@ -111,7 +111,11 @@ globalCommandRegistry.register({
       featParams.distance2 = toExpression(params.distance2, 'length');
     }
     if (params.filletType === 'twoDistances' && params.swapped) {
-      featParams.swapped = true;
+      if (Array.isArray(params.swapped)) {
+        if (params.swapped.some(Boolean)) featParams.swapped = params.swapped.map(Boolean);
+      } else {
+        featParams.swapped = true;
+      }
     }
     if (params.filletType === 'variable' && params.radiusEnd !== undefined) {
       featParams.radiusEnd = toExpression(params.radiusEnd, 'length');
