@@ -62,32 +62,24 @@ function transformTouchesBody(feature: FeatureNode, bodyId: string): boolean {
   return false;
 }
 
-/**
- * Inspect a picked solid face and determine if it originated from an Extrude feature,
- * mapping it to either a sketch curve (for side faces) or an extrude depth (for cap faces).
- */
-export function findFaceBinding(doc: DocumentModel, face: PickedFace): ExtrudeFaceBinding | null {
-  // 1. Identify which feature produced this face
-  const featureId = face.faceName ? face.faceName.split('/')[0] : '';
-  let feature = doc.features.find((f) => f.id === featureId);
-  if (feature) {
-    // Faces imprinted from another body (e.g. a Boolean Combine tool body cut out of this body)
-    // must NEVER bind back to the tool body's sketch or extrude.
-    if (!featureBelongsToBody(feature, face.bodyId)) return null;
-  } else {
-    feature = doc.features.find(
-      (f) => f.type === 'solid.extrude' && featureBelongsToBody(f, face.bodyId),
-    );
-  }
-  if (!feature || feature.type !== 'solid.extrude') return null;
+function matchFaceToExtrude(
+  doc: DocumentModel,
+  feature: FeatureNode,
+  face: PickedFace,
+  requireGeometricMatch: boolean,
+  strictPerpTol = false,
+): { binding: ExtrudeFaceBinding; score: number } | null {
+  if (feature.type !== 'solid.extrude' || feature.suppressed) return null;
+  if (!featureBelongsToBody(feature, face.bodyId)) return null;
 
   // If a subsequent move/scale/mirror/split transformed this body after the extrude,
   // the originating sketch's 2D plane no longer aligns with this face — use tip-level Offset Face.
-  const featIdx = doc.features.findIndex((f) => f.id === feature!.id);
+  const featIdx = doc.features.findIndex((f) => f.id === feature.id);
   const limit =
     doc.rollbackIndex !== null && doc.rollbackIndex !== undefined
       ? Math.min(doc.rollbackIndex, doc.features.length)
       : doc.features.length;
+  if (featIdx < 0 || featIdx >= limit) return null;
   for (let i = featIdx + 1; i < limit; i += 1) {
     const later = doc.features[i];
     if (!later || later.suppressed) continue;
@@ -124,6 +116,17 @@ export function findFaceBinding(doc: DocumentModel, face: PickedFace): ExtrudeFa
   } catch {
     extrudeDepth = 10;
   }
+  let extrudeDepth2 = 0;
+  if (span === 'two') {
+    try {
+      extrudeDepth2 = lengthMm((feature.params.distance2 as any) ?? '0', ctx);
+    } catch {
+      extrudeDepth2 = 0;
+    }
+  }
+
+  const originVec = new THREE.Vector3(...face.origin);
+  const alongAxis = originVec.clone().sub(frame.origin).dot(frame.normal);
 
   // Cap Face: Normal is parallel to the extrude axis.
   // For a one-sided extrude, only the moving far cap (whose outward normal points in the
@@ -140,17 +143,51 @@ export function findFaceBinding(doc: DocumentModel, face: PickedFace): ExtrudeFa
         return null;
       }
     }
+    let capDist = 0;
+    if (requireGeometricMatch) {
+      // Only match when the picked face actually lies on this extrude's moving cap plane.
+      if (Math.abs(dotWithAxis) < 0.98) return null;
+      const expectedAlong =
+        span === 'symmetric'
+          ? (dotWithAxis > 0 ? 1 : -1) * Math.abs(extrudeDepth) * 0.5
+          : span === 'two'
+            ? dotWithAxis > 0
+              ? extrudeDepth
+              : -extrudeDepth2
+            : extrudeDepth;
+      capDist = Math.abs(alongAxis - expectedAlong);
+      if (capDist > 0.25) return null;
+    }
     return {
-      kind: 'cap',
-      featureId: feature.id,
-      sketchId: sketch.id,
-      initialDistance: extrudeDepth,
-      span,
+      binding: {
+        kind: 'cap',
+        featureId: feature.id,
+        sketchId: sketch.id,
+        initialDistance: extrudeDepth,
+        span,
+      },
+      score: capDist,
     };
   }
 
   // Side Face: Normal is perpendicular to the extrude axis (in the sketch plane)
-  const originVec = new THREE.Vector3(...face.origin);
+  if (requireGeometricMatch) {
+    // Verify the face origin lies within this extrude's axial span (with tolerance).
+    const minAlong =
+      span === 'symmetric'
+        ? -Math.abs(extrudeDepth) * 0.5
+        : span === 'two'
+          ? Math.min(extrudeDepth, -extrudeDepth2)
+          : Math.min(0, extrudeDepth);
+    const maxAlong =
+      span === 'symmetric'
+        ? Math.abs(extrudeDepth) * 0.5
+        : span === 'two'
+          ? Math.max(extrudeDepth, -extrudeDepth2)
+          : Math.max(0, extrudeDepth);
+    if (alongAxis < minAlong - 1.0 || alongAxis > maxAlong + 1.0) return null;
+  }
+
   const u = originVec.clone().sub(frame.origin).dot(frame.x);
   const v = originVec.clone().sub(frame.origin).dot(frame.y);
   const pt2d: [number, number] = [u, v];
@@ -160,6 +197,7 @@ export function findFaceBinding(doc: DocumentModel, face: PickedFace): ExtrudeFa
   const nLen = Math.hypot(nu, nv);
   if (nLen < 1e-4) return null;
   const n2d: [number, number] = [nu / nLen, nv / nLen];
+  const maxPerpDist = strictPerpTol ? 0.5 : 5.0;
 
   let best: {
     curveId: string;
@@ -196,7 +234,7 @@ export function findFaceBinding(doc: DocumentModel, face: PickedFace): ExtrudeFa
       if (maxDot > 0.6) {
         const t = (pt2d[0] - ax) * ux + (pt2d[1] - ay) * uy;
         const perpDist = Math.abs((pt2d[0] - ax) * (-uy) + (pt2d[1] - ay) * ux);
-        if (perpDist < 5.0 && t >= -len * 0.5 && t <= len * 1.5) {
+        if (perpDist < maxPerpDist && t >= -len * 0.5 && t <= len * 1.5) {
           const score = perpDist + (1 - maxDot) * 2;
           if (score < bestScore) {
             bestScore = score;
@@ -224,7 +262,7 @@ export function findFaceBinding(doc: DocumentModel, face: PickedFace): ExtrudeFa
       const cy = circle.center[1];
       const r = lengthMm(circle.radius, ctx);
       const dist = Math.hypot(pt2d[0] - cx, pt2d[1] - cy);
-      if (Math.abs(dist - r) < 5.0) {
+      if (Math.abs(dist - r) < maxPerpDist) {
         const radialNormal: [number, number] = dist > 1e-6 ? [(pt2d[0] - cx) / dist, (pt2d[1] - cy) / dist] : [1, 0];
         const radialDot = n2d[0] * radialNormal[0] + n2d[1] * radialNormal[1];
         const dot = Math.abs(radialDot);
@@ -360,25 +398,71 @@ export function findFaceBinding(doc: DocumentModel, face: PickedFace): ExtrudeFa
   }
 
   return {
-    kind: 'sketch-curve',
-    featureId: feature.id,
-    sketchId: sketch.id,
-    sketchFeature,
-    curveId: best.curveId,
-    curveKind: best.curveKind,
-    plane: sketch.plane,
-    placement: sketch.placement,
-    normalUv: best.normalUv,
-    dragTargets: best.dragTargets,
-    baseSketchParams: sketchFeature.params as unknown as SketchParams,
-    drivingDimensionId,
-    dimensionInitialValue,
-    dimensionSign,
-    ...(best.circleInitialRadius !== undefined ? { circleInitialRadius: best.circleInitialRadius } : {}),
-    ...(best.circleRadialSign !== undefined ? { circleRadialSign: best.circleRadialSign } : {}),
-    extrudeDepth,
-    extrudeSpan: span,
+    binding: {
+      kind: 'sketch-curve',
+      featureId: feature.id,
+      sketchId: sketch.id,
+      sketchFeature,
+      curveId: best.curveId,
+      curveKind: best.curveKind,
+      plane: sketch.plane,
+      placement: sketch.placement,
+      normalUv: best.normalUv,
+      dragTargets: best.dragTargets,
+      baseSketchParams: sketchFeature.params as unknown as SketchParams,
+      drivingDimensionId,
+      dimensionInitialValue,
+      dimensionSign,
+      ...(best.circleInitialRadius !== undefined ? { circleInitialRadius: best.circleInitialRadius } : {}),
+      ...(best.circleRadialSign !== undefined ? { circleRadialSign: best.circleRadialSign } : {}),
+      extrudeDepth,
+      extrudeSpan: span,
+    },
+    score: bestScore,
   };
+}
+
+/**
+ * Inspect a picked solid face and determine if it originated from an Extrude feature,
+ * mapping it to either a sketch curve (for side faces) or an extrude depth (for cap faces).
+ */
+export function findFaceBinding(doc: DocumentModel, face: PickedFace): ExtrudeFaceBinding | null {
+  const featureId = face.faceName ? face.faceName.split('/')[0] : '';
+  const directFeature = featureId ? doc.features.find((f) => f.id === featureId) : undefined;
+
+  if (directFeature) {
+    // Faces imprinted from another body (e.g. a Boolean Combine tool body cut out of this body)
+    // must NEVER bind back to the tool body's sketch or extrude.
+    if (!featureBelongsToBody(directFeature, face.bodyId)) return null;
+    if (directFeature.type === 'solid.extrude') {
+      return matchFaceToExtrude(doc, directFeature, face, false)?.binding ?? null;
+    }
+    // If a fillet/chamfer renamed a surviving planar face (e.g. `feat_fillet/blend.1(round)` on a
+    // planar cap), allow geometric fallback below; never bind actual curved blend faces.
+    if (directFeature.type !== 'solid.fillet' && directFeature.type !== 'solid.chamfer') {
+      return null;
+    }
+    const geomType = face.ref?.signature?.geomType;
+    if (geomType && geomType !== 'plane') return null;
+  }
+
+  // Fallback geometric match across all extrudes on this body (newest first) for unnamed faces
+  // (e.g. boolean pocket cut side walls) or surviving planar faces renamed by a fillet/chamfer.
+  const limit =
+    doc.rollbackIndex !== null && doc.rollbackIndex !== undefined
+      ? Math.min(doc.rollbackIndex, doc.features.length)
+      : doc.features.length;
+  const strictPerpTol = Boolean(directFeature);
+  let bestMatch: { binding: ExtrudeFaceBinding; score: number } | null = null;
+  for (let i = limit - 1; i >= 0; i -= 1) {
+    const candidate = doc.features[i];
+    if (!candidate || candidate.suppressed || candidate.type !== 'solid.extrude') continue;
+    const hit = matchFaceToExtrude(doc, candidate, face, true, strictPerpTol);
+    if (hit && (!bestMatch || hit.score < bestMatch.score)) {
+      bestMatch = hit;
+    }
+  }
+  return bestMatch?.binding ?? null;
 }
 
 const TEMP_COINC_PREFIX = '__faceDrag_coinc_';

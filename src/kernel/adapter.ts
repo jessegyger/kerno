@@ -5542,22 +5542,23 @@ export class SMLibKernelAdapter {
     const selected = prepared.workEdges ?? resolved.map((r) => r.edge);
     const sources = resolved.map((r) => r.source);
 
-    const isPreview = fastIndexDepth > 0 && Boolean(featureId?.startsWith('preview_'));
-    const useFastForgePreview = isPreview && !options?.exactPreview;
+    const inPreviewRegen = fastIndexDepth > 0;
+    const isTerminalPreview = inPreviewRegen && Boolean(featureId?.startsWith('preview_'));
+    const useFastForgePreview = inPreviewRegen && !options?.exactPreview;
     const smlibPreview = this.smlib as typeof this.smlib & { setForgePreviewMode?: (enabled: boolean) => void };
     if (useFastForgePreview) smlibPreview.setForgePreviewMode?.(true);
     let filleted: SmlibPart;
-    const previewT0 = isPreview ? performance.now() : 0;
+    const previewT0 = inPreviewRegen ? performance.now() : 0;
     try {
       filleted = filletWithOverlapRetry(this.smlib, prepared.work, selected, radius, {
         ...options,
         previewFast: useFastForgePreview,
-        isPreview,
+        isPreview: inPreviewRegen,
         cutOp: (target, tool) => asPart(this.cutFlush(asShape(target), asShape(tool))),
         fuseOp: (target, tool) => asPart(this.fuseSmooth(asShape(target), asShape(tool))),
       });
       if (
-        !isPreview &&
+        !inPreviewRegen &&
         radius > 1e-4 &&
         (!options?.continuity || options.continuity === 'circular') &&
         (!options?.filletType || options.filletType === 'constant') &&
@@ -5568,10 +5569,10 @@ export class SMLibKernelAdapter {
       }
       filleted = restoreClosedShellVoids(filleted, prepared.voids, 'Fillet');
     } finally {
-      if (isPreview) this.lastPreviewOpMs = performance.now() - previewT0;
+      if (inPreviewRegen) this.lastPreviewOpMs = performance.now() - previewT0;
       if (useFastForgePreview) smlibPreview.setForgePreviewMode?.(false);
     }
-    if (isPreview) {
+    if (isTerminalPreview) {
       // Throwaway live drag preview: skip blend face naming and full topology indexing.
       return { part: filleted, shape: asShape(filleted), nameTable: createEmptyNameTable() };
     }
@@ -18192,7 +18193,8 @@ function pullBoundaryCap(
         }
       }
       if (!outsideUv) return true;
-      return maxAlong <= seat + 0.05;
+      const safeLimit = distance < 0 ? seat + distance : seat;
+      return maxAlong <= safeLimit + 0.05;
     });
 
   // If any internal through-holes/bores straddle the split plane at `seat` within the cap's
@@ -20316,12 +20318,15 @@ function filletWithOverlapRetry(
     // same failing multi-edge kernel + Forge call a second time (doubling failure latency).
     const canPropagate = hasUnselectedTangentNeighbor(work, activeSelected);
     const inputStrict = work.isValid({ strict: true });
-    // When SMLib reports a severe geometric setback limit (< 25% of requested radius, e.g.
-    // two edges 0.10 mm apart at R=2.5 mm), try propagate:false once if applicable, then
-    // rethrow immediately instead of burning 1–2 minutes on futile reordering/component Forge retries.
+    const retryStartMs = performance.now();
+    const retryBudgetMs = 15000;
+    const overRetryBudget = () => performance.now() - retryStartMs > retryBudgetMs;
+    // When SMLib reports a severe geometric setback limit (<= 25% of requested radius, e.g.
+    // two edges 0.10 mm apart at R=2.5 mm or 0.5 mm at R=2.0 mm), try propagate:false once if
+    // applicable, then rethrow immediately instead of burning 1–2 minutes on futile retries.
     const hardSetbackMatch = /largest possible setback here:\s*([\d.]+)/i.exec(msg);
     const hardSetback = hardSetbackMatch ? Number(hardSetbackMatch[1]) : null;
-    if (isOverlap && hardSetback !== null && Number.isFinite(hardSetback) && hardSetback < radius * 0.25) {
+    if (isOverlap && hardSetback !== null && Number.isFinite(hardSetback) && hardSetback <= radius * 0.25 + 1e-6) {
       if (canPropagate) {
         try {
           const nonProp = work.fillet(activeSelected, radiusArg as never, { propagate: false });
@@ -20348,14 +20353,18 @@ function filletWithOverlapRetry(
           e.convexity === 'convex' &&
           (radiusForEdge ? radiusForEdge(e) : radius) > e.radius + 1e-3,
       );
-    if (activeSelected.length > 1 && !skipsNativeOrder) {
+    if (activeSelected.length > 1 && !skipsNativeOrder && !overRetryBudget()) {
       const workEdges = [...work.edges()];
       const topoOrdered = workEdges.filter((we) => activeSelected.some((se) => we.equals(se)));
       const sameOrder =
         topoOrdered.length === activeSelected.length && topoOrdered.every((e, i) => e.equals(activeSelected[i]!));
-      const candidates = sameOrder ? [topoOrdered.slice().reverse()] : [topoOrdered, topoOrdered.slice().reverse()];
+      const candidates = sameOrder
+        ? [topoOrdered.slice().reverse()]
+        : activeSelected.length >= 16 && firstPassMs > 1500
+          ? [topoOrdered]
+          : [topoOrdered, topoOrdered.slice().reverse()];
       for (const ordered of candidates) {
-        if (ordered.length !== activeSelected.length) continue;
+        if (ordered.length !== activeSelected.length || overRetryBudget()) break;
         try {
           const orderedRadius = radiusForEdge ? ordered.map(radiusForEdge) : radius;
           const retried = work.fillet(ordered, orderedRadius as never);
@@ -20449,15 +20458,21 @@ function filletWithOverlapRetry(
         const descComponents = [...compMap.values()].sort((a, b) => b.length - a.length);
         const ascComponents = [...compMap.values()].sort((a, b) => a.length - b.length);
         const orders =
-          descComponents.length > 1 && descComponents[0]!.length !== descComponents[descComponents.length - 1]!.length
+          descComponents.length > 1 &&
+          descComponents[0]!.length !== descComponents[descComponents.length - 1]!.length
             ? [descComponents, ascComponents]
             : [descComponents];
-        if (descComponents.length > 1) {
+        if (descComponents.length > 1 && !overRetryBudget()) {
           for (const components of orders) {
+            if (overRetryBudget()) break;
             try {
               let cur = work;
               let allOk = true;
               for (let ci = 0; ci < components.length; ci += 1) {
+                if (overRetryBudget()) {
+                  allOk = false;
+                  break;
+                }
                 const comp = components[ci]!;
                 const matched: Edge[] = [];
                 for (const sp of comp) {
@@ -20496,6 +20511,7 @@ function filletWithOverlapRetry(
                     .map((sp, idx) => ({ sp, isLine: matched[idx]?.geomType === 'line' }))
                     .sort((a, b) => Number(a.isLine) - Number(b.isLine));
                   for (const item of orderedSpecs) {
+                    if (overRetryBudget()) throw new Error('fillet retry budget exceeded');
                     const sp = item.sp;
                     let bestEdge: Edge | null = null;
                     let bestDist = Infinity;
@@ -20545,51 +20561,59 @@ function filletWithOverlapRetry(
       // Sequential per-edge fallback: when SMLib's simultaneous multi-edge corner
       // solver fails at a tangent pinch, applying the edges one at a time often
       // produces a clean, valid solid where each round blends smoothly into the last.
-      try {
-        const specs = selected.map((e) => {
-          const mid = e.pointAt(0.5);
-          const s = e.start;
-          const en = e.end;
-          const dx = en.x - s.x;
-          const dy = en.y - s.y;
-          const dz = en.z - s.z;
-          const len = Math.hypot(dx, dy, dz) || 1;
-          return {
-            mx: mid.x,
-            my: mid.y,
-            mz: mid.z,
-            dir: [dx / len, dy / len, dz / len] as [number, number, number],
-          };
-        });
-        let cur = work;
-        let allApplied = true;
-        for (const sp of specs) {
-          let bestEdge: Edge | null = null;
-          let bestDist = Infinity;
-          for (const cand of cur.edges()) {
-            const cm = cand.pointAt(0.5);
-            const d = Math.hypot(cm.x - sp.mx, cm.y - sp.my, cm.z - sp.mz);
-            const cs = cand.start;
-            const ce = cand.end;
-            const cdx = ce.x - cs.x;
-            const cdy = ce.y - cs.y;
-            const cdz = ce.z - cs.z;
-            const clen = Math.hypot(cdx, cdy, cdz) || 1;
-            const dot = Math.abs((cdx / clen) * sp.dir[0] + (cdy / clen) * sp.dir[1] + (cdz / clen) * sp.dir[2]);
-            if (dot > 0.95 && d < Math.max(radius * 0.75, 1.5) && d < bestDist) {
-              bestDist = d;
-              bestEdge = cand;
+      // Cap edge count and wall-clock budget so large multi-edge selections (e.g. 40+ edges)
+      // never stall the worker for 30–75s on an unfilletable geometry state.
+      if (selected.length <= 32 && !overRetryBudget()) {
+        try {
+          const specs = selected.map((e) => {
+            const mid = e.pointAt(0.5);
+            const s = e.start;
+            const en = e.end;
+            const dx = en.x - s.x;
+            const dy = en.y - s.y;
+            const dz = en.z - s.z;
+            const len = Math.hypot(dx, dy, dz) || 1;
+            return {
+              mx: mid.x,
+              my: mid.y,
+              mz: mid.z,
+              dir: [dx / len, dy / len, dz / len] as [number, number, number],
+            };
+          });
+          let cur = work;
+          let allApplied = true;
+          for (const sp of specs) {
+            if (overRetryBudget()) {
+              allApplied = false;
+              break;
             }
+            let bestEdge: Edge | null = null;
+            let bestDist = Infinity;
+            for (const cand of cur.edges()) {
+              const cm = cand.pointAt(0.5);
+              const d = Math.hypot(cm.x - sp.mx, cm.y - sp.my, cm.z - sp.mz);
+              const cs = cand.start;
+              const ce = cand.end;
+              const cdx = ce.x - cs.x;
+              const cdy = ce.y - cs.y;
+              const cdz = ce.z - cs.z;
+              const clen = Math.hypot(cdx, cdy, cdz) || 1;
+              const dot = Math.abs((cdx / clen) * sp.dir[0] + (cdy / clen) * sp.dir[1] + (cdz / clen) * sp.dir[2]);
+              if (dot > 0.95 && d < Math.max(radius * 0.75, 1.5) && d < bestDist) {
+                bestDist = d;
+                bestEdge = cand;
+              }
+            }
+            if (!bestEdge) {
+              allApplied = false;
+              break;
+            }
+            cur = cur.fillet([bestEdge], radius);
           }
-          if (!bestEdge) {
-            allApplied = false;
-            break;
-          }
-          cur = cur.fillet([bestEdge], radius);
+          if (allApplied && cur.isValid()) return cur;
+        } catch {
+          // Fall through to concave Boolean fallback or original error.
         }
-        if (allApplied && cur.isValid()) return cur;
-      } catch {
-        // Fall through to concave Boolean fallback or original error.
       }
     }
     const fallback =

@@ -17,7 +17,7 @@ import type { DocumentModel } from '../core/document/types';
  * `src/kernel/`) changes the geometry an existing design rebuilds to, without a Kernos
  * version bump, and add a `GEOMETRY_CHANGES` entry with the new epoch.
  */
-export const GEOMETRY_EPOCH = 13;
+export const GEOMETRY_EPOCH = 14;
 
 /** One release that changes the geometry some designs rebuild to. */
 export interface GeometryChange {
@@ -61,6 +61,7 @@ export const GEOMETRY_CHANGES: readonly GeometryChange[] = [
   { epoch: 11, features: ['solid.revolve', 'solid.fillet'], note: 'Fix tangent 360° cut revolves and add lofted rolling-ball fillet fallback for curved planar-face edges' },
   { epoch: 12, features: ['solid.extrude', 'solid.fillet', 'solid.chamfer'], note: 'Fix filleted boss and flange Push/Pull (convex-hull cap, hole preservation, flush concave trim) and warn-skip missing fillet/chamfer edges' },
   { epoch: 13, features: ['solid.fillet', 'solid.offsetFaces'], note: 'Add angled/cylindrical/concave-cap concave fillets, convex corner rollover caps, concave-cylinder arc fillets, and concave-fillet Push/Pull extensions' },
+  { epoch: 14, features: ['solid.extrude'], note: 'Preserve neighboring bosses and fillets on downward Push/Pull cuts and keep downstream fillet previews fast' },
 ];
 
 /** Installed Kernos (`@classcad/smlibwasm`) version, e.g. `0.6.79`. */

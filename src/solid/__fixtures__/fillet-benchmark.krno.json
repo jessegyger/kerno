@@ -1,0 +1,3947 @@
+{
+  "name": "fillet-benchmark",
+  "units": {
+    "angle": "deg",
+    "length": "mm"
+  },
+  "parameters": {},
+  "bodies": {
+    "body_housing": {
+      "color": "#ded8ce",
+      "id": "body_housing",
+      "name": "Housing",
+      "opacity": 1,
+      "visible": true
+    }
+  },
+  "features": [
+    {
+      "id": "sk_base",
+      "name": "Base Flange",
+      "params": {
+        "arcs": [],
+        "circles": [],
+        "constraints": {},
+        "dimensions": {},
+        "entities": {
+          "ln_base_0": {
+            "id": "ln_base_0",
+            "kind": "line",
+            "p1": "ln_base_0_p1",
+            "p2": "ln_base_0_p2"
+          },
+          "ln_base_0_p1": {
+            "id": "ln_base_0_p1",
+            "kind": "point",
+            "ownerId": "ln_base_0",
+            "x": -60,
+            "y": -40
+          },
+          "ln_base_0_p2": {
+            "id": "ln_base_0_p2",
+            "kind": "point",
+            "ownerId": "ln_base_0",
+            "x": 60,
+            "y": -40
+          },
+          "ln_base_1": {
+            "id": "ln_base_1",
+            "kind": "line",
+            "p1": "ln_base_1_p1",
+            "p2": "ln_base_1_p2"
+          },
+          "ln_base_1_p1": {
+            "id": "ln_base_1_p1",
+            "kind": "point",
+            "ownerId": "ln_base_1",
+            "x": 60,
+            "y": -40
+          },
+          "ln_base_1_p2": {
+            "id": "ln_base_1_p2",
+            "kind": "point",
+            "ownerId": "ln_base_1",
+            "x": 60,
+            "y": 40
+          },
+          "ln_base_2": {
+            "id": "ln_base_2",
+            "kind": "line",
+            "p1": "ln_base_2_p1",
+            "p2": "ln_base_2_p2"
+          },
+          "ln_base_2_p1": {
+            "id": "ln_base_2_p1",
+            "kind": "point",
+            "ownerId": "ln_base_2",
+            "x": 60,
+            "y": 40
+          },
+          "ln_base_2_p2": {
+            "id": "ln_base_2_p2",
+            "kind": "point",
+            "ownerId": "ln_base_2",
+            "x": -60,
+            "y": 40
+          },
+          "ln_base_3": {
+            "id": "ln_base_3",
+            "kind": "line",
+            "p1": "ln_base_3_p1",
+            "p2": "ln_base_3_p2"
+          },
+          "ln_base_3_p1": {
+            "id": "ln_base_3_p1",
+            "kind": "point",
+            "ownerId": "ln_base_3",
+            "x": -60,
+            "y": 40
+          },
+          "ln_base_3_p2": {
+            "id": "ln_base_3_p2",
+            "kind": "point",
+            "ownerId": "ln_base_3",
+            "x": -60,
+            "y": -40
+          }
+        },
+        "lines": [
+          {
+            "angle": {
+              "expr": "0 deg",
+              "unit": "angle"
+            },
+            "id": "ln_base_0",
+            "length": {
+              "expr": "120 mm",
+              "unit": "length"
+            },
+            "p1": "ln_base_0_p1",
+            "p2": "ln_base_0_p2",
+            "start": [
+              -60,
+              -40
+            ]
+          },
+          {
+            "angle": {
+              "expr": "90 deg",
+              "unit": "angle"
+            },
+            "id": "ln_base_1",
+            "length": {
+              "expr": "80 mm",
+              "unit": "length"
+            },
+            "p1": "ln_base_1_p1",
+            "p2": "ln_base_1_p2",
+            "start": [
+              60,
+              -40
+            ]
+          },
+          {
+            "angle": {
+              "expr": "180 deg",
+              "unit": "angle"
+            },
+            "id": "ln_base_2",
+            "length": {
+              "expr": "120 mm",
+              "unit": "length"
+            },
+            "p1": "ln_base_2_p1",
+            "p2": "ln_base_2_p2",
+            "start": [
+              60,
+              40
+            ]
+          },
+          {
+            "angle": {
+              "expr": "-90 deg",
+              "unit": "angle"
+            },
+            "id": "ln_base_3",
+            "length": {
+              "expr": "80 mm",
+              "unit": "length"
+            },
+            "p1": "ln_base_3_p1",
+            "p2": "ln_base_3_p2",
+            "start": [
+              -60,
+              40
+            ]
+          }
+        ],
+        "plane": "xy",
+        "preSolved": false,
+        "solved": {
+          "ln_base_0": [
+            -60,
+            -40,
+            60,
+            -40
+          ],
+          "ln_base_0_p1": [
+            -60,
+            -40
+          ],
+          "ln_base_0_p2": [
+            60,
+            -40
+          ],
+          "ln_base_1": [
+            60,
+            -40,
+            60,
+            40
+          ],
+          "ln_base_1_p1": [
+            60,
+            -40
+          ],
+          "ln_base_1_p2": [
+            60,
+            40
+          ],
+          "ln_base_2": [
+            60,
+            40,
+            -60,
+            40
+          ],
+          "ln_base_2_p1": [
+            60,
+            40
+          ],
+          "ln_base_2_p2": [
+            -60,
+            40
+          ],
+          "ln_base_3": [
+            -60,
+            40,
+            -60,
+            -40
+          ],
+          "ln_base_3_p1": [
+            -60,
+            40
+          ],
+          "ln_base_3_p2": [
+            -60,
+            -40
+          ]
+        },
+        "splines": []
+      },
+      "refs": {
+        "plane": {
+          "id": "dat_plane_xy",
+          "kind": "datum"
+        }
+      },
+      "status": "ok",
+      "suppressed": false,
+      "type": "sketch",
+      "typeVersion": 1,
+      "visible": false
+    },
+    {
+      "id": "ext_base",
+      "name": "Extrude Base",
+      "outputs": {
+        "bodies": [
+          "body_housing"
+        ]
+      },
+      "params": {
+        "body": "body_housing",
+        "distance": {
+          "expr": "14 mm",
+          "unit": "length"
+        },
+        "distance2": {
+          "expr": "0",
+          "unit": "length"
+        },
+        "operation": "new",
+        "profiles": [
+          {
+            "at": [
+              0,
+              0
+            ],
+            "lines": [
+              "ln_base_0",
+              "ln_base_1",
+              "ln_base_2",
+              "ln_base_3"
+            ],
+            "plane": "xy",
+            "sketch": "sk_base",
+            "sketches": [
+              "sk_base"
+            ]
+          }
+        ],
+        "span": "one"
+      },
+      "refs": {},
+      "status": "ok",
+      "suppressed": false,
+      "type": "solid.extrude",
+      "typeVersion": 1
+    },
+    {
+      "id": "fil_base_corners",
+      "name": "Base Corner Fillets",
+      "params": {
+        "radius": {
+          "expr": "12 mm",
+          "unit": "length"
+        }
+      },
+      "refs": {
+        "edges": [
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_base/xy.side.negX | ext_base/xy.side.negY}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                0,
+                0,
+                0,
+                1,
+                1,
+                1
+              ],
+              "centroid": [
+                -60,
+                -40,
+                7
+              ],
+              "entity": "edge",
+              "frame": [
+                0,
+                0,
+                0
+              ],
+              "geomType": "line",
+              "neighborNames": [],
+              "size": 10
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_base/xy.side.negX | ext_base/xy.side.posY}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                0,
+                0,
+                0,
+                1,
+                1,
+                1
+              ],
+              "centroid": [
+                -60,
+                40,
+                7
+              ],
+              "entity": "edge",
+              "frame": [
+                0,
+                0,
+                0
+              ],
+              "geomType": "line",
+              "neighborNames": [],
+              "size": 10
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_base/xy.side.negY | ext_base/xy.side.posX}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                0,
+                0,
+                0,
+                1,
+                1,
+                1
+              ],
+              "centroid": [
+                60,
+                -40,
+                7
+              ],
+              "entity": "edge",
+              "frame": [
+                0,
+                0,
+                0
+              ],
+              "geomType": "line",
+              "neighborNames": [],
+              "size": 10
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_base/xy.side.posX | ext_base/xy.side.posY}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                0,
+                0,
+                0,
+                1,
+                1,
+                1
+              ],
+              "centroid": [
+                60,
+                40,
+                7
+              ],
+              "entity": "edge",
+              "frame": [
+                0,
+                0,
+                0
+              ],
+              "geomType": "line",
+              "neighborNames": [],
+              "size": 10
+            }
+          }
+        ]
+      },
+      "status": "ok",
+      "suppressed": false,
+      "type": "solid.fillet",
+      "typeVersion": 1
+    },
+    {
+      "id": "sk_boss",
+      "name": "Central Housing",
+      "params": {
+        "arcs": [],
+        "circles": [],
+        "constraints": {},
+        "dimensions": {},
+        "entities": {
+          "ln_boss_0": {
+            "id": "ln_boss_0",
+            "kind": "line",
+            "p1": "ln_boss_0_p1",
+            "p2": "ln_boss_0_p2"
+          },
+          "ln_boss_0_p1": {
+            "id": "ln_boss_0_p1",
+            "kind": "point",
+            "ownerId": "ln_boss_0",
+            "x": -42,
+            "y": -24
+          },
+          "ln_boss_0_p2": {
+            "id": "ln_boss_0_p2",
+            "kind": "point",
+            "ownerId": "ln_boss_0",
+            "x": 26,
+            "y": -24
+          },
+          "ln_boss_1": {
+            "id": "ln_boss_1",
+            "kind": "line",
+            "p1": "ln_boss_1_p1",
+            "p2": "ln_boss_1_p2"
+          },
+          "ln_boss_1_p1": {
+            "id": "ln_boss_1_p1",
+            "kind": "point",
+            "ownerId": "ln_boss_1",
+            "x": 26,
+            "y": -24
+          },
+          "ln_boss_1_p2": {
+            "id": "ln_boss_1_p2",
+            "kind": "point",
+            "ownerId": "ln_boss_1",
+            "x": 26,
+            "y": 24
+          },
+          "ln_boss_2": {
+            "id": "ln_boss_2",
+            "kind": "line",
+            "p1": "ln_boss_2_p1",
+            "p2": "ln_boss_2_p2"
+          },
+          "ln_boss_2_p1": {
+            "id": "ln_boss_2_p1",
+            "kind": "point",
+            "ownerId": "ln_boss_2",
+            "x": 26,
+            "y": 24
+          },
+          "ln_boss_2_p2": {
+            "id": "ln_boss_2_p2",
+            "kind": "point",
+            "ownerId": "ln_boss_2",
+            "x": -42,
+            "y": 24
+          },
+          "ln_boss_3": {
+            "id": "ln_boss_3",
+            "kind": "line",
+            "p1": "ln_boss_3_p1",
+            "p2": "ln_boss_3_p2"
+          },
+          "ln_boss_3_p1": {
+            "id": "ln_boss_3_p1",
+            "kind": "point",
+            "ownerId": "ln_boss_3",
+            "x": -42,
+            "y": 24
+          },
+          "ln_boss_3_p2": {
+            "id": "ln_boss_3_p2",
+            "kind": "point",
+            "ownerId": "ln_boss_3",
+            "x": -42,
+            "y": -24
+          }
+        },
+        "lines": [
+          {
+            "angle": {
+              "expr": "0 deg",
+              "unit": "angle"
+            },
+            "id": "ln_boss_0",
+            "length": {
+              "expr": "68 mm",
+              "unit": "length"
+            },
+            "p1": "ln_boss_0_p1",
+            "p2": "ln_boss_0_p2",
+            "start": [
+              -42,
+              -24
+            ]
+          },
+          {
+            "angle": {
+              "expr": "90 deg",
+              "unit": "angle"
+            },
+            "id": "ln_boss_1",
+            "length": {
+              "expr": "48 mm",
+              "unit": "length"
+            },
+            "p1": "ln_boss_1_p1",
+            "p2": "ln_boss_1_p2",
+            "start": [
+              26,
+              -24
+            ]
+          },
+          {
+            "angle": {
+              "expr": "180 deg",
+              "unit": "angle"
+            },
+            "id": "ln_boss_2",
+            "length": {
+              "expr": "68 mm",
+              "unit": "length"
+            },
+            "p1": "ln_boss_2_p1",
+            "p2": "ln_boss_2_p2",
+            "start": [
+              26,
+              24
+            ]
+          },
+          {
+            "angle": {
+              "expr": "-90 deg",
+              "unit": "angle"
+            },
+            "id": "ln_boss_3",
+            "length": {
+              "expr": "48 mm",
+              "unit": "length"
+            },
+            "p1": "ln_boss_3_p1",
+            "p2": "ln_boss_3_p2",
+            "start": [
+              -42,
+              24
+            ]
+          }
+        ],
+        "plane": "xy",
+        "preSolved": false,
+        "solved": {
+          "ln_boss_0": [
+            -42,
+            -24,
+            26,
+            -24
+          ],
+          "ln_boss_0_p1": [
+            -42,
+            -24
+          ],
+          "ln_boss_0_p2": [
+            26,
+            -24
+          ],
+          "ln_boss_1": [
+            26,
+            -24,
+            26,
+            24
+          ],
+          "ln_boss_1_p1": [
+            26,
+            -24
+          ],
+          "ln_boss_1_p2": [
+            26,
+            24
+          ],
+          "ln_boss_2": [
+            26,
+            24,
+            -42,
+            24
+          ],
+          "ln_boss_2_p1": [
+            26,
+            24
+          ],
+          "ln_boss_2_p2": [
+            -42,
+            24
+          ],
+          "ln_boss_3": [
+            -42,
+            24,
+            -42,
+            -24
+          ],
+          "ln_boss_3_p1": [
+            -42,
+            24
+          ],
+          "ln_boss_3_p2": [
+            -42,
+            -24
+          ]
+        },
+        "splines": []
+      },
+      "refs": {
+        "plane": {
+          "id": "dat_plane_xy",
+          "kind": "datum"
+        }
+      },
+      "status": "ok",
+      "suppressed": false,
+      "type": "sketch",
+      "typeVersion": 1,
+      "visible": false
+    },
+    {
+      "id": "ext_boss",
+      "name": "Extrude Housing",
+      "outputs": {
+        "bodies": [
+          "body_housing"
+        ]
+      },
+      "params": {
+        "body": "body_housing",
+        "distance": {
+          "expr": "38 mm",
+          "unit": "length"
+        },
+        "distance2": {
+          "expr": "0",
+          "unit": "length"
+        },
+        "operation": "join",
+        "profiles": [
+          {
+            "at": [
+              -8,
+              0
+            ],
+            "lines": [
+              "ln_boss_0",
+              "ln_boss_1",
+              "ln_boss_2",
+              "ln_boss_3"
+            ],
+            "plane": "xy",
+            "sketch": "sk_boss",
+            "sketches": [
+              "sk_boss"
+            ]
+          }
+        ],
+        "span": "one"
+      },
+      "refs": {},
+      "status": "ok",
+      "suppressed": false,
+      "type": "solid.extrude",
+      "typeVersion": 1
+    },
+    {
+      "id": "fil_boss_corners",
+      "name": "Housing Corner Fillets",
+      "params": {
+        "radius": {
+          "expr": "8 mm",
+          "unit": "length"
+        }
+      },
+      "refs": {
+        "edges": [
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_boss/xy.side.negX | ext_boss/xy.side.negY}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                0,
+                0,
+                0,
+                1,
+                1,
+                1
+              ],
+              "centroid": [
+                -42,
+                -24,
+                26
+              ],
+              "entity": "edge",
+              "frame": [
+                0,
+                0,
+                0
+              ],
+              "geomType": "line",
+              "neighborNames": [],
+              "size": 10
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_boss/xy.side.negX | ext_boss/xy.side.posY}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                0,
+                0,
+                0,
+                1,
+                1,
+                1
+              ],
+              "centroid": [
+                -42,
+                24,
+                26
+              ],
+              "entity": "edge",
+              "frame": [
+                0,
+                0,
+                0
+              ],
+              "geomType": "line",
+              "neighborNames": [],
+              "size": 10
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_boss/xy.side.negY | ext_boss/xy.side.posX}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                0,
+                0,
+                0,
+                1,
+                1,
+                1
+              ],
+              "centroid": [
+                26,
+                -24,
+                26
+              ],
+              "entity": "edge",
+              "frame": [
+                0,
+                0,
+                0
+              ],
+              "geomType": "line",
+              "neighborNames": [],
+              "size": 10
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_boss/xy.side.posX | ext_boss/xy.side.posY}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                0,
+                0,
+                0,
+                1,
+                1,
+                1
+              ],
+              "centroid": [
+                26,
+                24,
+                26
+              ],
+              "entity": "edge",
+              "frame": [
+                0,
+                0,
+                0
+              ],
+              "geomType": "line",
+              "neighborNames": [],
+              "size": 10
+            }
+          }
+        ]
+      },
+      "status": "ok",
+      "suppressed": false,
+      "type": "solid.fillet",
+      "typeVersion": 1
+    },
+    {
+      "id": "sk_cyl",
+      "name": "Bearing Boss",
+      "params": {
+        "arcs": [],
+        "circles": [
+          {
+            "center": [
+              38,
+              0
+            ],
+            "centerId": "cir_boss_c",
+            "id": "cir_boss",
+            "radius": {
+              "expr": "16 mm",
+              "unit": "length"
+            }
+          }
+        ],
+        "constraints": {},
+        "dimensions": {},
+        "entities": {
+          "cir_boss": {
+            "center": "cir_boss_c",
+            "id": "cir_boss",
+            "kind": "circle",
+            "radius": 16
+          },
+          "cir_boss_c": {
+            "id": "cir_boss_c",
+            "kind": "point",
+            "ownerId": "cir_boss",
+            "x": 38,
+            "y": 0
+          }
+        },
+        "lines": [],
+        "plane": "xy",
+        "preSolved": false,
+        "solved": {
+          "cir_boss": [
+            38,
+            0,
+            16
+          ],
+          "cir_boss_c": [
+            38,
+            0
+          ]
+        },
+        "splines": []
+      },
+      "refs": {
+        "plane": {
+          "id": "dat_plane_xy",
+          "kind": "datum"
+        }
+      },
+      "status": "ok",
+      "suppressed": false,
+      "type": "sketch",
+      "typeVersion": 1,
+      "visible": false
+    },
+    {
+      "id": "ext_cyl",
+      "name": "Extrude Bearing Boss",
+      "outputs": {
+        "bodies": [
+          "body_housing"
+        ]
+      },
+      "params": {
+        "body": "body_housing",
+        "distance": {
+          "expr": "32 mm",
+          "unit": "length"
+        },
+        "distance2": {
+          "expr": "0",
+          "unit": "length"
+        },
+        "operation": "join",
+        "profiles": [
+          {
+            "at": [
+              38,
+              0
+            ],
+            "lines": [
+              "cir_boss"
+            ],
+            "plane": "xy",
+            "sketch": "sk_cyl",
+            "sketches": [
+              "sk_cyl"
+            ]
+          }
+        ],
+        "span": "one"
+      },
+      "refs": {},
+      "status": "ok",
+      "suppressed": false,
+      "type": "solid.extrude",
+      "typeVersion": 1
+    },
+    {
+      "id": "sk_rib",
+      "name": "Bridge Rib",
+      "params": {
+        "arcs": [],
+        "circles": [],
+        "constraints": {},
+        "dimensions": {},
+        "entities": {
+          "ln_rib_0": {
+            "id": "ln_rib_0",
+            "kind": "line",
+            "p1": "ln_rib_0_p1",
+            "p2": "ln_rib_0_p2"
+          },
+          "ln_rib_0_p1": {
+            "id": "ln_rib_0_p1",
+            "kind": "point",
+            "ownerId": "ln_rib_0",
+            "x": 18,
+            "y": -6
+          },
+          "ln_rib_0_p2": {
+            "id": "ln_rib_0_p2",
+            "kind": "point",
+            "ownerId": "ln_rib_0",
+            "x": 40,
+            "y": -6
+          },
+          "ln_rib_1": {
+            "id": "ln_rib_1",
+            "kind": "line",
+            "p1": "ln_rib_1_p1",
+            "p2": "ln_rib_1_p2"
+          },
+          "ln_rib_1_p1": {
+            "id": "ln_rib_1_p1",
+            "kind": "point",
+            "ownerId": "ln_rib_1",
+            "x": 40,
+            "y": -6
+          },
+          "ln_rib_1_p2": {
+            "id": "ln_rib_1_p2",
+            "kind": "point",
+            "ownerId": "ln_rib_1",
+            "x": 40,
+            "y": 6
+          },
+          "ln_rib_2": {
+            "id": "ln_rib_2",
+            "kind": "line",
+            "p1": "ln_rib_2_p1",
+            "p2": "ln_rib_2_p2"
+          },
+          "ln_rib_2_p1": {
+            "id": "ln_rib_2_p1",
+            "kind": "point",
+            "ownerId": "ln_rib_2",
+            "x": 40,
+            "y": 6
+          },
+          "ln_rib_2_p2": {
+            "id": "ln_rib_2_p2",
+            "kind": "point",
+            "ownerId": "ln_rib_2",
+            "x": 18,
+            "y": 6
+          },
+          "ln_rib_3": {
+            "id": "ln_rib_3",
+            "kind": "line",
+            "p1": "ln_rib_3_p1",
+            "p2": "ln_rib_3_p2"
+          },
+          "ln_rib_3_p1": {
+            "id": "ln_rib_3_p1",
+            "kind": "point",
+            "ownerId": "ln_rib_3",
+            "x": 18,
+            "y": 6
+          },
+          "ln_rib_3_p2": {
+            "id": "ln_rib_3_p2",
+            "kind": "point",
+            "ownerId": "ln_rib_3",
+            "x": 18,
+            "y": -6
+          }
+        },
+        "lines": [
+          {
+            "angle": {
+              "expr": "0 deg",
+              "unit": "angle"
+            },
+            "id": "ln_rib_0",
+            "length": {
+              "expr": "22 mm",
+              "unit": "length"
+            },
+            "p1": "ln_rib_0_p1",
+            "p2": "ln_rib_0_p2",
+            "start": [
+              18,
+              -6
+            ]
+          },
+          {
+            "angle": {
+              "expr": "90 deg",
+              "unit": "angle"
+            },
+            "id": "ln_rib_1",
+            "length": {
+              "expr": "12 mm",
+              "unit": "length"
+            },
+            "p1": "ln_rib_1_p1",
+            "p2": "ln_rib_1_p2",
+            "start": [
+              40,
+              -6
+            ]
+          },
+          {
+            "angle": {
+              "expr": "180 deg",
+              "unit": "angle"
+            },
+            "id": "ln_rib_2",
+            "length": {
+              "expr": "22 mm",
+              "unit": "length"
+            },
+            "p1": "ln_rib_2_p1",
+            "p2": "ln_rib_2_p2",
+            "start": [
+              40,
+              6
+            ]
+          },
+          {
+            "angle": {
+              "expr": "-90 deg",
+              "unit": "angle"
+            },
+            "id": "ln_rib_3",
+            "length": {
+              "expr": "12 mm",
+              "unit": "length"
+            },
+            "p1": "ln_rib_3_p1",
+            "p2": "ln_rib_3_p2",
+            "start": [
+              18,
+              6
+            ]
+          }
+        ],
+        "plane": "xy",
+        "preSolved": false,
+        "solved": {
+          "ln_rib_0": [
+            18,
+            -6,
+            40,
+            -6
+          ],
+          "ln_rib_0_p1": [
+            18,
+            -6
+          ],
+          "ln_rib_0_p2": [
+            40,
+            -6
+          ],
+          "ln_rib_1": [
+            40,
+            -6,
+            40,
+            6
+          ],
+          "ln_rib_1_p1": [
+            40,
+            -6
+          ],
+          "ln_rib_1_p2": [
+            40,
+            6
+          ],
+          "ln_rib_2": [
+            40,
+            6,
+            18,
+            6
+          ],
+          "ln_rib_2_p1": [
+            40,
+            6
+          ],
+          "ln_rib_2_p2": [
+            18,
+            6
+          ],
+          "ln_rib_3": [
+            18,
+            6,
+            18,
+            -6
+          ],
+          "ln_rib_3_p1": [
+            18,
+            6
+          ],
+          "ln_rib_3_p2": [
+            18,
+            -6
+          ]
+        },
+        "splines": []
+      },
+      "refs": {
+        "plane": {
+          "id": "dat_plane_xy",
+          "kind": "datum"
+        }
+      },
+      "status": "ok",
+      "suppressed": false,
+      "type": "sketch",
+      "typeVersion": 1,
+      "visible": false
+    },
+    {
+      "id": "ext_rib",
+      "name": "Extrude Rib",
+      "outputs": {
+        "bodies": [
+          "body_housing"
+        ]
+      },
+      "params": {
+        "body": "body_housing",
+        "distance": {
+          "expr": "24 mm",
+          "unit": "length"
+        },
+        "distance2": {
+          "expr": "0",
+          "unit": "length"
+        },
+        "operation": "join",
+        "profiles": [
+          {
+            "at": [
+              29,
+              0
+            ],
+            "lines": [
+              "ln_rib_0",
+              "ln_rib_1",
+              "ln_rib_2",
+              "ln_rib_3"
+            ],
+            "plane": "xy",
+            "sketch": "sk_rib",
+            "sketches": [
+              "sk_rib"
+            ]
+          }
+        ],
+        "span": "one"
+      },
+      "refs": {},
+      "status": "ok",
+      "suppressed": false,
+      "type": "solid.extrude",
+      "typeVersion": 1
+    },
+    {
+      "id": "sk_pocket",
+      "name": "Center Pocket",
+      "params": {
+        "arcs": [],
+        "circles": [],
+        "constraints": {},
+        "dimensions": {},
+        "entities": {
+          "ln_pkt_0": {
+            "id": "ln_pkt_0",
+            "kind": "line",
+            "p1": "ln_pkt_0_p1",
+            "p2": "ln_pkt_0_p2"
+          },
+          "ln_pkt_0_p1": {
+            "id": "ln_pkt_0_p1",
+            "kind": "point",
+            "ownerId": "ln_pkt_0",
+            "x": -32,
+            "y": -14
+          },
+          "ln_pkt_0_p2": {
+            "id": "ln_pkt_0_p2",
+            "kind": "point",
+            "ownerId": "ln_pkt_0",
+            "x": 16,
+            "y": -14
+          },
+          "ln_pkt_1": {
+            "id": "ln_pkt_1",
+            "kind": "line",
+            "p1": "ln_pkt_1_p1",
+            "p2": "ln_pkt_1_p2"
+          },
+          "ln_pkt_1_p1": {
+            "id": "ln_pkt_1_p1",
+            "kind": "point",
+            "ownerId": "ln_pkt_1",
+            "x": 16,
+            "y": -14
+          },
+          "ln_pkt_1_p2": {
+            "id": "ln_pkt_1_p2",
+            "kind": "point",
+            "ownerId": "ln_pkt_1",
+            "x": 16,
+            "y": 14
+          },
+          "ln_pkt_2": {
+            "id": "ln_pkt_2",
+            "kind": "line",
+            "p1": "ln_pkt_2_p1",
+            "p2": "ln_pkt_2_p2"
+          },
+          "ln_pkt_2_p1": {
+            "id": "ln_pkt_2_p1",
+            "kind": "point",
+            "ownerId": "ln_pkt_2",
+            "x": 16,
+            "y": 14
+          },
+          "ln_pkt_2_p2": {
+            "id": "ln_pkt_2_p2",
+            "kind": "point",
+            "ownerId": "ln_pkt_2",
+            "x": -32,
+            "y": 14
+          },
+          "ln_pkt_3": {
+            "id": "ln_pkt_3",
+            "kind": "line",
+            "p1": "ln_pkt_3_p1",
+            "p2": "ln_pkt_3_p2"
+          },
+          "ln_pkt_3_p1": {
+            "id": "ln_pkt_3_p1",
+            "kind": "point",
+            "ownerId": "ln_pkt_3",
+            "x": -32,
+            "y": 14
+          },
+          "ln_pkt_3_p2": {
+            "id": "ln_pkt_3_p2",
+            "kind": "point",
+            "ownerId": "ln_pkt_3",
+            "x": -32,
+            "y": -14
+          }
+        },
+        "lines": [
+          {
+            "angle": {
+              "expr": "0 deg",
+              "unit": "angle"
+            },
+            "id": "ln_pkt_0",
+            "length": {
+              "expr": "48 mm",
+              "unit": "length"
+            },
+            "p1": "ln_pkt_0_p1",
+            "p2": "ln_pkt_0_p2",
+            "start": [
+              -32,
+              -14
+            ]
+          },
+          {
+            "angle": {
+              "expr": "90 deg",
+              "unit": "angle"
+            },
+            "id": "ln_pkt_1",
+            "length": {
+              "expr": "28 mm",
+              "unit": "length"
+            },
+            "p1": "ln_pkt_1_p1",
+            "p2": "ln_pkt_1_p2",
+            "start": [
+              16,
+              -14
+            ]
+          },
+          {
+            "angle": {
+              "expr": "180 deg",
+              "unit": "angle"
+            },
+            "id": "ln_pkt_2",
+            "length": {
+              "expr": "48 mm",
+              "unit": "length"
+            },
+            "p1": "ln_pkt_2_p1",
+            "p2": "ln_pkt_2_p2",
+            "start": [
+              16,
+              14
+            ]
+          },
+          {
+            "angle": {
+              "expr": "-90 deg",
+              "unit": "angle"
+            },
+            "id": "ln_pkt_3",
+            "length": {
+              "expr": "28 mm",
+              "unit": "length"
+            },
+            "p1": "ln_pkt_3_p1",
+            "p2": "ln_pkt_3_p2",
+            "start": [
+              -32,
+              14
+            ]
+          }
+        ],
+        "placement": {
+          "normal": [
+            0,
+            0,
+            1
+          ],
+          "origin": [
+            0,
+            0,
+            38
+          ],
+          "x": [
+            1,
+            0,
+            0
+          ],
+          "y": [
+            0,
+            1,
+            0
+          ]
+        },
+        "plane": "xy",
+        "preSolved": false,
+        "solved": {
+          "ln_pkt_0": [
+            -32,
+            -14,
+            16,
+            -14
+          ],
+          "ln_pkt_0_p1": [
+            -32,
+            -14
+          ],
+          "ln_pkt_0_p2": [
+            16,
+            -14
+          ],
+          "ln_pkt_1": [
+            16,
+            -14,
+            16,
+            14
+          ],
+          "ln_pkt_1_p1": [
+            16,
+            -14
+          ],
+          "ln_pkt_1_p2": [
+            16,
+            14
+          ],
+          "ln_pkt_2": [
+            16,
+            14,
+            -32,
+            14
+          ],
+          "ln_pkt_2_p1": [
+            16,
+            14
+          ],
+          "ln_pkt_2_p2": [
+            -32,
+            14
+          ],
+          "ln_pkt_3": [
+            -32,
+            14,
+            -32,
+            -14
+          ],
+          "ln_pkt_3_p1": [
+            -32,
+            14
+          ],
+          "ln_pkt_3_p2": [
+            -32,
+            -14
+          ]
+        },
+        "splines": []
+      },
+      "refs": {},
+      "status": "ok",
+      "suppressed": false,
+      "type": "sketch",
+      "typeVersion": 1,
+      "visible": false
+    },
+    {
+      "id": "ext_pocket",
+      "name": "Cut Center Pocket",
+      "outputs": {
+        "bodies": [
+          "body_housing"
+        ]
+      },
+      "params": {
+        "body": "body_housing",
+        "distance": {
+          "expr": "-20 mm",
+          "unit": "length"
+        },
+        "distance2": {
+          "expr": "0",
+          "unit": "length"
+        },
+        "operation": "cut",
+        "profiles": [
+          {
+            "at": [
+              -8,
+              0
+            ],
+            "lines": [
+              "ln_pkt_0",
+              "ln_pkt_1",
+              "ln_pkt_2",
+              "ln_pkt_3"
+            ],
+            "placement": {
+              "normal": [
+                0,
+                0,
+                1
+              ],
+              "origin": [
+                0,
+                0,
+                38
+              ],
+              "x": [
+                1,
+                0,
+                0
+              ],
+              "y": [
+                0,
+                1,
+                0
+              ]
+            },
+            "plane": "xy",
+            "sketch": "sk_pocket",
+            "sketches": [
+              "sk_pocket"
+            ]
+          }
+        ],
+        "span": "one"
+      },
+      "refs": {},
+      "status": "ok",
+      "suppressed": false,
+      "type": "solid.extrude",
+      "typeVersion": 1
+    },
+    {
+      "id": "sk_holes",
+      "name": "Mounting Holes & Bore",
+      "params": {
+        "arcs": [],
+        "circles": [
+          {
+            "center": [
+              -48,
+              -28
+            ],
+            "centerId": "cir_h1_c",
+            "id": "cir_h1",
+            "radius": {
+              "expr": "4 mm",
+              "unit": "length"
+            }
+          },
+          {
+            "center": [
+              48,
+              -28
+            ],
+            "centerId": "cir_h2_c",
+            "id": "cir_h2",
+            "radius": {
+              "expr": "4 mm",
+              "unit": "length"
+            }
+          },
+          {
+            "center": [
+              48,
+              28
+            ],
+            "centerId": "cir_h3_c",
+            "id": "cir_h3",
+            "radius": {
+              "expr": "4 mm",
+              "unit": "length"
+            }
+          },
+          {
+            "center": [
+              -48,
+              28
+            ],
+            "centerId": "cir_h4_c",
+            "id": "cir_h4",
+            "radius": {
+              "expr": "4 mm",
+              "unit": "length"
+            }
+          },
+          {
+            "center": [
+              38,
+              0
+            ],
+            "centerId": "cir_bore_c",
+            "id": "cir_bore",
+            "radius": {
+              "expr": "8 mm",
+              "unit": "length"
+            }
+          }
+        ],
+        "constraints": {},
+        "dimensions": {},
+        "entities": {
+          "cir_bore": {
+            "center": "cir_bore_c",
+            "id": "cir_bore",
+            "kind": "circle",
+            "radius": 8
+          },
+          "cir_bore_c": {
+            "id": "cir_bore_c",
+            "kind": "point",
+            "ownerId": "cir_bore",
+            "x": 38,
+            "y": 0
+          },
+          "cir_h1": {
+            "center": "cir_h1_c",
+            "id": "cir_h1",
+            "kind": "circle",
+            "radius": 4
+          },
+          "cir_h1_c": {
+            "id": "cir_h1_c",
+            "kind": "point",
+            "ownerId": "cir_h1",
+            "x": -48,
+            "y": -28
+          },
+          "cir_h2": {
+            "center": "cir_h2_c",
+            "id": "cir_h2",
+            "kind": "circle",
+            "radius": 4
+          },
+          "cir_h2_c": {
+            "id": "cir_h2_c",
+            "kind": "point",
+            "ownerId": "cir_h2",
+            "x": 48,
+            "y": -28
+          },
+          "cir_h3": {
+            "center": "cir_h3_c",
+            "id": "cir_h3",
+            "kind": "circle",
+            "radius": 4
+          },
+          "cir_h3_c": {
+            "id": "cir_h3_c",
+            "kind": "point",
+            "ownerId": "cir_h3",
+            "x": 48,
+            "y": 28
+          },
+          "cir_h4": {
+            "center": "cir_h4_c",
+            "id": "cir_h4",
+            "kind": "circle",
+            "radius": 4
+          },
+          "cir_h4_c": {
+            "id": "cir_h4_c",
+            "kind": "point",
+            "ownerId": "cir_h4",
+            "x": -48,
+            "y": 28
+          }
+        },
+        "lines": [],
+        "plane": "xy",
+        "preSolved": false,
+        "solved": {
+          "cir_bore": [
+            38,
+            0,
+            8
+          ],
+          "cir_bore_c": [
+            38,
+            0
+          ],
+          "cir_h1": [
+            -48,
+            -28,
+            4
+          ],
+          "cir_h1_c": [
+            -48,
+            -28
+          ],
+          "cir_h2": [
+            48,
+            -28,
+            4
+          ],
+          "cir_h2_c": [
+            48,
+            -28
+          ],
+          "cir_h3": [
+            48,
+            28,
+            4
+          ],
+          "cir_h3_c": [
+            48,
+            28
+          ],
+          "cir_h4": [
+            -48,
+            28,
+            4
+          ],
+          "cir_h4_c": [
+            -48,
+            28
+          ]
+        },
+        "splines": []
+      },
+      "refs": {
+        "plane": {
+          "id": "dat_plane_xy",
+          "kind": "datum"
+        }
+      },
+      "status": "ok",
+      "suppressed": false,
+      "type": "sketch",
+      "typeVersion": 1,
+      "visible": false
+    },
+    {
+      "id": "ext_holes",
+      "name": "Cut Through Holes",
+      "outputs": {
+        "bodies": [
+          "body_housing"
+        ]
+      },
+      "params": {
+        "body": "body_housing",
+        "distance": {
+          "expr": "44 mm",
+          "unit": "length"
+        },
+        "distance2": {
+          "expr": "0",
+          "unit": "length"
+        },
+        "operation": "cut",
+        "profiles": [
+          {
+            "at": [
+              -48,
+              -28
+            ],
+            "lines": [
+              "cir_h1"
+            ],
+            "plane": "xy",
+            "sketch": "sk_holes",
+            "sketches": [
+              "sk_holes"
+            ]
+          },
+          {
+            "at": [
+              48,
+              -28
+            ],
+            "lines": [
+              "cir_h2"
+            ],
+            "plane": "xy",
+            "sketch": "sk_holes",
+            "sketches": [
+              "sk_holes"
+            ]
+          },
+          {
+            "at": [
+              48,
+              28
+            ],
+            "lines": [
+              "cir_h3"
+            ],
+            "plane": "xy",
+            "sketch": "sk_holes",
+            "sketches": [
+              "sk_holes"
+            ]
+          },
+          {
+            "at": [
+              -48,
+              28
+            ],
+            "lines": [
+              "cir_h4"
+            ],
+            "plane": "xy",
+            "sketch": "sk_holes",
+            "sketches": [
+              "sk_holes"
+            ]
+          },
+          {
+            "at": [
+              38,
+              0
+            ],
+            "lines": [
+              "cir_bore"
+            ],
+            "plane": "xy",
+            "sketch": "sk_holes",
+            "sketches": [
+              "sk_holes"
+            ]
+          }
+        ],
+        "span": "one",
+        "startOffset": -2
+      },
+      "refs": {},
+      "status": "ok",
+      "suppressed": false,
+      "type": "solid.extrude",
+      "typeVersion": 1
+    },
+    {
+      "id": "feat_c812f450-0d90-496e-bd6d-3e776b8266a0",
+      "name": "Fillet 1",
+      "params": {
+        "radius": {
+          "expr": "1",
+          "unit": "length"
+        }
+      },
+      "refs": {
+        "edges": [
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_base/xy.cap.start | ext_base/xy.side.negX}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -61,
+                -0.9999999999999876,
+                -1,
+                -59,
+                1.0000000000000124,
+                1
+              ],
+              "centroid": [
+                -60,
+                1.2434497875801753e-14,
+                0
+              ],
+              "entity": "edge",
+              "frame": [
+                -60,
+                1.2434497875801753e-14,
+                0
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_base/xy.cap.start",
+                "ext_base/xy.side.negX"
+              ],
+              "size": 56
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_base/xy.cap.start | ext_base/xy.side.negY}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -1.000000000000007,
+                -41,
+                -1,
+                0.9999999999999929,
+                -39,
+                1
+              ],
+              "centroid": [
+                -7.105427357601002e-15,
+                -40,
+                0
+              ],
+              "entity": "edge",
+              "frame": [
+                -7.105427357601002e-15,
+                -40,
+                0
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_base/xy.cap.start",
+                "ext_base/xy.side.negY"
+              ],
+              "size": 95.99999999999999
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_base/xy.cap.start | ext_base/xy.side.posX}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                59,
+                -1,
+                -1,
+                61,
+                1,
+                1
+              ],
+              "centroid": [
+                60,
+                0,
+                0
+              ],
+              "entity": "edge",
+              "frame": [
+                60,
+                0,
+                0
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_base/xy.cap.start",
+                "ext_base/xy.side.posX"
+              ],
+              "size": 56
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_base/xy.cap.start | ext_base/xy.side.posY}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -0.9999999999999929,
+                39.00000000000001,
+                -1,
+                1.000000000000007,
+                41.00000000000001,
+                1
+              ],
+              "centroid": [
+                7.105427357601002e-15,
+                40.00000000000001,
+                0
+              ],
+              "entity": "edge",
+              "frame": [
+                7.105427357601002e-15,
+                40.00000000000001,
+                0
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_base/xy.cap.start",
+                "ext_base/xy.side.posY"
+              ],
+              "size": 96
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_base/xy.cap.start | ext_holes/xy.side.cir_bore}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                29.000000000000007,
+                -0.9999999999999966,
+                -1,
+                31.000000000000007,
+                1.0000000000000036,
+                1
+              ],
+              "centroid": [
+                30.000000000000007,
+                3.480121601873393e-15,
+                0
+              ],
+              "entity": "edge",
+              "frame": [
+                30.000000000000007,
+                3.480121601873393e-15,
+                0
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "ext_base/xy.cap.start",
+                "ext_holes/xy.side.cir_bore"
+              ],
+              "size": 50.26548245743669
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_base/xy.cap.start | ext_holes/xy.side.cir_h1}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -53.00000000000004,
+                -29.00000000000004,
+                -1,
+                -51.00000000000004,
+                -27.00000000000004,
+                1
+              ],
+              "centroid": [
+                -52.00000000000004,
+                -28.00000000000004,
+                0
+              ],
+              "entity": "edge",
+              "frame": [
+                -52.00000000000004,
+                -28.00000000000004,
+                0
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "ext_base/xy.cap.start",
+                "ext_holes/xy.side.cir_h1"
+              ],
+              "size": 25.132741228718345
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_base/xy.cap.start | ext_holes/xy.side.cir_h2}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                43.000000000000036,
+                -29.000000000000046,
+                -1,
+                45.000000000000036,
+                -27.000000000000046,
+                1
+              ],
+              "centroid": [
+                44.000000000000036,
+                -28.000000000000046,
+                0
+              ],
+              "entity": "edge",
+              "frame": [
+                44.000000000000036,
+                -28.000000000000046,
+                0
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "ext_base/xy.cap.start",
+                "ext_holes/xy.side.cir_h2"
+              ],
+              "size": 25.132741228718338
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_base/xy.cap.start | ext_holes/xy.side.cir_h3}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                43.00000000000003,
+                27.000000000000032,
+                -1,
+                45.00000000000003,
+                29.000000000000032,
+                1
+              ],
+              "centroid": [
+                44.00000000000003,
+                28.000000000000032,
+                0
+              ],
+              "entity": "edge",
+              "frame": [
+                44.00000000000003,
+                28.000000000000032,
+                0
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "ext_base/xy.cap.start",
+                "ext_holes/xy.side.cir_h3"
+              ],
+              "size": 25.13274122871834
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_base/xy.cap.start | ext_holes/xy.side.cir_h4}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -53.00000000000004,
+                27.000000000000046,
+                -1,
+                -51.00000000000004,
+                29.000000000000046,
+                1
+              ],
+              "centroid": [
+                -52.00000000000004,
+                28.000000000000046,
+                0
+              ],
+              "entity": "edge",
+              "frame": [
+                -52.00000000000004,
+                28.000000000000046,
+                0
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "ext_base/xy.cap.start",
+                "ext_holes/xy.side.cir_h4"
+              ],
+              "size": 25.13274122871836
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_base/xy.cap.start | fil_base_corners/blend(ext_base/xy.side.negX+ext_base/xy.side.negY)}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -57.485281374238575,
+                -37.485281374238575,
+                -1,
+                -55.485281374238575,
+                -35.485281374238575,
+                1
+              ],
+              "centroid": [
+                -56.485281374238575,
+                -36.485281374238575,
+                0
+              ],
+              "entity": "edge",
+              "frame": [
+                -56.485281374238575,
+                -36.485281374238575,
+                0
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "ext_base/xy.cap.start",
+                "fil_base_corners/blend(ext_base/xy.side.negX+ext_base/xy.side.negY)"
+              ],
+              "size": 18.84955592153876
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_base/xy.cap.start | fil_base_corners/blend(ext_base/xy.side.negX+ext_base/xy.side.posY)}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -57.48528137423857,
+                35.48528137423859,
+                -0.9999999999999988,
+                -55.48528137423857,
+                37.48528137423859,
+                1.0000000000000013
+              ],
+              "centroid": [
+                -56.48528137423857,
+                36.48528137423859,
+                1.2560739669470213e-15
+              ],
+              "entity": "edge",
+              "frame": [
+                -56.48528137423857,
+                36.48528137423859,
+                1.2560739669470213e-15
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "ext_base/xy.cap.start",
+                "fil_base_corners/blend(ext_base/xy.side.negX+ext_base/xy.side.posY)"
+              ],
+              "size": 18.84955592153876
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_base/xy.cap.start | fil_base_corners/blend(ext_base/xy.side.negY+ext_base/xy.side.posX)}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                55.48528137423857,
+                -37.48528137423857,
+                -1,
+                57.48528137423857,
+                -35.48528137423857,
+                1
+              ],
+              "centroid": [
+                56.48528137423857,
+                -36.48528137423857,
+                0
+              ],
+              "entity": "edge",
+              "frame": [
+                56.48528137423857,
+                -36.48528137423857,
+                0
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "ext_base/xy.cap.start",
+                "fil_base_corners/blend(ext_base/xy.side.negY+ext_base/xy.side.posX)"
+              ],
+              "size": 18.849555921538766
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_base/xy.cap.start | fil_base_corners/blend(ext_base/xy.side.posX+ext_base/xy.side.posY)}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                55.48528137423859,
+                35.485281374238575,
+                -1,
+                57.48528137423859,
+                37.485281374238575,
+                1
+              ],
+              "centroid": [
+                56.48528137423859,
+                36.485281374238575,
+                0
+              ],
+              "entity": "edge",
+              "frame": [
+                56.48528137423859,
+                36.485281374238575,
+                0
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "ext_base/xy.cap.start",
+                "fil_base_corners/blend(ext_base/xy.side.posX+ext_base/xy.side.posY)"
+              ],
+              "size": 18.849555921538766
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_boss/xy.cap.end | ext_boss/xy.side.negX}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -43,
+                -0.9999999999999929,
+                37,
+                -41,
+                1.000000000000007,
+                39
+              ],
+              "centroid": [
+                -42,
+                7.105427357601002e-15,
+                38
+              ],
+              "entity": "edge",
+              "frame": [
+                -42,
+                7.105427357601002e-15,
+                38
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_boss/xy.cap.end",
+                "ext_boss/xy.side.negX"
+              ],
+              "size": 32
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_boss/xy.cap.end | ext_boss/xy.side.negY}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -8.999999999999996,
+                -25,
+                37,
+                -6.9999999999999964,
+                -23,
+                39
+              ],
+              "centroid": [
+                -7.9999999999999964,
+                -24,
+                38
+              ],
+              "entity": "edge",
+              "frame": [
+                -7.9999999999999964,
+                -24,
+                38
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_boss/xy.cap.end",
+                "ext_boss/xy.side.negY"
+              ],
+              "size": 52.00000000000001
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_boss/xy.cap.end | ext_boss/xy.side.posX}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                25,
+                -1,
+                37,
+                27,
+                1,
+                39
+              ],
+              "centroid": [
+                26,
+                0,
+                38
+              ],
+              "entity": "edge",
+              "frame": [
+                26,
+                0,
+                38
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_boss/xy.cap.end",
+                "ext_boss/xy.side.posX"
+              ],
+              "size": 32
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_boss/xy.cap.end | ext_boss/xy.side.posY}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -8.999999999999998,
+                23.000000000000004,
+                37,
+                -6.999999999999998,
+                25.000000000000004,
+                39
+              ],
+              "centroid": [
+                -7.999999999999998,
+                24.000000000000004,
+                38
+              ],
+              "entity": "edge",
+              "frame": [
+                -7.999999999999998,
+                24.000000000000004,
+                38
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_boss/xy.cap.end",
+                "ext_boss/xy.side.posY"
+              ],
+              "size": 52
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_boss/xy.cap.end | fil_boss_corners/blend(ext_boss/xy.side.negX+ext_boss/xy.side.negY)}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -40.656854249492376,
+                -22.65685424949239,
+                37,
+                -38.656854249492376,
+                -20.65685424949239,
+                39
+              ],
+              "centroid": [
+                -39.656854249492376,
+                -21.65685424949239,
+                38
+              ],
+              "entity": "edge",
+              "frame": [
+                -39.656854249492376,
+                -21.65685424949239,
+                38
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "ext_boss/xy.cap.end",
+                "fil_boss_corners/blend(ext_boss/xy.side.negX+ext_boss/xy.side.negY)"
+              ],
+              "size": 12.566370614359148
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_boss/xy.cap.end | fil_boss_corners/blend(ext_boss/xy.side.negX+ext_boss/xy.side.posY)}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -40.65685424949239,
+                20.656854249492383,
+                36.99999999999999,
+                -38.65685424949239,
+                22.656854249492383,
+                38.99999999999999
+              ],
+              "centroid": [
+                -39.65685424949239,
+                21.656854249492383,
+                37.99999999999999
+              ],
+              "entity": "edge",
+              "frame": [
+                -39.65685424949239,
+                21.656854249492383,
+                37.99999999999999
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "ext_boss/xy.cap.end",
+                "fil_boss_corners/blend(ext_boss/xy.side.negX+ext_boss/xy.side.posY)"
+              ],
+              "size": 12.56637061435917
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_boss/xy.cap.end | fil_boss_corners/blend(ext_boss/xy.side.negY+ext_boss/xy.side.posX)}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                22.656854249492383,
+                -22.656854249492383,
+                37.00000000000001,
+                24.656854249492383,
+                -20.656854249492383,
+                39.00000000000001
+              ],
+              "centroid": [
+                23.656854249492383,
+                -21.656854249492383,
+                38.00000000000001
+              ],
+              "entity": "edge",
+              "frame": [
+                23.656854249492383,
+                -21.656854249492383,
+                38.00000000000001
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "ext_boss/xy.cap.end",
+                "fil_boss_corners/blend(ext_boss/xy.side.negY+ext_boss/xy.side.posX)"
+              ],
+              "size": 12.566370614359176
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_boss/xy.cap.end | fil_boss_corners/blend(ext_boss/xy.side.posX+ext_boss/xy.side.posY)}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                22.65685424949239,
+                20.65685424949238,
+                37.00000000000001,
+                24.65685424949239,
+                22.65685424949238,
+                39.00000000000001
+              ],
+              "centroid": [
+                23.65685424949239,
+                21.65685424949238,
+                38.00000000000001
+              ],
+              "entity": "edge",
+              "frame": [
+                23.65685424949239,
+                21.65685424949238,
+                38.00000000000001
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "ext_boss/xy.cap.end",
+                "fil_boss_corners/blend(ext_boss/xy.side.posX+ext_boss/xy.side.posY)"
+              ],
+              "size": 12.56637061435917
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_boss/xy.side.posX | ext_cyl/xy.cap.end}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                25,
+                -0.999999999999984,
+                31,
+                27,
+                1.000000000000016,
+                33
+              ],
+              "centroid": [
+                26,
+                1.5987211554602254e-14,
+                32
+              ],
+              "entity": "edge",
+              "frame": [
+                26,
+                1.5987211554602254e-14,
+                32
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_boss/xy.side.posX",
+                "ext_cyl/xy.cap.end"
+              ],
+              "size": 21.166010488516687
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_boss/xy.side.posX | ext_cyl/xy.side.cir_boss}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                25,
+                9.583005244258354,
+                22,
+                27,
+                11.583005244258354,
+                24
+              ],
+              "centroid": [
+                26,
+                10.583005244258354,
+                23
+              ],
+              "entity": "edge",
+              "frame": [
+                26,
+                10.583005244258354,
+                23
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_cyl/xy.side.cir_boss",
+                "ext_boss/xy.side.posX"
+              ],
+              "size": 18
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_boss/xy.side.posX | ext_cyl/xy.side.cir_boss}#2",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                25,
+                -11.583005244258326,
+                22,
+                27,
+                -9.583005244258326,
+                24
+              ],
+              "centroid": [
+                26,
+                -10.583005244258326,
+                23
+              ],
+              "entity": "edge",
+              "frame": [
+                26,
+                -10.583005244258326,
+                23
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_cyl/xy.side.cir_boss",
+                "ext_boss/xy.side.posX"
+              ],
+              "size": 18
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_cyl/xy.cap.end | ext_cyl/xy.side.cir_boss}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                52.99999998964165,
+                -1.0005757327758467,
+                31,
+                54.99999998964165,
+                0.9994242672241533,
+                33
+              ],
+              "centroid": [
+                53.99999998964165,
+                -0.0005757327758467138,
+                32
+              ],
+              "entity": "edge",
+              "frame": [
+                53.99999998964165,
+                -0.0005757327758467138,
+                32
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "ext_cyl/xy.side.cir_boss",
+                "ext_cyl/xy.cap.end"
+              ],
+              "size": 77.40346898484421
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "E{ext_cyl/xy.cap.end | ext_holes/xy.side.cir_bore}",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                29.000000000000007,
+                -0.9999999999999966,
+                30.99999999999999,
+                31.000000000000007,
+                1.0000000000000036,
+                32.999999999999986
+              ],
+              "centroid": [
+                30.000000000000007,
+                3.480121601873393e-15,
+                31.99999999999999
+              ],
+              "entity": "edge",
+              "frame": [
+                30.000000000000007,
+                3.480121601873393e-15,
+                31.99999999999999
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "ext_holes/xy.side.cir_bore",
+                "ext_cyl/xy.cap.end"
+              ],
+              "size": 50.26548245743669
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_1",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                52.99999998964165,
+                -1.0005757327758442,
+                12.999999999999996,
+                54.99999998964165,
+                0.9994242672241559,
+                14.999999999999996
+              ],
+              "centroid": [
+                53.99999998964165,
+                -0.0005757327758441149,
+                13.999999999999996
+              ],
+              "entity": "edge",
+              "frame": [
+                53.99999998964165,
+                -0.0005757327758441149,
+                13.999999999999996
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "ext_cyl/xy.side.cir_boss"
+              ],
+              "size": 77.4034689848442
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_12",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                55.48528137423857,
+                -37.48528137423857,
+                13,
+                57.48528137423857,
+                -35.48528137423857,
+                15
+              ],
+              "centroid": [
+                56.48528137423857,
+                -36.48528137423857,
+                14
+              ],
+              "entity": "edge",
+              "frame": [
+                56.48528137423857,
+                -36.48528137423857,
+                14
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "fil_base_corners/blend(ext_base/xy.side.negY+ext_base/xy.side.posX)"
+              ],
+              "size": 18.849555921538766
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_13",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                59,
+                -1,
+                13,
+                61,
+                1,
+                15
+              ],
+              "centroid": [
+                60,
+                0,
+                14
+              ],
+              "entity": "edge",
+              "frame": [
+                60,
+                0,
+                14
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_base/xy.side.posX"
+              ],
+              "size": 56
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_14",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                55.48528137423859,
+                35.485281374238575,
+                13.000000000000002,
+                57.48528137423859,
+                37.485281374238575,
+                15.000000000000002
+              ],
+              "centroid": [
+                56.48528137423859,
+                36.485281374238575,
+                14.000000000000002
+              ],
+              "entity": "edge",
+              "frame": [
+                56.48528137423859,
+                36.485281374238575,
+                14.000000000000002
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "fil_base_corners/blend(ext_base/xy.side.posX+ext_base/xy.side.posY)"
+              ],
+              "size": 18.849555921538766
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_15",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -0.9999999999999929,
+                39.00000000000001,
+                13,
+                1.000000000000007,
+                41.00000000000001,
+                15
+              ],
+              "centroid": [
+                7.105427357601002e-15,
+                40.00000000000001,
+                14
+              ],
+              "entity": "edge",
+              "frame": [
+                7.105427357601002e-15,
+                40.00000000000001,
+                14
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_base/xy.side.posY"
+              ],
+              "size": 96
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_16",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -57.48528137423856,
+                35.48528137423859,
+                13,
+                -55.48528137423856,
+                37.48528137423859,
+                15
+              ],
+              "centroid": [
+                -56.48528137423856,
+                36.48528137423859,
+                14
+              ],
+              "entity": "edge",
+              "frame": [
+                -56.48528137423856,
+                36.48528137423859,
+                14
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "fil_base_corners/blend(ext_base/xy.side.negX+ext_base/xy.side.posY)"
+              ],
+              "size": 18.849555921538762
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_17",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -61,
+                -0.9999999999999876,
+                13,
+                -59,
+                1.0000000000000124,
+                15
+              ],
+              "centroid": [
+                -60,
+                1.2434497875801753e-14,
+                14
+              ],
+              "entity": "edge",
+              "frame": [
+                -60,
+                1.2434497875801753e-14,
+                14
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_base/xy.side.negX"
+              ],
+              "size": 56
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_18",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -57.485281374238575,
+                -37.485281374238575,
+                13,
+                -55.485281374238575,
+                -35.485281374238575,
+                15
+              ],
+              "centroid": [
+                -56.485281374238575,
+                -36.485281374238575,
+                14
+              ],
+              "entity": "edge",
+              "frame": [
+                -56.485281374238575,
+                -36.485281374238575,
+                14
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "fil_base_corners/blend(ext_base/xy.side.negX+ext_base/xy.side.negY)"
+              ],
+              "size": 18.84955592153876
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_19",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -1.000000000000007,
+                -41,
+                13,
+                0.9999999999999929,
+                -39,
+                15
+              ],
+              "centroid": [
+                -7.105427357601002e-15,
+                -40,
+                14
+              ],
+              "entity": "edge",
+              "frame": [
+                -7.105427357601002e-15,
+                -40,
+                14
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_base/xy.side.negY"
+              ],
+              "size": 95.99999999999999
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_20",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                24.999999999999996,
+                -14.291502622129165,
+                13,
+                26.999999999999996,
+                -12.291502622129165,
+                15
+              ],
+              "centroid": [
+                25.999999999999996,
+                -13.291502622129165,
+                14
+              ],
+              "entity": "edge",
+              "frame": [
+                25.999999999999996,
+                -13.291502622129165,
+                14
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_boss/xy.side.posX"
+              ],
+              "size": 5.416994755741669
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_21",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                22.656854249492383,
+                -22.656854249492383,
+                12.999999999999996,
+                24.656854249492383,
+                -20.656854249492383,
+                14.999999999999996
+              ],
+              "centroid": [
+                23.656854249492383,
+                -21.656854249492383,
+                13.999999999999996
+              ],
+              "entity": "edge",
+              "frame": [
+                23.656854249492383,
+                -21.656854249492383,
+                13.999999999999996
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "fil_boss_corners/blend(ext_boss/xy.side.negY+ext_boss/xy.side.posX)"
+              ],
+              "size": 12.566370614359176
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_22",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -9,
+                -25,
+                13,
+                -7,
+                -23,
+                15
+              ],
+              "centroid": [
+                -8,
+                -24,
+                14
+              ],
+              "entity": "edge",
+              "frame": [
+                -8,
+                -24,
+                14
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_boss/xy.side.negY"
+              ],
+              "size": 52
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_23",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -40.656854249492376,
+                -22.65685424949239,
+                12.999999999999998,
+                -38.656854249492376,
+                -20.65685424949239,
+                14.999999999999998
+              ],
+              "centroid": [
+                -39.656854249492376,
+                -21.65685424949239,
+                13.999999999999998
+              ],
+              "entity": "edge",
+              "frame": [
+                -39.656854249492376,
+                -21.65685424949239,
+                13.999999999999998
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "fil_boss_corners/blend(ext_boss/xy.side.negX+ext_boss/xy.side.negY)"
+              ],
+              "size": 12.566370614359148
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_24",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -43,
+                -1.0000000000000053,
+                13,
+                -41,
+                0.9999999999999947,
+                15
+              ],
+              "centroid": [
+                -42,
+                -5.329070518200751e-15,
+                14
+              ],
+              "entity": "edge",
+              "frame": [
+                -42,
+                -5.329070518200751e-15,
+                14
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_boss/xy.side.negX"
+              ],
+              "size": 32.00000000000003
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_25",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -40.65685424949239,
+                20.65685424949238,
+                12.999999999999998,
+                -38.65685424949239,
+                22.65685424949238,
+                14.999999999999998
+              ],
+              "centroid": [
+                -39.65685424949239,
+                21.65685424949238,
+                13.999999999999998
+              ],
+              "entity": "edge",
+              "frame": [
+                -39.65685424949239,
+                21.65685424949238,
+                13.999999999999998
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "fil_boss_corners/blend(ext_boss/xy.side.negX+ext_boss/xy.side.posY)"
+              ],
+              "size": 12.56637061435917
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_26",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -9.00000000000001,
+                23.000000000000004,
+                13.000000000000002,
+                -7.000000000000011,
+                25.000000000000004,
+                15.000000000000002
+              ],
+              "centroid": [
+                -8.00000000000001,
+                24.000000000000004,
+                14.000000000000002
+              ],
+              "entity": "edge",
+              "frame": [
+                -8.00000000000001,
+                24.000000000000004,
+                14.000000000000002
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_boss/xy.side.posY"
+              ],
+              "size": 51.99999999999999
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_27",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                22.656854249492387,
+                20.656854249492383,
+                12.999999999999998,
+                24.656854249492387,
+                22.656854249492383,
+                14.999999999999998
+              ],
+              "centroid": [
+                23.656854249492387,
+                21.656854249492383,
+                13.999999999999998
+              ],
+              "entity": "edge",
+              "frame": [
+                23.656854249492387,
+                21.656854249492383,
+                13.999999999999998
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "fil_boss_corners/blend(ext_boss/xy.side.posX+ext_boss/xy.side.posY)"
+              ],
+              "size": 12.566370614359172
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_28",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                25,
+                12.291502622129176,
+                13,
+                27,
+                14.291502622129176,
+                15
+              ],
+              "centroid": [
+                26,
+                13.291502622129176,
+                14
+              ],
+              "entity": "edge",
+              "frame": [
+                26,
+                13.291502622129176,
+                14
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_boss/xy.side.posX"
+              ],
+              "size": 5.41699475574165
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_54",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -9,
+                -15,
+                37,
+                -7,
+                -13,
+                39
+              ],
+              "centroid": [
+                -8,
+                -14,
+                38
+              ],
+              "entity": "edge",
+              "frame": [
+                -8,
+                -14,
+                38
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_boss/xy.cap.end"
+              ],
+              "size": 48
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_55",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                15,
+                -1,
+                37,
+                17,
+                1,
+                39
+              ],
+              "centroid": [
+                16,
+                0,
+                38
+              ],
+              "entity": "edge",
+              "frame": [
+                16,
+                0,
+                38
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_boss/xy.cap.end"
+              ],
+              "size": 28
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_56",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -9,
+                13.000000000000004,
+                37,
+                -7,
+                15.000000000000004,
+                39
+              ],
+              "centroid": [
+                -8,
+                14.000000000000004,
+                38
+              ],
+              "entity": "edge",
+              "frame": [
+                -8,
+                14.000000000000004,
+                38
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_boss/xy.cap.end"
+              ],
+              "size": 48
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_57",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -33,
+                -0.9999999999999982,
+                37,
+                -31,
+                1.0000000000000018,
+                39
+              ],
+              "centroid": [
+                -32,
+                1.7763568394002505e-15,
+                38
+              ],
+              "entity": "edge",
+              "frame": [
+                -32,
+                1.7763568394002505e-15,
+                38
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_boss/xy.cap.end"
+              ],
+              "size": 28.000000000000007
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_58",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -33,
+                -15,
+                27,
+                -31,
+                -13,
+                29
+              ],
+              "centroid": [
+                -32,
+                -14,
+                28
+              ],
+              "entity": "edge",
+              "frame": [
+                -32,
+                -14,
+                28
+              ],
+              "geomType": "line",
+              "neighborNames": [],
+              "size": 20
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_59",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -9,
+                -15,
+                17,
+                -7,
+                -13,
+                19
+              ],
+              "centroid": [
+                -8,
+                -14,
+                18
+              ],
+              "entity": "edge",
+              "frame": [
+                -8,
+                -14,
+                18
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_boss/xy.cap.end"
+              ],
+              "size": 48
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_60",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                15,
+                -15,
+                27,
+                17,
+                -13,
+                29
+              ],
+              "centroid": [
+                16,
+                -14,
+                28
+              ],
+              "entity": "edge",
+              "frame": [
+                16,
+                -14,
+                28
+              ],
+              "geomType": "line",
+              "neighborNames": [],
+              "size": 20
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_61",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                15,
+                -1,
+                17,
+                17,
+                1,
+                19
+              ],
+              "centroid": [
+                16,
+                0,
+                18
+              ],
+              "entity": "edge",
+              "frame": [
+                16,
+                0,
+                18
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_boss/xy.cap.end"
+              ],
+              "size": 28
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_62",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                15,
+                13,
+                27,
+                17,
+                15,
+                29
+              ],
+              "centroid": [
+                16,
+                14,
+                28
+              ],
+              "entity": "edge",
+              "frame": [
+                16,
+                14,
+                28
+              ],
+              "geomType": "line",
+              "neighborNames": [],
+              "size": 20
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_63",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -9,
+                13.000000000000004,
+                17,
+                -7,
+                15.000000000000004,
+                19
+              ],
+              "centroid": [
+                -8,
+                14.000000000000004,
+                18
+              ],
+              "entity": "edge",
+              "frame": [
+                -8,
+                14.000000000000004,
+                18
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_boss/xy.cap.end"
+              ],
+              "size": 48
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_64",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -33,
+                13.000000000000005,
+                27,
+                -31,
+                15.000000000000005,
+                29
+              ],
+              "centroid": [
+                -32,
+                14.000000000000005,
+                28
+              ],
+              "entity": "edge",
+              "frame": [
+                -32,
+                14.000000000000005,
+                28
+              ],
+              "geomType": "line",
+              "neighborNames": [],
+              "size": 20
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_65",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -33,
+                -0.9999999999999982,
+                17,
+                -31,
+                1.0000000000000018,
+                19
+              ],
+              "centroid": [
+                -32,
+                1.7763568394002505e-15,
+                18
+              ],
+              "entity": "edge",
+              "frame": [
+                -32,
+                1.7763568394002505e-15,
+                18
+              ],
+              "geomType": "line",
+              "neighborNames": [
+                "ext_boss/xy.cap.end"
+              ],
+              "size": 28.000000000000007
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_71",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -53.00000000000004,
+                27.000000000000046,
+                12.999999999999996,
+                -51.00000000000004,
+                29.000000000000046,
+                14.999999999999996
+              ],
+              "centroid": [
+                -52.00000000000004,
+                28.000000000000046,
+                13.999999999999996
+              ],
+              "entity": "edge",
+              "frame": [
+                -52.00000000000004,
+                28.000000000000046,
+                13.999999999999996
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "ext_holes/xy.side.cir_h4"
+              ],
+              "size": 25.13274122871836
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_72",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                43.00000000000003,
+                27.000000000000032,
+                13.000000000000002,
+                45.00000000000003,
+                29.000000000000032,
+                15.000000000000002
+              ],
+              "centroid": [
+                44.00000000000003,
+                28.000000000000032,
+                14.000000000000002
+              ],
+              "entity": "edge",
+              "frame": [
+                44.00000000000003,
+                28.000000000000032,
+                14.000000000000002
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "ext_holes/xy.side.cir_h3"
+              ],
+              "size": 25.13274122871834
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_73",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                43.000000000000036,
+                -29.000000000000046,
+                12.999999999999998,
+                45.000000000000036,
+                -27.000000000000046,
+                14.999999999999998
+              ],
+              "centroid": [
+                44.000000000000036,
+                -28.000000000000046,
+                13.999999999999998
+              ],
+              "entity": "edge",
+              "frame": [
+                44.000000000000036,
+                -28.000000000000046,
+                13.999999999999998
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "ext_holes/xy.side.cir_h2"
+              ],
+              "size": 25.132741228718338
+            }
+          },
+          {
+            "body": "body_housing",
+            "kind": "topo",
+            "name": "edge_74",
+            "policy": "best",
+            "signature": {
+              "bbox": [
+                -53.00000000000004,
+                -29.00000000000004,
+                12.999999999999998,
+                -51.00000000000004,
+                -27.00000000000004,
+                14.999999999999998
+              ],
+              "centroid": [
+                -52.00000000000004,
+                -28.00000000000004,
+                13.999999999999998
+              ],
+              "entity": "edge",
+              "frame": [
+                -52.00000000000004,
+                -28.00000000000004,
+                13.999999999999998
+              ],
+              "geomType": "circle",
+              "neighborNames": [
+                "ext_holes/xy.side.cir_h1"
+              ],
+              "size": 25.132741228718345
+            }
+          }
+        ]
+      },
+      "status": "ok",
+      "suppressed": false,
+      "type": "solid.fillet",
+      "typeVersion": 1
+    }
+  ],
+  "rollbackIndex": null,
+  "datums": {
+    "dat_axis_x": {
+      "builtIn": true,
+      "direction": [
+        1,
+        0,
+        0
+      ],
+      "id": "dat_axis_x",
+      "kind": "axis",
+      "name": "X Axis",
+      "origin": [
+        0,
+        0,
+        0
+      ]
+    },
+    "dat_axis_y": {
+      "builtIn": true,
+      "direction": [
+        0,
+        1,
+        0
+      ],
+      "id": "dat_axis_y",
+      "kind": "axis",
+      "name": "Y Axis",
+      "origin": [
+        0,
+        0,
+        0
+      ]
+    },
+    "dat_axis_z": {
+      "builtIn": true,
+      "direction": [
+        0,
+        0,
+        1
+      ],
+      "id": "dat_axis_z",
+      "kind": "axis",
+      "name": "Z Axis",
+      "origin": [
+        0,
+        0,
+        0
+      ]
+    },
+    "dat_origin": {
+      "builtIn": true,
+      "direction": [
+        0,
+        0,
+        1
+      ],
+      "id": "dat_origin",
+      "kind": "point",
+      "name": "Origin",
+      "origin": [
+        0,
+        0,
+        0
+      ]
+    },
+    "dat_plane_xy": {
+      "builtIn": true,
+      "direction": [
+        0,
+        0,
+        1
+      ],
+      "id": "dat_plane_xy",
+      "kind": "plane",
+      "name": "XY Plane (Top)",
+      "origin": [
+        0,
+        0,
+        0
+      ],
+      "up": [
+        0,
+        1,
+        0
+      ]
+    },
+    "dat_plane_xz": {
+      "builtIn": true,
+      "direction": [
+        0,
+        1,
+        0
+      ],
+      "id": "dat_plane_xz",
+      "kind": "plane",
+      "name": "XZ Plane (Front)",
+      "origin": [
+        0,
+        0,
+        0
+      ],
+      "up": [
+        0,
+        0,
+        1
+      ]
+    },
+    "dat_plane_yz": {
+      "builtIn": true,
+      "direction": [
+        1,
+        0,
+        0
+      ],
+      "id": "dat_plane_yz",
+      "kind": "plane",
+      "name": "YZ Plane (Right)",
+      "origin": [
+        0,
+        0,
+        0
+      ],
+      "up": [
+        0,
+        0,
+        1
+      ]
+    }
+  }
+}
