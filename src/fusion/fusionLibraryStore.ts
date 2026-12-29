@@ -957,10 +957,18 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
   }
 
   async function pollLibraryJob(jobId: string): Promise<void> {
+    if (activeBridgeJobId === jobId) {
+      stopPolling();
+      return;
+    }
     stopPolling();
     let consecutiveOffline = 0;
     let busySince: number | null = null;
     const step = async (): Promise<void> => {
+      if (activeBridgeJobId === jobId) {
+        stopPolling();
+        return;
+      }
       if (!get().open && get().job?.id !== jobId) return;
       try {
         const job = await bridgeLibraryJob(get().bridgeUrl, jobId);
@@ -1353,11 +1361,18 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
       const state = await bridgeLibrary(get().bridgeUrl);
       const normalized = recomputeLibraryIndex(state.library);
       await writeOpfsLibraryIndex(normalized).catch(() => {});
+      const managedByExportLoop = Boolean(
+        activeBridgeJobId && state.activeJob && state.activeJob.id === activeBridgeJobId,
+      );
       set({
         library: normalized,
-        ...(state.activeJob ? { job: state.activeJob } : {}),
+        ...(state.activeJob && !managedByExportLoop ? { job: state.activeJob } : {}),
       });
-      if (state.activeJob && (state.activeJob.state === 'queued' || state.activeJob.state === 'running')) {
+      if (
+        state.activeJob &&
+        !managedByExportLoop &&
+        (state.activeJob.state === 'queued' || state.activeJob.state === 'running')
+      ) {
         void pollLibraryJob(state.activeJob.id);
       }
       // Preload existing thumbnails in sorted order via deduplicated OPFS-first queue.
@@ -1441,6 +1456,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
             walkTimeline,
             overwrite,
           });
+          stopPolling();
           activeBridgeJobId = jobId;
           let consecutiveHardOffline = 0;
           let busySince: number | null = null;

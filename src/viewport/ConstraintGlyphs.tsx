@@ -1704,6 +1704,7 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
 
       for (const con of Object.values(sketch.constraints)) {
         if (con.hidden && !warning) continue;
+        if (con.kind === 'fix' && con.inferred && con.sense?.externalRef && !warning) continue;
         if (con.kind === 'coincident') {
           const ref = { sketchId: sketch.id, constraintId: con.id };
           const isConHovered = sameConstraint(hoveredConstraint, ref);

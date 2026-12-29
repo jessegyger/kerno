@@ -3,6 +3,7 @@ import { useDocumentStore } from '../core/commands/store';
 import { angleDeg, parameterContext, userLengthMm } from '../core/expressions/parameters';
 import { evaluateExpression } from '../core/expressions/evaluator';
 import { parseSketchLength, previewActiveCornerTool } from '../sketch/cornerToolShared';
+import { withVirtualSolidEdges } from '../sketch/hostEdgePick';
 import { isParametricExpr, sketchById } from '../sketch/model';
 import { computePatternCircAngles } from '../sketch/patternCirc';
 import { activePatternDistanceDirs, computePatternAxisOffsets } from '../sketch/patternRect';
@@ -29,6 +30,11 @@ import { ellipseMinorAt } from '../sketch/ellipse';
 import { clampPolygonSides, polygonLiveDiameter, PolygonMode } from '../sketch/polygon';
 import { toPlaneUv } from '../viewport/planes';
 import * as THREE from 'three';
+import {
+  QuickConstructionLineButton,
+  launchQuickConstructionLine,
+  resolveSketchLineEndpoints,
+} from './QuickConstructionLineButton';
 import {
   hudAccent,
   hudCommitBtnStyle,
@@ -128,11 +134,14 @@ export function LineToolHud() {
   const commitLockedPoint = useSketchStore((s) => s.commitLockedPoint);
   const mirrorPick = useSketchStore((s) => s.mirrorPick);
   const mirrorObjectIds = useSketchStore((s) => s.mirrorObjectIds);
+  const mirrorSolidEdges = useSketchStore((s) => s.mirrorSolidEdges);
   const mirrorAxisLineId = useSketchStore((s) => s.mirrorAxisLineId);
+  const mirrorSolidAxis = useSketchStore((s) => s.mirrorSolidAxis);
   const setMirrorPick = useSketchStore((s) => s.setMirrorPick);
   const clearMirrorObjects = useSketchStore((s) => s.clearMirrorObjects);
   const clearMirrorAxis = useSketchStore((s) => s.clearMirrorAxis);
   const confirmMirror = useSketchStore((s) => s.confirmMirror);
+  const quickLineReturn = useSketchStore((s) => s.quickLineReturn);
   const offsetTarget = useSketchStore((s) => s.offsetTarget);
   const offsetMode = useSketchStore((s) => s.offsetMode);
   const setOffsetMode = useSketchStore((s) => s.setOffsetMode);
@@ -175,6 +184,7 @@ export function LineToolHud() {
   const setSketchMoveEditText = useSketchStore((s) => s.setSketchMoveEditText);
   const confirmSketchMove = useSketchStore((s) => s.confirmSketchMove);
   const patternObjectIds = useSketchStore((s) => s.patternObjectIds);
+  const patternSolidEdges = useSketchStore((s) => s.patternSolidEdges);
   const patternMode = useSketchStore((s) => s.patternMode);
   const patternAxisSwap = useSketchStore((s) => s.patternAxisSwap);
   const patternEditDirs = useSketchStore((s) => s.patternEditDirs);
@@ -200,6 +210,7 @@ export function LineToolHud() {
   const clearPatternAxis2 = useSketchStore((s) => s.clearPatternAxis2);
   const confirmPatternRect = useSketchStore((s) => s.confirmPatternRect);
   const patternCircObjectIds = useSketchStore((s) => s.patternCircObjectIds);
+  const patternCircSolidEdges = useSketchStore((s) => s.patternCircSolidEdges);
   const patternCircCenter = useSketchStore((s) => s.patternCircCenter);
   const patternCircCount = useSketchStore((s) => s.patternCircCount);
   const patternCircType = useSketchStore((s) => s.patternCircType);
@@ -523,10 +534,12 @@ export function LineToolHud() {
         ? Math.abs(d2Val) > 1e-6
         : Boolean(patternAxis2Start && patternAxis2End);
     const patternDirs = activePatternDistanceDirs(patternEditDirs, patternAxisSwap);
-    const offsetsResult = sk
+    const virtualPattern = sk ? withVirtualSolidEdges(sk, patternSolidEdges) : null;
+    const totalPatternObjectCount = patternObjectIds.length + patternSolidEdges.length;
+    const offsetsResult = virtualPattern
       ? computePatternAxisOffsets(
-          sk,
-          patternObjectIds,
+          virtualPattern.sketch,
+          [...patternObjectIds, ...virtualPattern.solidIds],
           {
             mode: patternMode,
             count1: patternCount1,
@@ -578,6 +591,88 @@ export function LineToolHud() {
             ? 'Axis 2 ✓'
             : 'Axis 2';
 
+    const launchQuickPatternAxisLine = (axis: 1 | 2) => {
+      const snap = useSketchStore.getState();
+      const saved = {
+        sketchId: snap.sketchId,
+        editingPatternId: snap.editingPatternId,
+        patternObjectIds: [...snap.patternObjectIds],
+        patternSolidEdges: [...snap.patternSolidEdges],
+        patternMode: snap.patternMode,
+        patternStepType: snap.patternStepType,
+        patternCount1: snap.patternCount1,
+        patternCount2: snap.patternCount2,
+        patternDist1: snap.patternDist1,
+        patternDist2: snap.patternDist2,
+        patternAxis1Start: snap.patternAxis1Start,
+        patternAxis1End: snap.patternAxis1End,
+        patternAxis1Dir: snap.patternAxis1Dir,
+        patternAxis2Start: snap.patternAxis2Start,
+        patternAxis2End: snap.patternAxis2End,
+        patternAxis2Dir: snap.patternAxis2Dir,
+        patternAxisSwap: snap.patternAxisSwap,
+        patternPick: snap.patternPick,
+        patternEditDirs: snap.patternEditDirs,
+      };
+      launchQuickConstructionLine('Rectangular Pattern', (lineId) => {
+        const ends = resolveSketchLineEndpoints(saved.sketchId, lineId);
+        let nextAxis1Start = saved.patternAxis1Start;
+        let nextAxis1End = saved.patternAxis1End;
+        let nextAxis1Dir = saved.patternAxis1Dir;
+        let nextDist1 = saved.patternDist1;
+        let nextAxis2Start = saved.patternAxis2Start;
+        let nextAxis2End = saved.patternAxis2End;
+        let nextAxis2Dir = saved.patternAxis2Dir;
+        let nextDist2 = saved.patternDist2;
+        let nextPick = saved.patternPick;
+
+        if (ends && lineId) {
+          const dx = ends.end[0] - ends.start[0];
+          const dy = ends.end[1] - ends.start[1];
+          const len = Math.hypot(dx, dy);
+          const dir: [number, number] | null = len > 1e-9 ? [dx / len, dy / len] : null;
+          const startPick = { uv: ends.start, lineId, anchor: { kind: 'line' as const, lineId } };
+          const endPick = { uv: ends.end, lineId, anchor: { kind: 'line' as const, lineId } };
+          if (axis === 1) {
+            nextAxis1Start = startPick;
+            nextAxis1End = endPick;
+            nextAxis1Dir = dir;
+            if (saved.patternMode === 'first') nextDist1 = formatSketchMm(len);
+            nextPick = 'axis2Start';
+          } else {
+            nextAxis2Start = startPick;
+            nextAxis2End = endPick;
+            nextAxis2Dir = dir;
+            if (saved.patternMode === 'first') nextDist2 = formatSketchMm(len);
+            nextPick = 'objects';
+          }
+        }
+
+        useSketchStore.setState({
+          mode: 'draw',
+          tool: 'patternRect',
+          editingPatternId: saved.editingPatternId,
+          patternObjectIds: saved.patternObjectIds,
+          patternSolidEdges: saved.patternSolidEdges,
+          patternMode: saved.patternMode,
+          patternStepType: saved.patternStepType,
+          patternCount1: saved.patternCount1,
+          patternCount2: saved.patternCount2,
+          patternDist1: nextDist1,
+          patternDist2: nextDist2,
+          patternAxis1Start: nextAxis1Start,
+          patternAxis1End: nextAxis1End,
+          patternAxis1Dir: nextAxis1Dir,
+          patternAxis2Start: nextAxis2Start,
+          patternAxis2End: nextAxis2End,
+          patternAxis2Dir: nextAxis2Dir,
+          patternAxisSwap: saved.patternAxisSwap,
+          patternPick: nextPick,
+          patternEditDirs: saved.patternEditDirs,
+        });
+      });
+    };
+
     const axisLabelStyle: React.CSSProperties = {
       fontSize: 11,
       color: cssVar('text-muted'),
@@ -625,16 +720,16 @@ export function LineToolHud() {
           </AdaptiveSketchBtn>
         </HudSegmented>
 
-        <AdaptivePill on={patternPick === 'objects' || (patternMode === 'distance' && patternObjectIds.length > 0)}>
+        <AdaptivePill on={patternPick === 'objects' || (patternMode === 'distance' && totalPatternObjectCount > 0)}>
           <button
             type="button"
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => setPatternPick('objects')}
-            style={mirrorPillHit(patternPick === 'objects' || (patternMode === 'distance' && patternObjectIds.length > 0))}
+            style={mirrorPillHit(patternPick === 'objects' || (patternMode === 'distance' && totalPatternObjectCount > 0))}
           >
-            {patternObjectIds.length > 0 ? `Objects (${patternObjectIds.length})` : 'Objects'}
+            {totalPatternObjectCount > 0 ? `Objects (${totalPatternObjectCount})` : 'Objects'}
           </button>
-          {patternObjectIds.length > 0 ? (
+          {totalPatternObjectCount > 0 ? (
             <button
               type="button"
               aria-label="Clear objects"
@@ -756,6 +851,11 @@ export function LineToolHud() {
                   </button>
                 ) : null}
               </AdaptivePill>
+              <QuickConstructionLineButton
+                toolLabel="Rectangular Pattern"
+                title="Draw quick construction line for Axis 1 (returns here with it selected)"
+                onLaunch={() => launchQuickPatternAxisLine(1)}
+              />
               <QtyNumberField
                 title="Axis 1 quantity"
                 ariaLabel="Axis 1 quantity"
@@ -812,6 +912,11 @@ export function LineToolHud() {
                   </button>
                 ) : null}
               </AdaptivePill>
+              <QuickConstructionLineButton
+                toolLabel="Rectangular Pattern"
+                title="Draw quick construction line for Axis 2 (returns here with it selected)"
+                onLaunch={() => launchQuickPatternAxisLine(2)}
+              />
               {showAxis2Qty ? (
                 <QtyNumberField
                   title="Axis 2 quantity"
@@ -872,6 +977,11 @@ export function LineToolHud() {
                   </button>
                 ) : null}
               </AdaptivePill>
+              <QuickConstructionLineButton
+                toolLabel="Rectangular Pattern"
+                title="Draw quick construction line for Axis 1 (returns here with it selected)"
+                onLaunch={() => launchQuickPatternAxisLine(1)}
+              />
               <QtyNumberField
                 title="Axis 1 quantity"
                 ariaLabel="Axis 1 quantity"
@@ -920,6 +1030,11 @@ export function LineToolHud() {
                   </button>
                 ) : null}
               </AdaptivePill>
+              <QuickConstructionLineButton
+                toolLabel="Rectangular Pattern"
+                title="Draw quick construction line for Axis 2 (returns here with it selected)"
+                onLaunch={() => launchQuickPatternAxisLine(2)}
+              />
               {showAxis2Qty ? (
                 <QtyNumberField
                   title="Axis 2 quantity"
@@ -962,8 +1077,9 @@ export function LineToolHud() {
       angleDeg,
       patternCircFlip,
     );
+    const totalCircObjectCount = patternCircObjectIds.length + patternCircSolidEdges.length;
     const canOk =
-      patternCircObjectIds.length > 0 &&
+      totalCircObjectCount > 0 &&
       patternCircCenter !== null &&
       angles.length > 0;
     const centerLabel =
@@ -990,9 +1106,9 @@ export function LineToolHud() {
               onClick={() => setPatternCircPick('objects')}
               style={mirrorPillHit(patternCircPick === 'objects')}
             >
-              {patternCircObjectIds.length > 0 ? `Objects (${patternCircObjectIds.length})` : 'Objects'}
+              {totalCircObjectCount > 0 ? `Objects (${totalCircObjectCount})` : 'Objects'}
             </button>
-            {patternCircObjectIds.length > 0 ? (
+            {totalCircObjectCount > 0 ? (
               <button
                 type="button"
                 aria-label="Clear objects"
@@ -1219,7 +1335,39 @@ export function LineToolHud() {
   }
 
   if (tool === 'mirror') {
-    const canOk = Boolean(mirrorAxisLineId && mirrorObjectIds.some((id) => id !== mirrorAxisLineId));
+    const totalMirrorObjects = mirrorObjectIds.length + mirrorSolidEdges.length;
+    const hasMirrorAxis = Boolean(mirrorAxisLineId || mirrorSolidAxis);
+    const hasMirrorableObject =
+      mirrorObjectIds.some((id) => id !== mirrorAxisLineId) ||
+      mirrorSolidEdges.some(
+        (e) =>
+          !mirrorSolidAxis ||
+          e.bodyId !== mirrorSolidAxis.bodyId ||
+          e.edgeName !== mirrorSolidAxis.edgeName,
+      );
+    const canOk = hasMirrorAxis && hasMirrorableObject;
+    const handleQuickMirrorLine = () => {
+      const snap = useSketchStore.getState();
+      const saved = {
+        editingMirrorId: snap.editingMirrorId,
+        mirrorObjectIds: [...snap.mirrorObjectIds],
+        mirrorSolidEdges: [...snap.mirrorSolidEdges],
+        mirrorAxisLineId: snap.mirrorAxisLineId,
+        mirrorSolidAxis: snap.mirrorSolidAxis,
+      };
+      launchQuickConstructionLine('Mirror', (lineId) => {
+        useSketchStore.setState({
+          mode: 'draw',
+          tool: 'mirror',
+          editingMirrorId: saved.editingMirrorId,
+          mirrorObjectIds: saved.mirrorObjectIds,
+          mirrorSolidEdges: saved.mirrorSolidEdges,
+          mirrorAxisLineId: lineId ?? saved.mirrorAxisLineId,
+          mirrorSolidAxis: lineId ? null : saved.mirrorSolidAxis,
+          mirrorPick: 'line',
+        });
+      });
+    };
     return (
       <ToolHudShell
         category="sketch"
@@ -1236,9 +1384,9 @@ export function LineToolHud() {
               onClick={() => setMirrorPick('objects')}
               style={mirrorPillHit(mirrorPick === 'objects')}
             >
-              {mirrorObjectIds.length > 0 ? `Objects (${mirrorObjectIds.length})` : 'Objects'}
+              {totalMirrorObjects > 0 ? `Objects (${totalMirrorObjects})` : 'Objects'}
             </button>
-            {mirrorObjectIds.length > 0 ? (
+            {totalMirrorObjects > 0 ? (
               <button
                 type="button"
                 aria-label="Clear objects"
@@ -1254,30 +1402,36 @@ export function LineToolHud() {
               </button>
             ) : null}
           </AdaptivePill>
-          <AdaptivePill on={mirrorPick === 'line'}>
-            <button
-              type="button"
-              onClick={() => setMirrorPick('line')}
-              style={mirrorPillHit(mirrorPick === 'line')}
-            >
-              {mirrorAxisLineId ? 'Mirror line (1)' : 'Mirror line'}
-            </button>
-            {mirrorAxisLineId ? (
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <AdaptivePill on={mirrorPick === 'line'}>
               <button
                 type="button"
-                aria-label="Clear mirror line"
-                title="Clear mirror line"
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  clearMirrorAxis();
-                }}
-                style={mirrorClearBtn}
+                onClick={() => setMirrorPick('line')}
+                style={mirrorPillHit(mirrorPick === 'line')}
               >
-                ×
+                {hasMirrorAxis ? 'Mirror line (1)' : 'Mirror line'}
               </button>
-            ) : null}
-          </AdaptivePill>
+              {hasMirrorAxis ? (
+                <button
+                  type="button"
+                  aria-label="Clear mirror line"
+                  title="Clear mirror line"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    clearMirrorAxis();
+                  }}
+                  style={mirrorClearBtn}
+                >
+                  ×
+                </button>
+              ) : null}
+            </AdaptivePill>
+            <QuickConstructionLineButton
+              toolLabel="Mirror"
+              onLaunch={handleQuickMirrorLine}
+            />
+          </div>
         </HudSteps>
         <HudActions>
           <button
@@ -1794,18 +1948,60 @@ export function LineToolHud() {
       ? circleMode === 'twoTangent' && circleTangentPicks.length >= 2
       : hasFirstPoint;
 
-  const showQuickDrawSwitcher = tool === 'line' || rectangle || circle || arc;
+  const isQuickLine = tool === 'line' && Boolean(quickLineReturn);
+  const showQuickDrawSwitcher = !isQuickLine && (tool === 'line' || rectangle || circle || arc);
 
   return (
     <ToolHudShell
       category="sketch"
       toolId={tool}
-      title={arc ? 'Arc' : ellipse ? 'Ellipse' : circle ? 'Circle' : polygon ? 'Polygon' : rectangle ? 'Rectangle' : 'Line'}
+      title={
+        isQuickLine
+          ? 'Quick Construction Line'
+          : arc
+            ? 'Arc'
+            : ellipse
+              ? 'Ellipse'
+              : circle
+                ? 'Circle'
+                : polygon
+                  ? 'Polygon'
+                  : rectangle
+                    ? 'Rectangle'
+                    : 'Line'
+      }
       onSubmit={commit}
       onClose={() => useSketchStore.getState().cancel()}
-      closeLabel="Cancel sketch drawing tool"
+      closeLabel={isQuickLine ? `Cancel quick construction line and return to ${quickLineReturn!.label}` : 'Cancel sketch drawing tool'}
       phoneHeaderSlot={showQuickDrawSwitcher ? <DrawToolSwitcher activeTool={tool} compactHeader /> : undefined}
     >
+      {isQuickLine && quickLineReturn ? (
+        <button
+          type="button"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => useSketchStore.getState().cancel()}
+          title={`Cancel quick construction line and return to ${quickLineReturn.label} (Esc)`}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            height: 24,
+            padding: '0 8px',
+            borderRadius: 6,
+            border: `1px solid color-mix(in srgb, ${hudAccent('sketch')} 45%, transparent)`,
+            background: `color-mix(in srgb, ${hudAccent('sketch')} 14%, transparent)`,
+            color: hudAccent('sketch'),
+            fontSize: 11,
+            fontWeight: 600,
+            cursor: 'pointer',
+            whiteSpace: 'nowrap',
+            flexShrink: 0,
+          }}
+        >
+          <span aria-hidden="true">←</span>
+          <span>Back to {quickLineReturn.label}</span>
+        </button>
+      ) : null}
       {showQuickDrawSwitcher ? <DrawToolSwitcher activeTool={tool} /> : null}
       {tool === 'line' ? (
         <LabeledGroup label="Mode">

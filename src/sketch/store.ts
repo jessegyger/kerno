@@ -62,7 +62,8 @@ import { lengthMm, parameterContext } from '../core/expressions/parameters';
 import type { DragTarget } from './solver';
 import { blockingConstraintId, DRAG_BLOCKED_MM, dragTravel } from './dragLock';
 import { translateDimensionsOnMove } from './commands';
-import { projectSolidEdgeToSketch } from './projectEdge';
+import { buildProjectSolidEdgeCommand, projectSolidEdgeToSketch } from './projectEdge';
+import { withVirtualSolidEdges, type PickedSketchSolidEdge } from './hostEdgePick';
 import { findExternalSnapRef } from './externalRefs';
 import { useKernelStore } from '../kernel/client';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
@@ -197,6 +198,13 @@ export type CornerHoverState =
   | { kind: 'corner'; pointUv: [number, number]; corner: CornerPick }
   | null;
 
+export interface QuickLineReturn {
+  /** Human-readable name of the tool to return to (e.g. "Mirror", "Rectangular Pattern"). */
+  label: string;
+  /** Called with the new construction line ID on commit, or `null` if cancelled. */
+  onComplete: (lineId: string | null) => void;
+}
+
 interface SketchState {
   /** `sketch` is an open sketch. `draw` is a draw tool inside that sketch. */
   mode: 'idle' | 'pick-plane' | 'pick-sketch' | 'sketch' | 'draw';
@@ -293,6 +301,10 @@ interface SketchState {
   mirrorObjectIds: string[];
   /** Selected straight line ID to mirror across. */
   mirrorAxisLineId: string | null;
+  /** Ephemeral solid edges picked as Mirror objects (projected atomically on OK, zero mutations on Cancel). */
+  mirrorSolidEdges: PickedSketchSolidEdge[];
+  /** Ephemeral straight solid edge picked as Mirror axis (projected atomically on OK, zero mutations on Cancel). */
+  mirrorSolidAxis: PickedSketchSolidEdge | null;
   /** Offset tool state: selected curve/chain/loop or face outline target. */
   offsetTarget: OffsetTarget | null;
   /**
@@ -350,6 +362,8 @@ interface SketchState {
   sketchMoveDragSeq: number;
   /** Rectangular Pattern state. */
   patternObjectIds: string[];
+  /** Ephemeral solid edges picked as Rectangular Pattern objects (projected atomically on OK). */
+  patternSolidEdges: PickedSketchSolidEdge[];
   patternMode: PatternMode;
   patternStepType: PatternStepType;
   patternPick: PatternPickMode;
@@ -370,6 +384,8 @@ interface SketchState {
   patternArrowOrdered: boolean;
   /** Circular Pattern state. */
   patternCircObjectIds: string[];
+  /** Ephemeral solid edges picked as Circular Pattern objects (projected atomically on OK). */
+  patternCircSolidEdges: PickedSketchSolidEdge[];
   patternCircCenter: [number, number] | null;
   patternCircCount: number;
   patternCircType: PatternCircType;
@@ -390,6 +406,9 @@ interface SketchState {
   hoveredOffsetId: string | null;
   /** Directions kept from the pattern being edited, until the user changes axis. */
   patternEditDirs: { dir1: [number, number]; dir2: [number, number] } | null;
+  /** Non-null when drawing a one-shot quick construction line to return to a caller tool. */
+  quickLineReturn: QuickLineReturn | null;
+  openQuickConstructionLine: (returnTo: QuickLineReturn, options?: { lineMode?: LineMode }) => void;
   startLine: () => void;
   setLineMode: (mode: LineMode) => void;
   startRectangle: () => void;
@@ -419,9 +438,11 @@ interface SketchState {
   startMirror: () => void;
   setMirrorPick: (pick: 'objects' | 'line') => void;
   toggleMirrorObject: (id: string, deselectOnly?: boolean) => void;
+  toggleMirrorSolidEdge: (edge: PickedSketchSolidEdge, deselectOnly?: boolean) => void;
   setMirrorObjectIds: (ids: string[], additive?: boolean) => void;
   clearMirrorObjects: () => void;
   setMirrorAxisLine: (lineId: string) => void;
+  setMirrorSolidAxis: (edge: PickedSketchSolidEdge | null) => void;
   clearMirrorAxis: () => void;
   confirmMirror: () => void;
   editMirror: (sketchId: string, mirrorId: string) => boolean;
@@ -471,6 +492,7 @@ interface SketchState {
   confirmSketchMove: () => boolean;
   startPatternRect: () => void;
   togglePatternObject: (id: string, deselectOnly?: boolean) => void;
+  togglePatternSolidEdge: (edge: PickedSketchSolidEdge, deselectOnly?: boolean) => void;
   setPatternObjectIds: (ids: string[], additive?: boolean) => void;
   clearPatternObjects: () => void;
   setPatternMode: (mode: PatternMode) => void;
@@ -488,6 +510,7 @@ interface SketchState {
   confirmPatternRect: () => boolean;
   startPatternCirc: () => void;
   togglePatternCircObject: (id: string, deselectOnly?: boolean) => void;
+  togglePatternCircSolidEdge: (edge: PickedSketchSolidEdge, deselectOnly?: boolean) => void;
   setPatternCircObjectIds: (ids: string[], additive?: boolean) => void;
   clearPatternCircObjects: () => void;
   setPatternCircPick: (pick: PatternCircPick) => void;
@@ -558,6 +581,7 @@ interface SketchState {
     sketchId: string,
     pts: readonly [number, number, number][],
     edgeInfo?: { bodyId: string; edgeName: string },
+    options?: { construction?: boolean; fixed?: boolean },
   ) => string | null;
   /** Project an on-plane solid edge and pick it for the active constraint/dimension tool. */
   pickHostEdgeTarget: (
@@ -636,6 +660,27 @@ function dispatchSketch(cmd: Parameters<ReturnType<typeof useDocumentStore.getSt
   } finally {
     applyingCommand = false;
   }
+}
+
+function dispatchSketchTransaction(
+  label: string,
+  commands: Parameters<ReturnType<typeof useDocumentStore.getState>['dispatch']>[0][],
+) {
+  if (commands.length === 0) return;
+  if (commands.length === 1) {
+    dispatchSketch(commands[0]!);
+    return;
+  }
+  applyingCommand = true;
+  try {
+    useDocumentStore.getState().dispatchTransaction({ label, commands });
+  } finally {
+    applyingCommand = false;
+  }
+}
+
+function sameSolidEdge(a: PickedSketchSolidEdge, b: PickedSketchSolidEdge): boolean {
+  return a.bodyId === b.bodyId && a.edgeName === b.edgeName;
 }
 
 /**
@@ -730,6 +775,8 @@ export const useSketchStore = create<SketchState>((set, get) => ({
   mirrorPick: 'objects',
   mirrorObjectIds: [],
   mirrorAxisLineId: null,
+  mirrorSolidEdges: [],
+  mirrorSolidAxis: null,
   offsetTarget: null,
   offsetAnchorUv: null,
   offsetHovered: null,
@@ -759,6 +806,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
   sketchMoveEditText: '0',
   sketchMoveDragSeq: 0,
   patternObjectIds: [],
+  patternSolidEdges: [],
   patternMode: 'distance',
   patternStepType: 'total',
   patternPick: 'objects',
@@ -776,6 +824,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
   patternAxisSwap: false,
   patternArrowOrdered: false,
   patternCircObjectIds: [],
+  patternCircSolidEdges: [],
   patternCircCenter: null,
   patternCircCount: 3,
   patternCircType: 'full',
@@ -789,6 +838,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
   editingOffsetId: null,
   hoveredOffsetId: null,
   patternEditDirs: null,
+  quickLineReturn: null,
 
   setGridSnap: (gridSnap) => set({ gridSnap }),
 
@@ -882,8 +932,21 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     get().openSketch(id, true);
   },
 
+  openQuickConstructionLine: (returnTo, options) => {
+    const state = get();
+    if (!state.sketchId || !state.plane) return;
+    armDraw(set, get, 'line');
+    set({
+      quickLineReturn: returnTo,
+      drawConstruction: true,
+      lineMode: options?.lineMode ?? 'normal',
+      circleTangentPicks: [],
+      circleTangentHoverCurveId: null,
+    });
+  },
+
   startLine: () => {
-    set({ lineMode: 'normal', circleTangentPicks: [], circleTangentHoverCurveId: null });
+    set({ lineMode: 'normal', quickLineReturn: null, circleTangentPicks: [], circleTangentHoverCurveId: null });
     armDraw(set, get, 'line');
   },
   startPoint: () => armDraw(set, get, 'point'),
@@ -1221,6 +1284,8 @@ export const useSketchStore = create<SketchState>((set, get) => ({
         mirrorPick: 'objects',
         mirrorObjectIds: [],
         mirrorAxisLineId: null,
+        mirrorSolidEdges: [],
+        mirrorSolidAxis: null,
       });
       return;
     }
@@ -1233,6 +1298,8 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       mirrorPick: 'objects',
       mirrorObjectIds: [...new Set(selectedIds)],
       mirrorAxisLineId: null,
+      mirrorSolidEdges: [],
+      mirrorSolidAxis: null,
     });
   },
   setMirrorPick: (mirrorPick) => set({ mirrorPick }),
@@ -1247,34 +1314,94 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       mirrorObjectIds: has ? prev.filter((item) => item !== id) : [...prev, id],
     });
   },
+  toggleMirrorSolidEdge: (edge, deselectOnly = false) => {
+    const prev = get().mirrorSolidEdges;
+    const has = prev.some((item) => sameSolidEdge(item, edge));
+    if (deselectOnly) {
+      if (has) set({ mirrorSolidEdges: prev.filter((item) => !sameSolidEdge(item, edge)) });
+      return;
+    }
+    set({
+      mirrorSolidEdges: has
+        ? prev.filter((item) => !sameSolidEdge(item, edge))
+        : [...prev, edge],
+    });
+  },
   setMirrorObjectIds: (ids, additive = false) => {
     const prev = get().mirrorObjectIds;
     set({ mirrorObjectIds: additive ? [...new Set([...prev, ...ids])] : [...new Set(ids)] });
   },
-  clearMirrorObjects: () => set({ mirrorObjectIds: [], mirrorPick: 'objects' }),
-  setMirrorAxisLine: (lineId) => set({ mirrorAxisLineId: lineId, mirrorPick: 'line' }),
-  clearMirrorAxis: () => set({ mirrorAxisLineId: null }),
+  clearMirrorObjects: () => set({ mirrorObjectIds: [], mirrorSolidEdges: [], mirrorPick: 'objects' }),
+  setMirrorAxisLine: (lineId) => set({ mirrorAxisLineId: lineId, mirrorSolidAxis: null, mirrorPick: 'line' }),
+  setMirrorSolidAxis: (edge) => set({ mirrorSolidAxis: edge, mirrorAxisLineId: null, mirrorPick: 'line' }),
+  clearMirrorAxis: () => set({ mirrorAxisLineId: null, mirrorSolidAxis: null }),
   confirmMirror: () => {
-    const { sketchId, mirrorObjectIds, mirrorAxisLineId, editingMirrorId } = get();
+    const {
+      sketchId,
+      mirrorObjectIds,
+      mirrorAxisLineId,
+      mirrorSolidEdges,
+      mirrorSolidAxis,
+      editingMirrorId,
+    } = get();
     if (!sketchId) return;
-    const objects = mirrorObjectIds.filter((id) => id !== mirrorAxisLineId);
-    if (objects.length === 0) return;
-    if (!mirrorAxisLineId) {
+    const drawnObjects = mirrorObjectIds.filter((id) => id !== mirrorAxisLineId);
+    const solidObjects = mirrorSolidAxis
+      ? mirrorSolidEdges.filter((e) => !sameSolidEdge(e, mirrorSolidAxis))
+      : mirrorSolidEdges;
+    if (drawnObjects.length === 0 && solidObjects.length === 0) return;
+    if (!mirrorAxisLineId && !mirrorSolidAxis) {
       set({ mirrorPick: 'line' });
       return;
     }
+    const doc = useDocumentStore.getState().document;
+    const commands: Parameters<ReturnType<typeof useDocumentStore.getState>['dispatch']>[0][] = [];
+    const allEntityIds = [...drawnObjects];
+
+    for (const edge of solidObjects) {
+      const built = buildProjectSolidEdgeCommand(
+        doc,
+        sketchId,
+        edge.pts,
+        { bodyId: edge.bodyId, edgeName: edge.edgeName },
+        { construction: false, fixed: true, implicitHost: true },
+      );
+      if (built) {
+        if (built.command) commands.push(built.command as typeof commands[number]);
+        if (!allEntityIds.includes(built.id)) allEntityIds.push(built.id);
+      }
+    }
+
+    let resolvedAxisId = mirrorAxisLineId;
+    if (!resolvedAxisId && mirrorSolidAxis) {
+      const builtAxis = buildProjectSolidEdgeCommand(
+        doc,
+        sketchId,
+        mirrorSolidAxis.pts,
+        { bodyId: mirrorSolidAxis.bodyId, edgeName: mirrorSolidAxis.edgeName },
+        { construction: true, fixed: true, implicitHost: true },
+      );
+      if (builtAxis) {
+        if (builtAxis.command) commands.push(builtAxis.command as typeof commands[number]);
+        resolvedAxisId = builtAxis.id;
+      }
+    }
+    if (!resolvedAxisId || allEntityIds.length === 0) return;
+
+    commands.push({
+      type: 'sketch.mirror',
+      version: 1,
+      params: {
+        sketch: sketchId,
+        entities: allEntityIds.filter((id) => id !== resolvedAxisId),
+        axisLineId: resolvedAxisId,
+        ...(editingMirrorId ? { mirrorId: editingMirrorId } : {}),
+      },
+      meta: { source: 'ui', label: 'Mirror' },
+    });
+
     try {
-      dispatchSketch({
-        type: 'sketch.mirror',
-        version: 1,
-        params: {
-          sketch: sketchId,
-          entities: objects,
-          axisLineId: mirrorAxisLineId,
-          ...(editingMirrorId ? { mirrorId: editingMirrorId } : {}),
-        },
-        meta: { source: 'ui', label: 'Mirror' },
-      });
+      dispatchSketchTransaction('Mirror', commands);
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not mirror those curves.', { kind: 'error' });
       return;
@@ -1940,6 +2067,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       editingPatternId: null,
       patternEditDirs: null,
       patternObjectIds: uniqueIds,
+      patternSolidEdges: [],
       patternMode: 'distance',
       patternStepType: 'total',
       patternPick: 'objects',
@@ -1956,6 +2084,19 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       patternAxis2Dir: null,
       patternAxisSwap: false,
       patternArrowOrdered: false,
+    });
+  },
+  togglePatternSolidEdge: (edge, deselectOnly = false) => {
+    const prev = get().patternSolidEdges;
+    const has = prev.some((item) => sameSolidEdge(item, edge));
+    if (deselectOnly) {
+      if (has) set({ patternSolidEdges: prev.filter((item) => !sameSolidEdge(item, edge)) });
+      return;
+    }
+    set({
+      patternSolidEdges: has
+        ? prev.filter((item) => !sameSolidEdge(item, edge))
+        : [...prev, edge],
     });
   },
   togglePatternObject: (id, deselectOnly = false) => {
@@ -1977,6 +2118,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
   clearPatternObjects: () =>
     set({
       patternObjectIds: [],
+      patternSolidEdges: [],
       patternPick: 'objects',
     }),
   setPatternMode: (patternMode) => {
@@ -2000,18 +2142,19 @@ export const useSketchStore = create<SketchState>((set, get) => ({
         : {};
     // A fresh mode gets a fresh arrow order; the first drag names Axis 1 again.
     const order = { patternAxisSwap: false, patternArrowOrdered: false, patternEditDirs: null };
+    const hasObjects = state.patternObjectIds.length > 0 || state.patternSolidEdges.length > 0;
     if (patternMode === 'first') {
       set({
         ...clears,
         ...order,
         patternMode,
-        patternPick: state.patternObjectIds.length === 0 ? 'objects' : 'axis1Start',
+        patternPick: !hasObjects ? 'objects' : 'axis1Start',
       });
       return;
     }
     if (patternMode === 'points') {
       const nextPick: PatternPickMode =
-        state.patternObjectIds.length === 0
+        !hasObjects
           ? 'objects'
           : leavingFirst
             ? 'axis1Start'
@@ -2031,14 +2174,15 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       const hasPoints =
         Boolean(state.patternAxis1Start && state.patternAxis1End) ||
         Boolean(state.patternAxis2Start && state.patternAxis2End);
-      if (hasPoints && state.sketchId && state.patternObjectIds.length > 0) {
+      if (hasPoints && state.sketchId && hasObjects) {
         const doc = useDocumentStore.getState().document;
         const sk = sketchById(doc, state.sketchId);
         if (sk) {
           const ctx = parameterContext(doc);
+          const virt = withVirtualSolidEdges(sk, state.patternSolidEdges);
           const { axes } = computePatternAxisOffsets(
-            sk,
-            state.patternObjectIds,
+            virt.sketch,
+            [...state.patternObjectIds, ...virt.solidIds],
             {
               mode: 'points',
               count1: state.patternCount1,
@@ -2238,6 +2382,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     const {
       sketchId,
       patternObjectIds,
+      patternSolidEdges,
       patternMode,
       patternStepType,
       patternCount1,
@@ -2249,7 +2394,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       patternAxis2Start,
       patternAxis2End,
     } = get();
-    if (!sketchId || patternObjectIds.length === 0) return false;
+    if (!sketchId || (patternObjectIds.length === 0 && patternSolidEdges.length === 0)) return false;
     const doc = useDocumentStore.getState().document;
     const sk = sketchById(doc, sketchId);
     if (!sk) return false;
@@ -2289,12 +2434,28 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       ctx,
     );
     if (offsets.length === 0) return false;
-    dispatchSketch({
+    const commands: Parameters<ReturnType<typeof useDocumentStore.getState>['dispatch']>[0][] = [];
+    const allEntityIds = [...patternObjectIds];
+    for (const edge of patternSolidEdges) {
+      const built = buildProjectSolidEdgeCommand(
+        doc,
+        sketchId,
+        edge.pts,
+        { bodyId: edge.bodyId, edgeName: edge.edgeName },
+        { construction: false, fixed: true, implicitHost: true },
+      );
+      if (built) {
+        if (built.command) commands.push(built.command as typeof commands[number]);
+        if (!allEntityIds.includes(built.id)) allEntityIds.push(built.id);
+      }
+    }
+    if (allEntityIds.length === 0) return false;
+    commands.push({
       type: 'sketch.patternRect',
       version: 1,
       params: {
         sketch: sketchId,
-        entityIds: patternObjectIds,
+        entityIds: allEntityIds,
         mode: patternMode,
         count1: patternCount1,
         distance1: d1,
@@ -2315,6 +2476,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       },
       meta: { source: 'ui', label: 'Rectangular Pattern' },
     });
+    dispatchSketchTransaction('Rectangular Pattern', commands);
     useSelectionStore.getState().hoverCurve(null);
     useSelectionStore.getState().clearCurves();
     get().cancel();
@@ -2327,6 +2489,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
         editingPatternId: null,
         patternEditDirs: null,
         patternCircObjectIds: [],
+        patternCircSolidEdges: [],
         patternCircCenter: null,
         patternCircCount: 3,
         patternCircType: 'full',
@@ -2356,6 +2519,19 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       patternCircCenterHover: null,
     });
   },
+  togglePatternCircSolidEdge: (edge, deselectOnly = false) => {
+    const prev = get().patternCircSolidEdges;
+    const has = prev.some((item) => sameSolidEdge(item, edge));
+    if (deselectOnly) {
+      if (has) set({ patternCircSolidEdges: prev.filter((item) => !sameSolidEdge(item, edge)) });
+      return;
+    }
+    set({
+      patternCircSolidEdges: has
+        ? prev.filter((item) => !sameSolidEdge(item, edge))
+        : [...prev, edge],
+    });
+  },
   togglePatternCircObject: (id, deselectOnly = false) => {
     const prev = get().patternCircObjectIds;
     const has = prev.includes(id);
@@ -2375,6 +2551,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
   clearPatternCircObjects: () =>
     set({
       patternCircObjectIds: [],
+      patternCircSolidEdges: [],
       patternCircPick: 'objects',
     }),
   setPatternCircPick: (patternCircPick) => set({ patternCircPick }),
@@ -2406,13 +2583,14 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     const {
       sketchId,
       patternCircObjectIds,
+      patternCircSolidEdges,
       patternCircCenter,
       patternCircCount,
       patternCircType,
       patternCircAngle,
       patternCircFlip,
     } = get();
-    if (!sketchId || patternCircObjectIds.length === 0 || !patternCircCenter) return false;
+    if (!sketchId || (patternCircObjectIds.length === 0 && patternCircSolidEdges.length === 0) || !patternCircCenter) return false;
     const doc = useDocumentStore.getState().document;
     const sk = sketchById(doc, sketchId);
     if (!sk) return false;
@@ -2425,12 +2603,28 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       patternCircFlip,
     );
     if (angles.length === 0) return false;
-    dispatchSketch({
+    const commands: Parameters<ReturnType<typeof useDocumentStore.getState>['dispatch']>[0][] = [];
+    const allEntityIds = [...patternCircObjectIds];
+    for (const edge of patternCircSolidEdges) {
+      const built = buildProjectSolidEdgeCommand(
+        doc,
+        sketchId,
+        edge.pts,
+        { bodyId: edge.bodyId, edgeName: edge.edgeName },
+        { construction: false, fixed: true, implicitHost: true },
+      );
+      if (built) {
+        if (built.command) commands.push(built.command as typeof commands[number]);
+        if (!allEntityIds.includes(built.id)) allEntityIds.push(built.id);
+      }
+    }
+    if (allEntityIds.length === 0) return false;
+    commands.push({
       type: 'sketch.patternCirc',
       version: 1,
       params: {
         sketch: sketchId,
-        entityIds: patternCircObjectIds,
+        entityIds: allEntityIds,
         center: patternCircCenter,
         count: patternCircCount,
         type: patternCircType,
@@ -2440,6 +2634,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       },
       meta: { source: 'ui', label: 'Circular Pattern' },
     });
+    dispatchSketchTransaction('Circular Pattern', commands);
     useSelectionStore.getState().hoverCurve(null);
     useSelectionStore.getState().clearCurves();
     get().cancel();
@@ -3086,8 +3281,28 @@ export const useSketchStore = create<SketchState>((set, get) => ({
         return;
       }
       const opposite: Pt = [2 * last[0] - point[0], 2 * last[1] - point[1], 2 * last[2] - point[2]];
-      saveLine(sketchId, plane, opposite, point, null, snapKind);
+      const createdId = saveLine(sketchId, plane, opposite, point, null, snapKind);
       clearSketchInference();
+      const quickReturn = get().quickLineReturn;
+      if (quickReturn && createdId) {
+        set({
+          mode: 'sketch',
+          quickLineReturn: null,
+          drawConstruction: false,
+          lineMode: 'normal',
+          draft: [],
+          draftSnaps: [],
+          lockLength: null,
+          lockAngle: null,
+          tracked: [],
+          guides: [],
+          cursor: null,
+          rawCursor: null,
+          snapKind: null,
+        });
+        quickReturn.onComplete(createdId);
+        return;
+      }
       set({
         draft: [],
         draftSnaps: [],
@@ -3108,8 +3323,28 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       !!last &&
       Math.hypot(point[0] - start[0], point[1] - start[1], point[2] - start[2]) < 1e-3;
     if (closing) {
-      saveLine(sketchId, plane, last, start, draftSnaps[draftSnaps.length - 1] ?? null, 'endpoint');
+      const createdId = saveLine(sketchId, plane, last, start, draftSnaps[draftSnaps.length - 1] ?? null, 'endpoint');
       clearSketchInference();
+      const quickReturn = get().quickLineReturn;
+      if (quickReturn && createdId) {
+        set({
+          mode: 'sketch',
+          quickLineReturn: null,
+          drawConstruction: false,
+          lineMode: 'normal',
+          draft: [],
+          draftSnaps: [],
+          lockLength: null,
+          lockAngle: null,
+          tracked: [],
+          guides: [],
+          cursor: null,
+          rawCursor: null,
+          snapKind: null,
+        });
+        quickReturn.onComplete(createdId);
+        return;
+      }
       set({
         draft: [],
         draftSnaps: [],
@@ -3124,7 +3359,28 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       return;
     }
     if (last) {
-      saveLine(sketchId, plane, last, point, draftSnaps[draftSnaps.length - 1] ?? null, snapKind);
+      const createdId = saveLine(sketchId, plane, last, point, draftSnaps[draftSnaps.length - 1] ?? null, snapKind);
+      const quickReturn = get().quickLineReturn;
+      if (quickReturn && createdId) {
+        clearSketchInference();
+        set({
+          mode: 'sketch',
+          quickLineReturn: null,
+          drawConstruction: false,
+          lineMode: 'normal',
+          draft: [],
+          draftSnaps: [],
+          lockLength: null,
+          lockAngle: null,
+          tracked: [],
+          guides: [],
+          cursor: null,
+          rawCursor: null,
+          snapKind: null,
+        });
+        quickReturn.onComplete(createdId);
+        return;
+      }
     }
     const nextDraft = [...draft, point];
     const nextSnaps = [...draftSnaps, snapKind];
@@ -3449,9 +3705,9 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     return true;
   },
 
-  projectHostEdge: (sketchId, pts, edgeInfo) => {
+  projectHostEdge: (sketchId, pts, edgeInfo, options) => {
     const doc = useDocumentStore.getState().document;
-    return projectSolidEdgeToSketch(doc, sketchId, pts, (cmd) => dispatchSketch(cmd as any), edgeInfo);
+    return projectSolidEdgeToSketch(doc, sketchId, pts, (cmd) => dispatchSketch(cmd as any), edgeInfo, options);
   },
 
   pickHostEdgeTarget: (sketchId, pts, clickUv, edgeInfo) => {
@@ -4609,6 +4865,28 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       });
       return;
     }
+    const quickReturn = get().quickLineReturn;
+    if (quickReturn) {
+      set({
+        mode: 'sketch',
+        quickLineReturn: null,
+        drawConstruction: false,
+        lineMode: 'normal',
+        draft: [],
+        draftSnaps: [],
+        cursor: null,
+        rawCursor: null,
+        snapKind: null,
+        lockLength: null,
+        lockAngle: null,
+        tracked: [],
+        guides: [],
+        snapTargets: [],
+        snapInferredAngle: null,
+      });
+      quickReturn.onComplete(null);
+      return;
+    }
     deactivateTool('sketch');
     const { mode, plane, sketchId } = get();
     if (mode === 'pick-plane' || mode === 'pick-sketch' || !plane || !sketchId) {
@@ -4639,6 +4917,10 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       mirrorPick: 'objects',
       mirrorObjectIds: [],
       mirrorAxisLineId: null,
+      mirrorSolidEdges: [],
+      mirrorSolidAxis: null,
+      patternSolidEdges: [],
+      patternCircSolidEdges: [],
       sketchMoveIds: [],
       sketchMovePivot: null,
       sketchMovePickPivot: false,
@@ -5588,7 +5870,14 @@ function armDraw(
     trimExtendPreview: null,
     selectedSplinePoint: null,
     ...(tool !== 'mirror'
-      ? { mirrorPick: 'objects' as const, mirrorObjectIds: [], mirrorAxisLineId: null, editingMirrorId: null }
+      ? {
+          mirrorPick: 'objects' as const,
+          mirrorObjectIds: [],
+          mirrorAxisLineId: null,
+          mirrorSolidEdges: [],
+          mirrorSolidAxis: null,
+          editingMirrorId: null,
+        }
       : {}),
     ...(tool !== 'offset' ? { offsetTarget: null, offsetAnchorUv: null, offsetHovered: null } : {}),
     ...(tool !== 'sketchFillet' && tool !== 'chamfer'
@@ -6688,10 +6977,10 @@ function saveLine(
   to: Pt,
   startSnap: SnapKind | null = null,
   endSnap: SnapKind | null = null,
-) {
+): string | null {
   const state = useSketchStore.getState();
   const params = lineCommandParams(plane, from, to, state.placement);
-  if (!params) return;
+  if (!params) return null;
   const doc = useDocumentStore.getState().document;
   const sketch = sketchById(doc, sketchId);
   const ctx = parameterContext(doc);
@@ -6746,6 +7035,7 @@ function saveLine(
     },
     meta: { source: 'ui', label: 'Line' },
   });
+  return lineId;
 }
 
 function blankSession(): Pick<
@@ -6792,9 +7082,11 @@ function blankSession(): Pick<
   | 'cornerActiveLineId'
   | 'cornerActiveUv'
   | 'cornerHover'
+  | 'quickLineReturn'
 > {
   return {
     mode: 'idle',
+    quickLineReturn: null,
     plane: null,
     placement: null,
     showOrigin: false,

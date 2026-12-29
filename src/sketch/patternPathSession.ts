@@ -3,6 +3,7 @@ import { useDocumentStore } from '../core/commands/store';
 import { parameterContext, userLengthMm } from '../core/expressions/parameters';
 import { curvesOf, useSelectionStore } from '../session/selection';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
+import type { PickedSketchSolidEdge } from './hostEdgePick';
 import { sketchById, type SketchPatternRelation } from './model';
 import {
   type SketchPathDirection,
@@ -11,6 +12,7 @@ import {
   type SketchPathSpec,
   type SketchPatternPathPick,
 } from './patternPath';
+import { buildProjectSolidEdgeCommand } from './projectEdge';
 import { useSketchStore } from './store';
 
 function samePt2(a: [number, number], b: [number, number], tol = 0.15): boolean {
@@ -133,6 +135,7 @@ interface SketchPatternPathSession {
   editingPatternId: string | null;
   pick: SketchPatternPathPick;
   objectIds: string[];
+  solidEdges: PickedSketchSolidEdge[];
   hoveredObjectId: string | null;
   path: SketchPathSpec | null;
   pathChunks: SketchPathSpec[];
@@ -152,6 +155,7 @@ interface SketchPatternPathSession {
   close: () => void;
   setPick: (pick: SketchPatternPathPick) => void;
   toggleObject: (entityId: string) => void;
+  toggleSolidEdge: (edge: PickedSketchSolidEdge) => void;
   setObjectIds: (entityIds: string[], additive?: boolean) => void;
   clearObjects: () => void;
   setHoveredObject: (entityId: string | null) => void;
@@ -176,6 +180,7 @@ const INITIAL_STATE = {
   editingPatternId: null as string | null,
   pick: 'objects' as SketchPatternPathPick,
   objectIds: [] as string[],
+  solidEdges: [] as PickedSketchSolidEdge[],
   hoveredObjectId: null as string | null,
   path: null as SketchPathSpec | null,
   pathChunks: [] as SketchPathSpec[],
@@ -286,6 +291,21 @@ export const useSketchPatternPathStore = create<SketchPatternPathSession>((set, 
     });
   },
 
+  toggleSolidEdge: (edge) => {
+    const state = get();
+    const exists = state.solidEdges.some(
+      (item) => item.bodyId === edge.bodyId && item.edgeName === edge.edgeName,
+    );
+    set({
+      solidEdges: exists
+        ? state.solidEdges.filter(
+            (item) => !(item.bodyId === edge.bodyId && item.edgeName === edge.edgeName),
+          )
+        : [...state.solidEdges, edge],
+      error: null,
+    });
+  },
+
   setObjectIds: (entityIds, additive = false) => {
     const state = get();
     const seen = new Set<string>(additive ? state.objectIds : []);
@@ -298,7 +318,7 @@ export const useSketchPatternPathStore = create<SketchPatternPathSession>((set, 
     set({ objectIds: next, error: null });
   },
 
-  clearObjects: () => set({ objectIds: [], pick: 'objects', error: null }),
+  clearObjects: () => set({ objectIds: [], solidEdges: [], pick: 'objects', error: null }),
 
   setHoveredObject: (hoveredObjectId) => {
     if (get().hoveredObjectId === hoveredObjectId) return;
@@ -348,7 +368,7 @@ export const useSketchPatternPathStore = create<SketchPatternPathSession>((set, 
   commit: () => {
     const state = get();
     if (!state.active || !state.sketchId) return;
-    if (state.objectIds.length === 0) {
+    if (state.objectIds.length === 0 && state.solidEdges.length === 0) {
       set({ error: 'Select at least one sketch curve to pattern.' });
       return;
     }
@@ -357,6 +377,8 @@ export const useSketchPatternPathStore = create<SketchPatternPathSession>((set, 
       return;
     }
     const doc = useDocumentStore.getState().document;
+    const sk = sketchById(doc, state.sketchId);
+    if (!sk) return;
     const ctx = parameterContext(doc);
     const countNum = Math.max(1, Math.min(100, Math.round(Number(state.count) || 0)));
     if (countNum < 2) {
@@ -375,12 +397,36 @@ export const useSketchPatternPathStore = create<SketchPatternPathSession>((set, 
     }
 
     try {
-      useDocumentStore.getState().dispatch({
+      const entityIds = [...state.objectIds];
+      const prepCommands: Array<{
+        type: string;
+        version: 1;
+        params: Record<string, unknown>;
+        meta?: { source: 'ui'; label: string };
+      }> = [];
+      for (const edge of state.solidEdges) {
+        const res = buildProjectSolidEdgeCommand(
+          doc,
+          state.sketchId,
+          edge.pts,
+          { bodyId: edge.bodyId, edgeName: edge.edgeName },
+          { construction: false, fixed: true, implicitHost: true },
+        );
+        if (!res) continue;
+        if (res.command) prepCommands.push(res.command);
+        if (!entityIds.includes(res.id)) entityIds.push(res.id);
+      }
+      if (entityIds.length === 0) {
+        set({ error: 'Select at least one sketch curve to pattern.' });
+        return;
+      }
+      const label = state.editingPatternId ? 'Edit Sketch Path Pattern' : 'Sketch Pattern Along Path';
+      const patternCmd = {
         type: 'sketch.patternPath',
-        version: 1,
+        version: 1 as const,
         params: {
           sketch: state.sketchId,
-          entityIds: state.objectIds,
+          entityIds,
           pathPoints: state.path.points,
           ...(state.path.closed ? { pathClosed: true } : {}),
           count: countNum,
@@ -393,10 +439,18 @@ export const useSketchPatternPathStore = create<SketchPatternPathSession>((set, 
           ...(state.editingPatternId ? { patternId: state.editingPatternId } : {}),
         },
         meta: {
-          source: 'ui',
-          label: state.editingPatternId ? 'Edit Sketch Path Pattern' : 'Sketch Pattern Along Path',
+          source: 'ui' as const,
+          label,
         },
-      });
+      };
+      if (prepCommands.length > 0) {
+        useDocumentStore.getState().dispatchTransaction({
+          label,
+          commands: [...prepCommands, patternCmd],
+        });
+      } else {
+        useDocumentStore.getState().dispatch(patternCmd);
+      }
       deactivateTool('patternPath');
       set({ ...INITIAL_STATE });
     } catch (err) {

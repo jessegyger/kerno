@@ -1,6 +1,7 @@
 import { useDocumentStore } from '../core/commands/store';
 import { useSelectionStore } from '../session/selection';
 import type { ToolGestureHost, ToolPointer } from './gesture';
+import { solidEdgeOnSketchPlane } from './hostEdgePick';
 import { sketchById } from './model';
 import { registerSketchTool } from './registry';
 import { useSketchStore } from './store';
@@ -34,6 +35,20 @@ function mirrorPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
       return true;
     }
   }
+  if (sketch.sketchId) {
+    const solidEdge = solidEdgeOnSketchPlane(event, host, sketch.sketchId, {
+      straightOnly: sketch.mirrorPick === 'line',
+    });
+    if (solidEdge) {
+      useSelectionStore.getState().hoverCurve({
+        kind: 'edge',
+        bodyId: solidEdge.bodyId,
+        edgeName: solidEdge.edgeName,
+      });
+      host.setCursor('pointer');
+      return true;
+    }
+  }
   useSelectionStore.getState().hoverCurve(null);
   host.setCursor('default');
   return true;
@@ -43,18 +58,35 @@ function mirrorPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
   const sketch = useSketchStore.getState();
   if (sketch.mode !== 'draw' || sketch.tool !== 'mirror') return false;
   const hit = host.sketchCurveAt?.(event) ?? null;
-  if (!hit || hit.sketchId !== sketch.sketchId) return sketch.mirrorPick !== 'objects';
-
-  if (sketch.mirrorPick === 'line') {
-    if (isStraightLineInSketch(hit.sketchId, hit.lineId)) {
-      sketch.setMirrorAxisLine(hit.lineId);
+  if (hit && hit.sketchId === sketch.sketchId) {
+    if (sketch.mirrorPick === 'line') {
+      if (isStraightLineInSketch(hit.sketchId, hit.lineId)) {
+        sketch.setMirrorAxisLine(hit.lineId);
+      }
+      return true;
     }
+    const deselectOnly = event.shiftKey || event.ctrlKey || event.metaKey;
+    sketch.toggleMirrorObject(hit.lineId, deselectOnly);
     return true;
   }
 
-  const deselectOnly = event.shiftKey || event.ctrlKey || event.metaKey;
-  sketch.toggleMirrorObject(hit.lineId, deselectOnly);
-  return true;
+  if (sketch.sketchId) {
+    const solidEdge = solidEdgeOnSketchPlane(event, host, sketch.sketchId, {
+      straightOnly: sketch.mirrorPick === 'line',
+    });
+    if (solidEdge) {
+      if (sketch.mirrorPick === 'line') {
+        sketch.setMirrorSolidAxis(solidEdge);
+      } else {
+        const deselectOnly = event.shiftKey || event.ctrlKey || event.metaKey;
+        sketch.toggleMirrorSolidEdge(solidEdge, deselectOnly);
+      }
+      useSelectionStore.getState().hoverCurve(null);
+      return true;
+    }
+  }
+
+  return sketch.mirrorPick !== 'objects';
 }
 
 registerSketchTool({

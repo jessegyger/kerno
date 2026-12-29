@@ -12,6 +12,7 @@ import {
   type SketchSpline,
 } from './model';
 import { sampleSplinePoints } from './spline';
+import type { ProjectedEdgeGeom } from './projectEdge';
 
 function round6(n: number): number {
   const r = Math.round(n * 1e6) / 1e6;
@@ -196,18 +197,31 @@ export type MirrorPreviewShape =
 export function computeMirrorPreview(
   sketch: SketchRecord,
   entityIds: readonly string[],
-  axisLineId: string,
+  axisLineId: string | null,
   ctx: EvalContext,
+  extraSolidEdges?: readonly { geom: ProjectedEdgeGeom }[],
+  solidAxis?: { a: [number, number]; b: [number, number] } | null,
 ): MirrorPreviewShape[] {
-  const axisLine = sketch.lines.find((line) => line.id === axisLineId);
-  if (!axisLine) return [];
-
-  const { start: axA, end: axB } = lineEndpoints(axisLine, sketch.solved, ctx);
+  let axA: [number, number];
+  let axB: [number, number];
+  if (axisLineId) {
+    const axisLine = sketch.lines.find((line) => line.id === axisLineId);
+    if (!axisLine) return [];
+    const ends = lineEndpoints(axisLine, sketch.solved, ctx);
+    axA = ends.start;
+    axB = ends.end;
+  } else if (solidAxis) {
+    axA = solidAxis.a;
+    axB = solidAxis.b;
+  } else {
+    return [];
+  }
   if (Math.hypot(axB[0] - axA[0], axB[1] - axA[1]) < 1e-6) return [];
 
   const selected = new Set(entityIds);
-  selected.delete(axisLineId);
-  if (selected.size === 0) return [];
+  if (axisLineId) selected.delete(axisLineId);
+  const solidList = extraSolidEdges ?? [];
+  if (selected.size === 0 && solidList.length === 0) return [];
 
   const out: MirrorPreviewShape[] = [];
 
@@ -252,6 +266,35 @@ export function computeMirrorPreview(
     const poly = sampleSplinePoints(rPoints, Boolean(spline.closed), 16);
     if (poly.length >= 2) {
       out.push({ kind: 'polyline', points: poly });
+    }
+  }
+
+  for (const solid of solidList) {
+    const g = solid.geom;
+    if (g.kind === 'line') {
+      out.push({
+        kind: 'line',
+        a: reflectPoint2D(g.a, axA, axB),
+        b: reflectPoint2D(g.b, axA, axB),
+      });
+    } else if (g.kind === 'circle') {
+      if (g.radius >= 1e-6) {
+        out.push({
+          kind: 'circle',
+          center: reflectPoint2D(g.center, axA, axB),
+          radius: g.radius,
+        });
+      }
+    } else if (g.kind === 'arc') {
+      const rStart = reflectPoint2D(g.start, axA, axB);
+      const rEnd = reflectPoint2D(g.end, axA, axB);
+      const rMid = reflectPoint2D(g.mid, axA, axB);
+      const pts = arcPolygonPoints(rStart, rEnd, rMid, 36);
+      if (pts.length >= 2) {
+        out.push({ kind: 'polyline', points: pts });
+      } else {
+        out.push({ kind: 'line', a: rStart, b: rEnd });
+      }
     }
   }
 

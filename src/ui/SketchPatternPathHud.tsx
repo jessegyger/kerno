@@ -1,8 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { FlipHorizontal2 } from 'lucide-react';
+import { activateTool } from '../session/toolCoordinator';
 import { pathLength2d } from '../sketch/patternPath';
 import { useSketchPatternPathStore } from '../sketch/patternPathSession';
+import { formatSketchMm } from '../sketch/snaps';
 import { bindDraggedInput } from './dragInput';
+import {
+  QuickConstructionLineButton,
+  launchQuickConstructionLine,
+  resolveSketchLineEndpoints,
+} from './QuickConstructionLineButton';
 import {
   HudActions,
   HudField,
@@ -127,6 +134,7 @@ export function SketchPatternPathHud() {
   const active = useSketchPatternPathStore((s) => s.active);
   const pick = useSketchPatternPathStore((s) => s.pick);
   const objectIds = useSketchPatternPathStore((s) => s.objectIds);
+  const solidEdges = useSketchPatternPathStore((s) => s.solidEdges);
   const path = useSketchPatternPathStore((s) => s.path);
   const tangentChain = useSketchPatternPathStore((s) => s.tangentChain);
   const count = useSketchPatternPathStore((s) => s.count);
@@ -188,7 +196,7 @@ export function SketchPatternPathHud() {
     >
       <SketchPatternPathHudBody
         pick={pick}
-        objectCount={objectIds.length}
+        objectCount={objectIds.length + solidEdges.length}
         pathSelected={Boolean(path)}
         pathLabel={pathLabel}
         tangentChain={tangentChain}
@@ -352,14 +360,68 @@ function SketchPatternPathHudBody({
       </HudField>
 
       <HudField label="Path" hideLabelInHorizontal>
-        {renderPickPill(
-          pick === 'path',
-          pathSelected,
-          pathLabel,
-          () => setPick('path'),
-          pathSelected ? clearPath : undefined,
-          'Clear path',
-        )}
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+          {renderPickPill(
+            pick === 'path',
+            pathSelected,
+            pathLabel,
+            () => setPick('path'),
+            pathSelected ? clearPath : undefined,
+            'Clear path',
+          )}
+          <QuickConstructionLineButton
+            toolLabel="Pattern Along Path"
+            onLaunch={() => {
+              const snap = useSketchPatternPathStore.getState();
+              const saved = {
+                sketchId: snap.sketchId,
+                editingPatternId: snap.editingPatternId,
+                objectIds: [...snap.objectIds],
+                solidEdges: [...snap.solidEdges],
+                path: snap.path,
+                pathChunks: [...snap.pathChunks],
+                tangentChain: snap.tangentChain,
+                count: snap.count,
+                distance: snap.distance,
+                spacingType: snap.spacingType,
+                directionType: snap.directionType,
+                orientation: snap.orientation,
+                startPoint: snap.startPoint,
+                flip: snap.flip,
+              };
+              useSketchPatternPathStore.setState({ active: false });
+              launchQuickConstructionLine('Pattern Along Path', (lineId) => {
+                activateTool('patternPath', 'Draw');
+                const ends = resolveSketchLineEndpoints(saved.sketchId, lineId);
+                if (ends && lineId && saved.sketchId) {
+                  const nextPath = {
+                    points: [ends.start, ends.end] as [number, number][],
+                    sourceKind: 'sketch' as const,
+                    sketchId: saved.sketchId,
+                    itemIds: [lineId],
+                  };
+                  const len = Math.hypot(ends.end[0] - ends.start[0], ends.end[1] - ends.start[1]);
+                  useSketchPatternPathStore.setState({
+                    ...saved,
+                    active: true,
+                    pick: 'path',
+                    path: nextPath,
+                    pathChunks: [nextPath],
+                    distance: formatSketchMm(len),
+                    error: null,
+                  });
+                } else {
+                  useSketchPatternPathStore.setState({
+                    ...saved,
+                    active: true,
+                    pick: 'path',
+                    error: null,
+                  });
+                }
+              });
+            }}
+          />
+        </div>
       </HudField>
 
       <HudField label="Chain" hideLabelInHorizontal>

@@ -168,6 +168,175 @@ export function findMatchingProjectedEntity(
   return null;
 }
 
+export interface ProjectSolidEdgeOptions {
+  construction?: boolean;
+  fixed?: boolean;
+  /** Invisible parametric host-edge link (no duplicate ink, no lock glyph). */
+  implicitHost?: boolean;
+}
+
+export interface BuiltProjectSolidEdgeCommand {
+  id: string;
+  command: {
+    type: string;
+    version: 1;
+    params: Record<string, unknown>;
+    meta?: { source: 'ui'; label: string };
+  } | null;
+}
+
+/**
+ * Build (without dispatching) the command to project a 3D solid edge onto `sketchId`,
+ * or reuse an existing matching projected entity (`command: null`).
+ * Used by Mirror / Pattern tools to defer all mutations into one atomic OK transaction.
+ */
+export function buildProjectSolidEdgeCommand(
+  doc: DocumentModel,
+  sketchId: string,
+  pts: readonly [number, number, number][],
+  edgeInfo?: { bodyId: string; edgeName: string },
+  options?: ProjectSolidEdgeOptions,
+): BuiltProjectSolidEdgeCommand | null {
+  const sketch = sketchById(doc, sketchId);
+  if (!sketch) return null;
+  const geom = classifyEdgeOnSketchPlane(pts, sketch.plane, sketch.placement);
+  if (!geom) return null;
+  const construction = options?.construction ?? true;
+  const fixed = options?.fixed ?? true;
+  const implicitHost = options?.implicitHost ?? false;
+  const solids = useKernelStore.getState().solids;
+  const topo = fixed ? topoRefForSolidEdge(doc, solids, pts, edgeInfo) : null;
+  const externalRef = topo
+    ? ({ kind: 'topoEdge' as const, topo, part: 'whole' as const })
+    : undefined;
+
+  const existingId = construction ? findMatchingProjectedEntity(sketch, geom, doc) : null;
+  if (existingId) return { id: existingId, command: null };
+
+  if (geom.kind === 'line') {
+    const id = mintId('ln_');
+    const dx = geom.b[0] - geom.a[0];
+    const dy = geom.b[1] - geom.a[1];
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-4) return null;
+    const deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+    return {
+      id,
+      command: {
+        type: 'sketch.addLine',
+        version: 1,
+        params: {
+          sketch: sketch.id,
+          id,
+          plane: sketch.plane,
+          start: geom.a,
+          length: `${len.toFixed(6)} mm`,
+          angle: `${deg.toFixed(6)} deg`,
+          ...(construction ? { construction: true } : {}),
+          ...(implicitHost ? { implicitHost: true } : {}),
+          ...(fixed
+            ? {
+                constraints: [
+                  {
+                    kind: 'fix',
+                    refs: [id],
+                    ...(implicitHost ? { inferred: true } : {}),
+                    sense: {
+                      fixedCoords: {
+                        [`${id}_p1`]: geom.a,
+                        [`${id}_p2`]: geom.b,
+                      },
+                      ...(externalRef ? { externalRef } : {}),
+                    },
+                  },
+                ],
+              }
+            : {}),
+        },
+        meta: { source: 'ui', label: 'Project Edge' },
+      },
+    };
+  }
+
+  if (geom.kind === 'circle') {
+    const id = mintId('cir_');
+    return {
+      id,
+      command: {
+        type: 'sketch.addCircle',
+        version: 1,
+        params: {
+          sketch: sketch.id,
+          id,
+          plane: sketch.plane,
+          center: geom.center,
+          radius: `${geom.radius.toFixed(6)} mm`,
+          ...(construction ? { construction: true } : {}),
+          ...(implicitHost ? { implicitHost: true } : {}),
+          ...(fixed
+            ? {
+                constraints: [
+                  {
+                    kind: 'fix',
+                    refs: [id],
+                    ...(implicitHost ? { inferred: true } : {}),
+                    sense: {
+                      fixedCoords: {
+                        [`${id}_c`]: geom.center,
+                        [id]: geom.radius,
+                      },
+                      ...(externalRef ? { externalRef } : {}),
+                    },
+                  },
+                ],
+              }
+            : {}),
+        },
+        meta: { source: 'ui', label: 'Project Circle Edge' },
+      },
+    };
+  }
+
+  const id = mintId('arc_');
+  return {
+    id,
+    command: {
+      type: 'sketch.addArc',
+      version: 1,
+      params: {
+        sketch: sketch.id,
+        id,
+        plane: sketch.plane,
+        start: geom.start,
+        end: geom.end,
+        mid: geom.mid,
+        ...(construction ? { construction: true } : {}),
+        ...(implicitHost ? { implicitHost: true } : {}),
+        ...(fixed
+          ? {
+              constraints: [
+                {
+                  kind: 'fix',
+                  refs: [id],
+                  ...(implicitHost ? { inferred: true } : {}),
+                  sense: {
+                    fixedCoords: {
+                      [`${id}_p1`]: geom.start,
+                      [`${id}_p2`]: geom.end,
+                      [`${id}_c`]: geom.center,
+                    },
+                    ...(externalRef ? { externalRef } : {}),
+                  },
+                },
+              ],
+            }
+          : {}),
+      },
+      meta: { source: 'ui', label: 'Project Arc Edge' },
+    },
+  };
+}
+
 export function projectSolidEdgeToSketch(
   doc: DocumentModel,
   sketchId: string,
@@ -179,116 +348,10 @@ export function projectSolidEdgeToSketch(
     meta?: { source: 'ui'; label: string };
   }) => void,
   edgeInfo?: { bodyId: string; edgeName: string },
+  options?: ProjectSolidEdgeOptions,
 ): string | null {
-  const sketch = sketchById(doc, sketchId);
-  if (!sketch) return null;
-  const geom = classifyEdgeOnSketchPlane(pts, sketch.plane, sketch.placement);
-  if (!geom) return null;
-  const solids = useKernelStore.getState().solids;
-  const topo = topoRefForSolidEdge(doc, solids, pts, edgeInfo);
-  const externalRef = topo
-    ? ({ kind: 'topoEdge' as const, topo, part: 'whole' as const })
-    : undefined;
-
-  const existingId = findMatchingProjectedEntity(sketch, geom, doc);
-  if (existingId) return existingId;
-
-  if (geom.kind === 'line') {
-    const id = mintId('ln_');
-    const dx = geom.b[0] - geom.a[0];
-    const dy = geom.b[1] - geom.a[1];
-    const len = Math.hypot(dx, dy);
-    if (len < 1e-4) return null;
-    const deg = (Math.atan2(dy, dx) * 180) / Math.PI;
-    dispatch({
-      type: 'sketch.addLine',
-      version: 1,
-      params: {
-        sketch: sketch.id,
-        id,
-        plane: sketch.plane,
-        start: geom.a,
-        length: `${len.toFixed(6)} mm`,
-        angle: `${deg.toFixed(6)} deg`,
-        construction: true,
-        constraints: [
-          {
-            kind: 'fix',
-            refs: [id],
-            sense: {
-              fixedCoords: {
-                [`${id}_p1`]: geom.a,
-                [`${id}_p2`]: geom.b,
-              },
-              ...(externalRef ? { externalRef } : {}),
-            },
-          },
-        ],
-      },
-      meta: { source: 'ui', label: 'Project Edge' },
-    });
-    return id;
-  }
-
-  if (geom.kind === 'circle') {
-    const id = mintId('cir_');
-    dispatch({
-      type: 'sketch.addCircle',
-      version: 1,
-      params: {
-        sketch: sketch.id,
-        id,
-        plane: sketch.plane,
-        center: geom.center,
-        radius: `${geom.radius.toFixed(6)} mm`,
-        construction: true,
-        constraints: [
-          {
-            kind: 'fix',
-            refs: [id],
-            sense: {
-              fixedCoords: {
-                [`${id}_c`]: geom.center,
-                [id]: geom.radius,
-              },
-              ...(externalRef ? { externalRef } : {}),
-            },
-          },
-        ],
-      },
-      meta: { source: 'ui', label: 'Project Circle Edge' },
-    });
-    return id;
-  }
-
-  const id = mintId('arc_');
-  dispatch({
-    type: 'sketch.addArc',
-    version: 1,
-    params: {
-      sketch: sketch.id,
-      id,
-      plane: sketch.plane,
-      start: geom.start,
-      end: geom.end,
-      mid: geom.mid,
-      construction: true,
-      constraints: [
-        {
-          kind: 'fix',
-          refs: [id],
-          sense: {
-            fixedCoords: {
-              [`${id}_p1`]: geom.start,
-              [`${id}_p2`]: geom.end,
-              [`${id}_c`]: geom.center,
-            },
-            ...(externalRef ? { externalRef } : {}),
-          },
-        },
-      ],
-    },
-    meta: { source: 'ui', label: 'Project Arc Edge' },
-  });
-  return id;
+  const built = buildProjectSolidEdgeCommand(doc, sketchId, pts, edgeInfo, options);
+  if (!built) return null;
+  if (built.command) dispatch(built.command);
+  return built.id;
 }

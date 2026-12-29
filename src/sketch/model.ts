@@ -54,6 +54,8 @@ export interface SketchLine {
   length: Expression | string;
   angle: Expression | string;
   construction?: boolean;
+  /** Invisible parametric link to a 3D host solid edge (never double-drawn on top of the solid). */
+  implicitHost?: boolean;
   p1?: string;
   p2?: string;
 }
@@ -63,6 +65,7 @@ export interface SketchCircle {
   center: [number, number];
   radius: Expression | string;
   construction?: boolean;
+  implicitHost?: boolean;
   centerId?: string;
 }
 
@@ -72,6 +75,7 @@ export interface SketchArc {
   end: [number, number];
   mid: [number, number];
   construction?: boolean;
+  implicitHost?: boolean;
   p1?: string;
   p2?: string;
   centerId?: string;
@@ -1663,6 +1667,7 @@ function readLines(value: unknown): SketchLine[] {
       length: l.length,
       angle: l.angle,
       ...(l.construction ? { construction: true } : {}),
+      ...(l.implicitHost ? { implicitHost: true } : {}),
       ...(typeof l.p1 === 'string' ? { p1: l.p1 } : {}),
       ...(typeof l.p2 === 'string' ? { p2: l.p2 } : {}),
     });
@@ -1688,6 +1693,7 @@ function readArcs(value: unknown): SketchArc[] {
       end: [Number(a.end[0]), Number(a.end[1])],
       mid: [Number(a.mid[0]), Number(a.mid[1])],
       ...(a.construction ? { construction: true } : {}),
+      ...(a.implicitHost ? { implicitHost: true } : {}),
       ...(typeof a.p1 === 'string' ? { p1: a.p1 } : {}),
       ...(typeof a.p2 === 'string' ? { p2: a.p2 } : {}),
       ...(typeof a.centerId === 'string' ? { centerId: a.centerId } : {}),
@@ -1715,6 +1721,7 @@ function readCircles(value: unknown): SketchCircle[] {
       center: [Number(c.center[0]), Number(c.center[1])],
       radius: c.radius,
       ...(c.construction ? { construction: true } : {}),
+      ...(c.implicitHost ? { implicitHost: true } : {}),
       ...(typeof c.centerId === 'string' ? { centerId: c.centerId } : {}),
     });
   }
@@ -1928,6 +1935,7 @@ export function sketchInk(doc: DocumentModel, plane?: PlaneId, shown?: ReadonlyS
     const sketch = readSketch(feature);
     if (!sketch || (plane && sketch.plane !== plane)) continue;
     for (const line of sketch.lines) {
+      if (line.implicitHost) continue;
       try {
         const ends = lineWorld(sketch.plane, line, ctx, sketch.placement);
         const isConst = line.construction === true || sketch.entities[line.id]?.construction === true;
@@ -1944,6 +1952,7 @@ export function sketchInk(doc: DocumentModel, plane?: PlaneId, shown?: ReadonlyS
       }
     }
     for (const circle of sketch.circles) {
+      if (circle.implicitHost) continue;
       try {
         const r = lengthMm(circle.radius, ctx);
         if (r <= 0) continue;
@@ -1967,6 +1976,7 @@ export function sketchInk(doc: DocumentModel, plane?: PlaneId, shown?: ReadonlyS
       }
     }
     for (const arc of sketch.arcs) {
+      if (arc.implicitHost) continue;
       try {
         // Prefer solved angles so the curve and radius handle share one midpoint (no fitArc flip).
         const solvedArc = sketch.solved[arc.id];

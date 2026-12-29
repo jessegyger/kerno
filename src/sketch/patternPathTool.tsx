@@ -6,7 +6,9 @@ import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
 import type { ExtrudeArrow } from '../viewport/loopFill';
 import { fromPlaneUv, toPlaneUv } from '../viewport/planes';
 import { arrowUnderPointer } from '../viewport/pointerMath';
+import { useSelectionStore } from '../session/selection';
 import type { ToolGesture, ToolGestureHost, ToolPointer } from './gesture';
+import { solidEdgeOnSketchPlane } from './hostEdgePick';
 import { sketchById } from './model';
 import { pathLength2d, type SketchPathSpec } from './patternPath';
 import { useSketchPatternPathStore } from './patternPathSession';
@@ -137,11 +139,17 @@ function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
     }
   }
 
-  // 2. Objects step: pick sketch curves in the active sketch (empty space lets Viewport marquee-select)
+  // 2. Objects step: pick sketch curves or on-plane solid edges in the active sketch (empty space lets Viewport marquee-select)
   if (state.pick === 'objects') {
     const hit = host.sketchCurveAt?.(event) ?? null;
     if (hit && hit.sketchId === state.sketchId && hit.lineId) {
       state.toggleObject(hit.lineId);
+      return true;
+    }
+    const solidEdge = solidEdgeOnSketchPlane(event, host, state.sketchId);
+    if (solidEdge) {
+      state.toggleSolidEdge(solidEdge);
+      useSelectionStore.getState().hoverCurve(null);
       return true;
     }
     return false;
@@ -239,7 +247,16 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
     const hit = host.sketchCurveAt?.(event) ?? null;
     const matchedId = hit && hit.sketchId === state.sketchId ? hit.lineId : null;
     state.setHoveredObject(matchedId);
-    host.setCursor(matchedId ? 'pointer' : '');
+    if (matchedId) {
+      useSelectionStore.getState().hoverCurve(null);
+      host.setCursor('pointer');
+      return true;
+    }
+    const solidEdge = solidEdgeOnSketchPlane(event, host, state.sketchId);
+    useSelectionStore.getState().hoverCurve(
+      solidEdge ? { kind: 'edge', bodyId: solidEdge.bodyId, edgeName: solidEdge.edgeName } : null,
+    );
+    host.setCursor(solidEdge ? 'pointer' : '');
     return true;
   }
 

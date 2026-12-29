@@ -7,6 +7,7 @@ import { fromPlaneUv, rayPointOnPlane, toPlaneUv } from '../viewport/planes';
 import { toScreen } from '../viewport/sketchSnapOverlay';
 import { fitArc } from './arc';
 import { runToolPointer, type ToolGestureHost, type ToolPointer } from './gesture';
+import { solidEdgeOnSketchPlane } from './hostEdgePick';
 import { sketchById, type SketchRecord } from './model';
 import type { SketchPlacement } from './placement';
 import { type PatternCircType } from './patternCirc';
@@ -236,6 +237,11 @@ function resolveCenterPick(event: ToolPointer, host: ToolGestureHost): [number, 
         const centerUv = resolveCurveCenterUv(sk, curveHit.lineId);
         if (centerUv) return centerUv;
       }
+    } else {
+      const solidEdge = solidEdgeOnSketchPlane(event, host, sketchState.sketchId);
+      if (solidEdge && (solidEdge.geom.kind === 'circle' || solidEdge.geom.kind === 'arc')) {
+        return solidEdge.geom.center;
+      }
     }
   }
 
@@ -272,12 +278,21 @@ function patternCircPointerDown(event: ToolPointer, host: ToolGestureHost): bool
     return true;
   }
 
-  // 2. Click curve to toggle object selection
+  // 2. Click curve or on-plane solid edge to toggle object selection
   const curveHit = host.sketchCurveAt?.(event) ?? null;
   if (curveHit && curveHit.sketchId === sketchState.sketchId) {
     const deselectOnly = event.shiftKey || event.ctrlKey || event.metaKey;
     sketchState.togglePatternCircObject(curveHit.lineId, deselectOnly);
     return true;
+  }
+  if (sketchState.sketchId) {
+    const solidEdge = solidEdgeOnSketchPlane(event, host, sketchState.sketchId);
+    if (solidEdge) {
+      const deselectOnly = event.shiftKey || event.ctrlKey || event.metaKey;
+      sketchState.togglePatternCircSolidEdge(solidEdge, deselectOnly);
+      useSelectionStore.getState().hoverCurve(null);
+      return true;
+    }
   }
 
   // Empty space in object-picking mode: let Viewport handle marquee drag-select
@@ -359,13 +374,27 @@ function patternCircPointerMove(event: ToolPointer, host: ToolGestureHost): bool
           lineId: curveHit.lineId,
         });
       } else {
-        sketchState.setCursor(
-          [snapped.point.x, snapped.point.y, snapped.point.z],
-          snapped.kind,
-          worldGuides,
-          snapped.targets,
-        );
-        useSelectionStore.getState().hoverCurve(null);
+        const solidEdge =
+          !isExact && sketchState.sketchId
+            ? solidEdgeOnSketchPlane(event, host, sketchState.sketchId)
+            : null;
+        if (solidEdge && (solidEdge.geom.kind === 'circle' || solidEdge.geom.kind === 'arc')) {
+          const w = fromPlaneUv(solidEdge.geom.center, sketchState.plane, sketchState.placement);
+          sketchState.setCursor([w.x, w.y, w.z], 'center', worldGuides, snapped.targets);
+          useSelectionStore.getState().hoverCurve({
+            kind: 'edge',
+            bodyId: solidEdge.bodyId,
+            edgeName: solidEdge.edgeName,
+          });
+        } else {
+          sketchState.setCursor(
+            [snapped.point.x, snapped.point.y, snapped.point.z],
+            snapped.kind,
+            worldGuides,
+            snapped.targets,
+          );
+          useSelectionStore.getState().hoverCurve(null);
+        }
       }
     } else {
       sketchState.setCursor(null);
@@ -385,6 +414,18 @@ function patternCircPointerMove(event: ToolPointer, host: ToolGestureHost): bool
     });
     host.setCursor('pointer');
     return true;
+  }
+  if (sketchState.sketchId) {
+    const solidEdge = solidEdgeOnSketchPlane(event, host, sketchState.sketchId);
+    if (solidEdge) {
+      useSelectionStore.getState().hoverCurve({
+        kind: 'edge',
+        bodyId: solidEdge.bodyId,
+        edgeName: solidEdge.edgeName,
+      });
+      host.setCursor('pointer');
+      return true;
+    }
   }
 
   useSelectionStore.getState().hoverCurve(null);

@@ -266,7 +266,7 @@ export function documentLoops(
     const sameFrame = samePlacement(sketch.placement, group.placement);
     const into = (uv: [number, number]) => rebaseUv(uv, sketch.plane, sketch.placement, group.placement);
     for (const line of sketch.lines) {
-      if (line.construction || sketch.entities[line.id]?.construction) continue;
+      if (line.construction || line.implicitHost || sketch.entities[line.id]?.construction) continue;
       try {
         const uv = lineUv(line, ctx);
         const a = into(uv.start);
@@ -394,7 +394,7 @@ export function documentLoops(
       });
     }
     for (const circle of sketch.circles) {
-      if (circle.construction || sketch.entities[circle.id]?.construction) continue;
+      if (circle.construction || circle.implicitHost || sketch.entities[circle.id]?.construction) continue;
       try {
         const r = lengthMm(circle.radius, ctx);
         if (r <= 0) continue;
@@ -445,7 +445,7 @@ export function documentLoops(
       } catch {}
     }
     for (const arc of sketch.arcs) {
-      if (arc.construction || sketch.entities[arc.id]?.construction) continue;
+      if (arc.construction || arc.implicitHost || sketch.entities[arc.id]?.construction) continue;
       const start = into(arc.start);
       const end = into(arc.end);
       const mid = into(arc.mid);

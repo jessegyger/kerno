@@ -7,6 +7,7 @@ import type { ExtrudeArrow } from '../viewport/loopFill';
 import { fromPlaneUv, rayPointOnPlane, toPlaneUv, worldUnitsPerPixel } from '../viewport/planes';
 import { arrowUnderPointer, dragDistance } from '../viewport/pointerMath';
 import type { ToolGestureHost, ToolPointer } from './gesture';
+import { solidEdgeOnSketchPlane } from './hostEdgePick';
 import { sketchById } from './model';
 import { findBetweenPointAnchor, type PatternPointPick } from './patternRect';
 import { registerSketchTool } from './registry';
@@ -120,6 +121,19 @@ function resolvePointPick(event: ToolPointer, host: ToolGestureHost): PatternPoi
         lineId = curveHit.lineId;
         anchor = { kind: 'line', lineId };
       }
+    } else {
+      const solidEdge = solidEdgeOnSketchPlane(event, host, sketchState.sketchId, { straightOnly: true });
+      if (solidEdge && solidEdge.geom.kind === 'line') {
+        // Project the clicked point perpendicularly onto the solid edge segment (zero document mutation).
+        const { a, b } = solidEdge.geom;
+        const dx = b[0] - a[0];
+        const dy = b[1] - a[1];
+        const lenSq = dx * dx + dy * dy;
+        if (lenSq > 1e-10) {
+          const t = Math.max(0, Math.min(1, ((uv[0] - a[0]) * dx + (uv[1] - a[1]) * dy) / lenSq));
+          return { uv: [a[0] + t * dx, a[1] + t * dy] };
+        }
+      }
     }
   }
   return {
@@ -191,12 +205,21 @@ function patternRectPointerDown(event: ToolPointer, host: ToolGestureHost): bool
     return true;
   }
 
-  // 3. Click curve to toggle object selection
+  // 3. Click curve or on-plane solid edge to toggle object selection
   const curveHit = host.sketchCurveAt?.(event) ?? null;
   if (curveHit && curveHit.sketchId === sketchState.sketchId) {
     const deselectOnly = event.shiftKey || event.ctrlKey || event.metaKey;
     sketchState.togglePatternObject(curveHit.lineId, deselectOnly);
     return true;
+  }
+  if (sketchState.sketchId) {
+    const solidEdge = solidEdgeOnSketchPlane(event, host, sketchState.sketchId);
+    if (solidEdge) {
+      const deselectOnly = event.shiftKey || event.ctrlKey || event.metaKey;
+      sketchState.togglePatternSolidEdge(solidEdge, deselectOnly);
+      useSelectionStore.getState().hoverCurve(null);
+      return true;
+    }
   }
 
   // Empty space in object-picking mode: let Viewport handle marquee drag-select
@@ -302,6 +325,11 @@ function patternRectPointerMove(event: ToolPointer, host: ToolGestureHost): bool
         } else {
           useSelectionStore.getState().hoverCurve(null);
         }
+      } else if (!isExact && sketchState.sketchId) {
+        const solidEdge = solidEdgeOnSketchPlane(event, host, sketchState.sketchId, { straightOnly: true });
+        useSelectionStore.getState().hoverCurve(
+          solidEdge ? { kind: 'edge', bodyId: solidEdge.bodyId, edgeName: solidEdge.edgeName } : null,
+        );
       } else {
         useSelectionStore.getState().hoverCurve(null);
       }
@@ -323,6 +351,18 @@ function patternRectPointerMove(event: ToolPointer, host: ToolGestureHost): bool
     });
     host.setCursor('pointer');
     return true;
+  }
+  if (sketchState.sketchId) {
+    const solidEdge = solidEdgeOnSketchPlane(event, host, sketchState.sketchId);
+    if (solidEdge) {
+      useSelectionStore.getState().hoverCurve({
+        kind: 'edge',
+        bodyId: solidEdge.bodyId,
+        edgeName: solidEdge.edgeName,
+      });
+      host.setCursor('pointer');
+      return true;
+    }
   }
 
   useSelectionStore.getState().hoverCurve(null);

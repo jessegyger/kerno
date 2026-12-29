@@ -362,6 +362,7 @@ const AddLineSchema = z.object({
   length: ExprInputSchema,
   angle: ExprInputSchema,
   construction: z.boolean().optional(),
+  implicitHost: z.boolean().optional(),
   constraints: z.array(InlineConstraintSchema).optional(),
   dimensions: z.array(InlineDimensionSchema).optional(),
 });
@@ -385,6 +386,7 @@ globalCommandRegistry.register({
       length: toExpression(params.length, 'length'),
       angle: toExpression(params.angle, 'angle'),
       ...(params.construction ? { construction: true } : {}),
+      ...(params.implicitHost ? { implicitHost: true } : {}),
       p1: `${lineId}_p1`,
       p2: `${lineId}_p2`,
     };
@@ -508,6 +510,7 @@ const AddCircleSchema = z.object({
   center: z.tuple([z.number(), z.number()]),
   radius: ExprInputSchema,
   construction: z.boolean().optional(),
+  implicitHost: z.boolean().optional(),
   constraints: z.array(InlineConstraintSchema).optional(),
   dimensions: z.array(InlineDimensionSchema).optional(),
 });
@@ -533,6 +536,7 @@ globalCommandRegistry.register({
       center: [params.center[0], params.center[1]],
       radius: toExpression(params.radius, 'length'),
       ...(params.construction ? { construction: true } : {}),
+      ...(params.implicitHost ? { implicitHost: true } : {}),
       centerId: `${circleId}_c`,
     };
 
@@ -675,6 +679,7 @@ const AddArcSchema = z.object({
   end: z.tuple([z.number(), z.number()]),
   mid: z.tuple([z.number(), z.number()]),
   construction: z.boolean().optional(),
+  implicitHost: z.boolean().optional(),
   constraints: z.array(InlineConstraintSchema).optional(),
   dimensions: z.array(InlineDimensionSchema).optional(),
 });
@@ -700,6 +705,7 @@ globalCommandRegistry.register({
       end: [params.end[0], params.end[1]],
       mid: [params.mid[0], params.mid[1]],
       ...(params.construction ? { construction: true } : {}),
+      ...(params.implicitHost ? { implicitHost: true } : {}),
       p1: `${arcId}_p1`,
       p2: `${arcId}_p2`,
       centerId: `${arcId}_c`,
