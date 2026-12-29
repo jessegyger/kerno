@@ -5,6 +5,7 @@ import { useDocumentStore } from '../core/commands/store';
 import { lengthMm, parameterContext } from '../core/expressions/parameters';
 import { formatLength, formatLengthNumber } from '../core/expressions/units';
 import { useDisplayLengthUnit } from '../ui/UnitLabel';
+import { tTool, useT } from '../i18n';
 import {
   constraintsOf,
   sameConstraint,
@@ -1373,6 +1374,7 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
   shownSketches,
   hidden = false,
 }) => {
+  const t = useT();
   const document = useDocumentStore((s) => s.document);
   const activeSketchId = useSketchStore((s) => s.sketchId);
   const sketchMode = useSketchStore((s) => s.mode);
@@ -2371,9 +2373,11 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
   if (hidden && !activeCursorTool) return null;
 
   const toolLabel = constraintTool
-    ? (CONSTRAINT_LABELS as Record<string, string>)[constraintTool] ??
-      (DIMENSION_LABELS as Record<string, string>)[constraintTool] ??
-      constraintTool
+    ? constraintTool in CONSTRAINT_LABELS
+      ? tTool(`constraint.${constraintTool}`, (CONSTRAINT_LABELS as Record<string, string>)[constraintTool] ?? constraintTool)
+      : constraintTool in DIMENSION_LABELS
+        ? tTool(`dimension.${constraintTool}`, (DIMENSION_LABELS as Record<string, string>)[constraintTool] ?? constraintTool)
+        : constraintTool
     : null;
 
   return (
@@ -2961,10 +2965,10 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
             data-flashing={flashing ? 'true' : undefined}
             title={
               g.isDragPreview
-                ? `Will add ${CONSTRAINT_LABELS[g.kind]} constraint`
+                ? t('constraint.tip.willAdd', { label: tTool(`constraint.${g.kind}`, CONSTRAINT_LABELS[g.kind]) })
                 : flashing
-                  ? `${CONSTRAINT_LABELS[g.kind]} held this line`
-                : `${CONSTRAINT_LABELS[g.kind]} constraint (Click to select, Delete to remove)`
+                  ? t('constraint.tip.heldLine', { label: tTool(`constraint.${g.kind}`, CONSTRAINT_LABELS[g.kind]) })
+                  : t('constraint.tip.selectDelete', { label: tTool(`constraint.${g.kind}`, CONSTRAINT_LABELS[g.kind]) })
             }
             onPointerDown={(e) => {
               if (isPrimaryClaimPointer(e)) e.stopPropagation();
@@ -3089,8 +3093,14 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
                 type="button"
                 title={
                   d.driving === false
-                    ? `Driven (Reference) ${DIMENSION_LABELS[d.kind]}: ${d.label} (Drag to move, Click to select, Delete to remove)`
-                    : `${DIMENSION_LABELS[d.kind]}: ${d.rawExpr} (Drag to move, Click to select, Double-click to edit, Delete to remove)`
+                    ? t('dimension.tip.driven', {
+                        label: tTool(`dimension.${d.kind}`, DIMENSION_LABELS[d.kind]),
+                        value: d.label,
+                      })
+                    : t('dimension.tip.driving', {
+                        label: tTool(`dimension.${d.kind}`, DIMENSION_LABELS[d.kind]),
+                        expr: d.rawExpr,
+                      })
                 }
                 onPointerDown={(e) => startDimensionDrag(e, d)}
                 onClick={(e) => {

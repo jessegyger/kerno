@@ -204,7 +204,7 @@ export function SketchToolbar() {
   // The toolbar is a focus surface too: clicking it lifts it (and its open menu) above
   // any floating window, instead of the window always winning by a fixed z-index.
   const surfaceId = 'toolbar:compact';
-  useT();
+  const t = useT();
   const surfaceZ = useSurfaceZIndex(surfaceId);
   const raiseToolbar = () => raiseSurface(surfaceId);
   useLayoutEffect(() => {
@@ -944,43 +944,43 @@ export function SketchToolbar() {
     switch (menuId) {
       case 'sketch':
         return {
-          label: 'Sketch tools',
-          title: 'Sketch tools',
+          label: t('toolbar.menu.sketch'),
+          title: t('toolbar.menu.sketch'),
           active: inSketch || drawing || isOpen,
           tint: cssVar('palette-sketch'),
         };
       case 'constraints':
         return {
-          label: 'Constraint tools',
-          title: 'Sketch constraints & dimensions',
+          label: t('toolbar.menu.constraints'),
+          title: t('toolbar.menu.constraintsTitle'),
           active: constraintTool !== null || isOpen,
           tint: cssVar('palette-constraints'),
         };
       case 'solid':
         return {
-          label: 'Solid tools',
-          title: 'Solid tools',
+          label: t('toolbar.menu.solid'),
+          title: t('toolbar.menu.solid'),
           active: activeSection === 'Solid' || isOpen,
           tint: cssVar('palette-solid'),
         };
       case 'primitives':
         return {
-          label: 'Prebaked shapes',
-          title: 'Shapes (Sphere, Box, Cylinder, Torus…)',
+          label: t('toolbar.menu.primitives'),
+          title: t('toolbar.menu.primitivesTitle'),
           active: activeSection === 'Primitives' || isOpen,
           tint: cssVar('palette-primitives'),
         };
       case 'construction':
         return {
-          label: 'Tools',
-          title: 'Tools — construction, analysis, variables',
+          label: t('toolbar.menu.construction'),
+          title: t('toolbar.menu.constructionTitle'),
           active: activeSection === 'Construction' || variablesOpen || isOpen,
           tint: cssVar('palette-construction'),
         };
       case 'file':
         return {
-          label: 'File and export',
-          title: 'File / Import & Export',
+          label: t('toolbar.menu.file'),
+          title: t('toolbar.menu.fileTitle'),
           active: isOpen || (settingsOpen && settingsSection === 'import-export'),
         };
     }
@@ -1150,7 +1150,7 @@ export function SketchToolbar() {
                 role="button"
                 tabIndex={-1}
                 aria-label="Move toolbar or open toolbar menu"
-                title="Drag to move or dock toolbar · Tap for menu"
+                title={t('toolbar.tip.dragMove')}
                 data-toolbar-grip={bar.id}
                 onPointerDown={(event) => beginBarDrag(bar, event, { openMenuOnTap: true })}
                 style={{
@@ -1442,8 +1442,8 @@ export function SketchToolbar() {
                           <button
                             type="button"
                             onClick={finishSketch}
-                            title="Finish sketch"
-                            aria-label="Finish Sketch"
+                            title={t('ribbon.finishSketch')}
+                            aria-label={t('ribbon.finishSketch')}
                             style={
                               chrome.phone || isVertical
                                 ? {
@@ -1479,8 +1479,8 @@ export function SketchToolbar() {
                           </button>
                           <button
                             type="button"
-                            aria-label="Look at sketch"
-                            title="Look at sketch straight on"
+                            aria-label={t('toolbar.tip.lookAtSketch')}
+                            title={t('toolbar.tip.lookAtSketch')}
                             onClick={() => window.dispatchEvent(new CustomEvent('gcad:look-at-sketch'))}
                             style={{
                               ...finishBtn,
@@ -1814,7 +1814,7 @@ export function SketchToolbar() {
                 <button
                   type="button"
                   aria-label="Add button to toolbar"
-                  title="Add keys or tools to this toolbar"
+                  title={t('toolbar.tip.addButton')}
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
                     const rect = e.currentTarget.getBoundingClientRect();
@@ -1906,8 +1906,8 @@ export function SketchToolbar() {
           <button
             type="button"
             onClick={finishSketch}
-            title="Finish sketch"
-            aria-label="Finish Sketch"
+            title={t('ribbon.finishSketch')}
+            aria-label={t('ribbon.finishSketch')}
             style={
               chrome.phone
                 ? {
@@ -1935,8 +1935,8 @@ export function SketchToolbar() {
           </button>
           <button
             type="button"
-            aria-label="Look at sketch"
-            title="Look at sketch straight on"
+            aria-label={t('toolbar.tip.lookAtSketch')}
+            title={t('toolbar.tip.lookAtSketch')}
             onClick={() => window.dispatchEvent(new CustomEvent('gcad:look-at-sketch'))}
             style={{
               ...finishBtn,
@@ -2254,7 +2254,7 @@ export function SketchToolbar() {
         <ToolHudShell
           category="solid"
           toolId="customize-toolbars"
-          title="Customize Toolbars"
+          title={t('toolbar.tip.customize')}
           autoHeight
           onClose={() => {
             setSizeOpen(false);
@@ -2274,7 +2274,7 @@ export function SketchToolbar() {
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
               <button
                 type="button"
-                title="Click to add divider or drag onto a toolbar"
+                title={t('toolbar.tip.addDivider')}
                 onPointerDown={(ev) => beginItemDrag({ kind: 'catalog-divider', label: 'Divider' }, ev)}
                 onClick={() => {
                   if (primaryBarId) addDivider(primaryBarId);
@@ -2479,7 +2479,7 @@ export function SketchToolbar() {
                 {sizeBar.buttonSize !== undefined ? (
                   <button
                     type="button"
-                    title="Follow global toolbar size"
+                    title={t('toolbar.tip.followGlobalSize')}
                     onClick={() => setToolbarButtonSize(sizeBar.id, null)}
                     style={{
                       padding: '2px 5px',

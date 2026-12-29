@@ -1621,7 +1621,7 @@ export function FusionRibbon() {
             <div
               role="separator"
               aria-label="Resize ribbon left edge"
-              title="Drag to resize width (double-click to auto-fit)"
+              title={t('ribbon.tip.resizeWidth')}
               onPointerDown={(e) => beginResize('left', e)}
               onDoubleClick={() => {
                 const updated: RibbonPos = { ...pos, width: null };
@@ -1641,7 +1641,7 @@ export function FusionRibbon() {
             <div
               role="separator"
               aria-label="Resize ribbon right edge"
-              title="Drag to resize width (double-click to auto-fit)"
+              title={t('ribbon.tip.resizeWidth')}
               onPointerDown={(e) => beginResize('right', e)}
               onDoubleClick={() => {
                 const updated: RibbonPos = { ...pos, width: null };
@@ -1755,7 +1755,7 @@ export function FusionRibbon() {
                 height: 22,
                 margin: '0 6px',
               }}
-              title={isLocked ? 'Toolbar is locked (right-click to unlock)' : 'Drag empty space to move ribbon'}
+              title={isLocked ? t('ribbon.tip.locked') : t('ribbon.tip.dragEmpty')}
             >
               {topbarDropdownGroups.map((group, idx) => {
                 const isOpen = openDropdown?.groupId === group.id;
@@ -1770,7 +1770,7 @@ export function FusionRibbon() {
                     type="button"
                     aria-expanded={isOpen}
                     aria-label={`${group.title} menu`}
-                    title={`${label} tools menu${isLocked ? '' : ' (drag left/right to position)'}`}
+                    title={isLocked ? t('ribbon.tip.toolsMenu', { label }) : t('ribbon.tip.toolsMenuDragPos', { label })}
                     onPointerDown={(ev) => beginTopbarFreeDrag(group.id, ev)}
                     onClick={(e) => {
                       if (performance.now() < suppressClickUntilRef.current) return;
@@ -1826,7 +1826,7 @@ export function FusionRibbon() {
             <>
               <div
                 style={{ flex: 1, minWidth: chrome.phone ? 4 : 18, height: 22 }}
-                title={isLocked ? 'Toolbar is locked (right-click to unlock)' : 'Drag to move ribbon'}
+                title={isLocked ? t('ribbon.tip.locked') : t('ribbon.tip.dragMove')}
               />
 
               {ribbonStyle.dropdownPlacement === 'topbar' ? (
@@ -1872,7 +1872,7 @@ export function FusionRibbon() {
                             type="button"
                             aria-expanded={isOpen}
                             aria-label={`${group.title} menu`}
-                            title={`${label} tools menu${isLocked ? '' : ' (drag to reorder)'}`}
+                            title={isLocked ? t('ribbon.tip.toolsMenu', { label }) : t('ribbon.tip.toolsMenuDragReorder', { label })}
                             onPointerDown={(ev) =>
                               beginRibbonItemDrag(
                                 {
@@ -1952,7 +1952,7 @@ export function FusionRibbon() {
                   </div>
                   <div
                     style={{ flex: 1, minWidth: chrome.phone ? 4 : 18, height: 22 }}
-                    title={isLocked ? 'Toolbar is locked (right-click to unlock)' : 'Drag to move ribbon'}
+                    title={isLocked ? t('ribbon.tip.locked') : t('ribbon.tip.dragMove')}
                   />
                 </>
               ) : null}
@@ -1964,7 +1964,7 @@ export function FusionRibbon() {
               <button
                 type="button"
                 aria-label="Look at sketch"
-                title="Look at sketch straight on"
+                title={t('toolbar.tip.lookAtSketch')}
                 onClick={() => window.dispatchEvent(new CustomEvent('gcad:look-at-sketch'))}
                 style={{
                   display: 'inline-flex',
@@ -1986,7 +1986,7 @@ export function FusionRibbon() {
                 type="button"
                 aria-label="Finish Sketch"
                 onClick={finishSketch}
-                title="Finish Sketch"
+                title={t('ribbon.finishSketch')}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -2057,7 +2057,7 @@ export function FusionRibbon() {
             type="button"
             aria-label={isLocked ? 'Unlock toolbar' : 'Lock toolbar'}
             aria-pressed={isLocked}
-            title={isLocked ? 'Unlock toolbar' : 'Lock toolbar'}
+            title={isLocked ? t('ribbon.tip.unlock') : t('ribbon.tip.lock')}
             onClick={toggleLocked}
             style={{
               display: 'inline-flex',
@@ -2191,7 +2191,7 @@ export function FusionRibbon() {
                         type="button"
                         aria-expanded={isOpen}
                         aria-label={`${group.title} menu`}
-                        title={`${label} tools menu (drag to move)`}
+                        title={t('ribbon.tip.toolsMenuDragMove', { label })}
                         onPointerDown={(ev) =>
                           beginRibbonItemDrag(
                             {
@@ -2493,7 +2493,7 @@ export function FusionRibbon() {
                       type="button"
                       aria-expanded={isOpen}
                       aria-label={`${group.title} menu`}
-                      title={`${groupLabel} tools menu`}
+                      title={t('ribbon.tip.toolsMenu', { label: groupLabel })}
                       onClick={(e) => toggleGroupDropdown(group.id, e.currentTarget)}
                       onContextMenu={(ev) => {
                         ev.preventDefault();
@@ -2823,7 +2823,7 @@ export function FusionRibbon() {
                 <button
                   type="button"
                   aria-label="Look at sketch"
-                  title="Look at sketch straight on"
+                  title={t('toolbar.tip.lookAtSketch')}
                   onClick={() => window.dispatchEvent(new CustomEvent('gcad:look-at-sketch'))}
                   style={{
                     display: 'inline-flex',
@@ -2848,7 +2848,7 @@ export function FusionRibbon() {
                   type="button"
                   aria-label="Finish Sketch"
                   onClick={finishSketch}
-                  title="Finish Sketch"
+                  title={t('ribbon.finishSketch')}
                   style={{
                     display: 'inline-flex',
                     flexDirection: 'column',
@@ -3144,7 +3144,7 @@ export function FusionRibbon() {
               <button
                 type="button"
                 onClick={resetRibbonStyle}
-                title="Reset ribbon appearance"
+                title={t('ribbon.tip.resetAppearance')}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -3164,7 +3164,7 @@ export function FusionRibbon() {
               <button
                 type="button"
                 aria-label="Close Ribbon Appearance"
-                title="Close"
+                title={t('common.close')}
                 onClick={() => setStylePopover(null)}
                 style={{
                   display: 'inline-flex',
