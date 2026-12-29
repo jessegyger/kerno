@@ -23,7 +23,12 @@ import { newDesignFromBody } from '../core/io/fileActions';
 import { useSettingsStore } from './settingsStore';
 import { toggleFeatureRepresentation } from './featureMenu';
 import { HistoryMenu } from './HistoryMenu';
-import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
+import {
+  raiseSurface,
+  releaseSurface,
+  useRegisterSurfaceRect,
+  useSurfaceZIndex,
+} from './windowFocus';
 import { usePrintStore } from '../print/printStore';
 import {
   COMMON_NOZZLE_SIZES_MM,
@@ -311,6 +316,8 @@ export function shouldSwapBrowserSections(opts: {
 export function Browser() {
   const surfaceId = 'chrome:browser';
   const surfaceZ = useSurfaceZIndex(surfaceId);
+  const browserAsideRef = useRef<HTMLElement | null>(null);
+  useRegisterSurfaceRect(surfaceId, browserAsideRef, true);
   const raiseBrowser = () => raiseSurface(surfaceId);
   useLayoutEffect(() => {
     raiseSurface(surfaceId);
@@ -929,6 +936,7 @@ export function Browser() {
 
   return (
     <aside
+      ref={browserAsideRef}
       aria-label="Browser"
       onPointerDownCapture={raiseBrowser}
       style={{

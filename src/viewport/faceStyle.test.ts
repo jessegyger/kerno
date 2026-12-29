@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { matchesFaceTarget, MODEL_EDGE_DEPTH_BIAS, solidFaceDepthBias } from './faceStyle';
+import { injectSurfaceOverlayDepthPull, matchesFaceTarget, MODEL_EDGE_DEPTH_BIAS, solidFaceDepthBias } from './faceStyle';
 
 describe('solidFaceDepthBias', () => {
   it('places selected, hovered, and default coplanar faces in distinct depth tiers behind edges and sketches', () => {
@@ -71,6 +71,25 @@ describe('matchesFaceTarget', () => {
     expect(matchesFaceTarget(unnamedFace, { point: [5.05, 10, 15] })).toBe(true);
     expect(matchesFaceTarget(unnamedFace, { point: [6, 10, 15] })).toBe(false);
     expect(matchesFaceTarget(unnamedFace, null)).toBe(false);
+  });
+});
+
+describe('injectSurfaceOverlayDepthPull', () => {
+  it('injects view-ray depth pull after clipping_planes_vertex so section cuts stay exact', () => {
+    const shader = {
+      vertexShader: [
+        '#include <project_vertex>',
+        '#include <logdepthbuf_vertex>',
+        '#include <clipping_planes_vertex>',
+        '}',
+      ].join('\n'),
+    };
+    injectSurfaceOverlayDepthPull(shader);
+    const clipIdx = shader.vertexShader.indexOf('#include <clipping_planes_vertex>');
+    const pullIdx = shader.vertexShader.indexOf('vec4 kernoPullMv = mvPosition;');
+    expect(clipIdx).toBeGreaterThan(-1);
+    expect(pullIdx).toBeGreaterThan(clipIdx);
+    expect(shader.vertexShader).toContain('gl_Position = projectionMatrix * kernoPullMv;');
   });
 });
 

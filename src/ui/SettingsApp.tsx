@@ -437,6 +437,7 @@ function AppearanceSection() {
     return (
       t.label.toLowerCase().includes(normalizedQuery) ||
       t.id.toLowerCase().includes(normalizedQuery) ||
+      (t.hint ?? '').toLowerCase().includes(normalizedQuery) ||
       groupLabel.includes(normalizedQuery) ||
       val.includes(normalizedQuery)
     );

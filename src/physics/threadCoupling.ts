@@ -1,6 +1,8 @@
 import type { DocumentModel } from '../core/document/types';
 import type { TessellatedSolid } from '../kernel/client';
 import { autoPrintPitchMm, threadSizeSpec, type ThreadHand, type ThreadSeries } from '../solid/threadPresets';
+import { committedDeferredThreadSpecs } from '../solid/threadSession';
+import { buildThreadPreviewMeshData } from '../viewport/threadPreview';
 
 /**
  * Analytic helical screw coupling between two coaxial threaded bodies.
@@ -188,11 +190,104 @@ export function extractPhysicsThreadPairs(
 
   const pairs: PhysicsThreadPair[] = [];
   const seen = new Set<string>();
+  const features = document.features ?? [];
+  const limit = document.rollbackIndex !== null && document.rollbackIndex !== undefined
+    ? Math.min(document.rollbackIndex, features.length)
+    : features.length;
 
-  for (const feat of document.features ?? []) {
+  for (let featIdx = 0; featIdx < limit; featIdx += 1) {
+    const feat = features[featIdx]!;
     if (feat.type !== 'solid.thread' || feat.suppressed) continue;
     const params = feat.params ?? {};
-    if (params.modeled === false) continue;
+
+    // Deferred (`modeled: false`) threads render as procedural helical meshes while leaving
+    // the B-Rep faces smooth; resolve their exact coaxial specs via `committedDeferredThreadSpecs`
+    // so Simulate still couples them with exact pitch, seating stop, and release travel!
+    if (params.modeled !== true) {
+      const { specs } = committedDeferredThreadSpecs(
+        feat,
+        solids,
+        features.slice(featIdx + 1, limit),
+      );
+      for (let i = 0; i < specs.length; i += 1) {
+        const sA = specs[i]!;
+        if (!sA.bodyId || !byId.has(sA.bodyId)) continue;
+        for (let j = i + 1; j < specs.length; j += 1) {
+          const sB = specs[j]!;
+          if (!sB.bodyId || sB.bodyId === sA.bodyId || !byId.has(sB.bodyId)) continue;
+          if (sA.side === sB.side) continue;
+
+          const extSpec = sA.side === 'external' ? sA : sB;
+          const intSpec = sA.side === 'external' ? sB : sA;
+          const extId = extSpec.bodyId!;
+          const intId = intSpec.bodyId!;
+          const pairKey = extId < intId ? `${extId}::${intId}` : `${intId}::${extId}`;
+          if (seen.has(pairKey)) continue;
+
+          const rawDir = norm3(extSpec.axis);
+          const intDir = norm3(intSpec.axis);
+          if (Math.abs(dot3(rawDir, intDir)) < 0.98) continue;
+
+          const origin: [number, number, number] = [...extSpec.origin];
+          const projectSpecSpan = (sp: typeof extSpec): [number, number] => {
+            const dOrigin = dot3(
+              [sp.origin[0] - origin[0], sp.origin[1] - origin[1], sp.origin[2] - origin[2]],
+              rawDir,
+            );
+            const sign = dot3(norm3(sp.axis), rawDir) >= 0 ? 1 : -1;
+            const a = dOrigin + sign * sp.tMin;
+            const b = dOrigin + sign * sp.tMax;
+            return a <= b ? [a, b] : [b, a];
+          };
+          const spanExt = projectSpecSpan(extSpec);
+          const spanInt = projectSpecSpan(intSpec);
+          const overlapLen = Math.min(spanExt[1], spanInt[1]) - Math.max(spanExt[0], spanInt[0]);
+          if (overlapLen < 0.25) continue;
+
+          const extSolid = byId.get(extId)!;
+          const intSolid = byId.get(intId)!;
+          const cExt = bboxCenter(extSolid);
+          const cInt = bboxCenter(intSolid);
+          const rel = dot3(
+            [cInt[0] - cExt[0], cInt[1] - cExt[1], cInt[2] - cExt[2]],
+            rawDir,
+          );
+          const axisDir: [number, number, number] =
+            rel >= 0 ? rawDir : [-rawDir[0], -rawDir[1], -rawDir[2]];
+
+          // Compute exact travel along +axisDir (or -axisDir for ext) so the deepest engaged
+          // thread tooth completely clears the mating exit tooth before Rapier collisions re-enable.
+          const projectAlongAxisDir = (sp: typeof extSpec): [number, number] => {
+            const dOrigin = dot3(
+              [sp.origin[0] - origin[0], sp.origin[1] - origin[1], sp.origin[2] - origin[2]],
+              axisDir,
+            );
+            const sign = dot3(norm3(sp.axis), axisDir) >= 0 ? 1 : -1;
+            const a = dOrigin + sign * sp.tMin;
+            const b = dOrigin + sign * sp.tMax;
+            return a <= b ? [a, b] : [b, a];
+          };
+          const extAxisSpan = projectAlongAxisDir(extSpec);
+          const intAxisSpan = projectAlongAxisDir(intSpec);
+          const clearTravelMm = extAxisSpan[1] - intAxisSpan[0];
+
+          const pitchMm = Math.max(0.2, extSpec.pitch || intSpec.pitch || 1);
+          const hand: ThreadHand = extSpec.hand === 'left' ? 'left' : 'right';
+
+          seen.add(pairKey);
+          pairs.push({
+            bodyA: extId,
+            bodyB: intId,
+            axisOriginMm: origin,
+            axisDir,
+            pitchMm,
+            hand,
+            releaseMm: Math.max(pitchMm, overlapLen, clearTravelMm) + pitchMm * 0.25,
+          });
+        }
+      }
+      continue;
+    }
 
     // Collect distinct body IDs participating in this thread feature
     const bodyIds = new Set<string>();
@@ -292,4 +387,75 @@ export function extractPhysicsThreadPairs(
   }
 
   return pairs;
+}
+
+/**
+ * Replaces the hidden smooth cylinder faces of deferred (`modeled: false`) threads with
+ * their exact 3D helical meshes before building Rapier colliders. Once an unscrewed lid
+ * or nut releases past `releaseMm`, its real thread crests physically collide with the
+ * mating thread crests and rim instead of dropping back down through smooth cylinders!
+ */
+export function applyDeferredThreadsToPhysicsSolids(
+  document: DocumentModel,
+  solids: TessellatedSolid[],
+): TessellatedSolid[] {
+  const features = document.features ?? [];
+  const limit =
+    document.rollbackIndex !== null && document.rollbackIndex !== undefined
+      ? Math.min(document.rollbackIndex, features.length)
+      : features.length;
+
+  const maskedByBody = new Map<string, Set<string>>();
+  const extraFacesByBody = new Map<string, TessellatedSolid['faces']>();
+
+  for (let i = 0; i < limit; i += 1) {
+    const feat = features[i]!;
+    if (feat.type !== 'solid.thread' || feat.suppressed || feat.params?.modeled === true) continue;
+    const { specs, maskedFaces } = committedDeferredThreadSpecs(
+      feat,
+      solids,
+      features.slice(i + 1, limit),
+    );
+    for (const mf of maskedFaces) {
+      let set = maskedByBody.get(mf.bodyId);
+      if (!set) {
+        set = new Set<string>();
+        maskedByBody.set(mf.bodyId, set);
+      }
+      set.add(mf.faceName);
+    }
+    for (let sIdx = 0; sIdx < specs.length; sIdx += 1) {
+      const spec = specs[sIdx]!;
+      if (!spec.bodyId) continue;
+      const meshData = buildThreadPreviewMeshData(spec);
+      if (!meshData) continue;
+      let list = extraFacesByBody.get(spec.bodyId);
+      if (!list) {
+        list = [];
+        extraFacesByBody.set(spec.bodyId, list);
+      }
+      list.push({
+        faceName: `${feat.id}/deferred_thread_${sIdx}`,
+        geomType: 'other',
+        positions: meshData.positions,
+        normals: meshData.normals,
+        indices: meshData.indices,
+      } as TessellatedSolid['faces'][number]);
+    }
+  }
+
+  if (maskedByBody.size === 0 && extraFacesByBody.size === 0) return solids;
+
+  return solids.map((solid) => {
+    const masked = maskedByBody.get(solid.bodyId);
+    const extras = extraFacesByBody.get(solid.bodyId);
+    if (!masked && !extras) return solid;
+    const keptFaces = masked
+      ? solid.faces.filter((f) => !masked.has(f.faceName))
+      : solid.faces.slice();
+    return {
+      ...solid,
+      faces: extras ? [...keptFaces, ...extras] : keptFaces,
+    };
+  });
 }

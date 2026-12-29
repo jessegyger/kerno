@@ -11,7 +11,14 @@ import { armTouchInput, getArmedTouchInput } from './dragInput';
 import { useTouchKeysStore } from './touchKeysStore';
 import { TrayPill, WindowTrayPortal } from './windowTray';
 import { MaximizeGlyph, RestoreGlyph } from './windowGlyphs';
-import { Z_SURFACE_BASE, raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
+import {
+  Z_SURFACE_BASE,
+  raiseSurface,
+  releaseSurface,
+  setSurfaceRect,
+  useSurfaceOverlapRects,
+  useSurfaceZIndex,
+} from './windowFocus';
 import {
   hudAccent,
   hudCheckboxLabelStyle,
@@ -222,7 +229,7 @@ const HUD_SCROLL_CSS = `
 }
 .gcad-hud-tab:hover:not([aria-selected='true']) {
   color: var(--gcad-text) !important;
-  background: color-mix(in srgb, var(--gcad-surface-solid) 55%, transparent) !important;
+  background: color-mix(in srgb, var(--gcad-chrome-inset) 55%, transparent) !important;
 }
 `;
 
@@ -325,6 +332,7 @@ export function ToolHudShell({
   const toggleMaximized = () => setMaximized((value) => !value);
   const surfaceId = `${variant}:${layoutKey}`;
   const surfaceZ = useSurfaceZIndex(surfaceId, zIndex);
+  const overlapRects = useSurfaceOverlapRects(surfaceId, zIndex);
   const raiseThisWindow = () => raiseSurface(surfaceId);
   const handleRootPointerDownCapture = (e: React.PointerEvent<HTMLElement>) => {
     raiseThisWindow();
@@ -357,6 +365,10 @@ export function ToolHudShell({
   }, [surfaceId, panelMinimized]);
 
   useLayoutEffect(() => {
+    if (panelMinimized) {
+      setSurfaceRect(surfaceId, null, zIndex);
+      return;
+    }
     const el = panelRef.current;
     if (!el) return;
     const update = () => {
@@ -368,6 +380,11 @@ export function ToolHudShell({
       setNeedsYScroll((prev) => (prev === tall ? prev : tall));
       if (w > 0 && h > 0) {
         setMeasuredSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+        setSurfaceRect(
+          surfaceId,
+          { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+          zIndex,
+        );
       }
     };
     update();
@@ -375,7 +392,23 @@ export function ToolHudShell({
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [vw, vh, bucket, drag?.layout, panelMinimized]);
+  }, [
+    vw,
+    vh,
+    bucket,
+    drag?.left,
+    drag?.top,
+    drag?.layout,
+    resize?.left,
+    resize?.top,
+    resize?.width,
+    resize?.height,
+    panelMinimized,
+    panelMaximized,
+    surfaceId,
+    zIndex,
+    activeSpec,
+  ]);
 
   // A resized panel pins from its stored size, so restoring from minimize/maximize does
   // not place it for one frame using the height of its title bar.
@@ -716,10 +749,11 @@ export function ToolHudShell({
 
   const headerStyle: React.CSSProperties = hasTopHeaderBar
     ? {
-        position: !isVertical && !explicitHeight && needsYScroll ? 'sticky' : undefined,
+        position: !isVertical && !explicitHeight && needsYScroll ? 'sticky' : 'relative',
         top: !isVertical && !explicitHeight && needsYScroll ? 0 : undefined,
-        zIndex: !isVertical && !explicitHeight && needsYScroll ? 3 : undefined,
-        background: cssVar('surface-solid'),
+        zIndex: !isVertical && !explicitHeight && needsYScroll ? 3 : 1,
+        background: cssVar('chrome-inset'),
+        backgroundImage: `linear-gradient(${cssVar('section-bg')}, ${cssVar('section-bg')})`,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
@@ -733,6 +767,8 @@ export function ToolHudShell({
         flexShrink: 0,
       }
     : {
+        position: 'relative',
+        zIndex: 1,
         display: 'inline-flex',
         alignItems: 'center',
         gap: 5,
@@ -758,6 +794,8 @@ export function ToolHudShell({
 
   const bodyStyle: React.CSSProperties = isVertical
     ? {
+        position: 'relative',
+        zIndex: 1,
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'stretch',
@@ -769,6 +807,8 @@ export function ToolHudShell({
         overflowY: 'auto',
       }
     : {
+        position: 'relative',
+        zIndex: 1,
         display: 'flex',
         flexWrap: 'wrap',
         alignItems: 'center',
@@ -850,6 +890,23 @@ export function ToolHudShell({
   const content = (
     <HudShellContext.Provider value={{ layout: effectiveLayout, category, isPhoneHorizontal }}>
       <style>{HUD_SCROLL_CSS}</style>
+      {overlapRects.map((rect, idx) => (
+        <div
+          key={idx}
+          aria-hidden="true"
+          data-overlap-mask="true"
+          style={{
+            position: 'absolute',
+            left: rect.left,
+            top: rect.top,
+            width: rect.width,
+            height: rect.height,
+            background: cssVar('surface-solid'),
+            pointerEvents: 'none',
+            zIndex: 0,
+          }}
+        />
+      ))}
       <div
         onPointerDown={handleDragStart}
         onDoubleClick={() => {
@@ -1290,9 +1347,12 @@ export function HudTabs({
                 borderTop: `1px solid ${active ? cssVar('border') : 'transparent'}`,
                 borderLeft: `1px solid ${active ? cssVar('border') : 'transparent'}`,
                 borderRight: `1px solid ${active ? cssVar('border') : 'transparent'}`,
-                borderBottom: active ? `1px solid ${cssVar('surface-solid')}` : '1px solid transparent',
+                borderBottom: active ? `1px solid ${cssVar('chrome-inset')}` : '1px solid transparent',
                 marginBottom: active ? -1 : 0,
-                background: active ? cssVar('surface-solid') : 'transparent',
+                background: active ? cssVar('chrome-inset') : 'transparent',
+                backgroundImage: active
+                  ? `linear-gradient(${cssVar('section-bg')}, ${cssVar('section-bg')})`
+                  : undefined,
                 boxShadow: active ? `inset 0 2px 0 ${accent}` : 'none',
                 color: active ? accent : cssVar('text-muted'),
                 fontSize: 11.5,
@@ -1358,7 +1418,10 @@ export function HudTabs({
               gap: 4,
               border: 'none',
               borderLeft: idx > 0 ? `1px solid ${cssVar('border')}` : 'none',
-              background: active ? cssVar('surface-solid') : 'transparent',
+              background: active ? cssVar('chrome-inset') : 'transparent',
+              backgroundImage: active
+                ? `linear-gradient(${cssVar('section-bg')}, ${cssVar('section-bg')})`
+                : undefined,
               boxShadow: active ? `inset 0 -2px 0 ${accent}` : 'none',
               color: active ? accent : cssVar('text-muted'),
               fontSize: isPhoneHorizontal ? 11 : 11.5,
@@ -1562,7 +1625,8 @@ export function HudActions({ children }: { children: React.ReactNode }) {
           position: 'sticky',
           bottom: 0,
           zIndex: 2,
-          background: cssVar('surface-solid'),
+          background: cssVar('chrome-inset'),
+          backgroundImage: `linear-gradient(${cssVar('section-bg')}, ${cssVar('section-bg')})`,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'flex-end',

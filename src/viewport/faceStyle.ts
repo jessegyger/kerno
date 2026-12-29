@@ -171,6 +171,38 @@ export function injectEdgeDepthPull(
   );
 }
 
+const OVERLAY_CLIP_ANCHOR = '#include <clipping_planes_vertex>';
+
+/**
+ * Pulls a coplanar surface overlay (e.g. overhang heatmap) slightly toward the camera
+ * along the view ray without shifting its screen-space position. Injected AFTER
+ * `#include <clipping_planes_vertex>` so section clipping planes cut at the exact
+ * un-pulled surface position while eliminating depth-buffer Z-fighting / flickering
+ * on clipped or curved faces (especially on Metal / ANGLE).
+ */
+export function injectSurfaceOverlayDepthPull(shader: { vertexShader: string }): void {
+  if (!shader.vertexShader.includes(OVERLAY_CLIP_ANCHOR)) return;
+  shader.vertexShader = shader.vertexShader.replace(
+    OVERLAY_CLIP_ANCHOR,
+    `${OVERLAY_CLIP_ANCHOR}
+		{
+			vec4 kernoPullMv = mvPosition;
+			bool kernoPersp = ( projectionMatrix[ 2 ][ 3 ] == - 1.0 );
+			if ( kernoPersp ) {
+				float kernoLen = length( kernoPullMv.xyz );
+				if ( kernoPullMv.z < 0.0 && kernoLen > 0.0 ) {
+					float kernoDist = min( clamp( 0.00045 * - kernoPullMv.z, 0.02, 0.15 ), kernoLen * 0.5 );
+					kernoPullMv.xyz -= ( kernoPullMv.xyz / kernoLen ) * kernoDist;
+				}
+			} else {
+				float kernoDist = clamp( 0.001 / max( abs( projectionMatrix[ 1 ][ 1 ] ), 1e-6 ), 0.02, 0.15 );
+				kernoPullMv.z += kernoDist;
+			}
+			gl_Position = projectionMatrix * kernoPullMv;
+		}`,
+  );
+}
+
 /**
  * Edge rendering style for solid edges. During through-pick tools (fillet / chamfer),
  * unselected edges stay depth-tested so the solid never looks wireframe/see-through,

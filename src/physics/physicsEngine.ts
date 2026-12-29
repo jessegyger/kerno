@@ -787,7 +787,49 @@ export class PhysicsWorldController {
         lastStopStress: 0,
       });
     }
+    this.rebalanceThreadPairAnchors();
     this.syncThreadCollisionGroups();
+  }
+
+  /**
+   * Ensures each engaged thread pair picks the pinned (fixed) body as `anchorId` and the
+   * free/motorized body as `dynId` — even when the user pins a body or attaches a motor
+   * after Simulate has already started.
+   */
+  private rebalanceThreadPairAnchors(): void {
+    for (const pair of this.threadPairs) {
+      if (!pair.engaged) continue;
+      const recA = this.bodies.get(pair.cfg.bodyA);
+      const recB = this.bodies.get(pair.cfg.bodyB);
+      if (!recA || !recB) continue;
+
+      const aFixed = recA.meta.fixed;
+      const bFixed = recB.meta.fixed;
+      let desiredAnchor = pair.anchorId;
+      if (aFixed && !bFixed) {
+        desiredAnchor = pair.cfg.bodyA;
+      } else if (bFixed && !aFixed) {
+        desiredAnchor = pair.cfg.bodyB;
+      } else if (!aFixed && !bFixed) {
+        const aMotor = (this.motors.get(pair.cfg.bodyA)?.rpm ?? 0) > 0;
+        const bMotor = (this.motors.get(pair.cfg.bodyB)?.rpm ?? 0) > 0;
+        if (aMotor && !bMotor) desiredAnchor = pair.cfg.bodyB;
+        else if (bMotor && !aMotor) desiredAnchor = pair.cfg.bodyA;
+      }
+
+      if (desiredAnchor !== pair.anchorId) {
+        const prevAnchor = pair.anchorId;
+        pair.anchorId = desiredAnchor;
+        pair.dynId = prevAnchor;
+        pair.travelSign = -pair.travelSign;
+        pair.unscrewThetaSign = -pair.unscrewThetaSign;
+        pair.theta = -pair.theta;
+        pair.omega = -pair.omega;
+        const tmp = pair.anchorCom0Phys;
+        pair.anchorCom0Phys = pair.dynCom0Phys;
+        pair.dynCom0Phys = tmp;
+      }
+    }
   }
 
   /** Updates Rapier CollisionGroups so engaged thread pairs skip raw TriMesh snagging while still colliding with everything else. */
@@ -923,6 +965,7 @@ export class PhysicsWorldController {
       rec.rigidBody.recomputeMassPropertiesFromColliders();
       rec.rigidBody.wakeUp();
     }
+    this.rebalanceThreadPairAnchors();
   }
 
   /** Reset all bodies back to their exact initial CAD positions & zero velocities. */
@@ -1058,6 +1101,7 @@ export class PhysicsWorldController {
         rec.rigidBody.wakeUp();
       }
     }
+    this.rebalanceThreadPairAnchors();
   }
 
   /** Returns the initial CAD center of mass (mm) for a body if present. */

@@ -552,6 +552,35 @@ function buildHelicalThreadGeometry(
   return { solidGeo, edgeGeo };
 }
 
+/**
+ * Builds raw triangle buffers (`positions`, `normals`, `indices`) for a deferred
+ * (`modeled: false`) helical thread so Physics (Rapier3D) collides against the real
+ * 3D thread crests & valleys instead of the hidden smooth unthreaded cylinder.
+ */
+export function buildThreadPreviewMeshData(spec: ThreadPreviewSpec): {
+  positions: Float32Array;
+  normals: Float32Array;
+  indices: Uint32Array;
+} | null {
+  if (!(spec.radius > 0) || !(spec.tMax > spec.tMin + 1e-4) || !(spec.pitch > 0)) return null;
+  const tooth = resolvedTooth(spec);
+  const { solidGeo, edgeGeo } = buildHelicalThreadGeometry(spec, tooth);
+  const posAttr = solidGeo.getAttribute('position');
+  const nrmAttr = solidGeo.getAttribute('normal');
+  const idxAttr = solidGeo.getIndex();
+  const result =
+    posAttr && nrmAttr && idxAttr && posAttr.count >= 3 && idxAttr.count >= 3
+      ? {
+          positions: new Float32Array(posAttr.array as ArrayLike<number>),
+          normals: new Float32Array(nrmAttr.array as ArrayLike<number>),
+          indices: new Uint32Array(idxAttr.array as ArrayLike<number>),
+        }
+      : null;
+  solidGeo.dispose();
+  edgeGeo.dispose();
+  return result;
+}
+
 function addSingleThreadPreview(group: THREE.Group, spec: ThreadPreviewSpec): void {
   if (!(spec.radius > 0) || !(spec.tMax > spec.tMin + 1e-4) || !(spec.pitch > 0)) return;
   const tooth = resolvedTooth(spec);
@@ -603,6 +632,10 @@ function addSingleThreadPreview(group: THREE.Group, spec: ThreadPreviewSpec): vo
     edges.frustumCulled = false;
     edges.renderOrder = 3;
     edges.raycast = () => null;
+    edges.userData = {
+      threadPreviewEdges: true,
+      bodyId: spec.bodyId ?? '',
+    };
     group.add(edges);
   }
 }

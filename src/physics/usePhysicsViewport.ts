@@ -5,7 +5,7 @@ import type { TessellatedSolid } from '../kernel/client';
 import { PhysicsAudioEngine } from './physicsAudio';
 import { ensureRapier, PhysicsWorldController } from './physicsEngine';
 import { setPhysicsRuntimeBridge, usePhysicsStore } from './physicsSession';
-import { extractPhysicsThreadPairs } from './threadCoupling';
+import { applyDeferredThreadsToPhysicsSolids, extractPhysicsThreadPairs } from './threadCoupling';
 import type { PhysicsViewportOverlay } from '../viewport/physicsOverlay';
 
 interface UsePhysicsViewportArgs {
@@ -14,6 +14,7 @@ interface UsePhysicsViewportArgs {
   solidGroupRef: React.RefObject<THREE.Group>;
   edgeRef: React.RefObject<THREE.Group>;
   curveOutlineRef: React.RefObject<THREE.Group>;
+  committedThreadsGroupRef?: React.RefObject<THREE.Group>;
   physicsOverlayRef: React.RefObject<PhysicsViewportOverlay | null>;
   markSceneDirtyRef: React.RefObject<(() => void) | null>;
   applyPhysicsTransformRef: React.MutableRefObject<() => void>;
@@ -117,6 +118,7 @@ export function usePhysicsViewport({
   solidGroupRef,
   edgeRef,
   curveOutlineRef,
+  committedThreadsGroupRef,
   physicsOverlayRef,
   markSceneDirtyRef,
   applyPhysicsTransformRef,
@@ -160,6 +162,7 @@ export function usePhysicsViewport({
       solidGroupRef.current,
       edgeRef.current,
       curveOutlineRef.current,
+      ...(committedThreadsGroupRef?.current ? [committedThreadsGroupRef.current] : []),
     ]);
   };
 
@@ -172,7 +175,12 @@ export function usePhysicsViewport({
 
   // Build / teardown physics world ONLY when entering/exiting Simulate, changing welds, or actual CAD geometry changes
   useEffect(() => {
-    const containers = [solidGroupRef.current, edgeRef.current, curveOutlineRef.current];
+    const containers = [
+      solidGroupRef.current,
+      edgeRef.current,
+      curveOutlineRef.current,
+      ...(committedThreadsGroupRef?.current ? [committedThreadsGroupRef.current] : []),
+    ];
     if (!active) {
       lastMatricesRef.current = new Map();
       for (const c of containers) {
@@ -224,8 +232,9 @@ export function usePhysicsViewport({
           : null;
 
         const threadPairs = extractPhysicsThreadPairs(curDoc, visibleSolids);
+        const physicsSolids = applyDeferredThreadsToPhysicsSolids(curDoc, visibleSolids);
         const ctrl = new PhysicsWorldController({
-          solids: visibleSolids,
+          solids: physicsSolids,
           fixedBodyIds: new Set(state.pinnedBodyIds),
           weldGroups: state.weldGroups,
           motors: state.motors,
@@ -395,7 +404,12 @@ export function usePhysicsViewport({
     if (!active || !ctrl) return;
     ctrl.reset();
     lastMatricesRef.current = new Map();
-    const containers = [solidGroupRef.current, edgeRef.current, curveOutlineRef.current];
+    const containers = [
+      solidGroupRef.current,
+      edgeRef.current,
+      curveOutlineRef.current,
+      ...(committedThreadsGroupRef?.current ? [committedThreadsGroupRef.current] : []),
+    ];
     for (const c of containers) {
       for (const child of c.children) resetObjectTransform(child);
     }
@@ -461,6 +475,7 @@ export function usePhysicsViewport({
         solidGroupRef.current,
         edgeRef.current,
         curveOutlineRef.current,
+        ...(committedThreadsGroupRef?.current ? [committedThreadsGroupRef.current] : []),
       ]);
       onPhysicsTransformsRef?.current?.(out.matrices);
 

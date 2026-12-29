@@ -102,7 +102,7 @@ import { allBodiesCenter, bodyCenter, bodyOwnsSolid, highlightBody } from '../ui
 import { FeatureMenu, featureForFace } from '../ui/featureMenu';
 import { TOUCH_SHIFT_AIM_OFFSET_X, TOUCH_SHIFT_AIM_OFFSET_Y, isTouchShiftActive, useTouchShiftStore } from '../ui/touchShiftStore';
 import { raiseSurfaceAbove } from '../ui/windowFocus';
-import { injectBackfaceEdgeCull, injectEdgeDepthPull, matchesFaceTarget, MODEL_EDGE_DEPTH_BIAS, modelEdgeStyle, solidFaceDepthBias, solidFaceStyle } from './faceStyle';
+import { injectBackfaceEdgeCull, injectEdgeDepthPull, injectSurfaceOverlayDepthPull, matchesFaceTarget, MODEL_EDGE_DEPTH_BIAS, modelEdgeStyle, solidFaceDepthBias, solidFaceStyle } from './faceStyle';
 import { buildFaceNormalLookup, type EdgePolylineEntry, packEdgePolylinesWithFaceNormals } from './edgeFaceNormals';
 import { depthRangeChanged, fitOrthoDepthRange, visibleContentBounds } from './depthFit';
 import { bindShellGhost, closedShellGhostBody, SHELL_GHOST_NEAR_OPACITY, updateShellGhostDepth } from './shellGhost';
@@ -1012,6 +1012,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const printOrientHoveredOriginPlane = usePrintOrientationStore((s) => s.hoveredOriginPlane);
   const overhangActive = useOverhangStore((s) => s.active);
   const overhangThresholdDeg = useOverhangStore((s) => s.thresholdOverrideDeg);
+  const physicsActive = usePhysicsStore((s) => s.active);
   const measureActive = useMeasureStore((s) => s.active);
   const measureSelections = useMeasureStore((s) => s.selections);
   const measureHovered = useMeasureStore((s) => s.hovered);
@@ -11263,6 +11264,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     applyClippingToObject(curveOutlineRef.current, activeClipPlanes);
     applyClippingToObject(combineOverlayGroupRef.current, activeClipPlanes);
     applyClippingToObject(mirrorOverlayGroupRef.current, activeClipPlanes);
+    applyClippingToObject(overhangOverlayGroupRef.current, activeClipPlanes);
     applyClippingToObject(xrayGroupRef.current, activeClipPlanes);
     physicsOverlayRef.current?.setClippingPlanes(activeClipPlanes);
   }, [activeClipPlanes]);
@@ -11823,7 +11825,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
           holeHasDragMesh ||
           extrudeJoinPreviewActive ||
           extrudeCutPreviewActive);
-      if (!overhangActive && !autoOverhang) {
+      if (physicsActive || (!overhangActive && !autoOverhang)) {
         useOverhangStore.getState().setExtrudePreviewWarn(null);
         return;
       }
@@ -12062,23 +12064,33 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       if (overhangActive) {
         useOverhangStore.getState().setStats(result.stats);
       }
-      if (result.positions.length > 0) {
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute('position', new THREE.BufferAttribute(result.positions, 3));
-        geo.setAttribute('color', new THREE.BufferAttribute(result.colors, 3));
-        const mat = new THREE.MeshBasicMaterial({
-          vertexColors: true,
-          transparent: true,
-          opacity: overhangActive ? 0.72 : 0.65,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-          polygonOffset: true,
-          polygonOffsetFactor: -2,
-          polygonOffsetUnits: -2,
-        });
-        const mesh = new THREE.Mesh(geo, mat);
-        mesh.renderOrder = 25;
-        group.add(mesh);
+      if (result.byBody.length > 0) {
+        for (const entry of result.byBody) {
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute('position', new THREE.BufferAttribute(entry.positions, 3));
+          geo.setAttribute('color', new THREE.BufferAttribute(entry.colors, 3));
+          const mat = new THREE.MeshBasicMaterial({
+            vertexColors: true,
+            transparent: true,
+            opacity: overhangActive ? 0.72 : 0.65,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -4,
+            polygonOffsetUnits: -8,
+          });
+          mat.customProgramCacheKey = () => 'gcad-overhang-overlay';
+          mat.onBeforeCompile = (shader) => {
+            injectSurfaceOverlayDepthPull(shader);
+          };
+          const mesh = new THREE.Mesh(geo, mat);
+          mesh.renderOrder = 25;
+          mesh.raycast = () => null;
+          mesh.userData = { bodyId: entry.bodyId };
+          group.add(mesh);
+        }
+        applyClippingToObject(group, clipPlanesRef.current);
+        applyMoveTransformRef.current();
         markSceneDirtyRef.current();
       }
     };
@@ -12089,6 +12101,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
   }, [
     overhangActive,
     overhangThresholdDeg,
+    physicsActive,
     displaySolids,
     previewSolids,
     draftActive,
@@ -15562,13 +15575,22 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         resetObj(moveCopyGroupRef.current);
         const hasKernelPreview = !!(previewSolids && previewSolids.length > 0);
         if (hasKernelPreview) {
-          for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current]) {
-            for (const child of container.children) resetObj(child);
+          for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current, overhangOverlayGroupRef.current]) {
+            for (const child of container.children) {
+              resetObj(child);
+              if (container === overhangOverlayGroupRef.current) child.visible = true;
+            }
           }
           return;
         }
         for (const container of [edgeRef.current, curveOutlineRef.current]) {
           for (const child of container.children) resetObj(child);
+        }
+        const faceMovedBodies = new Set(facesSource.faces.map((f) => f.bodyId));
+        for (const child of overhangOverlayGroupRef.current.children) {
+          resetObj(child);
+          const bId = child.userData?.bodyId as string | undefined;
+          child.visible = !(faceMat && bId && faceMovedBodies.has(bId));
         }
         for (const child of solidGroupRef.current.children) {
           if (faceMat && matchesPickedFace(child)) {
@@ -15583,9 +15605,10 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       }
 
       if (source?.copy && moveMat) {
-        for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current]) {
+        for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current, overhangOverlayGroupRef.current]) {
           for (const child of container.children) {
             resetObj(child);
+            if (container === overhangOverlayGroupRef.current) child.visible = true;
           }
         }
         const copyGroup = moveCopyGroupRef.current;
@@ -15611,8 +15634,9 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         return;
       }
       const movingSet = source ? new Set(source.bodyIds) : null;
-      for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current]) {
+      for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current, overhangOverlayGroupRef.current]) {
         for (const child of container.children) {
+          if (container === overhangOverlayGroupRef.current) child.visible = true;
           const bId = child.userData?.bodyId as string | undefined;
           if (moveMat && movingSet && bId && movingSet.has(bId)) {
             child.matrixAutoUpdate = false;
@@ -15655,7 +15679,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       const hold = !activeScaling ? scaleHoldingTransform : null;
       if (!activeScaling && !hold) {
         if (!moveActive && !alignActive && !usePhysicsStore.getState().active) {
-          for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current]) {
+          for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current, overhangOverlayGroupRef.current]) {
             for (const child of container.children) resetObj(child);
           }
           markSceneDirtyRef.current?.();
@@ -15687,7 +15711,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         scaleMat = tBack.multiply(sMat).multiply(tTo);
       }
       const scalingSet = new Set(targetBodies);
-      for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current]) {
+      for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current, overhangOverlayGroupRef.current]) {
         for (const child of container.children) {
           const bId = child.userData?.bodyId as string | undefined;
           if (scaleMat && bId && scalingSet.has(bId)) {
@@ -15735,7 +15759,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     const applyAlign = () => {
       const transform = alignActive ? useAlignStore.getState().currentTransform() : null;
       if (alignActive && transform) {
-        for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current]) {
+        for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current, overhangOverlayGroupRef.current]) {
           for (const child of container.children) {
             const bId = child.userData?.bodyId as string | undefined;
             if (bId === transform.bodyId) {
@@ -15749,7 +15773,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         }
         rebuildSectionCapsRef.current?.(new Map([[transform.bodyId, transform.matrix]]));
       } else if (!moveActive && !scaleActive && !usePhysicsStore.getState().active) {
-        for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current]) {
+        for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current, overhangOverlayGroupRef.current]) {
           for (const child of container.children) resetObj(child);
         }
         rebuildSectionCapsRef.current?.(undefined);
@@ -15806,6 +15830,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     solidGroupRef,
     edgeRef,
     curveOutlineRef,
+    committedThreadsGroupRef,
     physicsOverlayRef,
     markSceneDirtyRef,
     applyPhysicsTransformRef,

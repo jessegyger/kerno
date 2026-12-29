@@ -45,7 +45,7 @@ import { menuPanelStyle, MenuItem } from './Menu';
 import { useSettingsStore } from './settingsStore';
 import { cssVar, themeColor } from './theme';
 import { useThemeStore } from './themeStore';
-import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
+import { raiseSurface, releaseSurface, useRegisterSurfaceRect, useSurfaceZIndex } from './windowFocus';
 
 interface ResizeEdges {
   top?: boolean;
@@ -230,6 +230,7 @@ export function ComparatorWindow() {
   const aiOpen = useAiStore((s) => s.open);
 
   const panelRef = useRef<HTMLElement>(null);
+  useRegisterSurfaceRect(surfaceId, panelRef, open && !minimized);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const viewportHostRef = useRef<HTMLDivElement>(null);
   const designsBtnRef = useRef<HTMLButtonElement>(null);

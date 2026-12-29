@@ -14,9 +14,17 @@ export interface OverhangStats {
   effectiveThresholdDeg: number;
 }
 
+export interface OverhangBodyBuffers {
+  bodyId?: string;
+  positions: Float32Array;
+  colors: Float32Array;
+}
+
 export interface OverhangOverlayBuffers {
   positions: Float32Array;
   colors: Float32Array;
+  /** Per-body split buffers so viewport Move/Scale/Align can transform each body's heatmap in lockstep. */
+  byBody: OverhangBodyBuffers[];
   stats: OverhangStats;
 }
 
@@ -159,6 +167,7 @@ export function computeOverhangOverlay(
 ): OverhangOverlayBuffers {
   const outPos: number[] = [];
   const outCol: number[] = [];
+  const byBody: OverhangBodyBuffers[] = [];
   let marginalAreaMm2 = 0;
   let criticalAreaMm2 = 0;
   let maxAngleDeg = 0;
@@ -167,6 +176,8 @@ export function computeOverhangOverlay(
   for (const solid of solids) {
     const bodyId = solid.bodyId;
     if (bodyId && doc.bodies[bodyId]?.visible === false) continue;
+    const bodyPos: number[] = [];
+    const bodyCol: number[] = [];
 
     const up = bodyId ? bodyPrintUpAxis(doc.bodies[bodyId]) : ([0, 0, 1] as [number, number, number]);
     const resolved = bodyId ? resolveBodyPrintProfile(doc, bodyId) : null;
@@ -251,9 +262,17 @@ export function computeOverhangOverlay(
         if (twiceArea < 1e-8) continue;
 
         const faceAngle = overhangAngleFromVerticalDeg(nx, ny, nz, up);
-        const a0 = nrm ? overhangAngleFromVerticalDeg(nrm[i0]!, nrm[i0 + 1]!, nrm[i0 + 2]!, up) : faceAngle;
-        const a1 = nrm ? overhangAngleFromVerticalDeg(nrm[i1]!, nrm[i1 + 1]!, nrm[i1 + 2]!, up) : faceAngle;
-        const a2 = nrm ? overhangAngleFromVerticalDeg(nrm[i2]!, nrm[i2 + 1]!, nrm[i2 + 2]!, up) : faceAngle;
+        const vertAngle = (idx3: number): number => {
+          if (!nrm) return faceAngle;
+          const vnx = nrm[idx3]!;
+          const vny = nrm[idx3 + 1]!;
+          const vnz = nrm[idx3 + 2]!;
+          if (Math.hypot(vnx, vny, vnz) < 1e-6) return faceAngle;
+          return overhangAngleFromVerticalDeg(vnx, vny, vnz, up);
+        };
+        const a0 = vertAngle(i0);
+        const a1 = vertAngle(i1);
+        const a2 = vertAngle(i2);
         const iso = thresholdDeg + 0.5;
         const vertMax = Math.max(a0, a1, a2);
         if (vertMax < iso) continue;
@@ -356,13 +375,23 @@ export function computeOverhangOverlay(
       for (let k = 0; k < facePos.length; k += 1) {
         outPos.push(facePos[k]!);
         outCol.push(faceCol[k]!);
+        bodyPos.push(facePos[k]!);
+        bodyCol.push(faceCol[k]!);
       }
+    }
+    if (bodyPos.length > 0) {
+      byBody.push({
+        bodyId,
+        positions: new Float32Array(bodyPos),
+        colors: new Float32Array(bodyCol),
+      });
     }
   }
 
   return {
     positions: new Float32Array(outPos),
     colors: new Float32Array(outCol),
+    byBody,
     stats: {
       marginalAreaMm2,
       criticalAreaMm2,
