@@ -52,7 +52,7 @@ describe('per-sketch chat', () => {
     expect(away.threads[designA].lines.map((item) => item.text)).toEqual(['The box is 50 by 40']);
   });
 
-  it('peeks the latest reply as one line and sits that line to the left of the sparkle', () => {
+  it('peeks the latest reply as one line and places it to the right of the sparkle (falling back left near right edge)', () => {
     expect(peekReply([
       { role: 'user', text: 'make it' },
       { role: 'assistant', text: 'First line.\nSecond line.' },
@@ -63,7 +63,9 @@ describe('per-sketch chat', () => {
     expect(placed.line.x).toBe(button.x + button.w + 8);
     const inset = placeAiReplyLine({ x: 400, y: button.y, w: 36, h: 36 }, 1280);
     expect(inset.button.x).toBe(400);
-    expect(inset.line.x + inset.line.w + 8).toBe(400);
+    expect(inset.line.x).toBe(400 + 36 + 8);
+    const nearRight = placeAiReplyLine({ x: 1220, y: button.y, w: 36, h: 36 }, 1280);
+    expect(nearRight.line.x + nearRight.line.w + 8).toBe(1220);
     expect(placeAiButton(1280, 768, []).x).toBe(button.x);
   });
 
