@@ -458,6 +458,7 @@ interface SketchState {
   setHoveredOffsetId: (id: string | null) => void;
   startSketchFillet: () => void;
   startChamfer: () => void;
+  switchCornerTool: (nextTool: 'sketchFillet' | 'chamfer') => void;
   clickCornerLine: (lineId: string, clickUv?: [number, number]) => void;
   toggleNodeCorner: (corner: CornerPick) => void;
   toggleCornerSwap: (index: number) => void;
@@ -1636,6 +1637,26 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       chamferDist2: '4',
       chamferDistTyped: false,
     });
+  },
+  switchCornerTool: (nextTool) => {
+    const s = get();
+    if (s.mode !== 'draw' || s.tool === nextTool) return;
+    if (s.tool !== 'sketchFillet' && s.tool !== 'chamfer') return;
+    if (nextTool === 'chamfer') {
+      const carried = s.sketchFilletRadius.trim() ? s.sketchFilletRadius : s.chamferDist1;
+      set({
+        tool: 'chamfer',
+        cornerHover: null,
+        chamferDist1: carried,
+      });
+    } else {
+      const carried = s.chamferDist1.trim() ? s.chamferDist1 : s.sketchFilletRadius;
+      set({
+        tool: 'sketchFillet',
+        cornerHover: null,
+        sketchFilletRadius: carried,
+      });
+    }
   },
   clickCornerLine: (lineId, clickUv) => {
     const { sketchId, cornerActiveLineId, cornerActiveUv, cornerPicks } = get();
@@ -5664,16 +5685,15 @@ function seedCornersFromSelection(
   if (validIds.length === 0) return { corners: [], activeLineId: null };
   if (validIds.length === 1) return { corners: [], activeLineId: validIds[0] };
   const corners: CornerPick[] = [];
-  let active = validIds[0];
-  for (let i = 1; i < validIds.length; i += 1) {
-    const next = validIds[i];
-    const pair = resolveCornerCandidate(sketch, active, next, ctx);
-    if (pair && !corners.some((c) => sameCornerPick(c, pair))) {
-      corners.push(pair);
+  for (let i = 0; i < validIds.length; i += 1) {
+    for (let j = i + 1; j < validIds.length; j += 1) {
+      const pair = resolveCornerCandidate(sketch, validIds[i], validIds[j], ctx);
+      if (pair && !corners.some((c) => sameCornerPick(c, pair))) {
+        corners.push(pair);
+      }
     }
-    active = next;
   }
-  return { corners, activeLineId: active };
+  return { corners, activeLineId: validIds[validIds.length - 1] };
 }
 
 const ORIGIN_DATUM_PLANE: Record<string, PlaneId> = {

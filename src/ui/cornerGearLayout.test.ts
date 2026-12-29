@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   ARC_END_DEG,
   ARC_START_DEG,
-  menuItemAngleDeg,
   menuItemAngleDeltas,
   menuItemOffset,
 } from './cornerGearLayout';

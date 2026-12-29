@@ -156,6 +156,7 @@ export function LineToolHud() {
   const editingCornerId = useSketchStore((s) => s.editingCornerId);
   const cornerActiveLineId = useSketchStore((s) => s.cornerActiveLineId);
   const clearCornerPicks = useSketchStore((s) => s.clearCornerPicks);
+  const switchCornerTool = useSketchStore((s) => s.switchCornerTool);
   const sketchFilletRadius = useSketchStore((s) => s.sketchFilletRadius);
   const sketchFilletRadiusTyped = useSketchStore((s) => s.sketchFilletRadiusTyped);
   const setSketchFilletRadius = useSketchStore((s) => s.setSketchFilletRadius);
@@ -1574,7 +1575,7 @@ export function LineToolHud() {
         ? `Corners (${cornerPicks.length})`
         : cornerActiveLineId
           ? 'Click intersecting curve'
-          : 'Click 2 curves or a node';
+          : 'Click or swipe corners';
     const filletError =
       cornerPicks.length > 0 && preview && !preview.valid && preview.error ? preview.error : null;
 
@@ -1588,6 +1589,23 @@ export function LineToolHud() {
         closeLabel="Cancel sketch fillet"
         error={filletError}
       >
+        <HudSegmented ariaLabel="Corner type">
+          <AdaptiveSketchBtn
+            on={true}
+            ariaPressed={true}
+            onClick={() => switchCornerTool('sketchFillet')}
+          >
+            Fillet
+          </AdaptiveSketchBtn>
+          <AdaptiveSketchBtn
+            on={false}
+            ariaPressed={false}
+            onClick={() => switchCornerTool('chamfer')}
+          >
+            Chamfer
+          </AdaptiveSketchBtn>
+        </HudSegmented>
+
         <AdaptivePill on={cornerPicks.length > 0}>
           <span style={{ ...mirrorPillHit(cornerPicks.length > 0), display: 'inline-flex', alignItems: 'center', cursor: 'default' }}>
             {hintText}
@@ -1655,7 +1673,7 @@ export function LineToolHud() {
         ? `Corners (${cornerPicks.length})`
         : cornerActiveLineId
           ? 'Click intersecting curve'
-          : 'Click 2 curves or a node';
+          : 'Click or swipe corners';
     const chamferError =
       cornerPicks.length > 0 && preview && !preview.valid && preview.error ? preview.error : null;
 
@@ -1669,6 +1687,23 @@ export function LineToolHud() {
         closeLabel="Cancel sketch chamfer"
         error={chamferError}
       >
+        <HudSegmented ariaLabel="Corner type">
+          <AdaptiveSketchBtn
+            on={false}
+            ariaPressed={false}
+            onClick={() => switchCornerTool('sketchFillet')}
+          >
+            Fillet
+          </AdaptiveSketchBtn>
+          <AdaptiveSketchBtn
+            on={true}
+            ariaPressed={true}
+            onClick={() => switchCornerTool('chamfer')}
+          >
+            Chamfer
+          </AdaptiveSketchBtn>
+        </HudSegmented>
+
         <AdaptivePill on={cornerPicks.length > 0}>
           <span style={{ ...mirrorPillHit(cornerPicks.length > 0), display: 'inline-flex', alignItems: 'center', cursor: 'default' }}>
             {hintText}

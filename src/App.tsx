@@ -468,19 +468,20 @@ export const App: React.FC = () => {
 
       if (!isCommandPaletteOpen && !e.repeat) {
         const sketchNow = useSketchStore.getState();
-        if (
-          !e.ctrlKey &&
-          !e.metaKey &&
-          !e.altKey &&
-          !e.shiftKey &&
-          e.key.toLowerCase() === 'm' &&
-          !Object.prototype.hasOwnProperty.call(keybindings, 'sketchMove') &&
-          sketchNow.sketchId &&
-          (sketchNow.mode === 'sketch' || sketchNow.mode === 'draw')
-        ) {
-          e.preventDefault();
-          if (!startRegisteredTool('sketchMove')) sketchNow.startSketchMove();
-          return;
+        const inActiveSketch =
+          Boolean(sketchNow.sketchId) && (sketchNow.mode === 'sketch' || sketchNow.mode === 'draw');
+        if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && inActiveSketch) {
+          const lowerKey = e.key.toLowerCase();
+          if (lowerKey === 'm' && !Object.prototype.hasOwnProperty.call(keybindings, 'sketchMove')) {
+            e.preventDefault();
+            if (!startRegisteredTool('sketchMove')) sketchNow.startSketchMove();
+            return;
+          }
+          if (lowerKey === 'f' && !Object.prototype.hasOwnProperty.call(keybindings, 'sketchFillet')) {
+            e.preventDefault();
+            if (!startRegisteredTool('sketchFillet')) sketchNow.startSketchFillet();
+            return;
+          }
         }
       }
 

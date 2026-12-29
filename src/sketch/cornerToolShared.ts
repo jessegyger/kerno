@@ -5,6 +5,7 @@ import { grabDragArrow, requestDragFocus, type DragInputId } from '../ui/dragInp
 import type { ExtrudeArrow } from '../viewport/loopFill';
 import { rayPointOnPlane, toPlaneUv, worldUnitsPerPixel } from '../viewport/planes';
 import { arrowUnderPointer, dragDistance } from '../viewport/pointerMath';
+import { resolveSketchCurves } from './cornerCurves';
 import {
   findNodeTwoCurveCorner,
   previewChamferCorners,
@@ -41,7 +42,176 @@ interface CornerArrowDrag {
   wpp: number;
 }
 
+interface CornerSwipeState {
+  tool: 'sketchFillet' | 'chamfer';
+  startX: number;
+  startY: number;
+  lastUv: [number, number] | null;
+  active: boolean;
+  crossedCurveIds: string[];
+  crossedUvById: Map<string, [number, number]>;
+  swipedKeys: Set<string>;
+}
+
 let activeDrag: CornerArrowDrag | null = null;
+let activeSwipe: CornerSwipeState | null = null;
+
+function cornerSwipeKey(pick: CornerPick): string {
+  const pair = pick.line1Id < pick.line2Id ? `${pick.line1Id}|${pick.line2Id}` : `${pick.line2Id}|${pick.line1Id}`;
+  if (pick.anchorUv) {
+    return `${pair}@${Math.round(pick.anchorUv[0] * 10)},${Math.round(pick.anchorUv[1] * 10)}`;
+  }
+  return pair;
+}
+
+function segmentsIntersect2D(
+  a: [number, number],
+  b: [number, number],
+  c: [number, number],
+  d: [number, number],
+  tol = 1e-4,
+): [number, number] | null {
+  const rX = b[0] - a[0];
+  const rY = b[1] - a[1];
+  const sX = d[0] - c[0];
+  const sY = d[1] - c[1];
+  const denom = rX * sY - rY * sX;
+  if (Math.abs(denom) <= 1e-9) return null;
+  const qpX = c[0] - a[0];
+  const qpY = c[1] - a[1];
+  const t = (qpX * sY - qpY * sX) / denom;
+  const u = (qpX * rY - qpY * rX) / denom;
+  if (t >= -tol && t <= 1 + tol && u >= -tol && u <= 1 + tol) {
+    return [a[0] + t * rX, a[1] + t * rY];
+  }
+  return null;
+}
+
+function sampleCurveSegments(
+  curve: ReturnType<typeof resolveSketchCurves>[number],
+): Array<[[number, number], [number, number]]> {
+  if (curve.kind === 'line') {
+    return [[curve.a, curve.b]];
+  }
+  if (curve.kind === 'arc') {
+    const steps = 20;
+    const sweep = curve.endAng - curve.startAng;
+    const segs: Array<[[number, number], [number, number]]> = [];
+    let prev: [number, number] | null = null;
+    for (let i = 0; i <= steps; i++) {
+      const ang = curve.startAng + (sweep * i) / steps;
+      const pt: [number, number] = [
+        curve.center[0] + Math.cos(ang) * curve.radius,
+        curve.center[1] + Math.sin(ang) * curve.radius,
+      ];
+      if (prev) segs.push([prev, pt]);
+      prev = pt;
+    }
+    return segs;
+  }
+  if (curve.kind === 'circle') {
+    const steps = 32;
+    const segs: Array<[[number, number], [number, number]]> = [];
+    let prev: [number, number] | null = null;
+    for (let i = 0; i <= steps; i++) {
+      const ang = (Math.PI * 2 * i) / steps;
+      const pt: [number, number] = [
+        curve.center[0] + Math.cos(ang) * curve.radius,
+        curve.center[1] + Math.sin(ang) * curve.radius,
+      ];
+      if (prev) segs.push([prev, pt]);
+      prev = pt;
+    }
+    return segs;
+  }
+  const segs: Array<[[number, number], [number, number]]> = [];
+  for (let i = 0; i < curve.poly.length - 1; i++) {
+    segs.push([curve.poly[i], curve.poly[i + 1]]);
+  }
+  return segs;
+}
+
+/**
+ * Finds corners "snipped" by a drag stroke from `aUv` to `bUv`:
+ * 1) Directly swiping through a 2-curve corner vertex (within `nodeTolMm`).
+ * 2) Swiping across both legs of a corner (accumulating crossed curves across the stroke).
+ */
+export function collectSwipedCorners(
+  sketch: SketchRecord,
+  aUv: [number, number],
+  bUv: [number, number],
+  ctx: EvalContext,
+  nodeTolMm: number,
+  crossedCurveIds: string[],
+  crossedUvById: Map<string, [number, number]>,
+  swipedKeys: Set<string>,
+): CornerPick[] {
+  const hits: CornerPick[] = [];
+  const record = (pick: CornerPick) => {
+    const key = cornerSwipeKey(pick);
+    if (swipedKeys.has(key)) return;
+    swipedKeys.add(key);
+    hits.push(pick);
+  };
+
+  const curves = resolveSketchCurves(sketch, ctx, false);
+
+  // 1. Swiping near/through a corner vertex node directly
+  const checkedNodes: Array<[number, number]> = [];
+  for (const c of curves) {
+    const endpoints: Array<{ id: string | null; uv: [number, number] }> =
+      c.kind === 'line' || c.kind === 'arc'
+        ? [
+            { id: c.p1Id, uv: c.a },
+            { id: c.p2Id, uv: c.b },
+          ]
+        : c.kind === 'spline' && !c.closed && c.points.length >= 2
+          ? [
+              { id: c.ptIds[0] ?? null, uv: c.points[0] },
+              { id: c.ptIds[c.ptIds.length - 1] ?? null, uv: c.points[c.points.length - 1] },
+            ]
+          : [];
+    for (const ep of endpoints) {
+      if (checkedNodes.some((p) => Math.hypot(p[0] - ep.uv[0], p[1] - ep.uv[1]) < 1e-3)) continue;
+      checkedNodes.push(ep.uv);
+      if (distPointToSeg2(ep.uv, aUv, bUv) <= nodeTolMm) {
+        const corner = findNodeTwoCurveCorner(sketch, ep.id, ep.uv, ctx);
+        if (corner) {
+          record(corner);
+          crossedCurveIds.length = 0;
+          crossedUvById.clear();
+        }
+      }
+    }
+  }
+
+  // 2. Cutting across two adjacent legs of a corner in one swipe
+  for (const c of curves) {
+    const segs = sampleCurveSegments(c);
+    let crossPt: [number, number] | null = null;
+    for (const [p0, p1] of segs) {
+      crossPt = segmentsIntersect2D(aUv, bUv, p0, p1);
+      if (crossPt) break;
+    }
+    if (!crossPt) continue;
+    const prevId = crossedCurveIds.length > 0 ? crossedCurveIds[crossedCurveIds.length - 1] : null;
+    if (prevId && prevId !== c.id) {
+      const candidate = resolveCornerCandidate(sketch, prevId, c.id, ctx, crossedUvById.get(prevId), crossPt);
+      if (candidate) {
+        record(candidate);
+        crossedCurveIds.length = 0;
+        crossedUvById.clear();
+        continue;
+      }
+    }
+    crossedCurveIds.length = 0;
+    crossedUvById.clear();
+    crossedCurveIds.push(c.id);
+    crossedUvById.set(c.id, crossPt);
+  }
+
+  return hits;
+}
 
 function screenAlong(origin: THREE.Vector3, axis: THREE.Vector3, host: ToolGestureHost) {
   const head = origin.clone().project(host.camera);
@@ -346,18 +516,46 @@ export function cornerToolPointerDown(
   }
 
   const hover = resolveCornerHover(event, host);
+  let ptrUv: [number, number] | undefined;
+  if (host.raycaster && s.plane) {
+    const worldHit = rayPointOnPlane(host.raycaster, s.plane, s.placement);
+    if (worldHit) ptrUv = toPlaneUv(worldHit, s.plane, s.placement);
+  }
+  const crossedCurveIds: string[] = [];
+  const crossedUvById = new Map<string, [number, number]>();
+  const swipedKeys = new Set<string>();
+
   if (hover?.kind === 'node' || hover?.kind === 'corner') {
     s.toggleNodeCorner(hover.corner);
+    swipedKeys.add(cornerSwipeKey(hover.corner));
   } else if (hover?.kind === 'line') {
-    let ptrUv: [number, number] | undefined;
-    if (host.raycaster && s.plane) {
-      const worldHit = rayPointOnPlane(host.raycaster, s.plane, s.placement);
-      if (worldHit) ptrUv = toPlaneUv(worldHit, s.plane, s.placement);
-    }
+    const prevPicks = s.cornerPicks;
     s.clickCornerLine(hover.lineId, ptrUv);
+    const nextPicks = useSketchStore.getState().cornerPicks;
+    crossedCurveIds.push(hover.lineId);
+    if (ptrUv) crossedUvById.set(hover.lineId, ptrUv);
+    for (const p of nextPicks) {
+      if (!prevPicks.some((old) => sameCornerPick(old, p))) {
+        swipedKeys.add(cornerSwipeKey(p));
+      }
+    }
+    for (const old of prevPicks) {
+      if (!nextPicks.some((p) => sameCornerPick(old, p))) {
+        swipedKeys.add(cornerSwipeKey(old));
+      }
+    }
   }
-  const updated = resolveCornerHover(event, host);
-  s.setCornerHover(updated);
+
+  activeSwipe = {
+    tool: expectedTool,
+    startX: event.clientX,
+    startY: event.clientY,
+    lastUv: ptrUv ?? null,
+    active: false,
+    crossedCurveIds,
+    crossedUvById,
+    swipedKeys,
+  };
   return true;
 }
 
@@ -395,6 +593,52 @@ export function cornerToolPointerMove(
     return true;
   }
 
+  if (activeSwipe && activeSwipe.tool === expectedTool) {
+    if (!activeSwipe.active && Math.hypot(event.clientX - activeSwipe.startX, event.clientY - activeSwipe.startY) >= 5) {
+      activeSwipe.active = true;
+      if (s.cornerHover !== null) s.setCornerHover(null);
+      if (s.cornerActiveLineId !== null) {
+        useSketchStore.setState({ cornerActiveLineId: null, cornerActiveUv: null });
+      }
+    }
+    if (activeSwipe.active && host.raycaster && s.plane && s.sketchId) {
+      const worldHit = rayPointOnPlane(host.raycaster, s.plane, s.placement);
+      if (worldHit) {
+        const currUv = toPlaneUv(worldHit, s.plane, s.placement);
+        const prevUv = activeSwipe.lastUv ?? currUv;
+        const doc = useDocumentStore.getState().document;
+        const raw = sketchById(doc, s.sketchId);
+        if (raw) {
+          const ctx = parameterContext(doc);
+          const sk = sketchForCornerTool(raw, s.editingCornerId, ctx);
+          const nodeTolMm =
+            worldUnitsPerPixel(
+              host.camera,
+              host.viewHeight,
+              Math.max(host.camera.position.distanceTo(worldHit), 1),
+            ) * 10;
+          const snipped = collectSwipedCorners(
+            sk,
+            prevUv,
+            currUv,
+            ctx,
+            nodeTolMm,
+            activeSwipe.crossedCurveIds,
+            activeSwipe.crossedUvById,
+            activeSwipe.swipedKeys,
+          );
+          for (const corner of snipped) {
+            s.toggleNodeCorner(corner);
+          }
+        }
+        activeSwipe.lastUv = currUv;
+      }
+      host.setCursor('crosshair');
+      return true;
+    }
+    return true;
+  }
+
   const arrows = host.sketchEditArrows ?? [];
   const arrow = arrows.length > 0 ? arrowUnderPointer(host.raycaster, arrows, host.camera, host.pickHeight) : null;
   host.markArrow(arrows, arrow);
@@ -414,4 +658,5 @@ export function cornerToolPointerMove(
 
 export function cornerToolPointerUp(): void {
   activeDrag = null;
+  activeSwipe = null;
 }

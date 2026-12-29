@@ -2,12 +2,14 @@ import * as THREE from 'three';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { useDocumentStore } from '../core/commands/store';
 import { lengthMm, parameterContext } from '../core/expressions/parameters';
+import { useSelectionStore } from '../session/selection';
 import { bindDraggedInput } from '../ui/dragInput';
 import { syncMultiArrows } from '../viewport/loopFill';
 import './commands';
 import './lineTool';
 import './fillet2dTool';
 import './chamferTool';
+import { collectSwipedCorners } from './cornerToolShared';
 import { runToolPointer, type ToolGestureHost } from './gesture';
 import { findNodeTwoCurveCorner, findNodeTwoLineCorner, previewChamferCorners, previewFilletCorners } from './filletChamfer';
 import { ORIGIN_POINT_ID } from './constraints';
@@ -1117,6 +1119,69 @@ describe('sketch fillet and chamfer', () => {
     expect(legLength(sk, 'l1', ctx)).toBeCloseTo(68, 2);
     expect(legLength(sk, 'l2', ctx)).toBeCloseTo(37.4, 2);
     void skInitial;
+  });
+
+  it('seeds all 4 corners when pre-selecting all 4 edges of a rectangle and starting sketch fillet', () => {
+    makeConstrainedRect('sk_rect4', 40, 30, true);
+    useSketchStore.getState().openSketch('sk_rect4');
+    useSelectionStore.setState({
+      items: [
+        { kind: 'sketchEntity', sketch: 'sk_rect4', entity: 'l1' },
+        { kind: 'sketchEntity', sketch: 'sk_rect4', entity: 'l2' },
+        { kind: 'sketchEntity', sketch: 'sk_rect4', entity: 'l3' },
+        { kind: 'sketchEntity', sketch: 'sk_rect4', entity: 'l4' },
+      ],
+    });
+    useSketchStore.getState().startSketchFillet();
+    expect(useSketchStore.getState().cornerPicks).toHaveLength(4);
+    expect(useSketchStore.getState().confirmSketchFillet()).toBe(true);
+    const sk = sketchById(useDocumentStore.getState().document, 'sk_rect4')!;
+    expect(sk.arcs).toHaveLength(4);
+  });
+
+  it('toggles between sketch fillet and chamfer while preserving selected corners and size', () => {
+    makeConstrainedRect('sk_toggle', 40, 30, true);
+    useSketchStore.getState().openSketch('sk_toggle');
+    useSketchStore.getState().startSketchFillet();
+    useSketchStore.getState().clickCornerLine('l1');
+    useSketchStore.getState().clickCornerLine('l2');
+    useSketchStore.getState().setSketchFilletRadius('4.5', 'type');
+    expect(useSketchStore.getState().cornerPicks).toHaveLength(1);
+
+    useSketchStore.getState().switchCornerTool('chamfer');
+    expect(useSketchStore.getState().tool).toBe('chamfer');
+    expect(useSketchStore.getState().cornerPicks).toHaveLength(1);
+    expect(useSketchStore.getState().chamferDist1).toBe('4.5');
+
+    useSketchStore.getState().setChamferDist1('3', 'type');
+    useSketchStore.getState().switchCornerTool('sketchFillet');
+    expect(useSketchStore.getState().tool).toBe('sketchFillet');
+    expect(useSketchStore.getState().cornerPicks).toHaveLength(1);
+    expect(useSketchStore.getState().sketchFilletRadius).toBe('3');
+  });
+
+  it('snips corners when swiping across both legs or through a vertex without double-toggling', () => {
+    makeConstrainedRect('sk_swipe', 40, 30, true);
+    const doc = useDocumentStore.getState().document;
+    const sk = sketchById(doc, 'sk_swipe')!;
+    const ctx = parameterContext(doc);
+
+    // Swipe diagonally across the (40, 0) corner legs l1 (y=0) and l2 (x=40)
+    const crossedIds: string[] = [];
+    const crossedUv = new Map<string, [number, number]>();
+    const swipedKeys = new Set<string>();
+    const hit1 = collectSwipedCorners(sk, [35, -3], [43, 5], ctx, 1.5, crossedIds, crossedUv, swipedKeys);
+    expect(hit1).toHaveLength(1);
+    expect([hit1[0].line1Id, hit1[0].line2Id].sort()).toEqual(['l1', 'l2']);
+
+    // Continuing the same stroke over the same corner does not double-toggle it
+    const hitRepeat = collectSwipedCorners(sk, [43, 5], [36, -2], ctx, 1.5, crossedIds, crossedUv, swipedKeys);
+    expect(hitRepeat).toHaveLength(0);
+
+    // Swiping directly across the (0, 30) vertex snips the (l3, l4) corner
+    const hit2 = collectSwipedCorners(sk, [-2, 28], [2, 32], ctx, 2, crossedIds, crossedUv, swipedKeys);
+    expect(hit2).toHaveLength(1);
+    expect([hit2[0].line1Id, hit2[0].line2Id].sort()).toEqual(['l3', 'l4']);
   });
 });
 
