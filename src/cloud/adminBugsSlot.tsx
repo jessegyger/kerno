@@ -11,6 +11,12 @@ import { Bug } from 'lucide-react';
 import { useBugReportStore } from '../ui/bugReportStore';
 import { cssVar } from '../ui/theme';
 
+/**
+ * Optional embedded Admin Bug Triage tab body rendered inside `BugReportWindow`.
+ * Overridden by `mycad.space/src/cloud/adminBugsSlot.tsx` for signed-in admins.
+ */
+export const AdminTriagePanel: React.FC<{ onClose: () => void }> | null = null;
+
 export const AdminBugsSlot: React.FC = () => {
   const open = useBugReportStore((s) => s.open);
   const toggleBugReport = useBugReportStore((s) => s.toggleBugReport);

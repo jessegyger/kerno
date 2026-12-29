@@ -30,6 +30,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { AdminTriagePanel } from '../cloud/adminBugsSlot';
 import {
   BUG_DESCRIPTION_MAX_CHARS,
   BUG_KRNO_MAX_BYTES,
@@ -485,6 +486,7 @@ export const BugReportWindow: React.FC = () => {
   const t = useT();
   const open = useBugReportStore((s) => s.open);
   const activeTab = useBugReportStore((s) => s.activeTab);
+  const adminOpenCount = useBugReportStore((s) => s.adminOpenCount);
   const setActiveTab = useBugReportStore((s) => s.setActiveTab);
   const hiddenForCapture = useBugReportStore((s) => s.hiddenForCapture);
   const closeBugReport = useBugReportStore((s) => s.closeBugReport);
@@ -1528,17 +1530,19 @@ export const BugReportWindow: React.FC = () => {
         <ToolHudShell
           category="solid"
           title={
-            activeTab === 'mine' && BUG_REPORT_CLOUD_ENABLED
-              ? t('ws.bug.myReports')
-              : kind === 'feature'
-                ? t('ws.bug.featureRequest')
-                : t('gear.reportBug')
+            activeTab === 'triage' && BUG_REPORT_CLOUD_ENABLED && user?.isAdmin && AdminTriagePanel
+              ? `Bug Triage${adminOpenCount != null ? ` (${adminOpenCount} open)` : ''}`
+              : activeTab === 'mine' && BUG_REPORT_CLOUD_ENABLED
+                ? t('ws.bug.myReports')
+                : kind === 'feature'
+                  ? t('ws.bug.featureRequest')
+                  : t('gear.reportBug')
           }
           toolId="bug-report"
           icon={kind === 'feature' && activeTab === 'new' ? <Sparkles size={13} /> : <Bug size={13} />}
           as="div"
           variant="panel"
-          verticalWidth={400}
+          verticalWidth={activeTab === 'triage' ? 448 : 400}
           defaultHeight={560}
           minWidth={300}
           minHeight={320}
@@ -1637,7 +1641,32 @@ export const BugReportWindow: React.FC = () => {
               <Sparkles size={11} />
               <span>{t('ws.bug.featureRequest')}</span>
             </button>
-            {BUG_REPORT_CLOUD_ENABLED ? (
+            {BUG_REPORT_CLOUD_ENABLED && user?.isAdmin && AdminTriagePanel ? (
+              <button
+                type="button"
+                onClick={() => setActiveTab('triage')}
+                style={{
+                  flex: 1,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 4,
+                  padding: '5px 6px',
+                  borderRadius: 7,
+                  border: `1px solid ${activeTab === 'triage' ? cssVar('accent') : cssVar('border')}`,
+                  background: activeTab === 'triage' ? cssVar('accent') : cssVar('surface-raised'),
+                  color: activeTab === 'triage' ? cssVar('accent-text') : cssVar('text-muted'),
+                  fontSize: 11,
+                  fontWeight: activeTab === 'triage' ? 700 : 500,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  fontFamily: 'inherit',
+                }}
+              >
+                <Inbox size={11} />
+                <span>Triage{adminOpenCount != null ? ` (${adminOpenCount})` : ''}</span>
+              </button>
+            ) : BUG_REPORT_CLOUD_ENABLED ? (
               <button
                 type="button"
                 onClick={() => setActiveTab('mine')}
@@ -1677,6 +1706,9 @@ export const BugReportWindow: React.FC = () => {
             ) : null}
           </div>
 
+          {BUG_REPORT_CLOUD_ENABLED && user?.isAdmin && AdminTriagePanel && activeTab === 'triage' ? (
+            <AdminTriagePanel onClose={closeBugReport} />
+          ) : (
           <div
             className="gcad-tool-hud-scroll"
             onPointerDown={(e) => e.stopPropagation()}
@@ -3215,6 +3247,7 @@ export const BugReportWindow: React.FC = () => {
             )}
             </div>
           </div>
+          )}
         </ToolHudShell>
       </div>
 
