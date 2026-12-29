@@ -1092,7 +1092,7 @@ export function AiChat() {
             )}
             {usingMcp && !mcpAgentLive && (
               <div role="status" style={mcpStatusBox}>
-                <div style={visionWarning}>
+                <div style={{ ...visionWarning, flex: 1, minWidth: 0 }}>
                   {mcpStatus === 'error'
                     ? mcpLastError ?? 'MCP Bridge error — check AI Settings.'
                     : mcpRelayConnected
@@ -1100,21 +1100,16 @@ export function AiChat() {
                       : 'Connecting to MCP relay…'}
                 </div>
                 {mcpUrl && (
-                  <div style={mcpUrlRow}>
-                    <code title={mcpUrl} style={mcpUrlCode}>
-                      {mcpUrl}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={copyMcpUrl}
-                      title="Copy MCP URL"
-                      aria-label="Copy MCP URL"
-                      style={mcpCopyBtn(copiedMcpUrl)}
-                    >
-                      {copiedMcpUrl ? <Check size={11} /> : <Copy size={11} />}
-                      <span>{copiedMcpUrl ? 'Copied' : 'Copy'}</span>
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={copyMcpUrl}
+                    title="Copy MCP URL with secret token"
+                    aria-label="Copy MCP token"
+                    style={mcpCopyBtn(copiedMcpUrl)}
+                  >
+                    {copiedMcpUrl ? <Check size={11} /> : <Copy size={11} />}
+                    <span>{copiedMcpUrl ? 'Copied' : 'Copy MCP Token'}</span>
+                  </button>
                 )}
               </div>
             )}
@@ -1984,32 +1979,9 @@ const visionWarning: CSSProperties = {
 
 const mcpStatusBox: CSSProperties = {
   display: 'flex',
-  flexDirection: 'column',
-  gap: 4,
-};
-
-const mcpUrlRow: CSSProperties = {
-  display: 'flex',
   alignItems: 'center',
-  gap: 6,
-  padding: '3px 4px 3px 7px',
-  borderRadius: 6,
-  background: cssVar('chrome-inset'),
-  border: `1px solid ${cssVar('border')}`,
-  minWidth: 0,
-};
-
-const mcpUrlCode: CSSProperties = {
-  flex: 1,
-  minWidth: 0,
-  fontSize: 10.5,
-  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-  color: cssVar('text-muted'),
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
-  userSelect: 'text',
-  WebkitUserSelect: 'text',
+  justifyContent: 'space-between',
+  gap: 8,
 };
 
 function mcpCopyBtn(copied: boolean): CSSProperties {
