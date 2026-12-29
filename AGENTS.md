@@ -101,9 +101,14 @@ When debugging or fixing Fusion 360 parametric timeline walks (Sketch Walker):
    - **Fast headless iteration:** Use `node tools/fusion-walk.mjs walk "<Design>" --limit N --stop-on-error` to stop at step `N` instead of walking all 40+ steps.
    - **Bridge live reload:** Copying `fusion/FusionKernoBridge/FusionKernoBridge.py` to `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns\FusionKernoBridge\FusionKernoBridge.py` auto-reloads Fusion's Bridge in ~3s; verify via `GET /health` (`build` string), then re-export the open design with `POST /library/export` (`{"designIds":["open:<name>"],"formats":[],"walkTimeline":true,"overwrite":true}`).
 
-## Admin Bug Triage API (`$MYCAD_ADMIN_TOKEN`)
+## Reading & Triaging Bug Reports (Cloud & Local PC)
 
-Use `curl` directly against `https://mycad.space/api/admin/bugs` with `Authorization: Bearer $MYCAD_ADMIN_TOKEN` — do **not** try browser OAuth login or guess `/api/bugs` (the public submit endpoint), and **never print, echo, or commit** the token value.
+Bug report & feature request metadata lives in Cloudflare D1 (`mycad-db`, table `bug_reports`) and attachments (`.krno` gzipped, screenshots, videos) live in Cloudflare R2 (`mycad-designs`, prefix `bugs/`).
+
+**Pick the right path immediately (do NOT try browser OAuth login, `/api/bugs`, or Cloudflare MCP `d1_studio`/R2 which returns transport/403 errors):**
+
+### 1. Preferred (Cloud Agents & Local PC when `$MYCAD_ADMIN_TOKEN` is set)
+Use `curl` directly against `https://mycad.space/api/admin/bugs` with `Authorization: Bearer $MYCAD_ADMIN_TOKEN` (matched against Worker secret `ADMIN_API_TOKEN`). **Never print, echo, or commit** the token value.
 
 - **List bugs:** `curl -sS -H "Authorization: Bearer $MYCAD_ADMIN_TOKEN" "https://mycad.space/api/admin/bugs"`
 - **Bug counts:** `curl -sS -H "Authorization: Bearer $MYCAD_ADMIN_TOKEN" "https://mycad.space/api/admin/bugs/count"`
@@ -113,5 +118,21 @@ Use `curl` directly against `https://mycad.space/api/admin/bugs` with `Authoriza
   - `GET /api/admin/bugs/<bugId>/video`
   - `GET /api/admin/bugs/<bugId>/screenshot` (or `/screenshot/<index>`)
 - **Update status / notes / public reply:** `PATCH /api/admin/bugs/<bugId>` with JSON body (`status`, `adminNotes`, `publicReply`). (`DELETE` is intentionally blocked for Bearer tokens.)
-- **If `$MYCAD_ADMIN_TOKEN` is unset:** Never ask the user to paste the token in chat — prompt for a proxy-swapped HTTP secret (`env-var="MYCAD_ADMIN_TOKEN"`, `allowed-hosts="mycad.space"`), or start the chat inside the project where `$MYCAD_ADMIN_TOKEN` is saved.
+
+### 2. Local Windows PC Fallback (when `$MYCAD_ADMIN_TOKEN` is unset)
+Jesse's Windows PC is already logged into Cloudflare Wrangler OAuth (`d1:write`). **Important gotchas:**
+- System `node` may be `v20.x` (Wrangler v4 requires `>= 22.12.0`), so use `npx --yes wrangler@3`.
+- **Run from outside `mycad.space/`** (e.g. `Set-Location c:\Users\jesse\OneDrive\Desktop\Kerno`) — running `wrangler@3` inside `mycad.space/` fails because `mycad.space/wrangler.toml` uses v4 array syntax for `run_worker_first`.
+- **Read open bugs & feature requests (D1):**
+  ```powershell
+  Set-Location c:\Users\jesse\OneDrive\Desktop\Kerno
+  npx --yes wrangler@3 d1 execute mycad-db --remote --json --command "SELECT id, COALESCE(kind,'bug') AS kind, status, created_at, description, krno_key, krno_name, COALESCE(allow_public_test,0) AS allow_public_test, screenshot_key, screenshots_json, video_key, videos_json, admin_notes, public_reply FROM bug_reports WHERE status = 'open' ORDER BY created_at DESC LIMIT 100;"
+  ```
+- **Download attachments (R2)** into scratch space outside git repos (note: `.krno` objects in R2 are gzipped):
+  ```powershell
+  npx --yes wrangler@3 r2 object get "mycad-designs/<r2_key>" --remote --file "<scratch_path>"
+  ```
+
+### 3. Cloud Agents (when `$MYCAD_ADMIN_TOKEN` is unset)
+Cloud agents have no access to Jesse's local PC or Wrangler OAuth cache and can only connect over HTTPS via `$MYCAD_ADMIN_TOKEN`. If `$MYCAD_ADMIN_TOKEN` is unset in a cloud sandbox, never ask the user to paste the token in chat — prompt for a proxy-swapped HTTP secret (`env-var="MYCAD_ADMIN_TOKEN"`, `allowed-hosts="mycad.space"`), or start the chat inside the project where `$MYCAD_ADMIN_TOKEN` is saved.
 
