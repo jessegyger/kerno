@@ -94,14 +94,18 @@ describe('document edit', () => {
   });
 
   it('stamps modified in the store, not in the command', () => {
-    const before = useDocumentStore.getState().document.metadata.modified;
+    const stale = '2020-01-01T00:00:00.000Z';
+    const cur = useDocumentStore.getState().document;
+    useDocumentStore.setState({
+      document: { ...cur, metadata: { ...cur.metadata, modified: stale } },
+    });
     useDocumentStore.getState().dispatch({
       type: 'param.set',
       version: 1,
       params: { name: 'Width', expr: '10 mm', unitKind: 'length' },
       meta: { source: 'test', label: 'Width' },
     });
-    expect(useDocumentStore.getState().document.metadata.modified).not.toBe(before);
+    expect(useDocumentStore.getState().document.metadata.modified).not.toBe(stale);
     expect(Object.keys(useDocumentStore.getState().document.parameters)).toHaveLength(1);
   });
 
