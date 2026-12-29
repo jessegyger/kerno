@@ -645,6 +645,39 @@ export function resolveTokens(mode: ColorMode, overrides: Partial<ThemeTokens> =
   return { ...baseTokens(mode), ...overrides } as ThemeTokens;
 }
 
+const TOOLBAR_HOVER_STYLE_ID = 'gcad-toolbar-hover-style';
+const TOOLBAR_HOVER_CSS = `
+:is([role="toolbar"], [role="tablist"], [data-toolbar-id], [data-ribbon-preset]) button:not(:disabled) {
+  transition: background-color 90ms ease, border-color 90ms ease, filter 90ms ease, transform 80ms ease;
+}
+@media (hover: hover) {
+  :is([role="toolbar"], [role="tablist"], [data-toolbar-id], [data-ribbon-preset])
+    button:not(:disabled):not([aria-pressed="true"]):not([aria-selected="true"]):not([aria-expanded="true"]):not([aria-label="Finish Sketch"]):hover {
+    background-color: var(--gcad-hover-fill) !important;
+  }
+  :is([role="toolbar"], [role="tablist"], [data-toolbar-id], [data-ribbon-preset])
+    button:not(:disabled):is([aria-pressed="true"], [aria-selected="true"], [aria-expanded="true"], [aria-label="Finish Sketch"]):hover {
+    filter: brightness(1.1);
+  }
+}
+:is([role="toolbar"], [role="tablist"], [data-toolbar-id], [data-ribbon-preset]) button:not(:disabled):active {
+  transform: scale(0.95);
+}
+`;
+
+function ensureToolbarHoverStyle(): void {
+  if (typeof document === 'undefined' || !document.head) return;
+  let style = document.getElementById(TOOLBAR_HOVER_STYLE_ID) as HTMLStyleElement | null;
+  if (!style) {
+    style = document.createElement('style');
+    style.id = TOOLBAR_HOVER_STYLE_ID;
+    document.head.appendChild(style);
+  }
+  if (style.textContent !== TOOLBAR_HOVER_CSS) {
+    style.textContent = TOOLBAR_HOVER_CSS;
+  }
+}
+
 export function applyThemeToDocument(mode: ColorMode, overrides: Partial<ThemeTokens> = {}): ThemeTokens {
   const tokens = resolveTokens(mode, overrides);
   if (typeof document !== 'undefined') {
@@ -655,6 +688,7 @@ export function applyThemeToDocument(mode: ColorMode, overrides: Partial<ThemeTo
     }
     document.body?.style.setProperty('background-color', tokens['app-bg']);
     document.body?.style.setProperty('color', tokens.text);
+    ensureToolbarHoverStyle();
   }
   return tokens;
 }

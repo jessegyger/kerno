@@ -7,11 +7,13 @@ import {
   FolderUp,
   PackagePlus,
   GripVertical,
+  Lock,
   PanelTop,
   Pin,
   RotateCcw,
   Save,
   Trash2,
+  Unlock,
 } from 'lucide-react';
 import { useAssetStore } from '../session/assetStore';
 import { useDesignStore } from '../session/designStore';
@@ -53,6 +55,8 @@ interface RibbonPos {
   width: number | null;
   /** Fixed full-width top ribbon spanning edge-to-edge under the design bar. */
   dockedTop?: boolean;
+  /** When true, prevents moving, resizing, reordering, pinning/unpinning, docking, or resetting the ribbon. */
+  locked?: boolean;
 }
 
 interface RibbonGroupDef {
@@ -71,7 +75,7 @@ interface OpenDropdownState {
 interface ContextMenuState {
   x: number;
   y: number;
-  items: { label: string; icon?: ReactNode; danger?: boolean; onClick: () => void }[];
+  items: { label: string; icon?: ReactNode; danger?: boolean; disabled?: boolean; onClick: () => void }[];
 }
 
 type RibbonDragSource =
@@ -86,7 +90,7 @@ interface RibbonItemDrag {
   dropReady: boolean;
 }
 
-const RIBBON_POS_KEY = 'gcad:fusionRibbonPos:v2';
+export const RIBBON_POS_KEY = 'gcad:fusionRibbonPos:v2';
 const RIBBON_PINNED_KEY = 'gcad:fusionRibbonPinned:v1';
 
 const SOLID_CREATE_PRIMARY = ['extrude', 'revolve', 'sweep', 'loft', 'hole'];
@@ -134,8 +138,8 @@ function shortLabel(label: string): string {
   return map[label] ?? label;
 }
 
-function loadRibbonPos(): RibbonPos {
-  const def: RibbonPos = { dock: 'top', x: 0, y: 0, centered: true, width: null, dockedTop: false };
+export function loadRibbonPos(): RibbonPos {
+  const def: RibbonPos = { dock: 'top', x: 0, y: 0, centered: true, width: null, dockedTop: false, locked: false };
   if (typeof window === 'undefined' || !window.localStorage) return def;
   try {
     const raw = window.localStorage.getItem(RIBBON_POS_KEY);
@@ -149,6 +153,7 @@ function loadRibbonPos(): RibbonPos {
       centered: parsed.centered !== false && dock !== 'float',
       width: typeof parsed.width === 'number' && parsed.width >= 320 ? Math.round(parsed.width) : null,
       dockedTop: parsed.dockedTop === true,
+      locked: parsed.locked === true,
     };
   } catch {
     return def;
@@ -316,6 +321,7 @@ export function FusionRibbon() {
   }, [openDropdown, contextMenu]);
 
   const isDockedTop = !chrome.phone && pos.dockedTop === true && !dragCoords;
+  const isLocked = pos.locked === true;
 
   const { solidGroups, sketchGroups, allToolsById } = useMemo(() => {
     const sections = sketchSections();
@@ -472,6 +478,7 @@ export function FusionRibbon() {
   };
 
   const pinToolInGroup = (groupId: string, toolId: string, index?: number) => {
+    if (isLocked) return;
     updateGroupPins((map) => {
       const list = [...(map[groupId] ?? [])].filter((id) => id !== toolId);
       const at = index === undefined ? list.length : Math.max(0, Math.min(list.length, index));
@@ -481,6 +488,7 @@ export function FusionRibbon() {
   };
 
   const unpinToolInGroup = (groupId: string, toolId: string) => {
+    if (isLocked) return;
     updateGroupPins((map) => ({
       ...map,
       [groupId]: (map[groupId] ?? []).filter((id) => id !== toolId),
@@ -488,6 +496,7 @@ export function FusionRibbon() {
   };
 
   const moveToolAcrossGroups = (fromGroupId: string, fromIndex: number, toGroupId: string, toIndex: number) => {
+    if (isLocked) return;
     updateGroupPins((map) => {
       const src = [...(map[fromGroupId] ?? [])];
       if (fromIndex < 0 || fromIndex >= src.length) return map;
@@ -505,16 +514,25 @@ export function FusionRibbon() {
     });
   };
 
+  const toggleLocked = () => {
+    const updated: RibbonPos = { ...pos, locked: !isLocked };
+    setPos(updated);
+    saveRibbonPos(updated);
+    setContextMenu(null);
+  };
+
   const resetRibbon = () => {
+    if (isLocked) return;
     setPinnedOverrides({});
     savePinnedOverrides({});
-    const resetPos: RibbonPos = { dock: 'top', x: 0, y: 0, centered: true, width: null, dockedTop: false };
+    const resetPos: RibbonPos = { dock: 'top', x: 0, y: 0, centered: true, width: null, dockedTop: false, locked: false };
     setPos(resetPos);
     saveRibbonPos(resetPos);
     setContextMenu(null);
   };
 
   const toggleDockedTop = () => {
+    if (isLocked) return;
     const nextDocked = !pos.dockedTop;
     const updated: RibbonPos = nextDocked
       ? { ...pos, dock: 'top', centered: true, dockedTop: true }
@@ -524,8 +542,32 @@ export function FusionRibbon() {
     setContextMenu(null);
   };
 
+  const buildToolbarContextMenuItems = (): ContextMenuState['items'] => [
+    {
+      label: isLocked ? 'Unlock Toolbar' : 'Lock Toolbar',
+      icon: isLocked ? <Unlock size={14} /> : <Lock size={14} />,
+      onClick: toggleLocked,
+    },
+    ...(!chrome.phone
+      ? [
+          {
+            label: pos.dockedTop ? 'Undock to Floating Ribbon' : 'Dock Full-Width at Top',
+            icon: <PanelTop size={14} />,
+            disabled: isLocked,
+            onClick: toggleDockedTop,
+          },
+        ]
+      : []),
+    {
+      label: 'Reset Ribbon Layout & Tools',
+      icon: <RotateCcw size={14} />,
+      disabled: isLocked,
+      onClick: resetRibbon,
+    },
+  ];
+
   const beginDividerDrag = (group: RibbonGroupDef, event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || chrome.phone) return;
+    if (isLocked || event.button !== 0 || chrome.phone) return;
     event.preventDefault();
     event.stopPropagation();
     const captureEl = event.currentTarget;
@@ -621,6 +663,7 @@ export function FusionRibbon() {
   };
 
   const resetGroupDivider = (groupId: string) => {
+    if (isLocked) return;
     setPinnedOverrides((prev) => {
       if (!(groupId in prev)) return prev;
       const next = { ...prev };
@@ -812,6 +855,7 @@ export function FusionRibbon() {
     performance.now() < suppressContextUntilRef.current;
 
   const beginDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (isLocked) return;
     if (event.button !== 0 && event.pointerType === 'mouse') return;
     // Don't start ribbon drag when clicking a button inside the header
     if ((event.target as HTMLElement).closest('button')) return;
@@ -898,7 +942,7 @@ export function FusionRibbon() {
 
   // Drag left/right edge of the Fusion ribbon to make it wider or narrower (opposite edge stays anchored)
   const beginResize = (edge: 'left' | 'right', event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || chrome.phone) return;
+    if (isLocked || event.button !== 0 || chrome.phone) return;
     event.preventDefault();
     event.stopPropagation();
     const el = wrapRef.current;
@@ -986,6 +1030,7 @@ export function FusionRibbon() {
 
   // Global press-and-drag with pointer capture and contextmenu suppression on pen/touch
   const beginRibbonItemDrag = (source: RibbonDragSource, event: ReactPointerEvent) => {
+    if (isLocked) return;
     if (event.button !== 0 && event.pointerType === 'mouse') return;
     const pointerId = event.pointerId;
     const isMouse = event.pointerType === 'mouse';
@@ -1162,7 +1207,14 @@ export function FusionRibbon() {
       <div
         ref={wrapRef}
         data-ribbon-preset="fusion"
+        data-ribbon-locked={isLocked ? 'true' : 'false'}
         onPointerDownCapture={raiseRibbon}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (isContextSuppressed()) return;
+          openContextMenuAt(e.clientX, e.clientY, buildToolbarContextMenuItems());
+        }}
         style={{
           position: 'fixed',
           left: isDockedTop ? 0 : left,
@@ -1196,7 +1248,7 @@ export function FusionRibbon() {
         }}
       >
         {/* Left & right edge resize handles */}
-        {!chrome.phone && !isDockedTop ? (
+        {!chrome.phone && !isDockedTop && !isLocked ? (
           <>
             <div
               role="separator"
@@ -1241,12 +1293,13 @@ export function FusionRibbon() {
           </>
         ) : null}
 
-        {/* Top workspace tabs — ANY open space in this header row drags the ribbon! */}
+        {/* Top workspace tabs — ANY open space in this header row drags the ribbon (unless locked) */}
         <div
           role="tablist"
           aria-label="Ribbon workspaces"
           onPointerDown={beginDrag}
           onDoubleClick={(e) => {
+            if (isLocked) return;
             if ((e.target as HTMLElement).closest('button')) return;
             const reset: RibbonPos = { ...pos, dock: 'top', x: 0, y: 0, centered: true };
             setPos(reset);
@@ -1256,22 +1309,7 @@ export function FusionRibbon() {
             e.preventDefault();
             e.stopPropagation();
             if (isContextSuppressed()) return;
-            openContextMenuAt(e.clientX, e.clientY, [
-              ...(!chrome.phone
-                ? [
-                    {
-                      label: pos.dockedTop ? 'Undock to Floating Ribbon' : 'Dock Full-Width at Top',
-                      icon: <PanelTop size={14} />,
-                      onClick: toggleDockedTop,
-                    },
-                  ]
-                : []),
-              {
-                label: 'Reset Ribbon Layout & Tools',
-                icon: <RotateCcw size={14} />,
-                onClick: resetRibbon,
-              },
-            ]);
+            openContextMenuAt(e.clientX, e.clientY, buildToolbarContextMenuItems());
           }}
           style={{
             display: 'flex',
@@ -1279,25 +1317,29 @@ export function FusionRibbon() {
             gap: 1,
             padding: '2px 4px 0 3px',
             borderBottom: `1px solid ${cssVar('border')}`,
-            cursor: dragCoords ? 'grabbing' : 'grab',
+            cursor: isLocked ? 'default' : dragCoords ? 'grabbing' : 'grab',
             touchAction: 'none',
           }}
         >
           <div
             aria-hidden="true"
-            title="Drag header to move ribbon (double-click to snap top-center)"
+            title={
+              isLocked
+                ? 'Toolbar is locked (right-click to unlock)'
+                : 'Drag header to move ribbon (double-click to snap top-center)'
+            }
             style={{
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
               width: 20,
               height: 22,
-              color: cssVar('text-faint'),
+              color: isLocked ? cssVar('accent') : cssVar('text-faint'),
               marginRight: 1,
               touchAction: 'none',
             }}
           >
-            <GripVertical size={13} />
+            {isLocked ? <Lock size={11} /> : <GripVertical size={13} />}
           </div>
 
           {([
@@ -1334,7 +1376,10 @@ export function FusionRibbon() {
           })}
 
           {/* Open draggable middle spacer */}
-          <div style={{ flex: 1, minWidth: chrome.phone ? 4 : 28, height: 22 }} title="Drag to move ribbon" />
+          <div
+            style={{ flex: 1, minWidth: chrome.phone ? 4 : 28, height: 22 }}
+            title={isLocked ? 'Toolbar is locked (right-click to unlock)' : 'Drag to move ribbon'}
+          />
 
           {chrome.phone && inSketch ? (
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, marginRight: 2 }}>
@@ -1430,12 +1475,42 @@ export function FusionRibbon() {
             FILE ▾
           </button>
 
+          <button
+            type="button"
+            aria-label={isLocked ? 'Unlock toolbar' : 'Lock toolbar'}
+            aria-pressed={isLocked}
+            title={isLocked ? 'Unlock toolbar' : 'Lock toolbar'}
+            onClick={toggleLocked}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 22,
+              height: 22,
+              padding: 0,
+              border: 'none',
+              borderRadius: 5,
+              background: isLocked ? cssVar('accent-soft') : 'transparent',
+              color: isLocked ? cssVar('accent') : cssVar('text-muted'),
+              cursor: 'pointer',
+            }}
+          >
+            {isLocked ? <Lock size={12} /> : <Unlock size={12} />}
+          </button>
+
           {!chrome.phone ? (
             <button
               type="button"
+              disabled={isLocked}
               aria-label={pos.dockedTop ? 'Undock ribbon to floating' : 'Dock ribbon full-width at top'}
               aria-pressed={pos.dockedTop === true}
-              title={pos.dockedTop ? 'Undock to floating ribbon' : 'Dock full-width at top'}
+              title={
+                isLocked
+                  ? 'Unlock toolbar to change dock mode'
+                  : pos.dockedTop
+                    ? 'Undock to floating ribbon'
+                    : 'Dock full-width at top'
+              }
               onClick={toggleDockedTop}
               style={{
                 display: 'inline-flex',
@@ -1447,8 +1522,9 @@ export function FusionRibbon() {
                 border: 'none',
                 borderRadius: 5,
                 background: pos.dockedTop ? cssVar('accent-soft') : 'transparent',
-                color: pos.dockedTop ? cssVar('accent') : cssVar('text-muted'),
-                cursor: 'pointer',
+                color: isLocked ? cssVar('text-disabled') : pos.dockedTop ? cssVar('accent') : cssVar('text-muted'),
+                cursor: isLocked ? 'not-allowed' : 'pointer',
+                opacity: isLocked ? 0.55 : 1,
               }}
             >
               <PanelTop size={12} />
@@ -1566,13 +1642,10 @@ export function FusionRibbon() {
                                 label: `Remove "${tool.label}" from Ribbon`,
                                 icon: <Trash2 size={14} />,
                                 danger: true,
+                                disabled: isLocked,
                                 onClick: () => unpinToolInGroup(group.id, tool.id),
                               },
-                              {
-                                label: 'Reset Ribbon Layout & Tools',
-                                icon: <RotateCcw size={14} />,
-                                onClick: resetRibbon,
-                              },
+                              ...buildToolbarContextMenuItems(),
                             ]);
                           }}
                           style={{
@@ -1676,28 +1749,34 @@ export function FusionRibbon() {
                   role="separator"
                   aria-orientation="vertical"
                   aria-label={`Resize ${group.title} section`}
-                  title={`Drag left/right to show fewer or more ${group.title} tools (double-click to reset)`}
-                  onPointerDown={(e) => beginDividerDrag(group, e)}
-                  onDoubleClick={() => resetGroupDivider(group.id)}
-                  onMouseEnter={() => setHoveredDividerGroupId(group.id)}
-                  onMouseLeave={() => setHoveredDividerGroupId((cur) => (cur === group.id ? null : cur))}
+                  title={
+                    isLocked
+                      ? 'Toolbar is locked (right-click to unlock)'
+                      : `Drag left/right to show fewer or more ${group.title} tools (double-click to reset)`
+                  }
+                  onPointerDown={isLocked ? undefined : (e) => beginDividerDrag(group, e)}
+                  onDoubleClick={isLocked ? undefined : () => resetGroupDivider(group.id)}
+                  onMouseEnter={isLocked ? undefined : () => setHoveredDividerGroupId(group.id)}
+                  onMouseLeave={
+                    isLocked ? undefined : () => setHoveredDividerGroupId((cur) => (cur === group.id ? null : cur))
+                  }
                   style={{
                     width: 9,
                     flexShrink: 0,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    cursor: 'col-resize',
+                    cursor: isLocked ? 'default' : 'col-resize',
                     touchAction: 'none',
                     margin: '2px 0',
                   }}
                 >
                   <div
                     style={{
-                      width: dividerHot ? 3 : 1,
-                      height: dividerHot ? '76%' : '86%',
+                      width: !isLocked && dividerHot ? 3 : 1,
+                      height: !isLocked && dividerHot ? '76%' : '86%',
                       borderRadius: 2,
-                      background: dividerHot ? cssVar('accent') : cssVar('border'),
+                      background: !isLocked && dividerHot ? cssVar('accent') : cssVar('border'),
                       transition: 'width 100ms ease, background-color 100ms ease',
                     }}
                   />
@@ -1831,13 +1910,24 @@ export function FusionRibbon() {
                           label: 'Remove from Ribbon',
                           icon: <Trash2 size={14} />,
                           danger: true,
+                          disabled: isLocked,
                           onClick: () => unpinToolInGroup(openGroupDef.id, tool.id),
                         }
                       : {
                           label: `Pin to ${openGroupDef.title} Ribbon`,
                           icon: <Pin size={14} />,
+                          disabled: isLocked,
                           onClick: () => pinToolInGroup(openGroupDef.id, tool.id),
                         },
+                    ...(isLocked
+                      ? [
+                          {
+                            label: 'Unlock Toolbar',
+                            icon: <Unlock size={14} />,
+                            onClick: toggleLocked,
+                          },
+                        ]
+                      : []),
                   ]);
                 }}
                 style={{
@@ -1999,11 +2089,13 @@ export function FusionRibbon() {
             <MenuItem
               key={idx}
               compact={false}
+              disabled={item.disabled}
+              danger={item.danger}
               onClick={() => {
+                if (item.disabled) return;
                 setContextMenu(null);
                 item.onClick();
               }}
-              style={item.danger ? { color: cssVar('danger') } : undefined}
             >
               {item.icon}
               <span>{item.label}</span>
