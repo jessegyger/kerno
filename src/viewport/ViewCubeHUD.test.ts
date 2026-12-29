@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { HOME_VIEW_DIRECTION, HOME_VIEW_UP } from './camera';
-import { VIEWCUBE_FACE_SPECS } from './ViewCubeHUD';
+import {
+  DEFAULT_VIEWCUBE_DESKTOP_SIZE,
+  pickViewCubeCornerOrEdge,
+  VIEWCUBE_CORNER_SIGNS,
+  VIEWCUBE_EDGE_CHAMFERS,
+  VIEWCUBE_FACE_SPECS,
+} from './ViewCubeHUD';
 
 /**
  * PlaneGeometry puts +u on local +X and +v on local +Y, and CanvasTexture
@@ -85,5 +91,111 @@ describe('origin view cube face labels', () => {
       expect(up.y, spec.id).toBeGreaterThan(0.2);
       expect(right.x, spec.id).toBeGreaterThan(0.2);
     }
+  });
+});
+
+describe('ViewCube corner and edge hit picking', () => {
+  it('picks all 4 top corners in isometric view including grazing and opposite top-back silhouette corners', () => {
+    // View looking from (-1, 1, 1) showing TOP, BACK, LEFT (same angle as user report)
+    const viewDir = new THREE.Vector3(-1, 1, 1).normalize();
+    const cubeQ = cubeQuaternion(viewDir, new THREE.Vector3(0, 0, 1));
+    const scale = DEFAULT_VIEWCUBE_DESKTOP_SIZE;
+    const anchor = 0.5 - 0.14 * 0.45;
+
+    const topCorners: Array<[number, number, number]> = [
+      [-1, 1, 1],  // corner 1 (front)
+      [-1, -1, 1], // corner 2 (right silhouette)
+      [1, 1, 1],   // corner 3 (left silhouette)
+      [1, -1, 1],  // corner 4 (top-back silhouette)
+    ];
+
+    for (const [sx, sy, sz] of topCorners) {
+      const projected = new THREE.Vector3(sx * anchor, sy * anchor, sz * anchor)
+        .applyQuaternion(cubeQ)
+        .multiplyScalar(scale);
+      const hit = pickViewCubeCornerOrEdge({
+        hudX: projected.x,
+        hudY: projected.y,
+        cubeCenterX: 0,
+        cubeCenterY: 0,
+        cubeScale: scale,
+        cubeQuaternion: cubeQ,
+      });
+      expect(hit, `corner (${sx},${sy},${sz})`).not.toBeNull();
+      expect(hit?.kind).toBe('corner');
+      const expectedNormal = new THREE.Vector3(sx, sy, sz).normalize();
+      expect(hit!.normal.dot(expectedNormal)).toBeGreaterThan(0.999);
+    }
+  });
+
+  it('gives corners priority over adjacent edges near corner-edge junctions', () => {
+    const cubeQ = cubeQuaternion(HOME_VIEW_DIRECTION, HOME_VIEW_UP);
+    const scale = DEFAULT_VIEWCUBE_DESKTOP_SIZE;
+    const anchor = 0.5 - 0.14 * 0.45;
+    // Front-most home corner
+    const frontIdx = VIEWCUBE_CORNER_SIGNS.findIndex(
+      ([sx, sy, sz]) => new THREE.Vector3(sx, sy, sz).normalize().dot(HOME_VIEW_DIRECTION) > 0.9,
+    );
+    expect(frontIdx).toBeGreaterThanOrEqual(0);
+    const [sx, sy, sz] = VIEWCUBE_CORNER_SIGNS[frontIdx];
+    const cornerPt = new THREE.Vector3(sx * anchor, sy * anchor, sz * anchor)
+      .applyQuaternion(cubeQ)
+      .multiplyScalar(scale);
+    // Offset 5px from corner center — still well inside corner priority radius
+    const hit = pickViewCubeCornerOrEdge({
+      hudX: cornerPt.x + 5,
+      hudY: cornerPt.y,
+      cubeCenterX: 0,
+      cubeCenterY: 0,
+      cubeScale: scale,
+      cubeQuaternion: cubeQ,
+    });
+    expect(hit?.kind).toBe('corner');
+    expect(hit?.index).toBe(frontIdx);
+  });
+
+  it('picks visible edge midpoints when outside corner radius and enlarges touch radius', () => {
+    const cubeQ = cubeQuaternion(new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 1, 0));
+    const scale = DEFAULT_VIEWCUBE_DESKTOP_SIZE;
+    // Top-Front edge: normal [0, -1, 1]
+    const edgeIdx = VIEWCUBE_EDGE_CHAMFERS.findIndex(
+      (e) => e.normal[0] === 0 && e.normal[1] === -1 && e.normal[2] === 1,
+    );
+    expect(edgeIdx).toBeGreaterThanOrEqual(0);
+    const edgeMid = new THREE.Vector3(0, -0.43, 0.43).applyQuaternion(cubeQ).multiplyScalar(scale);
+    const mouseHit = pickViewCubeCornerOrEdge({
+      hudX: edgeMid.x,
+      hudY: edgeMid.y,
+      cubeCenterX: 0,
+      cubeCenterY: 0,
+      cubeScale: scale,
+      cubeQuaternion: cubeQ,
+      isTouch: false,
+    });
+    expect(mouseHit?.kind).toBe('edge');
+    expect(mouseHit?.index).toBe(edgeIdx);
+
+    // 9px off the edge: outside desktop edge radius (~6.8px) but inside touch edge radius (~10.2px)
+    const farMouse = pickViewCubeCornerOrEdge({
+      hudX: edgeMid.x,
+      hudY: edgeMid.y - 9,
+      cubeCenterX: 0,
+      cubeCenterY: 0,
+      cubeScale: scale,
+      cubeQuaternion: cubeQ,
+      isTouch: false,
+    });
+    const farTouch = pickViewCubeCornerOrEdge({
+      hudX: edgeMid.x,
+      hudY: edgeMid.y - 9,
+      cubeCenterX: 0,
+      cubeCenterY: 0,
+      cubeScale: scale,
+      cubeQuaternion: cubeQ,
+      isTouch: true,
+    });
+    expect(farMouse).toBeNull();
+    expect(farTouch?.kind).toBe('edge');
+    expect(farTouch?.index).toBe(edgeIdx);
   });
 });

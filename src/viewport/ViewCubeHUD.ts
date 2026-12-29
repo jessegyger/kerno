@@ -15,10 +15,172 @@ import {
 import type { ViewCubePrefs } from '../ui/settingsStore';
 
 const VIEWCUBE_HALF = 0.5;
+const VIEWCUBE_CHAMFER = 0.14;
+const VIEWCUBE_INNER = VIEWCUBE_HALF - VIEWCUBE_CHAMFER;
+const VIEWCUBE_HOVER_ACCENT = '#3898ff';
+const VIEWCUBE_HOVER_OUTLINE = '#1b5fd1';
+const VIEWCUBE_FACE_HOVER = '#b7d9ff';
+const CORNER_HOVER_SCALE = 1.55;
+const CORNER_HOVER_OFFSET = 0.018;
+const EDGE_HOVER_WIDTH_SCALE = 1.45;
+const EDGE_HOVER_LENGTH_SCALE = 0.9;
+const EDGE_HOVER_OFFSET = 0.014;
 export const DEFAULT_VIEWCUBE_DESKTOP_SIZE = 68;
 export const DEFAULT_VIEWCUBE_MOBILE_SIZE = 44;
 export const VIEWCUBE_MIN_SIZE = 36;
 export const VIEWCUBE_MAX_SIZE = 110;
+
+export const VIEWCUBE_EDGE_CHAMFERS: ReadonlyArray<{
+  normal: readonly [number, number, number];
+  quad: readonly [
+    readonly [number, number, number],
+    readonly [number, number, number],
+    readonly [number, number, number],
+    readonly [number, number, number],
+  ];
+}> = [
+  { normal: [1, 0, 1], quad: [[VIEWCUBE_HALF, VIEWCUBE_INNER, VIEWCUBE_INNER], [VIEWCUBE_HALF, -VIEWCUBE_INNER, VIEWCUBE_INNER], [VIEWCUBE_INNER, -VIEWCUBE_INNER, VIEWCUBE_HALF], [VIEWCUBE_INNER, VIEWCUBE_INNER, VIEWCUBE_HALF]] },
+  { normal: [1, 0, -1], quad: [[VIEWCUBE_HALF, -VIEWCUBE_INNER, -VIEWCUBE_INNER], [VIEWCUBE_HALF, VIEWCUBE_INNER, -VIEWCUBE_INNER], [VIEWCUBE_INNER, VIEWCUBE_INNER, -VIEWCUBE_HALF], [VIEWCUBE_INNER, -VIEWCUBE_INNER, -VIEWCUBE_HALF]] },
+  { normal: [-1, 0, 1], quad: [[-VIEWCUBE_HALF, -VIEWCUBE_INNER, VIEWCUBE_INNER], [-VIEWCUBE_HALF, VIEWCUBE_INNER, VIEWCUBE_INNER], [-VIEWCUBE_INNER, VIEWCUBE_INNER, VIEWCUBE_HALF], [-VIEWCUBE_INNER, -VIEWCUBE_INNER, VIEWCUBE_HALF]] },
+  { normal: [-1, 0, -1], quad: [[-VIEWCUBE_HALF, VIEWCUBE_INNER, -VIEWCUBE_INNER], [-VIEWCUBE_HALF, -VIEWCUBE_INNER, -VIEWCUBE_INNER], [-VIEWCUBE_INNER, -VIEWCUBE_INNER, -VIEWCUBE_HALF], [-VIEWCUBE_INNER, VIEWCUBE_INNER, -VIEWCUBE_HALF]] },
+  { normal: [1, 1, 0], quad: [[VIEWCUBE_HALF, VIEWCUBE_INNER, -VIEWCUBE_INNER], [VIEWCUBE_HALF, VIEWCUBE_INNER, VIEWCUBE_INNER], [VIEWCUBE_INNER, VIEWCUBE_HALF, VIEWCUBE_INNER], [VIEWCUBE_INNER, VIEWCUBE_HALF, -VIEWCUBE_INNER]] },
+  { normal: [1, -1, 0], quad: [[VIEWCUBE_HALF, -VIEWCUBE_INNER, VIEWCUBE_INNER], [VIEWCUBE_HALF, -VIEWCUBE_INNER, -VIEWCUBE_INNER], [VIEWCUBE_INNER, -VIEWCUBE_HALF, -VIEWCUBE_INNER], [VIEWCUBE_INNER, -VIEWCUBE_HALF, VIEWCUBE_INNER]] },
+  { normal: [-1, 1, 0], quad: [[-VIEWCUBE_HALF, VIEWCUBE_INNER, VIEWCUBE_INNER], [-VIEWCUBE_HALF, VIEWCUBE_INNER, -VIEWCUBE_INNER], [-VIEWCUBE_INNER, VIEWCUBE_HALF, -VIEWCUBE_INNER], [-VIEWCUBE_INNER, VIEWCUBE_HALF, VIEWCUBE_INNER]] },
+  { normal: [-1, -1, 0], quad: [[-VIEWCUBE_HALF, -VIEWCUBE_INNER, -VIEWCUBE_INNER], [-VIEWCUBE_HALF, -VIEWCUBE_INNER, VIEWCUBE_INNER], [-VIEWCUBE_INNER, -VIEWCUBE_HALF, VIEWCUBE_INNER], [-VIEWCUBE_INNER, -VIEWCUBE_HALF, -VIEWCUBE_INNER]] },
+  { normal: [0, 1, 1], quad: [[-VIEWCUBE_INNER, VIEWCUBE_HALF, VIEWCUBE_INNER], [VIEWCUBE_INNER, VIEWCUBE_HALF, VIEWCUBE_INNER], [VIEWCUBE_INNER, VIEWCUBE_INNER, VIEWCUBE_HALF], [-VIEWCUBE_INNER, VIEWCUBE_INNER, VIEWCUBE_HALF]] },
+  { normal: [0, 1, -1], quad: [[VIEWCUBE_INNER, VIEWCUBE_HALF, -VIEWCUBE_INNER], [-VIEWCUBE_INNER, VIEWCUBE_HALF, -VIEWCUBE_INNER], [-VIEWCUBE_INNER, VIEWCUBE_INNER, -VIEWCUBE_HALF], [VIEWCUBE_INNER, VIEWCUBE_INNER, -VIEWCUBE_HALF]] },
+  { normal: [0, -1, 1], quad: [[VIEWCUBE_INNER, -VIEWCUBE_HALF, VIEWCUBE_INNER], [-VIEWCUBE_INNER, -VIEWCUBE_HALF, VIEWCUBE_INNER], [-VIEWCUBE_INNER, -VIEWCUBE_INNER, VIEWCUBE_HALF], [VIEWCUBE_INNER, -VIEWCUBE_INNER, VIEWCUBE_HALF]] },
+  { normal: [0, -1, -1], quad: [[-VIEWCUBE_INNER, -VIEWCUBE_HALF, -VIEWCUBE_INNER], [VIEWCUBE_INNER, -VIEWCUBE_HALF, -VIEWCUBE_INNER], [VIEWCUBE_INNER, -VIEWCUBE_INNER, -VIEWCUBE_HALF], [-VIEWCUBE_INNER, -VIEWCUBE_INNER, -VIEWCUBE_HALF]] },
+];
+
+export const VIEWCUBE_CORNER_SIGNS: ReadonlyArray<readonly [number, number, number]> = [
+  [1, 1, 1],
+  [1, 1, -1],
+  [1, -1, 1],
+  [1, -1, -1],
+  [-1, 1, 1],
+  [-1, 1, -1],
+  [-1, -1, 1],
+  [-1, -1, -1],
+];
+
+export interface ViewCubePickHit {
+  kind: 'corner' | 'edge' | 'face';
+  index: number;
+  normal: THREE.Vector3;
+}
+
+function pointToSegmentDist2D(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const lenSq = abx * abx + aby * aby;
+  if (lenSq <= 1e-9) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / lenSq));
+  return Math.hypot(px - (ax + t * abx), py - (ay + t * aby));
+}
+
+/**
+ * Priority-ordered screen-space hit test for ViewCube corners and edges.
+ * Corners are always tested first (including grazing/silhouette corners so opposite top corners
+ * remain clickable), followed by edges inset away from corners so edge hits never steal corners.
+ */
+export function pickViewCubeCornerOrEdge(params: {
+  hudX: number;
+  hudY: number;
+  cubeCenterX: number;
+  cubeCenterY: number;
+  cubeScale: number;
+  cubeQuaternion: THREE.Quaternion;
+  isTouch?: boolean;
+}): ViewCubePickHit | null {
+  const { hudX, hudY, cubeCenterX, cubeCenterY, cubeScale, cubeQuaternion, isTouch = false } = params;
+  const cornerRadius = isTouch ? Math.max(15, cubeScale * 0.24) : Math.max(9.5, cubeScale * 0.165);
+  const edgeRadius = isTouch ? Math.max(10, cubeScale * 0.15) : Math.max(6.5, cubeScale * 0.1);
+
+  const tmpNormal = new THREE.Vector3();
+  const tmpPt = new THREE.Vector3();
+
+  // 1. Corners (highest priority — includes grazing & silhouette corners with dot > -0.45)
+  let bestCorner: { index: number; dist: number; z: number; normal: THREE.Vector3 } | null = null;
+  const cornerAnchor = VIEWCUBE_HALF - VIEWCUBE_CHAMFER * 0.45;
+  for (let i = 0; i < VIEWCUBE_CORNER_SIGNS.length; i++) {
+    const [sx, sy, sz] = VIEWCUBE_CORNER_SIGNS[i];
+    const localNormal = new THREE.Vector3(sx, sy, sz).normalize();
+    tmpNormal.copy(localNormal).applyQuaternion(cubeQuaternion);
+    if (tmpNormal.z <= -0.45) continue;
+
+    tmpPt.set(sx * cornerAnchor, sy * cornerAnchor, sz * cornerAnchor).applyQuaternion(cubeQuaternion);
+    const px = cubeCenterX + tmpPt.x * cubeScale;
+    const py = cubeCenterY + tmpPt.y * cubeScale;
+    const dist = Math.hypot(hudX - px, hudY - py);
+    if (dist > cornerRadius) continue;
+
+    if (
+      !bestCorner ||
+      dist < bestCorner.dist - 1.5 ||
+      (Math.abs(dist - bestCorner.dist) <= 1.5 && tmpNormal.z > bestCorner.z)
+    ) {
+      bestCorner = { index: i, dist, z: tmpNormal.z, normal: localNormal };
+    }
+  }
+  if (bestCorner) {
+    return { kind: 'corner', index: bestCorner.index, normal: bestCorner.normal };
+  }
+
+  // 2. Edges (second priority — inset slightly from corners so edge hits never cover corners)
+  let bestEdge: { index: number; dist: number; z: number; normal: THREE.Vector3 } | null = null;
+  const tmpA = new THREE.Vector3();
+  const tmpB = new THREE.Vector3();
+  for (let i = 0; i < VIEWCUBE_EDGE_CHAMFERS.length; i++) {
+    const ch = VIEWCUBE_EDGE_CHAMFERS[i];
+    const localNormal = new THREE.Vector3(ch.normal[0], ch.normal[1], ch.normal[2]).normalize();
+    tmpNormal.copy(localNormal).applyQuaternion(cubeQuaternion);
+    if (tmpNormal.z <= -0.18) continue;
+
+    const [v0, v1, v2, v3] = ch.quad;
+    const mid03x = (v0[0] + v3[0]) * 0.5;
+    const mid03y = (v0[1] + v3[1]) * 0.5;
+    const mid03z = (v0[2] + v3[2]) * 0.5;
+    const mid12x = (v1[0] + v2[0]) * 0.5;
+    const mid12y = (v1[1] + v2[1]) * 0.5;
+    const mid12z = (v1[2] + v2[2]) * 0.5;
+    const cx = (mid03x + mid12x) * 0.5;
+    const cy = (mid03y + mid12y) * 0.5;
+    const cz = (mid03z + mid12z) * 0.5;
+    const halfLenX = (mid12x - mid03x) * 0.5 * EDGE_HOVER_LENGTH_SCALE;
+    const halfLenY = (mid12y - mid03y) * 0.5 * EDGE_HOVER_LENGTH_SCALE;
+    const halfLenZ = (mid12z - mid03z) * 0.5 * EDGE_HOVER_LENGTH_SCALE;
+
+    tmpA.set(cx - halfLenX, cy - halfLenY, cz - halfLenZ).applyQuaternion(cubeQuaternion);
+    tmpB.set(cx + halfLenX, cy + halfLenY, cz + halfLenZ).applyQuaternion(cubeQuaternion);
+    const ax = cubeCenterX + tmpA.x * cubeScale;
+    const ay = cubeCenterY + tmpA.y * cubeScale;
+    const bx = cubeCenterX + tmpB.x * cubeScale;
+    const by = cubeCenterY + tmpB.y * cubeScale;
+    const dist = pointToSegmentDist2D(hudX, hudY, ax, ay, bx, by);
+    if (dist > edgeRadius) continue;
+
+    if (
+      !bestEdge ||
+      dist < bestEdge.dist - 1.5 ||
+      (Math.abs(dist - bestEdge.dist) <= 1.5 && tmpNormal.z > bestEdge.z)
+    ) {
+      bestEdge = { index: i, dist, z: tmpNormal.z, normal: localNormal };
+    }
+  }
+  if (bestEdge) {
+    return { kind: 'edge', index: bestEdge.index, normal: bestEdge.normal };
+  }
+
+  return null;
+}
 
 /**
  * Face quads of the origin view cube.
@@ -47,7 +209,9 @@ export class ViewCubeHUD {
   private faceMeshes: THREE.Mesh[] = [];
   private faceMaterials: THREE.MeshBasicMaterial[] = [];
   private edgeChamferMeshes: THREE.Mesh[] = [];
+  private edgeHoverMeshes: THREE.Mesh[] = [];
   private cornerChamferMeshes: THREE.Mesh[] = [];
+  private cornerHoverMeshes: THREE.Mesh[] = [];
 
   private raycaster = new THREE.Raycaster();
   private hudMouse = new THREE.Vector2();
@@ -202,8 +366,7 @@ export class ViewCubeHUD {
 
   private buildGeometry(): void {
     const W = VIEWCUBE_HALF;
-    const c = 0.14;
-    const a = W - c;
+    const a = VIEWCUBE_INNER;
 
     VIEWCUBE_FACE_SPECS.forEach((spec, idx) => {
       const tex = this.createFaceCanvas(spec.id, spec.labelRotation);
@@ -234,34 +397,20 @@ export class ViewCubeHUD {
       mesh.add(edgeLine);
     });
 
-    // 12 Edge Chamfers
-    const EDGE_CHAMFERS = [
-      { normal: [1, 0, 1], quad: [[W, a, a], [W, -a, a], [a, -a, W], [a, a, W]] },
-      { normal: [1, 0, -1], quad: [[W, -a, -a], [W, a, -a], [a, a, -W], [a, -a, -W]] },
-      { normal: [-1, 0, 1], quad: [[-W, -a, a], [-W, a, a], [-a, a, W], [-a, -a, W]] },
-      { normal: [-1, 0, -1], quad: [[-W, a, -a], [-W, -a, -a], [-a, -a, -W], [-a, a, -W]] },
-      { normal: [1, 1, 0], quad: [[W, a, -a], [W, a, a], [a, W, a], [a, W, -a]] },
-      { normal: [1, -1, 0], quad: [[W, -a, a], [W, -a, -a], [a, -W, -a], [a, -W, a]] },
-      { normal: [-1, 1, 0], quad: [[-W, a, a], [-W, a, -a], [-a, W, -a], [-a, W, a]] },
-      { normal: [-1, -1, 0], quad: [[-W, -a, -a], [-W, -a, a], [-a, -W, a], [-a, -W, -a]] },
-      { normal: [0, 1, 1], quad: [[-a, W, a], [a, W, a], [a, a, W], [-a, a, W]] },
-      { normal: [0, 1, -1], quad: [[a, W, -a], [-a, W, -a], [-a, a, -W], [a, a, -W]] },
-      { normal: [0, -1, 1], quad: [[a, -W, a], [-a, -W, a], [-a, -a, W], [a, -a, W]] },
-      { normal: [0, -1, -1], quad: [[-a, -W, -a], [a, -W, -a], [a, -a, -W], [-a, -a, -W]] },
-    ];
-
-    EDGE_CHAMFERS.forEach((ch) => {
+    // 12 Edge Chamfers + offset-larger hover overlays (inset at ends so they never cover corners)
+    VIEWCUBE_EDGE_CHAMFERS.forEach((ch) => {
       const geo = new THREE.BufferGeometry();
       const [v0, v1, v2, v3] = ch.quad;
       const vertices = new Float32Array([...v0, ...v1, ...v2, ...v0, ...v2, ...v3]);
       geo.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
       geo.computeVertexNormals();
 
+      const normal = new THREE.Vector3(...ch.normal).normalize();
       const mat = new THREE.MeshBasicMaterial({ color: '#ded8ce', side: THREE.DoubleSide });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.userData = {
         isChamferEdge: true,
-        normal: new THREE.Vector3(...ch.normal).normalize(),
+        normal,
       };
       this.viewCubeRoot.add(mesh);
       this.edgeChamferMeshes.push(mesh);
@@ -272,21 +421,58 @@ export class ViewCubeHUD {
         new THREE.LineBasicMaterial({ color: '#6a665e', linewidth: 1 })
       );
       mesh.add(edgeLine);
+
+      // Enlarged same-shape hover overlay for this edge
+      const mid03 = new THREE.Vector3((v0[0] + v3[0]) * 0.5, (v0[1] + v3[1]) * 0.5, (v0[2] + v3[2]) * 0.5);
+      const mid12 = new THREE.Vector3((v1[0] + v2[0]) * 0.5, (v1[1] + v2[1]) * 0.5, (v1[2] + v2[2]) * 0.5);
+      const center = mid03.clone().add(mid12).multiplyScalar(0.5);
+      const halfAxis = mid12.clone().sub(mid03).multiplyScalar(0.5 * EDGE_HOVER_LENGTH_SCALE);
+      const halfWidth = new THREE.Vector3(v3[0] - v0[0], v3[1] - v0[1], v3[2] - v0[2]).multiplyScalar(
+        0.5 * EDGE_HOVER_WIDTH_SCALE
+      );
+      const lift = normal.clone().multiplyScalar(EDGE_HOVER_OFFSET);
+      const p0 = center.clone().sub(halfAxis).sub(halfWidth).add(lift);
+      const p1 = center.clone().add(halfAxis).sub(halfWidth).add(lift);
+      const p2 = center.clone().add(halfAxis).add(halfWidth).add(lift);
+      const p3 = center.clone().sub(halfAxis).add(halfWidth).add(lift);
+
+      const hoverGeo = new THREE.BufferGeometry();
+      hoverGeo.setAttribute(
+        'position',
+        new THREE.BufferAttribute(
+          new Float32Array([
+            p0.x, p0.y, p0.z,
+            p1.x, p1.y, p1.z,
+            p2.x, p2.y, p2.z,
+            p0.x, p0.y, p0.z,
+            p2.x, p2.y, p2.z,
+            p3.x, p3.y, p3.z,
+          ]),
+          3
+        )
+      );
+      hoverGeo.computeVertexNormals();
+      const hoverMat = new THREE.MeshBasicMaterial({
+        color: VIEWCUBE_HOVER_ACCENT,
+        side: THREE.DoubleSide,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const hoverMesh = new THREE.Mesh(hoverGeo, hoverMat);
+      hoverMesh.visible = false;
+      hoverMesh.renderOrder = 2;
+      const hoverOutline = new THREE.LineSegments(
+        new THREE.EdgesGeometry(hoverGeo),
+        new THREE.LineBasicMaterial({ color: VIEWCUBE_HOVER_OUTLINE, depthTest: false, depthWrite: false })
+      );
+      hoverOutline.renderOrder = 3;
+      hoverMesh.add(hoverOutline);
+      this.viewCubeRoot.add(hoverMesh);
+      this.edgeHoverMeshes.push(hoverMesh);
     });
 
-    // 8 Corner Chamfers
-    const CORNER_SIGNS = [
-      [1, 1, 1],
-      [1, 1, -1],
-      [1, -1, 1],
-      [1, -1, -1],
-      [-1, 1, 1],
-      [-1, 1, -1],
-      [-1, -1, 1],
-      [-1, -1, -1],
-    ];
-
-    CORNER_SIGNS.forEach((sgn) => {
+    // 8 Corner Chamfers + offset-larger same-triangle hover overlays
+    VIEWCUBE_CORNER_SIGNS.forEach((sgn) => {
       const [sx, sy, sz] = sgn;
       const v1 = [sx * W, sy * a, sz * a];
       const v2 = [sx * a, sy * W, sz * a];
@@ -302,11 +488,12 @@ export class ViewCubeHUD {
       geo.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
       geo.computeVertexNormals();
 
+      const normal = new THREE.Vector3(...sgn).normalize();
       const mat = new THREE.MeshBasicMaterial({ color: '#ded8ce', side: THREE.DoubleSide });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.userData = {
         isChamferCorner: true,
-        normal: new THREE.Vector3(...sgn).normalize(),
+        normal,
       };
       this.viewCubeRoot.add(mesh);
       this.cornerChamferMeshes.push(mesh);
@@ -317,6 +504,51 @@ export class ViewCubeHUD {
         new THREE.LineBasicMaterial({ color: '#6a665e', linewidth: 1 })
       );
       mesh.add(edgeLine);
+
+      // Enlarged same-triangle hover overlay for this corner
+      const centroid = new THREE.Vector3(
+        (pts[0][0] + pts[1][0] + pts[2][0]) / 3,
+        (pts[0][1] + pts[1][1] + pts[2][1]) / 3,
+        (pts[0][2] + pts[1][2] + pts[2][2]) / 3
+      );
+      const lift = normal.clone().multiplyScalar(CORNER_HOVER_OFFSET);
+      const expanded = pts.map((p) =>
+        new THREE.Vector3(p[0], p[1], p[2])
+          .sub(centroid)
+          .multiplyScalar(CORNER_HOVER_SCALE)
+          .add(centroid)
+          .add(lift)
+      );
+      const hoverGeo = new THREE.BufferGeometry();
+      hoverGeo.setAttribute(
+        'position',
+        new THREE.BufferAttribute(
+          new Float32Array([
+            expanded[0].x, expanded[0].y, expanded[0].z,
+            expanded[1].x, expanded[1].y, expanded[1].z,
+            expanded[2].x, expanded[2].y, expanded[2].z,
+          ]),
+          3
+        )
+      );
+      hoverGeo.computeVertexNormals();
+      const hoverMat = new THREE.MeshBasicMaterial({
+        color: VIEWCUBE_HOVER_ACCENT,
+        side: THREE.DoubleSide,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const hoverMesh = new THREE.Mesh(hoverGeo, hoverMat);
+      hoverMesh.visible = false;
+      hoverMesh.renderOrder = 4;
+      const hoverOutline = new THREE.LineSegments(
+        new THREE.EdgesGeometry(hoverGeo),
+        new THREE.LineBasicMaterial({ color: VIEWCUBE_HOVER_OUTLINE, depthTest: false, depthWrite: false })
+      );
+      hoverOutline.renderOrder = 5;
+      hoverMesh.add(hoverOutline);
+      this.viewCubeRoot.add(hoverMesh);
+      this.cornerHoverMeshes.push(hoverMesh);
     });
   }
 
@@ -624,18 +856,39 @@ export class ViewCubeHUD {
     return t instanceof Element && !!t.closest('#viewcube-nav-overlay');
   }
 
-  private checkIntersection(clientX: number, clientY: number): THREE.Intersection | null {
+  private pickTarget(clientX: number, clientY: number, pointerType?: string): ViewCubePickHit | null {
     const rect = this.container.getBoundingClientRect();
-    this.hudMouse.x = ((clientX - rect.left) / this.width) * 2 - 1;
-    this.hudMouse.y = -((clientY - rect.top) / this.height) * 2 + 1;
+    const localX = clientX - rect.left;
+    const localY = clientY - rect.top;
+    const hudX = localX - this.width / 2;
+    const hudY = this.height / 2 - localY;
+
+    const cornerOrEdge = pickViewCubeCornerOrEdge({
+      hudX,
+      hudY,
+      cubeCenterX: this.viewCubeRoot.position.x,
+      cubeCenterY: this.viewCubeRoot.position.y,
+      cubeScale: this.cubeScale,
+      cubeQuaternion: this.viewCubeRoot.quaternion,
+      isTouch: pointerType === 'touch',
+    });
+    if (cornerOrEdge) return cornerOrEdge;
+
+    this.hudMouse.x = (localX / this.width) * 2 - 1;
+    this.hudMouse.y = -(localY / this.height) * 2 + 1;
     this.raycaster.setFromCamera(this.hudMouse, this.hudCamera);
-    const allParts = [
-      ...this.faceMeshes,
-      ...this.edgeChamferMeshes,
-      ...this.cornerChamferMeshes,
-    ];
-    const hits = this.raycaster.intersectObjects(allParts, false);
-    return hits.length > 0 ? hits[0] : null;
+    const hits = this.raycaster.intersectObjects(this.faceMeshes, false);
+    if (hits.length > 0) {
+      const obj = hits[0].object as THREE.Mesh;
+      if (obj.userData.isCubeFace && typeof obj.userData.faceIndex === 'number' && obj.userData.normal) {
+        return {
+          kind: 'face',
+          index: obj.userData.faceIndex as number,
+          normal: (obj.userData.normal as THREE.Vector3).clone(),
+        };
+      }
+    }
+    return null;
   }
 
   private dragState: {
@@ -685,6 +938,12 @@ export class ViewCubeHUD {
     this.faceMaterials.forEach((m) => m.color.set('#ffffff'));
     this.edgeChamferMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.set('#ded8ce'));
     this.cornerChamferMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.set('#ded8ce'));
+    this.edgeHoverMeshes.forEach((m) => {
+      m.visible = false;
+    });
+    this.cornerHoverMeshes.forEach((m) => {
+      m.visible = false;
+    });
   }
 
   private isMenuEvent(e: Event): boolean {
@@ -694,7 +953,7 @@ export class ViewCubeHUD {
 
   private onContextMenuEvent = (e: MouseEvent): void => {
     if (this.isNavEvent(e) || this.isMenuEvent(e)) return;
-    const hit = this.isAdjustRingEvent(e) || !!this.checkIntersection(e.clientX, e.clientY);
+    const hit = this.isAdjustRingEvent(e) || !!this.pickTarget(e.clientX, e.clientY);
     if (!hit) return;
     e.preventDefault();
     e.stopPropagation();
@@ -731,23 +990,20 @@ export class ViewCubeHUD {
         return;
       }
     }
-    const hit = this.checkIntersection(e.clientX, e.clientY);
+    const hit = this.pickTarget(e.clientX, e.clientY, e.pointerType);
     if (hit && e.button === 0) {
-      const obj = hit.object as THREE.Mesh;
-      if (obj.userData.normal) {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        this.dragState = {
-          pointerId: e.pointerId,
-          startX: e.clientX,
-          startY: e.clientY,
-          lastX: e.clientX,
-          lastY: e.clientY,
-          normal: (obj.userData.normal as THREE.Vector3).clone(),
-          dragging: false,
-        };
-      }
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      this.dragState = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        lastX: e.clientX,
+        lastY: e.clientY,
+        normal: hit.normal.clone(),
+        dragging: false,
+      };
     }
   };
 
@@ -878,18 +1134,21 @@ export class ViewCubeHUD {
       this.cubeHovered = nearCube;
       this.syncHomeButtonVisibility();
     }
-    const hit = this.checkIntersection(e.clientX, e.clientY);
+    const hit = this.pickTarget(e.clientX, e.clientY, e.pointerType);
     this.resetHighlights();
 
     if (hit) {
       this.container.style.cursor = 'pointer';
       e.stopPropagation();
       e.stopImmediatePropagation();
-      const obj = hit.object as THREE.Mesh;
-      if (obj.userData.isCubeFace && typeof obj.userData.faceIndex === 'number') {
-        this.faceMaterials[obj.userData.faceIndex].color.set('#c9c2b6');
-      } else if (obj.userData.isChamferEdge || obj.userData.isChamferCorner) {
-        (obj.material as THREE.MeshBasicMaterial).color.set('#f3dca2');
+      if (hit.kind === 'face') {
+        this.faceMaterials[hit.index].color.set(VIEWCUBE_FACE_HOVER);
+      } else if (hit.kind === 'edge') {
+        (this.edgeChamferMeshes[hit.index].material as THREE.MeshBasicMaterial).color.set(VIEWCUBE_HOVER_ACCENT);
+        this.edgeHoverMeshes[hit.index].visible = true;
+      } else if (hit.kind === 'corner') {
+        (this.cornerChamferMeshes[hit.index].material as THREE.MeshBasicMaterial).color.set(VIEWCUBE_HOVER_ACCENT);
+        this.cornerHoverMeshes[hit.index].visible = true;
       }
       this.onDirty?.();
     } else {
