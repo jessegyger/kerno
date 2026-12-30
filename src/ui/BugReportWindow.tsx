@@ -1546,6 +1546,7 @@ export const BugReportWindow: React.FC = () => {
           defaultHeight={560}
           minWidth={300}
           minHeight={320}
+          zIndex={600}
           hideNumpad
           minimizedSummary={mediaSummary}
           onClose={closeBugReport}
