@@ -14,6 +14,7 @@ import { compilePluginSource } from './loader';
 import { pluginGesture } from './pluginGesture';
 import { BUILTIN_BOX_PLUGIN_ID, BUILTIN_BOX_PLUGIN_SOURCE } from './builtins/boxPlugin';
 import { BUILTIN_COIL_PLUGIN_ID, BUILTIN_COIL_PLUGIN_SOURCE } from './builtins/coilPlugin';
+import { BUILTIN_COMBINE_PLUGIN_ID, BUILTIN_COMBINE_PLUGIN_SOURCE } from './builtins/combinePlugin';
 import { BUILTIN_CYLINDER_PLUGIN_ID, BUILTIN_CYLINDER_PLUGIN_SOURCE } from './builtins/cylinderPlugin';
 import { BUILTIN_DRAFT_PLUGIN_ID, BUILTIN_DRAFT_PLUGIN_SOURCE } from './builtins/draftPlugin';
 import { BUILTIN_MIRROR_PLUGIN_ID, BUILTIN_MIRROR_PLUGIN_SOURCE } from './builtins/mirrorPlugin';
@@ -247,6 +248,7 @@ function SplitBodyPluginIcon() {
 const BUILTIN_PRIMITIVE_IDS = new Set([
   BUILTIN_BOX_PLUGIN_ID,
   BUILTIN_COIL_PLUGIN_ID,
+  BUILTIN_COMBINE_PLUGIN_ID,
   BUILTIN_CYLINDER_PLUGIN_ID,
   BUILTIN_DRAFT_PLUGIN_ID,
   BUILTIN_MIRROR_PLUGIN_ID,
@@ -337,6 +339,13 @@ export function defaultIconSvgForPlugin(pluginId: string): string {
   <path d="M8 1.5 L8 14.5" stroke="currentColor" stroke-width="1.05" stroke-dasharray="2 1.5" opacity="0.7"/>
 </svg>`;
   }
+  if (pluginId === BUILTIN_COMBINE_PLUGIN_ID) {
+    return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+  <rect x="2" y="4.5" width="7" height="7" rx="1.2" stroke="currentColor" stroke-width="1.35"/>
+  <rect x="7" y="4.5" width="7" height="7" rx="1.2" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.35"/>
+  <line x1="7" y1="5.5" x2="7" y2="10.5" stroke="currentColor" stroke-width="1.1" stroke-dasharray="1.5 1.5"/>
+</svg>`;
+  }
   return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
   <path d="M8 2 13.5 5.1v5.8L8 14 2.5 10.9V5.1L8 2Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
   <path d="M2.5 5.1 8 8.2l5.5-3.1M8 8.2V14" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"/>
@@ -360,7 +369,8 @@ export function iconForPlugin(pluginId: string, iconSvg?: string): React.ReactEl
   if (
     pluginId === BUILTIN_MIRROR_PLUGIN_ID ||
     pluginId === BUILTIN_SCALE_PLUGIN_ID ||
-    pluginId === BUILTIN_DRAFT_PLUGIN_ID
+    pluginId === BUILTIN_DRAFT_PLUGIN_ID ||
+    pluginId === BUILTIN_COMBINE_PLUGIN_ID
   ) {
     return React.createElement('span', {
       style: { display: 'inline-flex', width: 18, height: 18, alignItems: 'center', justifyContent: 'center' },
@@ -373,6 +383,7 @@ export function iconForPlugin(pluginId: string, iconSvg?: string): React.ReactEl
 const DEFAULT_BUILTIN_SOURCES: Record<string, string> = {
   [BUILTIN_BOX_PLUGIN_ID]: BUILTIN_BOX_PLUGIN_SOURCE,
   [BUILTIN_COIL_PLUGIN_ID]: BUILTIN_COIL_PLUGIN_SOURCE,
+  [BUILTIN_COMBINE_PLUGIN_ID]: BUILTIN_COMBINE_PLUGIN_SOURCE,
   [BUILTIN_CYLINDER_PLUGIN_ID]: BUILTIN_CYLINDER_PLUGIN_SOURCE,
   [BUILTIN_DRAFT_PLUGIN_ID]: BUILTIN_DRAFT_PLUGIN_SOURCE,
   [BUILTIN_MIRROR_PLUGIN_ID]: BUILTIN_MIRROR_PLUGIN_SOURCE,
@@ -392,6 +403,7 @@ export function isBuiltInModified(rec: StoredPluginRecord): boolean {
 function featureTypeForPlugin(pluginId: string): string {
   if (pluginId === BUILTIN_BOX_PLUGIN_ID) return 'solid.box';
   if (pluginId === BUILTIN_COIL_PLUGIN_ID) return 'solid.coil';
+  if (pluginId === BUILTIN_COMBINE_PLUGIN_ID) return 'solid.combine';
   if (pluginId === BUILTIN_CYLINDER_PLUGIN_ID) return 'solid.cylinder';
   if (pluginId === BUILTIN_DRAFT_PLUGIN_ID) return 'solid.draft';
   if (pluginId === BUILTIN_MIRROR_PLUGIN_ID) return 'solid.mirror';
@@ -408,6 +420,7 @@ function buildDefaultRecords(): StoredPluginRecord[] {
   const specs = [
     { source: BUILTIN_BOX_PLUGIN_SOURCE, fileName: 'box.plugin.js' },
     { source: BUILTIN_COIL_PLUGIN_SOURCE, fileName: 'coil.plugin.js' },
+    { source: BUILTIN_COMBINE_PLUGIN_SOURCE, fileName: 'combine.plugin.js' },
     { source: BUILTIN_CYLINDER_PLUGIN_SOURCE, fileName: 'cylinder.plugin.js' },
     { source: BUILTIN_DRAFT_PLUGIN_SOURCE, fileName: 'draft.plugin.js' },
     { source: BUILTIN_MIRROR_PLUGIN_SOURCE, fileName: 'mirror.plugin.js' },

@@ -47,7 +47,6 @@ import { usePrintProfileStore } from '../session/printProfileStore';
 import { usePrintOrientationStore } from '../print/printOrientationSession';
 import { PrintProfileQuickAdd } from './PrintProfileQuickAdd';
 import { bodyIdsOf, curvesOf, featureIdOf, featureIdsOf, pickedFaceOf, useSelectionStore } from '../session/selection';
-import { useCombineStore } from '../solid/combineSession';
 import '../solid/move';
 import { useMoveStore } from '../solid/moveSession';
 import { bodyValueForSolidId, getActivePluginDef, usePluginToolStore } from '../plugins/session';
@@ -390,19 +389,38 @@ export function Browser() {
   const constructionActive = useConstructionPlaneStore((s) => s.active);
   const constructionEditingId = useConstructionPlaneStore((s) => s.editingId);
   const constructionHoveredFace = useConstructionPlaneStore((s) => s.hoveredFace);
-  const combineActive = useCombineStore((s) => s.active);
-  const combineTargets = useCombineStore((s) => s.targetBodies);
-  const combineTools = useCombineStore((s) => s.toolBodies);
-  const combineHoveredBodyId = useCombineStore((s) => s.hoveredBodyId);
-  const combineToggleBodyPick = useCombineStore((s) => s.toggleBodyPick);
-  const combineSetHoveredBody = useCombineStore((s) => s.setHoveredBody);
   const pluginToolActive = usePluginToolStore((s) => s.active);
+  const pluginToolId = usePluginToolStore((s) => s.pluginId);
   const pluginToolPickMode = usePluginToolStore((s) => s.pickMode);
   const pluginToolValues = usePluginToolStore((s) => s.values);
   const pluginHoverBodyId = usePluginToolStore((s) => s.hoverBodyId);
   const pluginToggleBody = usePluginToolStore((s) => s.toggleBody);
   const pluginPickBody = usePluginToolStore((s) => s.pickBody);
   const pluginSetHoverBodyId = usePluginToolStore((s) => s.setHoverBodyId);
+  const combineActive = pluginToolActive && pluginToolId === 'combine';
+  const combineTargets = useMemo(() => {
+    if (!combineActive) return [] as string[];
+    const t = pluginToolValues.target as { bodyId?: string } | null | undefined;
+    return t?.bodyId ? [t.bodyId] : [];
+  }, [combineActive, pluginToolValues.target]);
+  const combineTools = useMemo(() => {
+    if (!combineActive) return [] as string[];
+    const list = Array.isArray(pluginToolValues.tools)
+      ? (pluginToolValues.tools as Array<{ bodyId?: string }>)
+      : [];
+    return list.map((b) => b?.bodyId ?? '').filter(Boolean);
+  }, [combineActive, pluginToolValues.tools]);
+  const combineHoveredBodyId = combineActive ? pluginHoverBodyId : null;
+  const combineToggleBodyPick = (bodyId: string) => {
+    if (!combineActive) return;
+    const bv = bodyValueForSolidId(bodyId);
+    if (pluginToolPickMode?.kind === 'body') {
+      pluginPickBody(pluginToolPickMode.inputId, bv);
+    } else {
+      pluginToggleBody('tools', bv);
+    }
+  };
+  const combineSetHoveredBody = pluginSetHoverBodyId;
   const patRectActive = usePatternRectStore((s) => s.active);
   const patRectType = usePatternRectStore((s) => s.type);
   const patRectBodyIds = usePatternRectStore((s) => s.bodyIds);

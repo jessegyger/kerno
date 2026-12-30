@@ -7,7 +7,6 @@ import { useMeasureStore } from '../measure/measureSession';
 import { arrowUnderPointer, dragDistance } from '../viewport/pointerMath';
 import { toScreen } from '../viewport/sketchSnapOverlay';
 import { useChamferStore } from '../solid/chamferSession';
-import { useCombineStore } from '../solid/combineSession';
 import { useExtrudeStore } from '../solid/session';
 import { useFilletStore } from '../solid/filletSession';
 import { useHoleStore } from '../solid/holeSession';
@@ -85,7 +84,6 @@ function planeEdgeAllowed(): boolean {
     useExtrudeStore.getState().active ||
     useFilletStore.getState().active ||
     useChamferStore.getState().active ||
-    useCombineStore.getState().active ||
     usePluginToolStore.getState().active ||
     usePatternRectStore.getState().active ||
     usePatternCircStore.getState().active ||

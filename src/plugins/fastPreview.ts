@@ -984,6 +984,9 @@ export function tryBuildFastPluginPreview(
         targetBodyId: bodyId,
       };
     },
+    combineBodies() {
+      throw new NeedsKernelPreviewError();
+    },
     printProfile: null,
   };
 

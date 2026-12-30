@@ -271,8 +271,13 @@ function pickAnySolidFaceUnderPointer(host: ToolGestureHost): {
   y: [number, number, number];
   faceRef?: import('../core/naming/topoRef').TopoRef;
 } | null {
-  if (!host.solidGroup) return null;
-  const hits = host.raycaster.intersectObjects(host.solidGroup.children, true);
+  const isCombine = usePluginToolStore.getState().pluginId === 'combine';
+  const targetGroup =
+    isCombine && host.combinePickGroup && host.combinePickGroup.children.length > 0
+      ? host.combinePickGroup
+      : host.solidGroup;
+  if (!targetGroup) return null;
+  const hits = host.raycaster.intersectObjects(targetGroup.children, true);
   const clipPlanes = host.clipPlanes ?? [];
   for (const hit of hits) {
     if (!(hit.object instanceof THREE.Mesh)) continue;
@@ -730,6 +735,15 @@ export const pluginGesture: ToolGesture = {
     if (state.pickMode?.kind === 'face' || state.pickMode?.kind === 'faces') {
       const hit = pickAnySolidFaceUnderPointer(host);
       if (hit) {
+        if (def.id === 'combine' && state.pickMode.inputId === 'clearanceFaces') {
+          const toolList = Array.isArray(state.values.tools)
+            ? (state.values.tools as Array<{ bodyId?: string }>)
+            : [];
+          const allowed = toolList.some((t) => t?.bodyId === hit.bodyId);
+          host.hoverFace?.(allowed ? hit.pickKey : null);
+          host.setCursor(allowed ? 'pointer' : 'crosshair');
+          return true;
+        }
         host.hoverFace?.(hit.pickKey);
         host.setCursor('pointer');
       } else {

@@ -91,6 +91,10 @@ export interface PluginLengthInputDef {
   min?: number;
   max?: number;
   step?: number;
+  /** Render inline ▲/▼ numeric stepper buttons (e.g. Combine cut clearance). */
+  stepper?: boolean;
+  /** Render 3D-Print clearance preset buttons (`Snug | Std | Loose`) tied to the active Print Profile. */
+  presets?: 'clearance';
   /** Bind this length parameter to a live 3D drag arrow along the active frame's axis. */
   gizmo?: PluginGizmoAxis;
   visibleWhen?: PluginVisibleWhen;
@@ -507,6 +511,18 @@ export interface PluginBuildApi {
       angle2Deg?: number;
       tangentChain?: boolean;
       partingLineType?: 'move' | 'fixed';
+    },
+  ): PluginBuildOutput;
+  /** Combine a target body with one or more tool bodies (Join, Cut with optional 3D-print clearance, or Intersect). */
+  combineBodies(
+    target: PluginBodyValue | null | undefined,
+    tools: readonly PluginBodyValue[] | null | undefined,
+    options?: {
+      operation?: 'join' | 'cut' | 'intersect';
+      keepTools?: boolean;
+      clearance?: number;
+      clearanceScope?: 'all' | 'faces';
+      clearanceFaces?: readonly PluginFaceValue[] | null;
     },
   ): PluginBuildOutput;
   /** Active design Print Profile info (or `null` if none assigned). */

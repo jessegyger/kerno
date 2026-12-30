@@ -92,7 +92,7 @@ export interface PluginToolState {
   active: boolean;
   pluginId: string | null;
   editingId: string | null;
-  editingLegacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | 'solid.mirror' | 'solid.scale' | 'solid.draft' | null;
+  editingLegacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | 'solid.mirror' | 'solid.scale' | 'solid.draft' | 'solid.combine' | null;
   values: Record<string, unknown>;
   pickMode: PluginPickMode;
   circleMode: PluginCircleDrawMode;
@@ -851,7 +851,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
 
   edit: (feature) => {
     let pluginId = typeof feature.params.pluginId === 'string' ? feature.params.pluginId : '';
-    let legacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | 'solid.mirror' | 'solid.scale' | 'solid.draft' | null = null;
+    let legacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | 'solid.mirror' | 'solid.scale' | 'solid.draft' | 'solid.combine' | null = null;
     if (!pluginId && feature.type === 'solid.box') {
       pluginId = 'box';
       legacyType = 'solid.box';
@@ -885,6 +885,9 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     } else if (!pluginId && feature.type === 'solid.draft') {
       pluginId = 'draft';
       legacyType = 'solid.draft';
+    } else if (!pluginId && feature.type === 'solid.combine') {
+      pluginId = 'combine';
+      legacyType = 'solid.combine';
     }
     if (pluginId === 'sample-box') pluginId = 'box';
     const def = pluginDefLookup(pluginId);
@@ -1243,6 +1246,51 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
                             tangentChain: feature.params.tangentChain !== false,
                           };
                         })()
+                    : legacyType === 'solid.combine'
+                      ? (() => {
+                          const rawTargets = Array.isArray(feature.params.targetBodies ?? feature.params.targetBodyIds)
+                            ? ((feature.params.targetBodies ?? feature.params.targetBodyIds) as string[]).filter(
+                                (s) => typeof s === 'string' && s,
+                              )
+                            : [];
+                          const rawTools = Array.isArray(feature.params.toolBodies)
+                            ? (feature.params.toolBodies as string[]).filter((s) => typeof s === 'string' && s)
+                            : [];
+                          const op =
+                            feature.params.operation === 'cut' || feature.params.operation === 'intersect'
+                              ? feature.params.operation
+                              : 'join';
+                          const rawClr = feature.params.clearance;
+                          const clrStr = rawClr !== undefined ? exprStr(rawClr, '0.2').replace(/\s*mm$/i, '') : '0.2';
+                          const clrNum = Number.parseFloat(clrStr);
+                          const clearanceEnabled = op === 'cut' && rawClr !== undefined && Number.isFinite(clrNum) && Math.abs(clrNum) > 1e-6;
+                          const clearanceScope = clearanceEnabled && feature.params.clearanceScope === 'faces' ? 'faces' : 'all';
+                          const rawFaces = feature.refs?.clearanceFaces;
+                          const faceList = Array.isArray(rawFaces) ? rawFaces : rawFaces ? [rawFaces] : [];
+                          const clearanceFaces: PluginFaceValue[] = clearanceEnabled && clearanceScope === 'faces'
+                            ? faceList
+                                .filter((r): r is TopoRef => Boolean(r && r.kind === 'topo' && rawTools.includes(r.body)))
+                                .map((r) => ({
+                                  bodyId: r.body,
+                                  faceName: r.name,
+                                  origin: [r.signature.centroid[0], r.signature.centroid[1], r.signature.centroid[2]],
+                                  normal: r.signature.frame.length >= 6 ? [r.signature.frame[3]!, r.signature.frame[4]!, r.signature.frame[5]!] : [0, 0, 1],
+                                  x: [1, 0, 0],
+                                  y: [0, 1, 0],
+                                  faceRef: r,
+                                }))
+                            : [];
+                          return {
+                            target: rawTargets[0] ? bodyValueForSolidId(rawTargets[0]) : null,
+                            tools: rawTools.map((bid) => bodyValueForSolidId(bid)),
+                            operation: op,
+                            keepTools: feature.params.keepTools === true,
+                            clearanceEnabled,
+                            clearance: clearanceEnabled ? clrStr : '0.2',
+                            clearanceScope,
+                            clearanceFaces,
+                          };
+                        })()
                     : hydrateValuesFromFeature(def, feature);
     const defaultGizmo = getPluginGizmoArrowInputs(def).find((i) => i.gizmo === 'normal' || i.gizmo === 'arrow') ?? getPluginGizmoArrowInputs(def)[0] ?? null;
     set({
@@ -1328,6 +1376,8 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
           if ('sz' in nextValues) nextValues.sz = 1;
           if ('deltaDistance' in nextValues) nextValues.deltaDistance = '0';
           nextPick = { kind: 'point', inputId: 'point' };
+        } else if (def.id === 'combine' && inputId === 'clearanceScope' && value === 'faces') {
+          nextPick = { kind: 'faces', inputId: 'clearanceFaces' };
         } else {
           nextPick = nextRequiredPickMode(def, nextValues);
         }
@@ -1962,6 +2012,13 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     const state = get();
     const def = getActivePluginDef(state);
     if (!def) return;
+    if (def.id === 'combine' && inputId === 'clearanceFaces') {
+      const toolList = Array.isArray(state.values.tools) ? (state.values.tools as PluginBodyValue[]) : [];
+      if (!toolList.some((t) => t.bodyId === face.bodyId)) {
+        set({ error: 'Pick clearance faces on the selected tool bodies.' });
+        return;
+      }
+    }
     if (def.id === 'draft' && state.values.pullPlane && typeof state.values.pullPlane === 'object') {
       const pp = state.values.pullPlane as PluginPlaneValue;
       const pLen = Math.hypot(pp.normal[0], pp.normal[1], pp.normal[2]) || 1;
@@ -2071,8 +2128,18 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     const state = get();
     const def = getActivePluginDef(state);
     if (!def) return;
+    if (def.id === 'combine' && inputId === 'target') {
+      const curTools = Array.isArray(state.values.tools) ? (state.values.tools as PluginBodyValue[]) : [];
+      if (curTools.some((t) => t.bodyId === body.bodyId)) {
+        set({ error: 'That body is already selected as a tool body.' });
+        return;
+      }
+    }
     const nextValues = { ...state.values, [inputId]: body };
-    const nextPick = nextRequiredPickMode(def, nextValues);
+    const nextPick =
+      def.id === 'combine' && inputId === 'target'
+        ? { kind: 'bodies' as const, inputId: 'tools' }
+        : nextRequiredPickMode(def, nextValues);
     set({
       values: nextValues,
       pickMode: nextPick,
@@ -2107,6 +2174,13 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     const state = get();
     const def = getActivePluginDef(state);
     if (!def) return;
+    if (def.id === 'combine' && inputId === 'tools') {
+      const curTarget = state.values.target as PluginBodyValue | null | undefined;
+      if (curTarget?.bodyId === body.bodyId) {
+        set({ error: 'That body is already selected as the target body.' });
+        return;
+      }
+    }
     const prev = Array.isArray(state.values[inputId])
       ? (state.values[inputId] as PluginBodyValue[])
       : [];
@@ -2114,7 +2188,13 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     const nextList = exists
       ? prev.filter((b) => b.bodyId !== body.bodyId)
       : [...prev, body];
-    const nextValues = { ...state.values, [inputId]: nextList };
+    const nextValues: Record<string, unknown> = { ...state.values, [inputId]: nextList };
+    if (def.id === 'combine' && inputId === 'tools' && exists) {
+      const curFaces = Array.isArray(state.values.clearanceFaces)
+        ? (state.values.clearanceFaces as PluginFaceValue[])
+        : [];
+      nextValues.clearanceFaces = curFaces.filter((f) => f.bodyId !== body.bodyId);
+    }
     // Auto-advance to the next required step (e.g. Splitting Tool) when picking the sole body in the scene,
     // or stay in multi-body picking when multiple bodies exist so users can keep toggling bodies.
     const soleBody = useKernelStore.getState().solids.length <= 1;
@@ -2637,6 +2717,42 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
               ...(direction === 'twoSides' ? { angle2: angleExpr(state.values.angle2 ?? state.values.angle) } : {}),
               tangentChain: state.values.tangentChain !== false,
               partingLineType: state.values.partingLineType === 'fixed' ? 'fixed' : 'move',
+            },
+            refs,
+          },
+        });
+      } else if (state.editingLegacyType === 'solid.combine') {
+        const targetVal = state.values.target as PluginBodyValue | null | undefined;
+        const toolList = Array.isArray(state.values.tools) ? (state.values.tools as PluginBodyValue[]) : [];
+        const op =
+          state.values.operation === 'cut' || state.values.operation === 'intersect'
+            ? state.values.operation
+            : 'join';
+        const clearanceEnabled = op === 'cut' && Boolean(state.values.clearanceEnabled);
+        const clearanceScope = clearanceEnabled && state.values.clearanceScope === 'faces' ? 'faces' : 'all';
+        const faceList = Array.isArray(state.values.clearanceFaces)
+          ? (state.values.clearanceFaces as PluginFaceValue[])
+          : [];
+        const refs: Record<string, TopoRef | TopoRef[]> = {};
+        if (clearanceEnabled && clearanceScope === 'faces' && faceList.length > 0) {
+          refs.clearanceFaces = faceList.map((f) => f.faceRef).filter((r): r is TopoRef => Boolean(r));
+        }
+        useDocumentStore.getState().dispatch({
+          type: 'feature.update',
+          version: 1,
+          params: {
+            id: editingId,
+            params: {
+              operation: op,
+              targetBodies: targetVal?.bodyId ? [targetVal.bodyId] : [],
+              toolBodies: toolList.map((b) => b.bodyId).filter(Boolean),
+              keepTools: Boolean(state.values.keepTools),
+              ...(clearanceEnabled
+                ? {
+                    clearance: toLengthExpression(String(state.values.clearance ?? '0.2')),
+                    clearanceScope,
+                  }
+                : {}),
             },
             refs,
           },

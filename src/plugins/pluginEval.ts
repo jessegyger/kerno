@@ -18,6 +18,7 @@ import type { PrimitiveOperation } from '../solid/sphere';
 import { compilePluginSource } from './loader';
 import { BUILTIN_BOX_PLUGIN_ID, BUILTIN_BOX_PLUGIN_SOURCE } from './builtins/boxPlugin';
 import { BUILTIN_COIL_PLUGIN_ID, BUILTIN_COIL_PLUGIN_SOURCE } from './builtins/coilPlugin';
+import { BUILTIN_COMBINE_PLUGIN_ID, BUILTIN_COMBINE_PLUGIN_SOURCE } from './builtins/combinePlugin';
 import { BUILTIN_CYLINDER_PLUGIN_ID, BUILTIN_CYLINDER_PLUGIN_SOURCE } from './builtins/cylinderPlugin';
 import { BUILTIN_DRAFT_PLUGIN_ID, BUILTIN_DRAFT_PLUGIN_SOURCE } from './builtins/draftPlugin';
 import { BUILTIN_MIRROR_PLUGIN_ID, BUILTIN_MIRROR_PLUGIN_SOURCE } from './builtins/mirrorPlugin';
@@ -52,6 +53,7 @@ function ensureBuiltInWorkerPlugins(): void {
   const builtIns = [
     { id: BUILTIN_BOX_PLUGIN_ID, source: BUILTIN_BOX_PLUGIN_SOURCE },
     { id: BUILTIN_COIL_PLUGIN_ID, source: BUILTIN_COIL_PLUGIN_SOURCE },
+    { id: BUILTIN_COMBINE_PLUGIN_ID, source: BUILTIN_COMBINE_PLUGIN_SOURCE },
     { id: BUILTIN_CYLINDER_PLUGIN_ID, source: BUILTIN_CYLINDER_PLUGIN_SOURCE },
     { id: BUILTIN_DRAFT_PLUGIN_ID, source: BUILTIN_DRAFT_PLUGIN_SOURCE },
     { id: BUILTIN_MIRROR_PLUGIN_ID, source: BUILTIN_MIRROR_PLUGIN_SOURCE },
@@ -1356,6 +1358,94 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
         shape: registerShape(built),
         operation: 'replace',
         targetBodyId: host.bodyId,
+      };
+    },
+
+    combineBodies(targetInput, toolsInput, options) {
+      const targetId = targetInput?.bodyId ?? '';
+      if (!targetId) throw new Error('Combine needs at least one target body.');
+      const toolList = Array.isArray(toolsInput) ? toolsInput : [];
+      const toolIds: string[] = [];
+      for (const item of toolList) {
+        if (item?.bodyId && !toolIds.includes(item.bodyId)) {
+          toolIds.push(item.bodyId);
+        }
+      }
+      if (toolIds.length === 0) throw new Error('Combine needs at least one tool body.');
+      if (toolIds.includes(targetId)) {
+        throw new Error(`Body cannot be both target and tool: ${targetId}.`);
+      }
+
+      const byId = new Map(bodies.map((b) => [b.bodyId, b]));
+      const targetBody = byId.get(targetId);
+      if (!targetBody) throw new Error(`Target body '${targetId}' was not found.`);
+      const toolBodies = toolIds.map((id) => {
+        const found = byId.get(id);
+        if (!found) throw new Error(`Tool body '${id}' was not found.`);
+        return found;
+      });
+
+      const operation =
+        options?.operation === 'cut' || options?.operation === 'intersect' ? options.operation : 'join';
+      const keepTools = Boolean(options?.keepTools);
+      const clearance = operation === 'cut' ? Number(options?.clearance ?? 0) : 0;
+      if (clearance < 0) throw new Error('Cut clearance cannot be negative.');
+      const clearanceScope = operation === 'cut' && options?.clearanceScope === 'faces' ? 'faces' : 'all';
+
+      const clearanceFacesByBody = new Map<string, string[]>();
+      if (operation === 'cut' && clearance > 1e-6 && clearanceScope === 'faces' && Array.isArray(options?.clearanceFaces)) {
+        for (const f of options.clearanceFaces) {
+          if (!f?.bodyId || !toolIds.includes(f.bodyId)) continue;
+          const hostTool = byId.get(f.bodyId);
+          if (!hostTool) continue;
+          let resolvedName = f.faceName ?? '';
+          if (!resolvedName && hostTool.nameTable?.faces) {
+            let bestDist = Infinity;
+            for (const [name, ent] of hostTool.nameTable.faces.entries()) {
+              const c = ent.signature?.centroid;
+              if (!c) continue;
+              const d = Math.hypot(c[0] - f.origin[0], c[1] - f.origin[1], c[2] - f.origin[2]);
+              if (d < bestDist) {
+                bestDist = d;
+                resolvedName = name;
+              }
+            }
+          }
+          if (!resolvedName) continue;
+          const list = clearanceFacesByBody.get(f.bodyId) ?? [];
+          if (!list.includes(resolvedName)) list.push(resolvedName);
+          clearanceFacesByBody.set(f.bodyId, list);
+        }
+      }
+
+      const surviving = adapter.combineBodies({
+        operation,
+        targets: [{ id: targetBody.bodyId, shape: targetBody.shape }],
+        tools: toolBodies.map((b) => ({
+          id: b.bodyId,
+          shape: b.shape,
+          clearance: operation === 'cut' ? clearance : 0,
+          clearanceFaceNames:
+            operation === 'cut' && clearanceScope === 'faces'
+              ? (clearanceFacesByBody.get(b.bodyId) ?? [])
+              : undefined,
+        })),
+      });
+
+      const updatedTarget = surviving.find((s) => s.id === targetBody.bodyId);
+      const outputBodies: Array<{ bodyId: string; shape: PluginShapeHandle; wasSplit?: boolean }> = [];
+      if (updatedTarget) {
+        outputBodies.push({
+          bodyId: updatedTarget.id,
+          shape: registerShape({ shape: updatedTarget.shape, nameTable: updatedTarget.nameTable }),
+          wasSplit: true,
+        });
+      }
+
+      return {
+        operation: 'replaceBodies',
+        replacedTargetIds: keepTools ? [targetBody.bodyId] : [targetBody.bodyId, ...toolIds],
+        outputBodies,
       };
     },
 

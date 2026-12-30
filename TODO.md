@@ -2,6 +2,7 @@
 
 ## Feature Roadmap
 
+- [ ] **Draft Parting Line Polish & Sketch Spline Parting** — improve Draft's Parting Line workflow (clearer 3D visual feedback/highlighting for picked Fixed Edges and Parting Plane, reliable B-Rep parting-line evaluation across multi-step/split faces, and optional 2D sketch spline/curve imprinting as a curved parting line).
 - [x] **Swipe-to-Select for edges (Fillet / Chamfer)** — plane-locked stroke-crossing edge selection (`Shift` for through-all) implemented in `src/viewport/swipeSelect.ts`.
 - [ ] **Multi-language & French i18n Support** — add a lightweight zero-dependency `src/i18n/` store (`Auto` browser-language detection via `navigator.languages` + manual `English` / `Français` switcher in Settings → General, lazy-loaded dictionaries), dual-language `S`-menu search (matching both French and English tool names), decimal-comma normalization, and phased translation of toolbars, Browser, Timeline, ViewCube, Tool HUDs, Settings, Print Workspace, and `mycad.space` cloud modals while keeping `.krno` IDs/expressions English-canonical.
 - [ ] **Swipe-to-Select for faces & repetitive surface selection** — extend `swipeSelect` to face painting (Appearance & multi-face Extrude / Push-Pull), plus smart repetitive-surface detection (matching coplanar, equal-area, or pattern-repeated small faces) so selecting 50+ repetitive faces takes seconds.

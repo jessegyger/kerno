@@ -50,7 +50,6 @@ import '../plugins/registry';
 import '../solid/sweepTool';
 import '../solid/holeTool';
 import '../solid/threadTool';
-import '../solid/combineTool';
 import '../solid/patternRectTool';
 import '../solid/patternCircTool';
 import '../solid/patternPathTool';

@@ -206,7 +206,6 @@ import { holeFaceAxes, useHoleStore } from '../solid/holeSession';
 import { buildHoleDragMesh, warmupHoleDragPreview } from '../kernel/holeDragPreview';
 import { HOLE_THROUGH_PAST_MM, drillPointAngleOf, holePreset, holeToolSpec, throughHoleDepth } from '../solid/holePresets';
 import { PLUGIN_PREVIEW_ID } from '../solid/filletPreview';
-import { useCombineStore } from '../solid/combineSession';
 import { usePatternCircStore } from '../solid/patternCircSession';
 import { solidPatternCircWheelDegrees } from '../solid/patternCircGesture';
 import { usePatternPathStore } from '../solid/patternPathSession';
@@ -522,7 +521,6 @@ function offsetHitIfIdle(x: number, y: number): { sketchId: string; constraintId
     useExtrudeStore.getState().active ||
     useRevolveStore.getState().active ||
     useFilletStore.getState().active ||
-    useCombineStore.getState().active ||
     usePatternRectStore.getState().active ||
     usePatternCircStore.getState().active ||
     usePatternPathStore.getState().active ||
@@ -786,15 +784,47 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const holePlacement = useHoleStore((s) => s.placement);
   const holeFaceName = useHoleStore((s) => (s.placement?.kind === 'face' ? s.placement.faceName : ''));
   const holeBodyId = useHoleStore((s) => s.placement?.bodyId ?? '');
-  const combineActive = useCombineStore((s) => s.active);
-  const combinePick = useCombineStore((s) => s.pick);
-  const combineOp = useCombineStore((s) => s.operation);
-  const combineTargetBodies = useCombineStore((s) => s.targetBodies);
-  const combineToolBodies = useCombineStore((s) => s.toolBodies);
-  const combineClearanceScope = useCombineStore((s) => s.clearanceScope);
-  const combineClearanceFaces = useCombineStore((s) => s.clearanceFaces);
-  const combineHoveredBodyId = useCombineStore((s) => s.hoveredBodyId);
-  const combineHoveredFace = useCombineStore((s) => s.hoveredFace);
+  const combineActive = pluginToolActive && pluginToolId === 'combine';
+  const combinePick: 'target' | 'tool' | 'clearanceFaces' =
+    pluginToolPickMode?.kind === 'faces'
+      ? 'clearanceFaces'
+      : pluginToolPickMode?.kind === 'bodies'
+        ? 'tool'
+        : 'target';
+  const combineOp: 'join' | 'cut' | 'intersect' =
+    pluginToolValues.operation === 'cut' || pluginToolValues.operation === 'intersect'
+      ? pluginToolValues.operation
+      : 'join';
+  const combineTargetBodies = useMemo(() => {
+    if (!combineActive) return [] as string[];
+    const t = pluginToolValues.target as { bodyId?: string } | null | undefined;
+    return t?.bodyId ? [t.bodyId] : [];
+  }, [combineActive, pluginToolValues.target]);
+  const combineToolBodies = useMemo(() => {
+    if (!combineActive) return [] as string[];
+    const list = Array.isArray(pluginToolValues.tools)
+      ? (pluginToolValues.tools as Array<{ bodyId?: string }>)
+      : [];
+    return list.map((b) => b?.bodyId ?? '').filter(Boolean);
+  }, [combineActive, pluginToolValues.tools]);
+  const combineClearanceScope: 'all' | 'faces' =
+    pluginToolValues.clearanceScope === 'faces' ? 'faces' : 'all';
+  const combineClearanceFaces = useMemo(() => {
+    if (!combineActive) return [] as { body: string; name: string }[];
+    const list = Array.isArray(pluginToolValues.clearanceFaces)
+      ? (pluginToolValues.clearanceFaces as Array<{ bodyId?: string; faceName?: string }>)
+      : [];
+    return list
+      .filter((f) => Boolean(f?.bodyId && f?.faceName))
+      .map((f) => ({ body: f.bodyId!, name: f.faceName! }));
+  }, [combineActive, pluginToolValues.clearanceFaces]);
+  const combineHoveredBodyId = combineActive ? pluginHoverBodyId : null;
+  const combineHoveredFace = useMemo(() => {
+    if (!combineActive || combinePick !== 'clearanceFaces' || !hoveredFace) return null;
+    const colon = hoveredFace.indexOf(':');
+    if (colon <= 0) return null;
+    return { bodyId: hoveredFace.slice(0, colon), faceName: hoveredFace.slice(colon + 1) };
+  }, [combineActive, combinePick, hoveredFace]);
   const patRectActive = usePatternRectStore((s) => s.active);
   const patRectMode = usePatternRectStore((s) => s.mode);
   const patRectType = usePatternRectStore((s) => s.type);
@@ -4659,7 +4689,10 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
           (solid.bodyId === selectedBody &&
             (selectedGroup !== undefined ? groups[index] === selectedGroup : !selectedToken && named));
         const hasCombinePreview = combineActive && !!(previewSolids && previewSolids.length > 0);
-        const isCombineTarget = combineActive && !hasCombinePreview && combineTargetBodies.includes(solid.bodyId);
+        const isCombineTarget =
+          combineActive &&
+          (!hasCombinePreview || combineOp === 'join') &&
+          combineTargetBodies.includes(solid.bodyId);
         const isCombineTool = combineActive && !hasCombinePreview && combineToolBodies.includes(solid.bodyId);
         const isCombineHover = combineActive && !hasCombinePreview && combineHoveredBodyId === solid.bodyId;
         const isCombineClearanceFace =
@@ -10610,7 +10643,11 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       }
     };
 
-    if (combineOp === 'cut') {
+    if (combineOp === 'join') {
+      for (const toolId of combineToolBodies) {
+        drawGhost(toolId, '#5eb5f7', '#7dd3fc', 0.16);
+      }
+    } else if (combineOp === 'cut') {
       for (const toolId of combineToolBodies) {
         drawGhost(toolId, '#e03e36', '#ff5247', 0.28);
       }
@@ -15967,7 +16004,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     useRevolveStore.getState().active ||
     useFilletStore.getState().active ||
     useChamferStore.getState().active ||
-    useCombineStore.getState().active ||
     usePatternRectStore.getState().active ||
     usePatternCircStore.getState().active ||
     usePatternPathStore.getState().active ||
@@ -16338,7 +16374,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       useExtrudeStore.getState().active ||
       useFilletStore.getState().active ||
       useChamferStore.getState().active ||
-      useCombineStore.getState().active ||
       usePatternRectStore.getState().active ||
       usePatternCircStore.getState().active ||
       usePatternPathStore.getState().active ||
@@ -16789,7 +16824,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       }, FACE_STACK_HOLD_MS);
     }
 
-    if (!useExtrudeStore.getState().active && !useRevolveStore.getState().active && !useFilletStore.getState().active && !useCombineStore.getState().active && !usePatternRectStore.getState().active && !usePatternCircStore.getState().active && !usePatternPathStore.getState().active && !useSketchPatternPathStore.getState().active && !useMoveStore.getState().active && !useMeasureStore.getState().active && !useTextSession.getState().active) {
+    if (!useExtrudeStore.getState().active && !useRevolveStore.getState().active && !useFilletStore.getState().active && !usePluginToolStore.getState().active && !usePatternRectStore.getState().active && !usePatternCircStore.getState().active && !usePatternPathStore.getState().active && !useSketchPatternPathStore.getState().active && !useMoveStore.getState().active && !useMeasureStore.getState().active && !useTextSession.getState().active) {
       if (
         sketchNow.mode !== 'draw' &&
         sketchNow.mode !== 'pick-plane' &&
@@ -17378,7 +17413,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       !useExtrudeStore.getState().active &&
       !useRevolveStore.getState().active &&
       !useFilletStore.getState().active &&
-      !useCombineStore.getState().active &&
+      !usePluginToolStore.getState().active &&
       !usePatternRectStore.getState().active &&
       !usePatternCircStore.getState().active &&
       !usePatternPathStore.getState().active &&
@@ -19139,7 +19174,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       !useExtrudeStore.getState().active &&
       !useRevolveStore.getState().active &&
       !useFilletStore.getState().active &&
-      !useCombineStore.getState().active &&
+      !usePluginToolStore.getState().active &&
       !usePatternRectStore.getState().active &&
       !usePatternCircStore.getState().active &&
       !usePatternPathStore.getState().active &&

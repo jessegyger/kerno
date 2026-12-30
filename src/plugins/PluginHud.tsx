@@ -6,8 +6,10 @@
  * ▲/▼ numeric steppers, checkboxes, segmented buttons, and drag-to-type 3D arrow binding.
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Copy } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
 import { formatUserLength } from '../core/expressions/units';
+import { profileMaterials } from '../print/printProfiles';
 import { checkBedFit, orientedSolidSpans, resolveToolPrintContext } from '../print/printToolMath';
 import { useKernelStore } from '../kernel/client';
 import { formatSketchMm } from '../sketch/snaps';
@@ -278,6 +280,8 @@ function PluginHudBody({
   pickMode,
   circleMode,
   helperLineCount,
+  phoneHeaderInputId,
+  previewBusy,
   setValue,
   setCircleMode,
   startPickingPlane,
@@ -305,6 +309,8 @@ function PluginHudBody({
   pickMode: PluginPickMode;
   circleMode: CircleMode;
   helperLineCount: number;
+  phoneHeaderInputId: string | null;
+  previewBusy: boolean;
   setValue: (id: string, val: unknown) => void;
   setCircleMode: (mode: CircleMode) => void;
   startPickingPlane: (id: string) => void;
@@ -524,11 +530,17 @@ function PluginHudBody({
       i.type !== 'bodies' &&
       i.type !== 'features' &&
       !(i.type === 'select' && i.presentation === 'tabs') &&
+      !(isPhoneHorizontal && i.id === phoneHeaderInputId) &&
       !isWideSelect(i) &&
       isInputVisible(i),
   );
   const prePlacementInlineInputs = inlineParamInputs.filter(isPrePlacementOption);
-  const sectionSelectInputs = def.inputs.filter((i) => isWideSelect(i) && isInputVisible(i));
+  const sectionSelectInputs = def.inputs.filter(
+    (i) =>
+      isWideSelect(i) &&
+      !(isPhoneHorizontal && i.id === phoneHeaderInputId) &&
+      isInputVisible(i),
+  );
   const prePlacementSectionInputs = sectionSelectInputs.filter(isPrePlacementOption);
   const firstPlaneInput = placementInputs.find((i) => i.type === 'plane');
   const firstPlaneVal = firstPlaneInput ? values[firstPlaneInput.id] : null;
@@ -576,28 +588,132 @@ function PluginHudBody({
     switch (inp.type) {
       case 'length': {
         const val = String(values[inp.id] ?? inp.default ?? '20');
+        const step = inp.step ?? 0.5;
+        const stepLength = (delta: number) => {
+          const parsed = Number.parseFloat(val.replace(',', '.'));
+          const cur = Number.isFinite(parsed) ? parsed : 0;
+          let next = roundStepValue(cur + delta, step);
+          if (inp.min !== undefined) next = Math.max(inp.min, next);
+          if (inp.max !== undefined) next = Math.min(inp.max, next);
+          setValue(inp.id, String(next));
+        };
+        const targetBodyObj = values.target as PluginBodyValue | null | undefined;
+        const clearanceProfile =
+          inp.presets === 'clearance'
+            ? resolveToolPrintContext(doc, targetBodyObj?.bodyId ?? null)?.profile ?? null
+            : null;
+        const hasFilament = clearanceProfile && profileMaterials(clearanceProfile).length > 0;
+        const clearancePresets =
+          inp.presets === 'clearance'
+            ? hasFilament
+              ? ([
+                  ['Snug', clearanceProfile.material.clearanceSnugMm, `${clearanceProfile.material.name} snug (${clearanceProfile.material.clearanceSnugMm} mm)`],
+                  ['Std', clearanceProfile.material.clearanceStandardMm, `${clearanceProfile.material.name} standard (${clearanceProfile.material.clearanceStandardMm} mm)`],
+                  ['Loose', clearanceProfile.material.clearanceLooseMm, `${clearanceProfile.material.name} loose (${clearanceProfile.material.clearanceLooseMm} mm)`],
+                ] as const)
+              : ([
+                  ['Snug', 0.15, 'Snug fit clearance (0.15 mm)'],
+                  ['Std', 0.2, 'Standard fit clearance (0.2 mm)'],
+                  ['Loose', 0.35, 'Loose fit clearance (0.35 mm)'],
+                ] as const)
+            : null;
         return (
-          <HudField key={inp.id} label={inp.label}>
-            <label style={adaptiveFieldBoxStyle(hudCategory, hotField === inp.id, layout)}>
-              <VariableOfferInput
-                ref={(el) => {
-                  inputRefs.current[inp.id] = el;
+          <React.Fragment key={inp.id}>
+            <HudField label={inp.label}>
+              <div
+                style={{
+                  ...adaptiveFieldBoxStyle(hudCategory, hotField === inp.id, layout),
+                  ...(inp.stepper ? { paddingRight: 2 } : {}),
                 }}
-                inputMode="decimal"
-                autoComplete="off"
-                spellCheck={false}
-                value={val}
-                onFocus={() => {
-                  setHotField(inp.id);
-                  if (inp.gizmo) usePluginToolStore.getState().setActiveGizmoInputId(inp.id);
-                }}
-                onBlur={() => setHotField(null)}
-                onChange={(e) => setValue(inp.id, e.target.value)}
-                style={adaptiveInputStyle(layout, 56, val)}
-              />
-              <LengthUnitLabel style={hudUnitStyle} />
-            </label>
-          </HudField>
+              >
+                <VariableOfferInput
+                  ref={(el) => {
+                    inputRefs.current[inp.id] = el;
+                  }}
+                  inputMode="decimal"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={val.replace(/\s*mm$/i, '')}
+                  onFocus={(e) => {
+                    setHotField(inp.id);
+                    if (inp.stepper) e.currentTarget.select();
+                    if (inp.gizmo) usePluginToolStore.getState().setActiveGizmoInputId(inp.id);
+                  }}
+                  onBlur={() => setHotField(null)}
+                  onKeyDown={(e) => {
+                    if (!inp.stepper) return;
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      stepLength(step);
+                    } else if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      stepLength(-step);
+                    }
+                  }}
+                  onChange={(e) => setValue(inp.id, e.target.value)}
+                  style={adaptiveInputStyle(layout, 52, val.replace(/\s*mm$/i, ''))}
+                />
+                <LengthUnitLabel style={hudUnitStyle} />
+                {inp.stepper ? (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 1,
+                      marginLeft: 2,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label={`Increase ${inp.label}`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => stepLength(step)}
+                      style={stepperBtnStyle}
+                    >
+                      ▲
+                    </button>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label={`Decrease ${inp.label}`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => stepLength(-step)}
+                      style={stepperBtnStyle}
+                    >
+                      ▼
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </HudField>
+            {clearancePresets ? (
+              <HudSegmented connected ariaLabel="Clearance presets">
+                {clearancePresets.map(([label, mm, tip]) => {
+                  const num = Number.parseFloat(val);
+                  const isActive = Number.isFinite(num) && Math.abs(num - mm) < 1e-4;
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      aria-pressed={isActive}
+                      title={tip}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => setValue(inp.id, String(mm))}
+                      style={adaptiveModeBtnStyle(hudCategory, isActive, layout, {
+                        height: 24,
+                        fontSize: 10.5,
+                        padding: '0 6px',
+                      })}
+                    >
+                      {label} {mm}
+                    </button>
+                  );
+                })}
+              </HudSegmented>
+            ) : null}
+          </React.Fragment>
         );
       }
 
@@ -1322,90 +1438,104 @@ function PluginHudBody({
         </HudSection>
       ) : null}
 
-      {(placementComplete ? inlineParamInputs : prePlacementInlineInputs).length > 0 || (firstPlaneInput && def.inputs[0]?.type !== 'plane') ? (
-        <HudSection title={placementComplete ? 'Parameters' : 'Options'} divided={isVertical}>
-          <div
-            style={{
-              display: 'flex',
-              alignItems: isVertical ? 'flex-start' : 'center',
-              justifyContent: isPhoneHorizontal ? 'flex-start' : 'space-between',
-              gap: 6,
-              width: isVertical || isPhoneHorizontal ? '100%' : 'auto',
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                flexDirection: isVertical ? 'column' : 'row',
-                flexWrap: isVertical ? 'nowrap' : 'wrap',
-                alignItems: isVertical ? 'stretch' : 'center',
-                gap: isVertical ? 6 : 7,
-                flex: 1,
-                minWidth: 0,
-              }}
-            >
-              {(placementComplete ? inlineParamInputs : prePlacementInlineInputs).map(renderParamField)}
-            </div>
-            {firstPlaneInput && def.inputs[0]?.type !== 'plane' ? (
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => usePluginToolStore.getState().toggleOriginPicker()}
-                aria-label="Toggle Origin Planes"
-                aria-pressed={showOriginPicker}
-                title={showOriginPicker ? 'Hide Origin planes (XY / XZ / YZ)' : 'Show Origin planes (XY / XZ / YZ)'}
-                style={{
-                  width: 28,
-                  height: 28,
-                  padding: 0,
-                  flexShrink: 0,
-                  alignSelf: 'flex-start',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  borderRadius: 6,
-                  border: `1px solid ${showOriginPicker ? cssVar(`palette-${hudCategory}`) : cssVar('border')}`,
-                  background: showOriginPicker
-                    ? `color-mix(in srgb, ${cssVar(`palette-${hudCategory}`)} 16%, transparent)`
-                    : cssVar('section-bg'),
-                  color: showOriginPicker ? cssVar(`palette-${hudCategory}`) : cssVar('text-muted'),
-                  cursor: 'pointer',
-                }}
-              >
-                <OriginPickerMark size={16} />
-              </button>
-            ) : null}
-          </div>
-        </HudSection>
-      ) : null}
-
-      {(placementComplete ? sectionSelectInputs : prePlacementSectionInputs).map((inp) => {
-        if (inp.type !== 'select') return null;
-        const val = String(values[inp.id] ?? inp.default ?? inp.options[0]?.value ?? '');
+      {(() => {
+        const activeInline = placementComplete ? inlineParamInputs : prePlacementInlineInputs;
+        const activeSections = placementComplete ? sectionSelectInputs : prePlacementSectionInputs;
+        const firstInlineIdx = activeInline.length > 0 ? def.inputs.indexOf(activeInline[0]!) : Infinity;
+        const beforeSections = activeSections.filter((s) => def.inputs.indexOf(s) < firstInlineIdx);
+        const afterSections = activeSections.filter((s) => def.inputs.indexOf(s) >= firstInlineIdx);
+        const renderSectionSelect = (inp: PluginInputDef) => {
+          if (inp.type !== 'select') return null;
+          const val = String(values[inp.id] ?? inp.default ?? inp.options[0]?.value ?? '');
+          return (
+            <HudSection key={inp.id} title={inp.label} divided={isVertical}>
+              <HudSegmented ariaLabel={inp.label} connected>
+                {inp.options.map((o) => (
+                  <button
+                    key={o.value}
+                    type="button"
+                    aria-pressed={val === o.value}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setValue(inp.id, o.value)}
+                    style={{
+                      ...adaptiveModeBtnStyle(hudCategory, val === o.value, layout),
+                      height: isVertical ? 28 : 26,
+                      padding: isVertical ? '0 5px' : '0 8px',
+                      fontSize: isVertical ? 11 : 11.5,
+                    }}
+                  >
+                    {o.label}
+                  </button>
+                ))}
+              </HudSegmented>
+            </HudSection>
+          );
+        };
         return (
-          <HudSection key={inp.id} title={inp.label}>
-            <HudSegmented ariaLabel={inp.label} connected>
-              {inp.options.map((o) => (
-                <button
-                  key={o.value}
-                  type="button"
-                  aria-pressed={val === o.value}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => setValue(inp.id, o.value)}
+          <>
+            {beforeSections.map(renderSectionSelect)}
+
+            {activeInline.length > 0 || (firstPlaneInput && def.inputs[0]?.type !== 'plane') ? (
+              <HudSection title={placementComplete ? 'Parameters' : 'Options'} divided={isVertical}>
+                <div
                   style={{
-                    ...adaptiveModeBtnStyle(hudCategory, val === o.value, layout),
-                    height: isVertical ? 28 : 26,
-                    padding: isVertical ? '0 5px' : '0 8px',
-                    fontSize: isVertical ? 11 : 11.5,
+                    display: 'flex',
+                    alignItems: isVertical ? 'flex-start' : 'center',
+                    justifyContent: isPhoneHorizontal ? 'flex-start' : 'space-between',
+                    gap: 6,
+                    width: isVertical || isPhoneHorizontal ? '100%' : 'auto',
                   }}
                 >
-                  {o.label}
-                </button>
-              ))}
-            </HudSegmented>
-          </HudSection>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: isVertical ? 'column' : 'row',
+                      flexWrap: isVertical ? 'nowrap' : 'wrap',
+                      alignItems: isVertical ? 'stretch' : 'center',
+                      gap: isVertical ? 6 : 7,
+                      flex: 1,
+                      minWidth: 0,
+                    }}
+                  >
+                    {activeInline.map(renderParamField)}
+                  </div>
+                  {firstPlaneInput && def.inputs[0]?.type !== 'plane' ? (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => usePluginToolStore.getState().toggleOriginPicker()}
+                      aria-label="Toggle Origin Planes"
+                      aria-pressed={showOriginPicker}
+                      title={showOriginPicker ? 'Hide Origin planes (XY / XZ / YZ)' : 'Show Origin planes (XY / XZ / YZ)'}
+                      style={{
+                        width: 28,
+                        height: 28,
+                        padding: 0,
+                        flexShrink: 0,
+                        alignSelf: 'flex-start',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        borderRadius: 6,
+                        border: `1px solid ${showOriginPicker ? cssVar(`palette-${hudCategory}`) : cssVar('border')}`,
+                        background: showOriginPicker
+                          ? `color-mix(in srgb, ${cssVar(`palette-${hudCategory}`)} 16%, transparent)`
+                          : cssVar('section-bg'),
+                        color: showOriginPicker ? cssVar(`palette-${hudCategory}`) : cssVar('text-muted'),
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <OriginPickerMark size={16} />
+                    </button>
+                  ) : null}
+                </div>
+              </HudSection>
+            ) : null}
+
+            {afterSections.map(renderSectionSelect)}
+          </>
         );
-      })}
+      })()}
 
       {placementComplete && showMeshModeToggle ? (
         <HudSection title="Output">
@@ -1437,6 +1567,36 @@ function PluginHudBody({
       ) : null}
 
       <BedOverflowBanner check={bedCheck} onSetMax={canSetBedMax ? handleSetBedMax : null} />
+
+      {previewBusy && placementComplete ? (
+        <span
+          role="status"
+          aria-label="Updating preview"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            fontSize: 11,
+            color: cssVar('text-muted'),
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <style>{`@keyframes gcad-plugin-spin { to { transform: rotate(360deg); } }`}</style>
+          <span
+            aria-hidden="true"
+            style={{
+              width: 11,
+              height: 11,
+              borderRadius: '50%',
+              border: `2px solid ${cssVar('border-strong')}`,
+              borderTopColor: cssVar(`palette-${hudCategory}`),
+              animation: 'gcad-plugin-spin 0.75s linear infinite',
+              flexShrink: 0,
+            }}
+          />
+          <span>Updating preview…</span>
+        </span>
+      ) : null}
 
       {(() => {
         const canOk =
@@ -1495,6 +1655,9 @@ export function PluginHud() {
   const circleMode = usePluginToolStore((s) => s.circleMode);
   const helperLines = usePluginToolStore((s) => s.helperLines);
   const error = usePluginToolStore((s) => s.error);
+  const previewError = useKernelStore((s) => s.previewError);
+  const previewBusy = useKernelStore((s) => s.previewBusy);
+  const [copiedError, setCopiedError] = useState(false);
   const setValue = usePluginToolStore((s) => s.setValue);
   const setCircleMode = usePluginToolStore((s) => s.setCircleMode);
   const startPickingPlane = usePluginToolStore((s) => s.startPickingPlane);
@@ -1526,16 +1689,26 @@ export function PluginHud() {
     def.inputs.filter((i) => i.type === 'plane' || i.type === 'point').length >= 2 ||
     def.inputs.some((i) => i.type === 'select' && i.options.length >= 3 && i.options.length <= 4);
 
-  const primaryTabInput = def.inputs.find(
-    (i) =>
-      i.type === 'select' &&
-      i.presentation === 'tabs' &&
-      (!('visibleWhen' in i) ||
-        !i.visibleWhen ||
-        (i.visibleWhen.truthy
-          ? Boolean(values[i.visibleWhen.inputId])
-          : values[i.visibleWhen.inputId] === i.visibleWhen.equals)),
-  );
+  const isTopInputVisible = (i: PluginInputDef) =>
+    !('visibleWhen' in i) ||
+    !i.visibleWhen ||
+    (i.visibleWhen.truthy
+      ? Boolean(values[i.visibleWhen.inputId])
+      : values[i.visibleWhen.inputId] === i.visibleWhen.equals);
+
+  const primaryTabInput =
+    def.inputs.find((i) => i.type === 'select' && i.presentation === 'tabs' && isTopInputVisible(i)) ??
+    def.inputs.find(
+      (i) =>
+        i.type === 'select' &&
+        (i.id === 'operation' || i.id === 'mode' || i.id === 'type' || i.id === 'shape') &&
+        i.options.length >= 2 &&
+        i.options.length <= 4 &&
+        isTopInputVisible(i),
+    ) ??
+    def.inputs.find(
+      (i) => i.type === 'select' && i.options.length >= 2 && i.options.length <= 4 && isTopInputVisible(i),
+    );
   const phoneHeaderSlot =
     primaryTabInput && primaryTabInput.type === 'select' ? (
       <HudTabs
@@ -1546,6 +1719,41 @@ export function PluginHud() {
       />
     ) : undefined;
 
+  const displayError = error ?? previewError;
+  const copyErrorBtn = displayError ? (
+    <button
+      type="button"
+      aria-label={copiedError ? 'Copied error' : 'Copy error'}
+      title={copiedError ? 'Copied' : 'Copy error message'}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(displayError);
+          setCopiedError(true);
+          window.setTimeout(() => setCopiedError(false), 1200);
+        } catch {
+          setCopiedError(false);
+        }
+      }}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: 20,
+        height: 20,
+        padding: 0,
+        flexShrink: 0,
+        border: `1px solid ${cssVar('border')}`,
+        borderRadius: 4,
+        background: cssVar('section-bg'),
+        color: cssVar('text'),
+        cursor: 'pointer',
+      }}
+    >
+      {copiedError ? <Check size={12} strokeWidth={2.2} /> : <Copy size={12} strokeWidth={2} />}
+    </button>
+  ) : null;
+
   const shellCategory = pluginHudCategory(def);
   const shellEl = (
     <ToolHudShell
@@ -1553,12 +1761,14 @@ export function PluginHud() {
       toolId={`plugin-${def.id}`}
       title={editingId ? `Edit ${def.name}` : def.name}
       verticalWidth={needsWiderHud ? 256 : undefined}
+      autoHeight
       phoneHeaderSlot={phoneHeaderSlot}
       onSubmit={commit}
       onClose={close}
       onReset={!editingId ? () => usePluginToolStore.getState().open(def.id) : undefined}
       closeLabel="Cancel"
-      error={error}
+      error={displayError}
+      errorActions={copyErrorBtn}
     >
       <PluginHudBody
         def={def}
@@ -1566,6 +1776,8 @@ export function PluginHud() {
         pickMode={pickMode}
         circleMode={circleMode}
         helperLineCount={helperLines.length}
+        phoneHeaderInputId={primaryTabInput?.id ?? null}
+        previewBusy={previewBusy}
         setValue={setValue}
         setCircleMode={setCircleMode}
         startPickingPlane={startPickingPlane}

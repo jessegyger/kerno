@@ -5,7 +5,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { useRevolveStore } from '../solid/revolveSession';
 import { useMoveStore } from '../solid/moveSession';
-import { useCombineStore } from '../solid/combineSession';
 import { usePatternRectStore } from '../solid/patternRectSession';
 import { usePatternCircStore } from '../solid/patternCircSession';
 import { usePatternPathStore } from '../solid/patternPathSession';
@@ -30,7 +29,6 @@ import { useAlignStore } from '../solid/alignSession';
 import { useOverhangStore } from '../print/overhangAnalysis';
 import { RevolveHud } from './RevolveHud';
 import { MoveHud } from './MoveHud';
-import { CombineHud } from './CombineHud';
 import { PatternRectHud } from './PatternRectHud';
 import { PatternCircHud } from './PatternCircHud';
 import { PatternPathHud } from './PatternPathHud';
@@ -230,34 +228,36 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('gcad-hud-segmented-connected');
   });
 
-  it('renders CombineHud with numbered steps, missing-step state, and connected Operation toggle', () => {
+  it('renders built-in Combine plugin HUD with numbered steps, Cut Clearance presets, and connected Operation toggle', () => {
     const html = renderWithStoreState(
-      useCombineStore,
+      usePluginToolStore,
       {
         active: true,
-        committing: false,
-        pick: 'tool',
-        operation: 'cut',
-        targetBodies: ['body_1'],
-        toolBodies: [],
-        keepTools: false,
-        clearanceEnabled: true,
-        clearance: '0.2',
-        clearanceScope: 'all',
-        clearanceFaces: [],
+        pluginId: 'combine',
+        editingId: null,
+        values: {
+          target: { bodyId: 'body_1', origin: [0, 0, 0], normal: [0, 0, 1], x: [1, 0, 0], y: [0, 1, 0] },
+          tools: [],
+          operation: 'cut',
+          keepTools: false,
+          clearanceEnabled: true,
+          clearance: '0.2',
+          clearanceScope: 'all',
+          clearanceFaces: [],
+        },
+        pickMode: { kind: 'bodies', inputId: 'tools' },
+        activeGizmoInputId: null,
         error: null,
       },
-      () => renderToStaticMarkup(<CombineHud />),
+      () => renderToStaticMarkup(<PluginHud />),
     );
     expect(html).toContain('Combine');
-    expect(html).toContain('aria-label="Combine selection step"');
-    expect(html).toContain('Select tools');
+    expect(html).toContain('Tool Bodies');
     expect(html).toContain('data-step-state="done"');
     expect(html).toContain('data-step-state="active"');
-    expect(html).toContain('aria-required="true"');
     expect(html).toContain('Operation');
     expect(html).toContain('gcad-hud-segmented-connected');
-    expect(html).toContain('Clearance');
+    expect(html).toContain('Cut Clearance');
     expect(html).toContain('All Faces');
     expect(html).toContain('Pick Faces');
   });
