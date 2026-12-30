@@ -73,7 +73,6 @@ export interface ToolGestureHost {
   /** The section analysis forward/backward arrows, when Section Analysis is open. */
   sectionArrows?: ExtrudeArrow[];
   /** The shell thickness arrow, when Shell is open. */
-  shellArrows?: ExtrudeArrow[];
   /** The scale factor / distance arrow, when Scale is open. */
   scaleArrows?: ExtrudeArrow[];
   draftAngleGizmo?: AngleGizmoHandle | null;

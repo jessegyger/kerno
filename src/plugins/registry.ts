@@ -15,6 +15,7 @@ import { SAMPLE_BOX_PLUGIN_ID, SAMPLE_BOX_PLUGIN_SOURCE } from './sampleBoxPlugi
 import { SAMPLE_COIL_PLUGIN_ID, SAMPLE_COIL_PLUGIN_SOURCE } from './sampleCoilPlugin';
 import { SAMPLE_CYLINDER_PLUGIN_ID, SAMPLE_CYLINDER_PLUGIN_SOURCE } from './sampleCylinderPlugin';
 import { SAMPLE_PIPE_PLUGIN_ID, SAMPLE_PIPE_PLUGIN_SOURCE } from './samplePipePlugin';
+import { SAMPLE_SHELL_PLUGIN_ID, SAMPLE_SHELL_PLUGIN_SOURCE } from './sampleShellPlugin';
 import { SAMPLE_SPHERE_PLUGIN_ID, SAMPLE_SPHERE_PLUGIN_SOURCE } from './sampleSpherePlugin';
 import { SAMPLE_TORUS_PLUGIN_ID, SAMPLE_TORUS_PLUGIN_SOURCE } from './sampleTorusPlugin';
 import { setPluginDefLookup, usePluginToolStore } from './session';
@@ -174,11 +175,34 @@ function PipePluginIcon() {
   );
 }
 
+function ShellPluginIcon() {
+  return React.createElement(
+    'svg',
+    { width: 18, height: 18, viewBox: '0 0 16 16', 'aria-hidden': 'true' },
+    React.createElement('path', {
+      d: 'M3 6.2 8 3.6 13 6.2 13 12.2 8 14.6 3 12.2 Z',
+      fill: 'currentColor',
+      fillOpacity: 0.12,
+      stroke: 'currentColor',
+      strokeWidth: 1.2,
+      strokeLinejoin: 'round',
+    }),
+    React.createElement('path', {
+      d: 'M5.2 7.2 8 5.8 10.8 7.2 10.8 11.2 8 12.6 5.2 11.2 Z',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.15,
+      strokeLinejoin: 'round',
+    }),
+  );
+}
+
 const BUILTIN_PRIMITIVE_IDS = new Set([
   SAMPLE_BOX_PLUGIN_ID,
   SAMPLE_COIL_PLUGIN_ID,
   SAMPLE_CYLINDER_PLUGIN_ID,
   SAMPLE_PIPE_PLUGIN_ID,
+  SAMPLE_SHELL_PLUGIN_ID,
   SAMPLE_SPHERE_PLUGIN_ID,
   SAMPLE_TORUS_PLUGIN_ID,
 ]);
@@ -199,6 +223,7 @@ function iconForPlugin(pluginId: string, iconSvg?: string): React.ReactElement {
   if (pluginId === SAMPLE_TORUS_PLUGIN_ID) return React.createElement(TorusPluginIcon);
   if (pluginId === SAMPLE_COIL_PLUGIN_ID) return React.createElement(CoilPluginIcon);
   if (pluginId === SAMPLE_PIPE_PLUGIN_ID) return React.createElement(PipePluginIcon);
+  if (pluginId === SAMPLE_SHELL_PLUGIN_ID) return React.createElement(ShellPluginIcon);
   if (iconSvg && iconSvg.trim().startsWith('<svg') && !/<script/i.test(iconSvg)) {
     return React.createElement('span', {
       style: { display: 'inline-flex', width: 18, height: 18, alignItems: 'center', justifyContent: 'center' },
@@ -213,6 +238,7 @@ const DEFAULT_BUILTIN_SOURCES: Record<string, string> = {
   [SAMPLE_COIL_PLUGIN_ID]: SAMPLE_COIL_PLUGIN_SOURCE,
   [SAMPLE_CYLINDER_PLUGIN_ID]: SAMPLE_CYLINDER_PLUGIN_SOURCE,
   [SAMPLE_PIPE_PLUGIN_ID]: SAMPLE_PIPE_PLUGIN_SOURCE,
+  [SAMPLE_SHELL_PLUGIN_ID]: SAMPLE_SHELL_PLUGIN_SOURCE,
   [SAMPLE_SPHERE_PLUGIN_ID]: SAMPLE_SPHERE_PLUGIN_SOURCE,
   [SAMPLE_TORUS_PLUGIN_ID]: SAMPLE_TORUS_PLUGIN_SOURCE,
 };
@@ -227,6 +253,7 @@ function featureTypeForPlugin(pluginId: string): string {
   if (pluginId === SAMPLE_COIL_PLUGIN_ID) return 'solid.coil';
   if (pluginId === SAMPLE_CYLINDER_PLUGIN_ID) return 'solid.cylinder';
   if (pluginId === SAMPLE_PIPE_PLUGIN_ID) return 'solid.pipe';
+  if (pluginId === SAMPLE_SHELL_PLUGIN_ID) return 'solid.shell';
   if (pluginId === SAMPLE_SPHERE_PLUGIN_ID) return 'solid.sphere';
   if (pluginId === SAMPLE_TORUS_PLUGIN_ID) return 'solid.torus';
   return 'plugin.feature';
@@ -238,6 +265,7 @@ function buildDefaultRecords(): StoredPluginRecord[] {
     { source: SAMPLE_COIL_PLUGIN_SOURCE, fileName: 'coil.plugin.js' },
     { source: SAMPLE_CYLINDER_PLUGIN_SOURCE, fileName: 'cylinder.plugin.js' },
     { source: SAMPLE_PIPE_PLUGIN_SOURCE, fileName: 'pipe.plugin.js' },
+    { source: SAMPLE_SHELL_PLUGIN_SOURCE, fileName: 'shell.plugin.js' },
     { source: SAMPLE_SPHERE_PLUGIN_SOURCE, fileName: 'sphere.plugin.js' },
     { source: SAMPLE_TORUS_PLUGIN_SOURCE, fileName: 'torus.plugin.js' },
   ];
@@ -278,7 +306,8 @@ function syncRegisteredToolsAndWorker(records: readonly StoredPluginRecord[]): v
         id: tid,
         label: def.name,
         section: def.category || 'Plugins',
-        family: 'primitives',
+        family: def.category === 'Solid' ? 'solid' : 'primitives',
+        pluginId: def.id,
         icon: iconForPlugin(def.id, def.iconSvg),
         start: () => usePluginToolStore.getState().open(def.id),
         featureType: featureTypeForPlugin(def.id),

@@ -38,6 +38,7 @@ import { defaultPluginInputValues } from './loader';
 import type {
   KernoPluginDef,
   PluginAngleInputDef,
+  PluginBodyValue,
   PluginFaceValue,
   PluginLengthInputDef,
   PluginNumberInputDef,
@@ -71,6 +72,8 @@ export type PluginPickMode =
       tangentCurves: TangentCurve2D[];
     }
   | { kind: 'face'; inputId: string }
+  | { kind: 'faces'; inputId: string; sameBody?: boolean }
+  | { kind: 'body'; inputId: string }
   | { kind: 'path'; inputId: string }
   | { kind: 'helper-line'; returnPickMode: PluginPickMode; planeInputId?: string; startPoint: PluginVec3 | null }
   | null;
@@ -79,13 +82,14 @@ export interface PluginToolState {
   active: boolean;
   pluginId: string | null;
   editingId: string | null;
-  editingLegacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | null;
+  editingLegacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | null;
   values: Record<string, unknown>;
   pickMode: PluginPickMode;
   circleMode: PluginCircleDrawMode;
   hoverPlane: SphereHoverPlane | null;
   hoverPoint: SphereHoverCenter | null;
   hoverPath: PluginPathValue | null;
+  hoverBodyId: string | null;
   hoveredTangentCurve: TangentCurve2D | null;
   helperLines: { a: PluginVec3; b: PluginVec3 }[];
   showOriginPicker: boolean;
@@ -102,6 +106,7 @@ export interface PluginToolState {
   setHoverPlane: (hover: SphereHoverPlane | null) => void;
   setHoverPoint: (hover: SphereHoverCenter | null) => void;
   setHoverPath: (hover: PluginPathValue | null) => void;
+  setHoverBodyId: (bodyId: string | null) => void;
   setHoveredTangentCurve: (curve: TangentCurve2D | null) => void;
   startPickingPath: (inputId: string) => void;
   pickPath: (path: PluginPathValue) => void;
@@ -122,6 +127,12 @@ export interface PluginToolState {
   startPickingFace: (inputId: string) => void;
   pickFace: (face: PluginFaceValue) => void;
   clearFace: (inputId: string) => void;
+  startPickingFaces: (inputId: string, sameBody?: boolean) => void;
+  toggleFace: (inputId: string, face: PluginFaceValue, sameBody?: boolean) => void;
+  clearFaces: (inputId: string) => void;
+  startPickingBody: (inputId: string) => void;
+  pickBody: (inputId: string, body: PluginBodyValue) => void;
+  clearBody: (inputId: string) => void;
   startHelperLine: (planeInputId?: string) => void;
   placeHelperLinePoint: (point: PluginVec3) => void;
   cancelHelperLine: () => boolean;
@@ -199,6 +210,48 @@ export function activePluginPlane(
   return null;
 }
 
+export function isPluginInputVisible(
+  inp: KernoPluginDef['inputs'][number],
+  values: Record<string, unknown>,
+): boolean {
+  if ('visibleWhen' in inp && inp.visibleWhen) {
+    return values[inp.visibleWhen.inputId] === inp.visibleWhen.equals;
+  }
+  return true;
+}
+
+export function bodyValueForSolidId(bodyId: string): PluginBodyValue {
+  const solid = useKernelStore.getState().solids.find((s) => s.bodyId === bodyId);
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  if (solid) {
+    for (const face of solid.faces) {
+      const pos = face.positions;
+      for (let i = 0; i + 2 < pos.length; i += 3) {
+        const x = pos[i]!;
+        const y = pos[i + 1]!;
+        const z = pos[i + 2]!;
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (z < minZ) minZ = z;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+        if (z > maxZ) maxZ = z;
+      }
+    }
+  }
+  const origin: PluginVec3 = Number.isFinite(minX)
+    ? [(minX + maxX) * 0.5, (minY + maxY) * 0.5, maxZ]
+    : [0, 0, 0];
+  return {
+    bodyId,
+    origin,
+    normal: [0, 0, 1],
+    x: [1, 0, 0],
+    y: [0, 1, 0],
+  };
+}
+
 export function activePluginGizmoFrame(
   def: KernoPluginDef,
   values: Record<string, unknown>,
@@ -206,6 +259,7 @@ export function activePluginGizmoFrame(
   const plane = activePluginPlane(def, values);
   let pointVal: PluginPointValue | null = null;
   for (const inp of def.inputs) {
+    if (!isPluginInputVisible(inp, values)) continue;
     if (inp.type === 'point') {
       const pt = values[inp.id] as PluginPointValue | null | undefined;
       if (pt && Array.isArray(pt.point)) {
@@ -223,10 +277,24 @@ export function activePluginGizmoFrame(
     };
   }
   for (const inp of def.inputs) {
+    if (!isPluginInputVisible(inp, values)) continue;
     if (inp.type === 'face') {
       const f = values[inp.id] as PluginFaceValue | null | undefined;
       if (f && Array.isArray(f.origin) && Array.isArray(f.normal)) {
         return { origin: f.origin, x: f.x, y: f.y, normal: f.normal };
+      }
+    }
+    if (inp.type === 'faces') {
+      const list = values[inp.id] as PluginFaceValue[] | null | undefined;
+      const f = Array.isArray(list) ? list[0] : null;
+      if (f && Array.isArray(f.origin) && Array.isArray(f.normal)) {
+        return { origin: f.origin, x: f.x, y: f.y, normal: f.normal };
+      }
+    }
+    if (inp.type === 'body') {
+      const b = values[inp.id] as PluginBodyValue | null | undefined;
+      if (b && Array.isArray(b.origin) && Array.isArray(b.normal)) {
+        return { origin: b.origin, x: b.x, y: b.y, normal: b.normal };
       }
     }
   }
@@ -238,6 +306,7 @@ function nextRequiredPickMode(
   values: Record<string, unknown>,
 ): PluginPickMode {
   for (const inp of def.inputs) {
+    if (!isPluginInputVisible(inp, values)) continue;
     if (inp.type === 'plane' && !inp.optional && !values[inp.id]) {
       return { kind: 'plane', inputId: inp.id };
     }
@@ -246,6 +315,15 @@ function nextRequiredPickMode(
     }
     if (inp.type === 'face' && !inp.optional && !values[inp.id]) {
       return { kind: 'face', inputId: inp.id };
+    }
+    if (inp.type === 'faces' && !inp.optional) {
+      const list = values[inp.id];
+      if (!Array.isArray(list) || list.length === 0) {
+        return { kind: 'faces', inputId: inp.id, sameBody: inp.sameBody };
+      }
+    }
+    if (inp.type === 'body' && !inp.optional && !values[inp.id]) {
+      return { kind: 'body', inputId: inp.id };
     }
     if (inp.type === 'path' && !inp.optional && !values[inp.id]) {
       return { kind: 'path', inputId: inp.id };
@@ -257,9 +335,14 @@ function nextRequiredPickMode(
 function serializePluginValues(
   def: KernoPluginDef,
   values: Record<string, unknown>,
-): { stored: Record<string, unknown>; faceRefs: Record<string, TopoRef> } {
+): {
+  stored: Record<string, unknown>;
+  faceRefs: Record<string, TopoRef>;
+  facesRefs: Record<string, TopoRef[]>;
+} {
   const stored: Record<string, unknown> = {};
   const faceRefs: Record<string, TopoRef> = {};
+  const facesRefs: Record<string, TopoRef[]> = {};
   for (const inp of def.inputs) {
     const raw = values[inp.id];
     if (inp.type === 'length') {
@@ -281,6 +364,18 @@ function serializePluginValues(
       } else {
         stored[inp.id] = null;
       }
+    } else if (inp.type === 'faces') {
+      const list = Array.isArray(raw) ? (raw as PluginFaceValue[]) : [];
+      stored[inp.id] = list.map((f) => ({
+        bodyId: f.bodyId,
+        faceName: f.faceName,
+        origin: f.origin,
+        normal: f.normal,
+        x: f.x,
+        y: f.y,
+      }));
+      const refsList = list.map((f) => f.faceRef).filter((r): r is TopoRef => Boolean(r));
+      if (refsList.length > 0) facesRefs[inp.id] = refsList;
     } else if (inp.type === 'plane') {
       const p = raw as PluginPlaneValue | null | undefined;
       if (p) {
@@ -306,7 +401,7 @@ function serializePluginValues(
       stored[inp.id] = raw;
     }
   }
-  return { stored, faceRefs };
+  return { stored, faceRefs, facesRefs };
 }
 
 function hydrateValuesFromFeature(
@@ -336,6 +431,15 @@ function hydrateValuesFromFeature(
           ? (refEntry as TopoRef)
           : undefined;
       out[inp.id] = obj ? { ...obj, ...(faceRef ? { faceRef } : {}) } : null;
+    } else if (inp.type === 'faces') {
+      const list = Array.isArray(raw) ? (raw as Record<string, unknown>[]) : [];
+      const refEntry = feature.refs[`faces:${inp.id}`];
+      const refList = Array.isArray(refEntry) ? refEntry : refEntry ? [refEntry] : [];
+      out[inp.id] = list.map((obj, idx) => {
+        const r = refList[idx];
+        const faceRef = r && r.kind === 'topo' ? (r as TopoRef) : undefined;
+        return { ...obj, ...(faceRef ? { faceRef } : {}) };
+      });
     } else {
       out[inp.id] = raw;
     }
@@ -350,14 +454,22 @@ function buildPreviewDoc(
   editingId: string | null,
 ): DocumentModel | null {
   for (const inp of def.inputs) {
-    if ((inp.type === 'face' || inp.type === 'plane' || inp.type === 'point' || inp.type === 'path') && !inp.optional && !values[inp.id]) {
+    if (!isPluginInputVisible(inp, values)) continue;
+    if ((inp.type === 'face' || inp.type === 'body' || inp.type === 'plane' || inp.type === 'point' || inp.type === 'path') && !inp.optional && !values[inp.id]) {
       return null;
     }
+    if (inp.type === 'faces' && !inp.optional) {
+      const list = values[inp.id];
+      if (!Array.isArray(list) || list.length === 0) return null;
+    }
   }
-  const { stored, faceRefs } = serializePluginValues(def, values);
-  const refs: Record<string, TopoRef> = {};
+  const { stored, faceRefs, facesRefs } = serializePluginValues(def, values);
+  const refs: Record<string, TopoRef | TopoRef[]> = {};
   for (const [k, ref] of Object.entries(faceRefs)) {
     refs[`face:${k}`] = ref;
+  }
+  for (const [k, list] of Object.entries(facesRefs)) {
+    refs[`faces:${k}`] = list;
   }
   const previewFeature: FeatureNode = {
     id: editingId ?? PREVIEW_FEATURE_ID,
@@ -472,6 +584,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
   hoverPlane: null,
   hoverPoint: null,
   hoverPath: null,
+  hoverBodyId: null,
   hoveredTangentCurve: null,
   helperLines: [],
   showOriginPicker: false,
@@ -485,7 +598,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     if (get().active) get().close();
     clearHeldPrimitivePreview('plugin');
     clearPrimitiveHelperLines();
-    activateTool('pluginTool');
+    activateTool('pluginTool', def.category || 'Primitives');
     const values = defaultPluginInputValues(def);
     const pickMode = nextRequiredPickMode(def, values);
     const defaultGizmo = getPluginGizmoArrowInputs(def).find((i) => i.gizmo === 'normal' || i.gizmo === 'arrow') ?? getPluginGizmoArrowInputs(def)[0] ?? null;
@@ -511,7 +624,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
 
   edit: (feature) => {
     let pluginId = typeof feature.params.pluginId === 'string' ? feature.params.pluginId : '';
-    let legacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | null = null;
+    let legacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | null = null;
     if (!pluginId && feature.type === 'solid.box') {
       pluginId = 'box';
       legacyType = 'solid.box';
@@ -530,13 +643,16 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     } else if (!pluginId && feature.type === 'solid.pipe') {
       pluginId = 'pipe';
       legacyType = 'solid.pipe';
+    } else if (!pluginId && feature.type === 'solid.shell') {
+      pluginId = 'shell';
+      legacyType = 'solid.shell';
     }
     if (pluginId === 'sample-box') pluginId = 'box';
     const def = pluginDefLookup(pluginId);
     if (!def) return;
     if (get().active) get().close();
     clearHeldPrimitivePreview('plugin');
-    activateTool('pluginTool');
+    activateTool('pluginTool', def.category || 'Primitives');
     useKernelStore.getState().holdSolidsForEdit();
     rollBeforeFeature(feature.id);
     const exprStr = (raw: unknown, fallback: string) =>
@@ -623,7 +739,34 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
                       wallThickness: exprStr(feature.params.wallThickness, '2'),
                       operation: String(feature.params.operation ?? 'new_body'),
                     }
-                  : hydrateValuesFromFeature(def, feature);
+                  : legacyType === 'solid.shell'
+                    ? (() => {
+                        const rawRefs = Array.isArray(feature.refs.openings)
+                          ? feature.refs.openings
+                          : feature.refs.openings
+                            ? [feature.refs.openings]
+                            : [];
+                        const hydratedFaces = rawRefs
+                          .filter((r): r is TopoRef => r.kind === 'topo')
+                          .map((r) => ({
+                            bodyId: r.body,
+                            faceName: r.name,
+                            origin: r.signature.centroid as PluginVec3,
+                            normal: [0, 0, 1] as PluginVec3,
+                            x: [1, 0, 0] as PluginVec3,
+                            y: [0, 1, 0] as PluginVec3,
+                            faceRef: r,
+                          }));
+                        const bodyParam = typeof feature.params.body === 'string' ? feature.params.body : '';
+                        const isBodyMode = hydratedFaces.length === 0 && Boolean(bodyParam);
+                        return {
+                          mode: isBodyMode ? 'body' : 'faces',
+                          faces: hydratedFaces,
+                          body: isBodyMode ? bodyValueForSolidId(bodyParam) : null,
+                          thickness: exprStr(feature.params.thickness, '2'),
+                        };
+                      })()
+                    : hydrateValuesFromFeature(def, feature);
     const defaultGizmo = getPluginGizmoArrowInputs(def).find((i) => i.gizmo === 'normal' || i.gizmo === 'arrow') ?? getPluginGizmoArrowInputs(def)[0] ?? null;
     set({
       active: true,
@@ -677,11 +820,30 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     const def = getActivePluginDef(state);
     const nextOpChosen = inputId === 'operation' ? true : state.operationChosen;
     let nextValues: Record<string, unknown> = { ...state.values, [inputId]: value };
-    if (def && inputId !== 'operation' && state.pickMode === null) {
-      nextValues = maybeAutoOperation(def, nextValues, nextOpChosen);
+    let nextPick = state.pickMode;
+    if (def) {
+      // If a select/boolean changed visibility of placement inputs (e.g. Shell Faces ↔ Body),
+      // auto-select sole body when entering body mode, and recompute pickMode cleanly.
+      const changedDef = def.inputs.find((i) => i.id === inputId);
+      if (changedDef && (changedDef.type === 'select' || changedDef.type === 'boolean')) {
+        for (const inp of def.inputs) {
+          if (inp.type === 'body' && isPluginInputVisible(inp, nextValues) && !nextValues[inp.id]) {
+            const solids = useKernelStore.getState().solids;
+            if (solids.length === 1) {
+              nextValues = { ...nextValues, [inp.id]: bodyValueForSolidId(solids[0]!.bodyId) };
+            }
+          }
+        }
+        nextPick = nextRequiredPickMode(def, nextValues);
+      }
+      if (inputId !== 'operation' && nextPick === null) {
+        nextValues = maybeAutoOperation(def, nextValues, nextOpChosen);
+      }
     }
     set({
       values: nextValues,
+      pickMode: nextPick,
+      hoverBodyId: null,
       operationChosen: nextOpChosen,
       ...(source === 'drag' ? { activeGizmoInputId: inputId } : {}),
       error: null,
@@ -689,7 +851,11 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     if (source === 'drag') {
       requestDragFocus(`plugin-${inputId}`);
     }
-    schedulePluginPreview();
+    if (nextPick === null) {
+      schedulePluginPreview();
+    } else {
+      useKernelStore.getState().clearPreview();
+    }
   },
 
   setActiveGizmoInputId: (activeGizmoInputId) => set({ activeGizmoInputId }),
@@ -697,6 +863,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
   setHoverPlane: (hoverPlane) => set({ hoverPlane }),
   setHoverPoint: (hoverPoint) => set({ hoverPoint }),
   setHoverPath: (hoverPath) => set({ hoverPath }),
+  setHoverBodyId: (hoverBodyId) => set({ hoverBodyId }),
   setHoveredTangentCurve: (hoveredTangentCurve) => set({ hoveredTangentCurve }),
 
   startPickingPath: (inputId) => {
@@ -1094,6 +1261,89 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     schedulePluginPreview();
   },
 
+  startPickingFaces: (inputId, sameBody) => {
+    set({
+      pickMode: { kind: 'faces', inputId, sameBody },
+      showOriginPicker: false,
+      error: null,
+    });
+  },
+
+  toggleFace: (inputId, face, sameBody) => {
+    const state = get();
+    const def = getActivePluginDef(state);
+    if (!def) return;
+    const prev = Array.isArray(state.values[inputId])
+      ? (state.values[inputId] as PluginFaceValue[])
+      : [];
+    const exists = prev.some((f) => f.bodyId === face.bodyId && f.faceName === face.faceName);
+    let nextList: PluginFaceValue[];
+    if (exists) {
+      nextList = prev.filter((f) => !(f.bodyId === face.bodyId && f.faceName === face.faceName));
+    } else if (sameBody && prev.length > 0 && prev[0]!.bodyId !== face.bodyId) {
+      nextList = [face];
+    } else {
+      nextList = [...prev, face];
+    }
+    const nextValues = { ...state.values, [inputId]: nextList };
+    const nextPick = nextRequiredPickMode(def, nextValues);
+    set({
+      values: nextValues,
+      pickMode: nextPick,
+      showOriginPicker: nextPick?.kind === 'plane',
+      error: null,
+    });
+    schedulePluginPreview();
+  },
+
+  clearFaces: (inputId) => {
+    const state = get();
+    const def = getActivePluginDef(state);
+    const inp = def?.inputs.find((i) => i.id === inputId);
+    set({
+      values: { ...state.values, [inputId]: [] },
+      pickMode: { kind: 'faces', inputId, sameBody: inp?.type === 'faces' ? inp.sameBody : undefined },
+      error: null,
+    });
+    useKernelStore.getState().clearPreview();
+  },
+
+  startPickingBody: (inputId) => {
+    set({
+      pickMode: { kind: 'body', inputId },
+      hoverBodyId: null,
+      showOriginPicker: false,
+      error: null,
+    });
+  },
+
+  pickBody: (inputId, body) => {
+    const state = get();
+    const def = getActivePluginDef(state);
+    if (!def) return;
+    const nextValues = { ...state.values, [inputId]: body };
+    const nextPick = nextRequiredPickMode(def, nextValues);
+    set({
+      values: nextValues,
+      pickMode: nextPick,
+      hoverBodyId: null,
+      showOriginPicker: nextPick?.kind === 'plane',
+      error: null,
+    });
+    schedulePluginPreview();
+  },
+
+  clearBody: (inputId) => {
+    const state = get();
+    set({
+      values: { ...state.values, [inputId]: null },
+      pickMode: { kind: 'body', inputId },
+      hoverBodyId: null,
+      error: null,
+    });
+    useKernelStore.getState().clearPreview();
+  },
+
   startHelperLine: (planeInputId) => {
     const state = get();
     if (!state.active) return;
@@ -1178,9 +1428,14 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     const ctx = parameterContext(doc);
 
     for (const inp of def.inputs) {
+      if (!isPluginInputVisible(inp, state.values)) continue;
       const raw = state.values[inp.id];
-      if ((inp.type === 'face' || inp.type === 'plane' || inp.type === 'point') && !inp.optional && !raw) {
+      if ((inp.type === 'face' || inp.type === 'body' || inp.type === 'plane' || inp.type === 'point' || inp.type === 'path') && !inp.optional && !raw) {
         set({ error: `Pick ${inp.label} first.` });
+        return false;
+      }
+      if (inp.type === 'faces' && !inp.optional && (!Array.isArray(raw) || raw.length === 0)) {
+        set({ error: `Pick at least one face for ${inp.label}.` });
         return false;
       }
       if (inp.type === 'length') {
@@ -1198,7 +1453,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       }
     }
 
-    const { stored, faceRefs } = serializePluginValues(def, state.values);
+    const { stored, faceRefs, facesRefs } = serializePluginValues(def, state.values);
     const editingId = state.editingId;
 
     if (previewTimer) {
@@ -1220,7 +1475,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
           type: 'feature.update',
           version: 1,
           params: {
-            featureId: editingId,
+            id: editingId,
             params: {
               diameter: toLengthExpression(String(state.values.diameter ?? '40')),
               center: centerVal?.point ?? [0, 0, 0],
@@ -1240,7 +1495,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
           type: 'feature.update',
           version: 1,
           params: {
-            featureId: editingId,
+            id: editingId,
             params: {
               diameter: toLengthExpression(String(state.values.diameter ?? '40')),
               height: toLengthExpression(String(state.values.height ?? '40')),
@@ -1261,7 +1516,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
           type: 'feature.update',
           version: 1,
           params: {
-            featureId: editingId,
+            id: editingId,
             params: {
               diameter: toLengthExpression(String(state.values.diameter ?? '40')),
               thickness: toLengthExpression(String(state.values.thickness ?? '10')),
@@ -1282,7 +1537,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
           type: 'feature.update',
           version: 1,
           params: {
-            featureId: editingId,
+            id: editingId,
             params: {
               diameter: toLengthExpression(String(state.values.diameter ?? '40')),
               height: toLengthExpression(String(state.values.height ?? '40')),
@@ -1307,7 +1562,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
           type: 'feature.update',
           version: 1,
           params: {
-            featureId: editingId,
+            id: editingId,
             params: {
               path: pathVal,
               sectionSize: toLengthExpression(String(state.values.sectionSize ?? '10')),
@@ -1321,6 +1576,28 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
             refs,
           },
         });
+      } else if (state.editingLegacyType === 'solid.shell') {
+        const isBodyMode = state.values.mode === 'body';
+        const bodyVal = state.values.body as PluginBodyValue | null | undefined;
+        const facesVal = Array.isArray(state.values.faces)
+          ? (state.values.faces as PluginFaceValue[])
+          : [];
+        const bodyId = isBodyMode ? (bodyVal?.bodyId ?? '') : (facesVal[0]?.bodyId ?? '');
+        const openings = isBodyMode
+          ? []
+          : facesVal.map((f) => f.faceRef).filter((r): r is TopoRef => Boolean(r));
+        useDocumentStore.getState().dispatch({
+          type: 'feature.update',
+          version: 1,
+          params: {
+            id: editingId,
+            params: {
+              thickness: toLengthExpression(String(state.values.thickness ?? '2')),
+              ...(bodyId ? { body: bodyId } : {}),
+            },
+            refs: { openings },
+          },
+        });
       } else if (state.editingLegacyType === 'solid.box') {
         const planeVal = state.values.plane as PluginPlaneValue | null;
         const cornerVal = state.values.corner as PluginPointValue | null;
@@ -1330,7 +1607,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
           type: 'feature.update',
           version: 1,
           params: {
-            featureId: editingId,
+            id: editingId,
             params: {
               length: toLengthExpression(String(state.values.length ?? '40')),
               width: toLengthExpression(String(state.values.width ?? '40')),
@@ -1344,15 +1621,18 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
           },
         });
       } else {
-        const refs: Record<string, TopoRef> = {};
+        const refs: Record<string, TopoRef | TopoRef[]> = {};
         for (const [k, ref] of Object.entries(faceRefs)) {
           refs[`face:${k}`] = ref;
+        }
+        for (const [k, list] of Object.entries(facesRefs)) {
+          refs[`faces:${k}`] = list;
         }
         useDocumentStore.getState().dispatch({
           type: 'feature.update',
           version: 1,
           params: {
-            featureId: editingId,
+            id: editingId,
             params: {
               pluginId: def.id,
               pluginVersion: def.version ?? '1.0.0',
@@ -1373,6 +1653,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
           pluginName: def.name,
           values: stored,
           ...(Object.keys(faceRefs).length > 0 ? { faceRefs } : {}),
+          ...(Object.keys(facesRefs).length > 0 ? { facesRefs } : {}),
         },
       });
     }

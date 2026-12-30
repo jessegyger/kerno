@@ -8,7 +8,7 @@ import type { CSSProperties } from 'react';
 import { cssVar } from './theme';
 import { HUD_BOTTOM } from './chromeLayout';
 
-export type HudCategory = 'solid' | 'primitives' | 'sketch' | 'constraints' | 'construction' | 'analysis';
+export type HudCategory = 'solid' | 'primitives' | 'plugins' | 'sketch' | 'constraints' | 'construction' | 'analysis';
 
 export function hudAccent(category: HudCategory): string {
   return cssVar(`palette-${category}`);

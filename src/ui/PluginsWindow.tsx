@@ -41,7 +41,7 @@ import { ToolHudShell } from './ToolHudShell';
 
 function PluginsGlyph({ size = 14 }: { size?: number }) {
   return (
-    <span style={{ display: 'inline-flex', color: cssVar('palette-primitives') }}>
+    <span style={{ display: 'inline-flex', color: cssVar('palette-plugins') }}>
       <Puzzle size={size} strokeWidth={1.8} />
     </span>
   );
@@ -261,7 +261,7 @@ export function PluginsWindow() {
               checked={rec.enabled}
               onChange={(e) => togglePlugin(rec.id, e.target.checked)}
               title={rec.enabled ? 'Disable plugin' : 'Enable plugin'}
-              style={{ cursor: 'pointer', accentColor: '#34d399', flexShrink: 0 }}
+              style={{ cursor: 'pointer', accentColor: cssVar('palette-plugins'), flexShrink: 0 }}
             />
             <span style={{ fontSize: 12.5, fontWeight: 600, color: cssVar('text'), whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {rec.name}
@@ -340,7 +340,7 @@ export function PluginsWindow() {
 
   return (
     <ToolHudShell
-      category="primitives"
+      category="plugins"
       toolId="plugins-window"
       title="Plugins"
       icon={<PluginsGlyph />}
@@ -386,7 +386,7 @@ export function PluginsWindow() {
           height: '100%',
           minHeight: 0,
           position: 'relative',
-          outline: dragOver ? '2px dashed #34d399' : 'none',
+          outline: dragOver ? `2px dashed ${cssVar('palette-plugins')}` : 'none',
           outlineOffset: -2,
           borderRadius: 8,
         }}
@@ -486,7 +486,7 @@ export function PluginsWindow() {
               style={secondaryBtnStyle}
               title="Copy the exact Kerno Plugin API spec to paste into ChatGPT / Claude / Gemini"
             >
-              {copiedSpec ? <Check size={12} color="#34d399" /> : <Sparkles size={12} />}
+              {copiedSpec ? <Check size={12} color={cssVar('palette-plugins')} /> : <Sparkles size={12} />}
               {copiedSpec ? 'Copied!' : 'AI Spec'}
             </button>
 
@@ -642,7 +642,7 @@ export function PluginsWindow() {
                           style={{
                             fontSize: 12,
                             fontWeight: 700,
-                            color: '#34d399',
+                            color: cssVar('palette-plugins'),
                             fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
                           }}
                         >
@@ -755,9 +755,9 @@ const primaryBtnStyle: CSSProperties = {
   height: 26,
   padding: '0 10px',
   borderRadius: 6,
-  border: '1px solid rgba(52, 211, 153, 0.45)',
-  background: 'rgba(52, 211, 153, 0.16)',
-  color: '#34d399',
+  border: `1px solid color-mix(in srgb, ${cssVar('palette-plugins')} 45%, transparent)`,
+  background: `color-mix(in srgb, ${cssVar('palette-plugins')} 16%, transparent)`,
+  color: cssVar('palette-plugins'),
   fontSize: 11.5,
   fontWeight: 600,
   cursor: 'pointer',
@@ -797,8 +797,8 @@ function tabBtnStyle(active: boolean): CSSProperties {
     padding: '0 9px',
     borderRadius: 5,
     border: 'none',
-    background: active ? 'rgba(52, 211, 153, 0.18)' : 'transparent',
-    color: active ? '#34d399' : cssVar('text-muted'),
+    background: active ? `color-mix(in srgb, ${cssVar('palette-plugins')} 18%, transparent)` : 'transparent',
+    color: active ? cssVar('palette-plugins') : cssVar('text-muted'),
     fontSize: 11.5,
     fontWeight: active ? 600 : 500,
     cursor: 'pointer',
@@ -858,8 +858,8 @@ const builtInPillStyle: CSSProperties = {
   fontSize: 10,
   padding: '1px 5px',
   borderRadius: 4,
-  background: 'rgba(52, 211, 153, 0.14)',
-  color: '#34d399',
+  background: `color-mix(in srgb, ${cssVar('palette-plugins')} 14%, transparent)`,
+  color: cssVar('palette-plugins'),
   fontWeight: 600,
 };
 
@@ -890,7 +890,7 @@ const dropHintStyle: CSSProperties = {
   padding: '12px 14px',
   borderRadius: 7,
   border: `1px dashed ${cssVar('border-strong')}`,
-  background: 'rgba(52, 211, 153, 0.04)',
+  background: `color-mix(in srgb, ${cssVar('palette-plugins')} 5%, transparent)`,
   color: cssVar('text-muted'),
   fontSize: 11.5,
   textAlign: 'center',

@@ -4803,6 +4803,7 @@ export class SMLibKernelAdapter {
     thickness: number,
     openingNames: string[],
     featureId?: string,
+    options?: { straight?: boolean; angle?: number },
   ): { shape: ShapeHandle; nameTable: NameTable } {
     if (!this.smlib) throw new Error('Kernel not initialized');
     if (!(thickness > 0)) throw new Error('Shell thickness must be greater than zero.');
@@ -4813,6 +4814,185 @@ export class SMLibKernelAdapter {
       if (!face) throw new Error(`Shell could not find face '${name}'.`);
       openings.push(face);
     }
+
+    if (options?.straight && openings.length > 0) {
+      const limitDeg = Math.max(0, Math.min(90, Number(options.angle ?? 0) || 0));
+
+      // Corner Limit = 0°: pure straight-down pocket directly below each picked planar face.
+      if (limitDeg <= 0.5) {
+        const bb = part.bbox();
+        const diag =
+          Math.hypot(bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z) +
+          thickness +
+          10;
+        let current: SmlibPart = part;
+        for (const face of openings) {
+          if (!face.isPlanar) {
+            throw new Error('Straight-down shell requires planar faces.');
+          }
+          const n = face.normalAt();
+          const sketch = face.toSketch();
+          let inset;
+          try {
+            inset = sketch.offset(-thickness, { corners: 'sharp' });
+          } catch {
+            inset = sketch.offset(-thickness, { corners: 'round' });
+          }
+          const lift = thickness + 1;
+          const prism = inset
+            .moved(this.smlib.Pos(n.x * lift, n.y * lift, n.z * lift))
+            .extrude(diag + lift, { direction: [-n.x, -n.y, -n.z] });
+          const shiftedPart = part.moved(
+            this.smlib.Pos(n.x * thickness, n.y * thickness, n.z * thickness),
+          );
+          const cutter = prism.intersect(shiftedPart);
+          current = current.cut(cutter);
+        }
+        const named = featureId ? nameOwnedFaces(current, featureId, 'wall') : current;
+        return { shape: asShape(named), nameTable: indexPart(named) };
+      }
+
+      // Corner Limit > 0° (e.g. 45°): follow smooth curves & gentle turns up to `limitDeg`,
+      // and stop at sharp concave protrusions (e.g. 90° side pipes or wings) above `limitDeg`.
+      const openAll: FacesLike =
+        openings.length === 1 ? openings[0]! : (openings as unknown as FacesLike);
+      let fullShelled: SmlibPart;
+      try {
+        fullShelled = this.smlib.shell(part, thickness, openAll, { corners: 'sharp' });
+      } catch {
+        fullShelled = this.smlib.shell(part, thickness, openAll);
+      }
+
+      const allFaces = [...part.faces()];
+      const faceKey = (f: Face) => {
+        const c = f.center();
+        return `${Math.round(c.x * 100)},${Math.round(c.y * 100)},${Math.round(c.z * 100)},${Math.round(f.area * 10)}`;
+      };
+      const keyToIdx = new Map<string, number>();
+      allFaces.forEach((f, idx) => keyToIdx.set(faceKey(f), idx));
+
+      const adj: Array<Array<{ to: number; edge: ReturnType<SmlibPart['edges']>[number] }>> =
+        allFaces.map(() => []);
+      const concaveEdges: Array<{
+        a: number;
+        b: number;
+        edge: ReturnType<SmlibPart['edges']>[number];
+        turnDeg: number;
+      }> = [];
+
+      for (const edge of part.edges()) {
+        if (edge.isSeam) continue;
+        const ef = [...edge.faces()];
+        if (ef.length !== 2) continue;
+        const ia = keyToIdx.get(faceKey(ef[0]!));
+        const ib = keyToIdx.get(faceKey(ef[1]!));
+        if (ia === undefined || ib === undefined || ia === ib) continue;
+        adj[ia]!.push({ to: ib, edge });
+        adj[ib]!.push({ to: ia, edge });
+        if (edge.convexity === 'concave') {
+          let turnDeg = 0;
+          try {
+            turnDeg = Math.max(0, edge.dihedralAngle - 180);
+          } catch {
+            turnDeg = 0;
+          }
+          if (turnDeg > limitDeg) {
+            concaveEdges.push({ a: ia, b: ib, edge, turnDeg });
+          }
+        }
+      }
+
+      if (concaveEdges.length === 0) {
+        const named = featureId ? nameOwnedFaces(fullShelled, featureId, 'wall') : fullShelled;
+        return { shape: asShape(named), nameTable: indexPart(named) };
+      }
+
+      // BFS from picked opening faces to determine which side of each sharp concave edge
+      // belongs to the main body (smaller distance) vs the protruding branch (larger distance).
+      const dist = new Array<number>(allFaces.length).fill(Infinity);
+      const queue: number[] = [];
+      for (const f of openings) {
+        const idx = keyToIdx.get(faceKey(f));
+        if (idx !== undefined && dist[idx] === Infinity) {
+          dist[idx] = 0;
+          queue.push(idx);
+        }
+      }
+      for (let head = 0; head < queue.length; head += 1) {
+        const u = queue[head]!;
+        for (const { to } of adj[u]!) {
+          if (dist[to]! > dist[u]! + 1) {
+            dist[to] = dist[u]! + 1;
+            queue.push(to);
+          }
+        }
+      }
+
+      let cavity = part.cut(fullShelled);
+      const appliedPlanes: Array<{ n: [number, number, number]; d: number }> = [];
+      for (const { a, b, edge } of concaveEdges) {
+        const mainIdx = (dist[a] ?? Infinity) <= (dist[b] ?? Infinity) ? a : b;
+        const mainFace = allFaces[mainIdx]!;
+        // Average the main face's outward normal along the edge so curved junctions (e.g. sphere+pipe)
+        // produce a clean axial cut plane sealing off the protrusion.
+        const samples = [0.15, 0.4, 0.65, 0.85];
+        let nx = 0;
+        let ny = 0;
+        let nz = 0;
+        const pts: Array<{ x: number; y: number; z: number }> = [];
+        for (const t of samples) {
+          try {
+            const pt = edge.pointAt(t);
+            const fn = mainFace.normalAt(pt);
+            pts.push(pt);
+            nx += fn.x;
+            ny += fn.y;
+            nz += fn.z;
+          } catch {
+            /* skip degenerate sample */
+          }
+        }
+        const nLen = Math.hypot(nx, ny, nz);
+        if (nLen < 1e-6 || pts.length === 0) continue;
+        nx /= nLen;
+        ny /= nLen;
+        nz /= nLen;
+        // Anchor the plane at the innermost point along the junction, then shift inward by `thickness`.
+        let minProj = Infinity;
+        let anchor = pts[0]!;
+        for (const pt of pts) {
+          const proj = pt.x * nx + pt.y * ny + pt.z * nz;
+          if (proj < minProj) {
+            minProj = proj;
+            anchor = pt;
+          }
+        }
+        const cutD = minProj - thickness;
+        const dup = appliedPlanes.some(
+          (pl) =>
+            pl.n[0] * nx + pl.n[1] * ny + pl.n[2] * nz > 0.995 &&
+            Math.abs(pl.d - cutD) < 0.1,
+        );
+        if (dup) continue;
+        appliedPlanes.push({ n: [nx, ny, nz], d: cutD });
+        const cutOrigin: [number, number, number] = [
+          anchor.x - nx * thickness,
+          anchor.y - ny * thickness,
+          anchor.z - nz * thickness,
+        ];
+        try {
+          const cutPlane = new this.smlib.Plane(cutOrigin, null, [nx, ny, nz]);
+          cavity = cavity.split(cutPlane, 'below');
+        } catch {
+          /* plane did not intersect cavity */
+        }
+      }
+
+      const trimmed = part.cut(cavity);
+      const named = featureId ? nameOwnedFaces(trimmed, featureId, 'wall') : trimmed;
+      return { shape: asShape(named), nameTable: indexPart(named) };
+    }
+
     const open: FacesLike | null = openings.length === 0 ? null : openings.length === 1 ? openings[0] : (openings as unknown as FacesLike);
     let shelled: SmlibPart;
     try {

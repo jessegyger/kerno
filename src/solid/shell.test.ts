@@ -9,9 +9,12 @@ import { useKernelStore } from '../kernel/client';
 import { regenerateDocument } from '../kernel/regen';
 import '../kernel/features';
 import type { ToolGestureHost, ToolPointer } from '../sketch/gesture';
+import '../plugins/command';
+import { pluginGesture } from '../plugins/pluginGesture';
+import { usePluginStore } from '../plugins/registry';
+import { SAMPLE_SHELL_PLUGIN_ID } from '../plugins/sampleShellPlugin';
+import { getActivePluginDef, activePluginGizmoFrame, usePluginToolStore } from '../plugins/session';
 import './shell';
-import { shellGesture } from './shellGesture';
-import { useShellStore } from './shellSession';
 
 function boxDoc(): DocumentModel {
   const doc = createNewDocument();
@@ -93,40 +96,36 @@ describe('shell', () => {
     expect([...hollow.solids[0].nameTable.faces.keys()].some((name) => name.startsWith('shell_closed/'))).toBe(true);
   });
 
-  it('picks a face, sets the thickness, commits a solid, and undoes it', () => {
+  it('picks a face, sets the thickness, commits a solid, and undoes it', async () => {
+    await usePluginStore.getState().initPlugins();
     const probed = regenerateDocument(boxDoc(), adapter);
     const top = probed.solids[0].nameTable.faces.get('box/cap.end');
     expect(top).toBeTruthy();
     useDocumentStore.getState().reset(boxDoc());
-    useShellStore.getState().open();
-    useShellStore.getState().setThickness('2', 'type');
-    useShellStore.getState().toggleOpening({
+    usePluginToolStore.getState().open(SAMPLE_SHELL_PLUGIN_ID);
+    usePluginToolStore.getState().setValue('thickness', '2');
+    usePluginToolStore.getState().toggleFace('faces', {
       bodyId: 'body_main',
       faceName: 'box/cap.end',
       origin: top!.signature.centroid,
       normal: [0, 0, 1],
-      ref: {
-        kind: 'topo',
-        body: 'body_main',
-        name: 'box/cap.end',
-        signature: top!.signature,
-        policy: 'best',
-      },
-    });
-    useShellStore.getState().commit();
-    expect(useShellStore.getState().active).toBe(false);
+      x: [1, 0, 0],
+      y: [0, 1, 0],
+    }, true);
+    usePluginToolStore.getState().commit();
+    expect(usePluginToolStore.getState().active).toBe(false);
     const doc = useDocumentStore.getState().document;
-    const feature = doc.features.find((item) => item.type === 'solid.shell');
+    const feature = doc.features.find((item) => item.type === 'plugin.feature' && item.params.pluginId === SAMPLE_SHELL_PLUGIN_ID);
     expect(feature).toBeTruthy();
     const built = regenerateDocument(doc, adapter);
     const shell = built.features.find((item) => item.id === feature!.id);
-    expect(shell?.status).not.toBe('error');
+    expect(shell?.status, shell?.statusMessage).not.toBe('error');
     expect(shell?.statusMessage ?? '').toBe('');
     expect(built.solids).toHaveLength(1);
     expect(built.solids[0].volume).toBeGreaterThan(1000);
     expect(built.solids[0].volume).toBeLessThan(27000);
     useDocumentStore.getState().undo();
-    expect(useDocumentStore.getState().document.features.some((feature) => feature.type === 'solid.shell')).toBe(false);
+    expect(useDocumentStore.getState().document.features.some((f) => f.type === 'plugin.feature')).toBe(false);
   });
 
   function capCovers(geometry: THREE.BufferGeometry, x: number, y: number): boolean {
@@ -221,10 +220,10 @@ describe('shell', () => {
     cap.capGeometry?.dispose();
   });
 
-  it('body mode hovers the solid instead of one face', () => {
+  it('hovers solid faces while picking shell openings', async () => {
+    await usePluginStore.getState().initPlugins();
     useDocumentStore.getState().reset(boxDoc());
-    useShellStore.getState().open();
-    useShellStore.getState().setTarget('body');
+    usePluginToolStore.getState().open(SAMPLE_SHELL_PLUGIN_ID);
     const group = new THREE.Group();
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(20, 20));
     mesh.userData = { bodyId: 'body_main', faceName: 'box/cap.end', pickToken: 'top' };
@@ -240,31 +239,30 @@ describe('shell', () => {
       setCursor: () => {},
       hoverFace: (face: string | null) => hovered.push(face),
     } as unknown as ToolGestureHost;
-    expect(shellGesture.pointerMove!(pointer, host)).toBe(true);
-    expect(useShellStore.getState().hoveredBodyId).toBe('body_main');
-    expect(hovered).toEqual([null]);
-    useShellStore.getState().setTarget('face');
-    hovered.length = 0;
-    expect(shellGesture.pointerMove!(pointer, host)).toBe(true);
-    expect(useShellStore.getState().hoveredBodyId).toBeNull();
+    expect(pluginGesture.hoverPointerMove!(pointer, host)).toBe(true);
     expect(hovered).toEqual(['top']);
-    useShellStore.getState().close();
+    usePluginToolStore.getState().close();
   });
 
-  it('shells a whole body closed when the target is the body', () => {
-    useDocumentStore.getState().reset(boxDoc());
-    useShellStore.getState().open();
-    useShellStore.getState().setTarget('body');
-    useShellStore.getState().selectBody('body_main');
-    useShellStore.getState().setThickness('2', 'type');
-    expect(useShellStore.getState().openings).toEqual([]);
-    useShellStore.getState().commit();
-    const doc = useDocumentStore.getState().document;
-    const feature = doc.features.find((item) => item.type === 'solid.shell');
-    expect(feature).toBeTruthy();
-    expect(feature?.refs.openings ?? []).toEqual([]);
+  it('shells a whole body closed when openings are empty', () => {
+    const doc = {
+      ...boxDoc(),
+      features: [
+        ...boxDoc().features,
+        {
+          id: 'shell_closed_body',
+          type: 'solid.shell',
+          typeVersion: 1,
+          name: 'Shell',
+          suppressed: false,
+          params: { thickness: { expr: '2mm', unit: 'length' }, body: 'body_main' },
+          refs: { openings: [] },
+          status: 'ok' as const,
+        },
+      ],
+    };
     const built = regenerateDocument(doc, adapter);
-    const shell = built.features.find((item) => item.id === feature!.id);
+    const shell = built.features.find((item) => item.id === 'shell_closed_body');
     expect(shell?.status, shell?.statusMessage).not.toBe('error');
     expect(built.solids[0].volume).toBeCloseTo(27000 - 26 ** 3, 0);
   });
@@ -330,7 +328,8 @@ describe('shell', () => {
     expect(largeChamfer.part.shells().length).toBe(1);
   });
 
-  it('hides the arrow until a face is picked, then anchors it on the opening rim pointing inward', () => {
+  it('hides the gizmo frame until a face is picked, then anchors it on the picked face', async () => {
+    await usePluginStore.getState().initPlugins();
     const probed = regenerateDocument(boxDoc(), adapter);
     const top = probed.solids[0]!.nameTable.faces.get('box/cap.end');
     expect(top).toBeTruthy();
@@ -338,74 +337,125 @@ describe('shell', () => {
     useDocumentStore.getState().reset(boxDoc());
     useKernelStore.setState({ solids: probed.solids });
 
-    // Opening Shell in face mode with a sole body and no pre-selected face shows no arrow.
-    useShellStore.getState().open();
-    expect(useShellStore.getState().target).toBe('face');
-    expect(useShellStore.getState().bodyId).toBeNull();
-    expect(useShellStore.getState().anchor).toBeNull();
+    usePluginToolStore.getState().open(SAMPLE_SHELL_PLUGIN_ID);
+    const def = getActivePluginDef(usePluginToolStore.getState())!;
+    expect(usePluginToolStore.getState().pickMode?.kind).toBe('faces');
 
-    // Clicking the top face near the front edge (y = -15) places the arrow on that outer edge
-    // pointing inward (+Y) in the plane of the top face, with travel = thickness so the tail rides the inner rim.
-    useShellStore.getState().toggleOpening({
+    usePluginToolStore.getState().toggleFace('faces', {
       bodyId: 'body_main',
       faceName: 'box/cap.end',
-      origin: [3, -12, 15],
+      origin: [0, 0, 15],
       normal: [0, 0, 1],
-      ref: {
-        kind: 'topo',
-        body: 'body_main',
-        name: 'box/cap.end',
-        signature: top!.signature,
-        policy: 'best',
-      },
-    });
-    const anchor = useShellStore.getState().anchor;
-    expect(anchor).not.toBeNull();
-    expect(anchor!.origin[0]).toBeCloseTo(0, 3);
-    expect(anchor!.origin[1]).toBeCloseTo(-15, 3);
-    expect(anchor!.origin[2]).toBeCloseTo(15, 3);
-    expect(anchor!.direction[0]).toBeCloseTo(0, 3);
-    expect(anchor!.direction[1]).toBeCloseTo(1, 3);
-    expect(anchor!.direction[2]).toBeCloseTo(0, 3);
-    expect(anchor!.travel).toBeCloseTo(2, 3);
+      x: [1, 0, 0],
+      y: [0, 1, 0],
+    }, true);
+    expect(usePluginToolStore.getState().pickMode).toBeNull();
+    const frame = activePluginGizmoFrame(def, usePluginToolStore.getState().values);
+    expect(frame.origin[2]).toBeCloseTo(15, 3);
+    expect(frame.normal[2]).toBeCloseTo(1, 3);
 
-    // Adding the front face (y = -15) as a second opening removes the shared front rim,
-    // so the arrow moves onto one of the remaining walled rims of the top face.
-    const frontFace = probed.solids[0]!.faces.find(
-      (f) => f.signature && f.signature.centroid[1] < -14,
+    usePluginToolStore.getState().clearFaces('faces');
+    expect(usePluginToolStore.getState().pickMode?.kind).toBe('faces');
+
+    usePluginToolStore.getState().close();
+    useKernelStore.setState({ solids: [] });
+  });
+
+  it('straight-down shell hollows only directly below the picked face without turning corners into a wing', () => {
+    // Build an L-block: 60x30x20 base + 30x30x30 tower on the left (X: 0..30, Y: 0..30, Z: 0..50).
+    // Extrude the L-profile in XZ (origin [0,0,0], x=[1,0,0], normal=[0,1,0], y=normal×x=[0,0,-1])
+    // or use normal=[0,-1,0], x=[1,0,0] so y=normal×x=[0,0,1] (v = +Z) and extrude -30..0 along -Y -> Y: 0..30.
+    const lBlock = adapter.extrudeProfiles(
+      { origin: [0, 0, 0], x: [1, 0, 0], normal: [0, -1, 0] },
+      [{ uv: [[0, 0], [60, 0], [60, 20], [30, 20], [30, 50], [0, 50]], holes: [] }],
+      { start: -30, end: 0, both: false },
+      { featureId: 'l_block', planeTag: 'xz' },
     );
-    expect(frontFace).toBeTruthy();
-    useShellStore.getState().toggleOpening({
-      bodyId: 'body_main',
-      faceName: frontFace!.faceName,
-      origin: frontFace!.signature!.centroid,
-      normal: [0, -1, 0],
-      ref: {
-        kind: 'topo',
-        body: 'body_main',
-        name: frontFace!.faceName,
-        signature: frontFace!.signature!,
-        policy: 'best',
-      },
-    });
-    const twoOpenAnchor = useShellStore.getState().anchor;
-    expect(twoOpenAnchor).not.toBeNull();
-    expect(twoOpenAnchor!.origin[2]).toBeCloseTo(15, 3);
-    expect(twoOpenAnchor!.origin[1]).not.toBeCloseTo(-15, 1);
-    expect(twoOpenAnchor!.direction[2]).toBeCloseTo(0, 3);
+    const lVol = adapter.volume(lBlock);
+    expect(lVol).toBeCloseTo(60 * 30 * 20 + 30 * 30 * 30, 0);
 
-    // Clearing openings hides the arrow again.
-    useShellStore.getState().clearOpenings();
-    expect(useShellStore.getState().anchor).toBeNull();
+    const table = adapter.index(lBlock);
+    // Find the top face of the tall tower (centroid Z ≈ 50).
+    let towerTopName = '';
+    for (const [name, entry] of table.faces.entries()) {
+      if (entry.signature.centroid[2] > 49) {
+        towerTopName = name;
+        break;
+      }
+    }
+    expect(towerTopName).toBeTruthy();
 
-    // Switching to Body mode targets the sole body and provides an anchor; switching back clears it.
-    useShellStore.getState().setTarget('body');
-    expect(useShellStore.getState().bodyId).toBe('body_main');
-    expect(useShellStore.getState().anchor).not.toBeNull();
-    useShellStore.getState().setTarget('face');
-    expect(useShellStore.getState().anchor).toBeNull();
+    const straight = adapter.shellSolid(lBlock, 3, [towerTopName], 'sh_straight', { straight: true });
+    // Expected cavity: 24 x 24 x 47 straight down inside the tower; lower wing stays 100% solid.
+    expect(adapter.volume(straight.shape)).toBeCloseTo(lVol - 24 * 24 * 47, 0);
+    // Inside the tower cavity is empty; inside the lower wing is still solid!
+    expect(adapter.containsPoint(straight.shape, [15, 15, 10])).toBe(false);
+    expect(adapter.containsPoint(straight.shape, [45, 15, 10])).toBe(true);
+    // 3mm floor at bottom of tower is solid; 3mm wall separating tower from wing is solid.
+    expect(adapter.containsPoint(straight.shape, [15, 15, 1.5])).toBe(true);
+    expect(adapter.containsPoint(straight.shape, [28.5, 15, 10])).toBe(true);
 
-    useShellStore.getState().close();
+    // Normal shell turns the corner into the lower wing, hollowing [45, 15, 10] too.
+    const wrapped = adapter.shellSolid(lBlock, 3, [towerTopName], 'sh_wrapped');
+    expect(adapter.containsPoint(wrapped.shape, [45, 15, 10])).toBe(false);
+    expect(adapter.volume(wrapped.shape)).toBeLessThan(adapter.volume(straight.shape) - 5000);
+
+    // Corner Limit at 45°: the 90° concave step into the lower wing exceeds 45°,
+    // so it blocks the wing and keeps [45, 15, 10] 100% solid just like Straight Down!
+    const limited45 = adapter.shellSolid(lBlock, 3, [towerTopName], 'sh_lim45', { straight: true, angle: 45 });
+    expect(adapter.containsPoint(limited45.shape, [15, 15, 10])).toBe(false);
+    expect(adapter.containsPoint(limited45.shape, [45, 15, 10])).toBe(true);
+    expect(adapter.volume(limited45.shape)).toBeCloseTo(adapter.volume(straight.shape), 0);
+
+    // Corner Limit at 90°: allows 90° turns, so the lower wing hollows out too.
+    const limited90 = adapter.shellSolid(lBlock, 3, [towerTopName], 'sh_lim90', { straight: true, angle: 90 });
+    expect(adapter.containsPoint(limited90.shape, [45, 15, 10])).toBe(false);
+  });
+
+  it('corner limit 45° hollows a curved bulb while keeping a 90° protruding side pipe solid', () => {
+    // Revolved bulb (R=20 sphere with flat top opening at Z=15) + horizontal side pipe along +X (X: 15..42, R=6).
+    const sphere = adapter.createSphere('bulb_s', [0, 0, 0], 20);
+    const capCut = adapter.createOrientedBox('bulb_cap', [0, 0, 25], [1, 0, 0], [0, 1, 0], [0, 0, 1], 50, 50, 20);
+    const bulb = adapter.cut(sphere.shape, capCut.shape);
+    const pipe = adapter.createCylinder('side_pipe', [12, 0, 0], [1, 0, 0], 6, 30);
+    const bulbWithPipe = adapter.fuse(bulb, pipe.shape);
+
+    const table = adapter.index(bulbWithPipe);
+    let topFaceName = '';
+    for (const [name, entry] of table.faces.entries()) {
+      if (entry.signature.centroid[2] > 14.5) {
+        topFaceName = name;
+        break;
+      }
+    }
+    expect(topFaceName).toBeTruthy();
+
+    // Limit Corners at 45°: hollows out the curved bulb (center [0,0,0] is empty!)
+    // while blocking the ~90° concave junction into the side pipe ([30,0,0] stays solid!).
+    const shelled = adapter.shellSolid(bulbWithPipe, 2, [topFaceName], 'sh_bulb', { straight: true, angle: 45 });
+    expect(adapter.containsPoint(shelled.shape, [0, 0, 0])).toBe(false);
+    expect(adapter.containsPoint(shelled.shape, [30, 0, 0])).toBe(true);
+  });
+
+  it('switches directly to Body mode and commits a closed shell without picking a face first', async () => {
+    await usePluginStore.getState().initPlugins();
+    const probed = regenerateDocument(boxDoc(), adapter);
+    useDocumentStore.getState().reset(boxDoc());
+    useKernelStore.setState({ solids: probed.solids });
+
+    usePluginToolStore.getState().open(SAMPLE_SHELL_PLUGIN_ID);
+    usePluginToolStore.getState().setValue('mode', 'body');
+    usePluginToolStore.getState().setValue('thickness', '2');
+    expect(usePluginToolStore.getState().pickMode).toBeNull();
+    expect(usePluginToolStore.getState().commit()).toBe(true);
+
+    const doc = useDocumentStore.getState().document;
+    const pluginFeat = doc.features.find((f) => f.type === 'plugin.feature');
+    expect(pluginFeat).toBeTruthy();
+    const built = regenerateDocument(doc, adapter);
+    const feat = built.features.find((f) => f.id === pluginFeat!.id);
+    expect(feat?.status, feat?.statusMessage).not.toBe('error');
+    expect(built.solids[0]!.volume).toBeCloseTo(27000 - 26 ** 3, 0);
     useKernelStore.setState({ solids: [] });
   });
 });

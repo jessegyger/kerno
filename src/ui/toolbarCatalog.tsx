@@ -11,6 +11,7 @@ import {
   FilePlus2,
   FolderUp,
   PackagePlus,
+  Puzzle,
   Redo2,
   Save,
   Undo2,
@@ -28,6 +29,7 @@ import { useAppearanceStore } from './appearanceSession';
 import { FxMark } from './marks';
 import { AssetsIcon, FusionLibraryIcon, PrintIcon, PrintProfilesIcon } from './menuChromeIcons';
 import { useSettingsStore } from './settingsStore';
+import { usePluginsWindow } from './pluginsWindowStore';
 import { cssVar } from './theme';
 import { useVariablesWindow } from './variablesStore';
 
@@ -196,6 +198,14 @@ export function buildExtraToolbarTools(): ToolbarCatalogEntry[] {
       color: cssVar('accent'),
       icon: <AssetsIcon size={15} />,
       start: () => useAssetStore.getState().openPage(),
+    },
+    {
+      id: 'file:plugins',
+      label: 'Plugins…',
+      section: 'File',
+      color: cssVar('palette-plugins'),
+      icon: <Puzzle size={15} color={cssVar('palette-plugins')} />,
+      start: () => usePluginsWindow.getState().show(),
     },
     {
       id: 'file:print-profiles',

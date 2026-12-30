@@ -11,7 +11,6 @@ import { useCombineStore } from '../solid/combineSession';
 import { usePatternRectStore } from '../solid/patternRectSession';
 import { usePatternCircStore } from '../solid/patternCircSession';
 import { usePatternPathStore } from '../solid/patternPathSession';
-import { useShellStore } from '../solid/shellSession';
 import { useDraftStore } from '../solid/draftSession';
 import { useScaleStore } from '../solid/scaleSession';
 import { useFilletStore } from '../solid/filletSession';
@@ -41,7 +40,6 @@ import { CombineHud } from './CombineHud';
 import { PatternRectHud } from './PatternRectHud';
 import { PatternCircHud } from './PatternCircHud';
 import { PatternPathHud } from './PatternPathHud';
-import { ShellHud } from './ShellHud';
 import { DraftHud } from './DraftHud';
 import { ScaleHud } from './ScaleHud';
 import { FilletHud } from './FilletHud';
@@ -367,26 +365,36 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('gcad-hud-segmented-connected');
   });
 
-  it('renders ShellHud with folder tabs, numbered step badge, and Thickness section', () => {
+  it('renders Shell plugin HUD with numbered Faces step badge and Thickness input', () => {
     const html = renderWithStoreState(
-      useShellStore,
+      usePluginToolStore,
       {
         active: true,
-        target: 'face',
-        bodyId: 'body_1',
-        openings: [],
-        thickness: '2',
+        pluginId: 'shell',
+        editingId: null,
+        values: {
+          mode: 'faces',
+          faces: [
+            {
+              bodyId: 'body_1',
+              faceName: 'box.top',
+              origin: [0, 0, 10],
+              normal: [0, 0, 1],
+              x: [1, 0, 0],
+              y: [0, 1, 0],
+            },
+          ],
+          thickness: '2',
+        },
+        pickMode: null,
+        activeGizmoInputId: 'thickness',
         error: null,
       },
-      () => renderToStaticMarkup(<ShellHud />),
+      () => renderToStaticMarkup(<PluginHud />),
     );
     expect(html).toContain('Shell');
-    expect(html).toContain('role="tablist"');
-    expect(html).toContain('Face');
-    expect(html).toContain('Body');
-    expect(html).toContain('Click faces to open');
-    expect(html).toContain('data-step-state="active"');
-    expect(html).toContain('aria-required="true"');
+    expect(html).toContain('1 face');
+    expect(html).toContain('data-step-state="done"');
     expect(html).toContain('Thickness');
   });
 

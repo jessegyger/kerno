@@ -6,7 +6,6 @@ import { formatUserLength } from '../core/expressions/units';
 import { useExtrudeStore } from '../solid/session';
 import { useFilletStore } from '../solid/filletSession';
 import { useHoleStore } from '../solid/holeSession';
-import { useShellStore } from '../solid/shellSession';
 import { useDraftStore } from '../solid/draftSession';
 import { useChamferStore } from '../solid/chamferSession';
 import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
@@ -26,7 +25,6 @@ export type MoveDragInputId =
 export type DragInputId =
   | 'fillet-radius'
   | 'fillet-radius-end'
-  | 'shell-thickness'
   | 'scale-factor'
   | 'scale-distance'
   | 'scale-sx'
@@ -372,7 +370,6 @@ export function grabDragArrow(
   tool:
     | 'fillet'
     | 'fillet-end'
-    | 'shell-thickness'
     | 'scale-factor'
     | 'scale-distance'
     | 'scale-sx'
@@ -462,11 +459,6 @@ export function grabDragArrow(
   if (tool === 'fillet-end') {
     useFilletStore.getState().armRadiusEnd();
     requestDragFocus('fillet-radius-end');
-    return;
-  }
-  if (tool === 'shell-thickness') {
-    useShellStore.getState().armThickness();
-    requestDragFocus('shell-thickness');
     return;
   }
   if (tool === 'draft-angle') {

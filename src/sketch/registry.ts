@@ -68,6 +68,8 @@ export interface SketchToolDef {
   family?: ToolFamily;
   /** Feature type this tool creates, such as `solid.fillet`. */
   featureType?: string;
+  /** Plugin ID when this tool is powered by a Kerno `.js` plugin. */
+  pluginId?: string;
   /** Roll the model back to this feature and reopen its arrow. */
   edit?: (feature: FeatureNode) => void;
   /** Geometry this feature owns. The timeline hover uses this. A body hover does not. */

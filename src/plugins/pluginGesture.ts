@@ -21,9 +21,11 @@ import { arrowUnderPointer, dragDistance } from '../viewport/pointerMath';
 import {
   activePluginGizmoFrame,
   activePluginPlane,
+  bodyValueForSolidId,
   getActivePluginDef,
   getPluginAngleGizmoInput,
   getPluginGizmoArrowInputs,
+  isPluginInputVisible,
   parsePluginLengthMm,
   usePluginToolStore,
 } from './session';
@@ -181,6 +183,44 @@ function rayHitOnPlane(
   const mathPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, origin);
   const hit = new THREE.Vector3();
   return host.raycaster.ray.intersectPlane(mathPlane, hit) ? hit : null;
+}
+
+function pickAnySolidFaceUnderPointer(host: ToolGestureHost): {
+  pickKey: string;
+  bodyId: string;
+  faceName: string;
+  origin: [number, number, number];
+  normal: [number, number, number];
+  x: [number, number, number];
+  y: [number, number, number];
+} | null {
+  if (!host.solidGroup) return null;
+  const hits = host.raycaster.intersectObjects(host.solidGroup.children, true);
+  const clipPlanes = host.clipPlanes ?? [];
+  for (const hit of hits) {
+    if (!(hit.object instanceof THREE.Mesh)) continue;
+    const bodyId = hit.object.userData?.bodyId as string | undefined;
+    const faceName = hit.object.userData?.faceName as string | undefined;
+    if (!bodyId || !faceName) continue;
+    if (clipPlanes.some((p) => p.distanceToPoint(hit.point) < -1e-4)) continue;
+    const nVec = hit.face
+      ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize()
+      : new THREE.Vector3(0, 0, 1);
+    const refUp = Math.abs(nVec.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+    const xVec = new THREE.Vector3().crossVectors(refUp, nVec).normalize();
+    const yVec = new THREE.Vector3().crossVectors(nVec, xVec).normalize();
+    const pickKey = (hit.object.userData?.pickToken as string | undefined) || faceName;
+    return {
+      pickKey,
+      bodyId,
+      faceName,
+      origin: [hit.point.x, hit.point.y, hit.point.z],
+      normal: [nVec.x, nVec.y, nVec.z],
+      x: [xVec.x, xVec.y, xVec.z],
+      y: [yVec.x, yVec.y, yVec.z],
+    };
+  }
+  return null;
 }
 
 export const pluginGesture: ToolGesture = {
@@ -512,10 +552,18 @@ export const pluginGesture: ToolGesture = {
       return true;
     }
 
-    if (state.pickMode?.kind === 'face') {
-      const hit = pickBestPlaneUnderPointer(host);
-      if (hit && hit.hover.kind === 'face') {
-        host.hoverFace?.(hit.hover.key);
+    if (state.pickMode?.kind === 'body') {
+      const hit = pickAnySolidFaceUnderPointer(host);
+      state.setHoverBodyId(hit?.bodyId ?? null);
+      host.hoverFace?.(null);
+      host.setCursor(hit ? 'pointer' : 'crosshair');
+      return true;
+    }
+
+    if (state.pickMode?.kind === 'face' || state.pickMode?.kind === 'faces') {
+      const hit = pickAnySolidFaceUnderPointer(host);
+      if (hit) {
+        host.hoverFace?.(hit.pickKey);
         host.setCursor('pointer');
       } else {
         host.hoverFace?.(null);
@@ -533,8 +581,18 @@ export const pluginGesture: ToolGesture = {
         host.setCursor('grab');
         return true;
       }
-      // In size mode, hovering a solid face highlights it for click-to-snap distance!
-      if (state.pickMode === null && state.activeGizmoInputId) {
+      // For plugins with a visible `faces` input (like Shell in Faces mode), hovering any solid face in size mode highlights it to toggle.
+      const hasFacesInput = def.inputs.some((i) => i.type === 'faces' && isPluginInputVisible(i, state.values));
+      if (state.pickMode === null && hasFacesInput) {
+        const faceHit = pickAnySolidFaceUnderPointer(host);
+        if (faceHit) {
+          host.hoverFace?.(faceHit.pickKey);
+          host.setCursor('pointer');
+          return true;
+        }
+        host.hoverFace?.(null);
+      } else if (state.pickMode === null && state.activeGizmoInputId) {
+        // In size mode, hovering a solid face highlights it for click-to-snap distance!
         const faceHit = pickBestPlaneUnderPointer(host);
         if (faceHit && faceHit.hover.kind === 'face') {
           host.hoverFace?.(faceHit.hover.key);
@@ -558,6 +616,55 @@ export const pluginGesture: ToolGesture = {
     if (!state.active) return false;
     const def = getActivePluginDef(state);
     if (!def) return false;
+
+    // Picking a solid body (`type: 'body'`).
+    if (state.pickMode?.kind === 'body') {
+      const hit = pickAnySolidFaceUnderPointer(host);
+      if (hit) {
+        state.pickBody(state.pickMode.inputId, bodyValueForSolidId(hit.bodyId));
+      }
+      return true;
+    }
+
+    // For plugins with a visible `faces` input (like Shell in Faces mode), clicking a solid face in size mode
+    // toggles that face in/out of the selection (so you can keep clicking faces to open/close!).
+    const facesInput = def.inputs.find((i) => i.type === 'faces' && isPluginInputVisible(i, state.values));
+    if (
+      (state.pickMode === null && facesInput) ||
+      state.pickMode?.kind === 'faces'
+    ) {
+      const targetInputId =
+        state.pickMode?.kind === 'faces' ? state.pickMode.inputId : facesInput!.id;
+      const sameBody =
+        state.pickMode?.kind === 'faces'
+          ? state.pickMode.sameBody
+          : facesInput?.type === 'faces'
+            ? facesInput.sameBody
+            : undefined;
+      const hit = pickAnySolidFaceUnderPointer(host);
+      if (hit) {
+        const { bodyId, faceName, origin, normal, x, y } = hit;
+        const solid = (host.solids ?? []).find((s) => s.bodyId === bodyId);
+        const sig = solid?.nameTable?.faces.get(faceName)?.signature;
+        const faceRef =
+          bodyId && faceName
+            ? completeTopoRef({ kind: 'topo', body: bodyId, name: faceName, signature: sig, policy: 'best' })
+            : undefined;
+        const picked: PluginFaceValue = {
+          bodyId,
+          faceName,
+          origin,
+          normal,
+          x,
+          y,
+          ...(faceRef ? { faceRef } : {}),
+        };
+        host.hoverFace?.(null);
+        state.toggleFace(targetInputId, picked, sameBody);
+        return true;
+      }
+      if (state.pickMode?.kind === 'faces') return true;
+    }
 
     // Click a solid face in size mode to snap the active arrow's distance flush to that face!
     if (state.pickMode === null && state.activeGizmoInputId) {

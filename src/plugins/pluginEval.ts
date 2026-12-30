@@ -20,6 +20,7 @@ import { SAMPLE_BOX_PLUGIN_ID, SAMPLE_BOX_PLUGIN_SOURCE } from './sampleBoxPlugi
 import { SAMPLE_COIL_PLUGIN_ID, SAMPLE_COIL_PLUGIN_SOURCE } from './sampleCoilPlugin';
 import { SAMPLE_CYLINDER_PLUGIN_ID, SAMPLE_CYLINDER_PLUGIN_SOURCE } from './sampleCylinderPlugin';
 import { SAMPLE_PIPE_PLUGIN_ID, SAMPLE_PIPE_PLUGIN_SOURCE } from './samplePipePlugin';
+import { SAMPLE_SHELL_PLUGIN_ID, SAMPLE_SHELL_PLUGIN_SOURCE } from './sampleShellPlugin';
 import { SAMPLE_SPHERE_PLUGIN_ID, SAMPLE_SPHERE_PLUGIN_SOURCE } from './sampleSpherePlugin';
 import { SAMPLE_TORUS_PLUGIN_ID, SAMPLE_TORUS_PLUGIN_SOURCE } from './sampleTorusPlugin';
 import type {
@@ -45,6 +46,7 @@ function ensureBuiltInWorkerPlugins(): void {
     { id: SAMPLE_COIL_PLUGIN_ID, source: SAMPLE_COIL_PLUGIN_SOURCE },
     { id: SAMPLE_CYLINDER_PLUGIN_ID, source: SAMPLE_CYLINDER_PLUGIN_SOURCE },
     { id: SAMPLE_PIPE_PLUGIN_ID, source: SAMPLE_PIPE_PLUGIN_SOURCE },
+    { id: SAMPLE_SHELL_PLUGIN_ID, source: SAMPLE_SHELL_PLUGIN_SOURCE },
     { id: SAMPLE_SPHERE_PLUGIN_ID, source: SAMPLE_SPHERE_PLUGIN_SOURCE },
     { id: SAMPLE_TORUS_PLUGIN_ID, source: SAMPLE_TORUS_PLUGIN_SOURCE },
   ];
@@ -262,6 +264,22 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) 
         if (resolved.warning && !faceWarning) faceWarning = resolved.warning;
         break;
       }
+      case 'body': {
+        const stored = raw && typeof raw === 'object' ? (raw as { bodyId?: string; origin?: PluginVec3; normal?: PluginVec3; x?: PluginVec3; y?: PluginVec3 }) : null;
+        if (!stored?.bodyId) {
+          evaluatedInputs[inp.id] = null;
+          break;
+        }
+        evaluatedInputs[inp.id] = {
+          bodyId: stored.bodyId,
+          origin: asVec3(stored.origin, [0, 0, 0]),
+          normal: asVec3(stored.normal, [0, 0, 1]),
+          x: asVec3(stored.x, [1, 0, 0]),
+          y: asVec3(stored.y, [0, 1, 0]),
+        };
+        if (!firstHostBodyId) firstHostBodyId = stored.bodyId;
+        break;
+      }
       case 'plane': {
         const stored = raw && typeof raw === 'object' ? (raw as Partial<PluginPlaneValue>) : null;
         if (!stored) {
@@ -376,6 +394,57 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) 
         } else {
           evaluatedInputs[inp.id] = pathVal;
         }
+        break;
+      }
+      case 'faces': {
+        const rawList = Array.isArray(raw) ? (raw as Partial<PluginFaceValue>[]) : [];
+        const refListRaw = feature.refs[`faces:${inp.id}`];
+        const refList = Array.isArray(refListRaw) ? refListRaw : refListRaw ? [refListRaw] : [];
+        const resolvedFaces: PluginFaceValue[] = [];
+        const count = Math.max(rawList.length, refList.length);
+        for (let fi = 0; fi < count; fi += 1) {
+          const rEntry = refList[fi];
+          const fRef = rEntry && rEntry.kind === 'topo' ? (rEntry as TopoRef) : null;
+          const stored = rawList[fi] ?? null;
+          if (fRef) {
+            const host = bodies.find((b) => b.bodyId === fRef.body);
+            if (host) {
+              const res = resolveTopoRef(fRef.name, fRef.signature, fRef.policy, host.nameTable);
+              if (res.status !== 'error' && res.entities.length > 0) {
+                for (const ent of res.entities) {
+                  const live = adapter.faceFrame(host.shape, ent.name);
+                  const normal = live ? live.normal : asVec3(stored?.normal, [0, 0, 1]);
+                  const basis = orthonormalBasisFromNormal(normal);
+                  resolvedFaces.push({
+                    bodyId: host.bodyId,
+                    faceName: ent.name,
+                    origin: live ? live.center : asVec3(stored?.origin, ent.signature.centroid as PluginVec3),
+                    normal: basis.normal,
+                    x: basis.x,
+                    y: basis.y,
+                    faceRef: fRef,
+                  });
+                }
+                if (!firstHostBodyId) firstHostBodyId = host.bodyId;
+                continue;
+              }
+            }
+          }
+          if (stored && stored.bodyId && stored.faceName) {
+            const normal = asVec3(stored.normal, [0, 0, 1]);
+            const basis = orthonormalBasisFromNormal(normal);
+            resolvedFaces.push({
+              bodyId: stored.bodyId,
+              faceName: stored.faceName,
+              origin: asVec3(stored.origin, [0, 0, 0]),
+              normal: basis.normal,
+              x: basis.x,
+              y: basis.y,
+            });
+            if (!firstHostBodyId) firstHostBodyId = stored.bodyId;
+          }
+        }
+        evaluatedInputs[inp.id] = resolvedFaces;
         break;
       }
     }
@@ -762,6 +831,37 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) 
       return registerShape(built);
     },
 
+    shell(target, thickness, options) {
+      if (!bodies.length) throw new Error('A shell needs a solid before it.');
+      const t = Math.abs(thickness);
+      if (!(t > 0)) throw new Error('Shell thickness must be greater than zero.');
+      const faceList = Array.isArray(target) ? target : [];
+      const targetBodyObj =
+        !Array.isArray(target) && target && typeof target === 'object' && 'bodyId' in target
+          ? target
+          : null;
+      const bodyId = options?.bodyId || targetBodyObj?.bodyId || faceList[0]?.bodyId || '';
+      const host =
+        bodies.find((b) => b.bodyId === bodyId) ??
+        (bodies.length === 1 ? bodies[0] : undefined);
+      if (!host) throw new Error('Select a solid face or body to shell.');
+      const openingNames: string[] = [];
+      for (const f of faceList) {
+        if (f.bodyId === host.bodyId && f.faceName && !openingNames.includes(f.faceName)) {
+          openingNames.push(f.faceName);
+        }
+      }
+      const built = adapter.shellSolid(host.shape, t, openingNames, feature.id, {
+        straight: Boolean(options?.straight),
+        angle: options?.angle,
+      });
+      return {
+        shape: registerShape(built),
+        operation: 'replace',
+        targetBodyId: host.bodyId,
+      };
+    },
+
     printProfile: buildPrintProfileInfo(doc, firstHostBodyId),
   };
 
@@ -771,21 +871,37 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) 
   }
 
   const finalShape = unwrapShape(result);
-  const op: PrimitiveOperation =
-    !('__pluginShape' in result) && result.operation
-      ? (result.operation as PluginBooleanOp)
-      : 'new_body';
+  const rawOp: PluginBooleanOp =
+    !('__pluginShape' in result) && result.operation ? result.operation : 'new_body';
   const targetBodyId =
     !('__pluginShape' in result) && result.targetBodyId
       ? result.targetBodyId
       : firstHostBodyId;
+
+  if (rawOp === 'replace') {
+    const idx = bodies.findIndex((b) => b.bodyId === targetBodyId);
+    if (idx >= 0) {
+      const next = bodies.slice();
+      next[idx] = {
+        bodyId: bodies[idx]!.bodyId,
+        shape: finalShape.shape,
+        nameTable: finalShape.nameTable,
+      };
+      return {
+        kind: 'solid',
+        bodies: next,
+        touched: [bodies[idx]!.bodyId],
+        ...(faceWarning ? { warning: faceWarning } : {}),
+      };
+    }
+  }
 
   return applyPrimitiveBoolean(
     adapter,
     feature,
     bodies,
     finalShape,
-    op,
+    (rawOp === 'replace' ? 'new_body' : rawOp) as PrimitiveOperation,
     targetBodyId,
     faceWarning,
   );

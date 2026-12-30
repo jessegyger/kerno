@@ -21,12 +21,11 @@ import {
 } from '../session/selection';
 import type { FeatureNode } from '../core/document/types';
 import { validateFeatureReorder } from '../core/document/edit';
-import { toolForFeature, type OwnedSolid } from '../sketch/registry';
+import { sketchTools, toolFamily, toolForFeature, type OwnedSolid } from '../sketch/registry';
 import '../solid/extrudeTool';
 import '../solid/revolveTool';
 import '../solid/filletTool';
 import '../solid/chamferTool';
-import '../solid/shellTool';
 import '../solid/scaleTool';
 import '../solid/draftTool';
 import '../solid/holeTool';
@@ -865,14 +864,59 @@ export const Timeline: React.FC = () => {
                       ? cssVar('accent')
                       : rolled
                         ? cssVar('text-disabled')
-                        : cssVar('text'),
-                background: selected ? cssVar('accent-soft') : cssVar('section-bg'),
+                        : (() => {
+                            const resolvedTool =
+                              feature.type === 'plugin.feature' && typeof feature.params?.pluginId === 'string'
+                                ? sketchTools().find(
+                                    (t) =>
+                                      t.id === feature.params.pluginId ||
+                                      t.id === `plugin:${feature.params.pluginId}`,
+                                  ) ?? toolForFeature(feature.type)
+                                : toolForFeature(feature.type);
+                            const isPrim =
+                              feature.type === 'plugin.feature' ||
+                              (resolvedTool ? toolFamily(resolvedTool) === 'primitives' : false);
+                            return isPrim ? cssVar('palette-primitives') : cssVar('text');
+                          })(),
+                background: selected
+                  ? cssVar('accent-soft')
+                  : (() => {
+                      const resolvedTool =
+                        feature.type === 'plugin.feature' && typeof feature.params?.pluginId === 'string'
+                          ? sketchTools().find(
+                              (t) =>
+                                t.id === feature.params.pluginId ||
+                                t.id === `plugin:${feature.params.pluginId}`,
+                            ) ?? toolForFeature(feature.type)
+                          : toolForFeature(feature.type);
+                      const isPrim =
+                        feature.type === 'plugin.feature' ||
+                        (resolvedTool ? toolFamily(resolvedTool) === 'primitives' : false);
+                      return isPrim
+                        ? `color-mix(in srgb, ${cssVar('palette-primitives')} 11%, ${cssVar('section-bg')})`
+                        : cssVar('section-bg');
+                    })(),
                 border: `1px solid ${
                   report?.status === 'error'
                     ? cssVar('danger-border')
                     : selected
                       ? cssVar('accent')
-                      : cssVar('border')
+                      : (() => {
+                          const resolvedTool =
+                            feature.type === 'plugin.feature' && typeof feature.params?.pluginId === 'string'
+                              ? sketchTools().find(
+                                  (t) =>
+                                    t.id === feature.params.pluginId ||
+                                    t.id === `plugin:${feature.params.pluginId}`,
+                                ) ?? toolForFeature(feature.type)
+                              : toolForFeature(feature.type);
+                          const isPrim =
+                            feature.type === 'plugin.feature' ||
+                            (resolvedTool ? toolFamily(resolvedTool) === 'primitives' : false);
+                          return isPrim
+                            ? `color-mix(in srgb, ${cssVar('palette-primitives')} 32%, ${cssVar('border')})`
+                            : cssVar('border');
+                        })()
                 }`,
                 boxShadow: selected
                   ? `0 0 0 1px ${cssVar('accent')}, 0 0 10px 1px ${cssVar('accent-border-strong')}`
@@ -893,12 +937,24 @@ export const Timeline: React.FC = () => {
                   className="gcad-timeline-icon"
                   style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
                 >
-                  {toolForFeature(feature.type)?.icon ??
-                    (feature.type.startsWith('construction.') ? (
-                      <ConstructionMark size={13} />
-                    ) : (
-                      <Box size={13} />
-                    ))}
+                  {(() => {
+                    const resolvedTool =
+                      feature.type === 'plugin.feature' && typeof feature.params?.pluginId === 'string'
+                        ? sketchTools().find(
+                            (t) =>
+                              t.id === feature.params.pluginId ||
+                              t.id === `plugin:${feature.params.pluginId}`,
+                          ) ?? toolForFeature(feature.type)
+                        : toolForFeature(feature.type);
+                    return (
+                      resolvedTool?.icon ??
+                      (feature.type.startsWith('construction.') ? (
+                        <ConstructionMark size={13} />
+                      ) : (
+                        <Box size={13} />
+                      ))
+                    );
+                  })()}
                 </span>
               )}
             </button>

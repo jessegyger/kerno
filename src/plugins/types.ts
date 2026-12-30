@@ -15,7 +15,7 @@ export interface PluginVisibleWhen {
   equals: string | boolean | number;
 }
 
-export type PluginBooleanOp = 'new_body' | 'join' | 'cut' | 'intersect';
+export type PluginBooleanOp = 'new_body' | 'join' | 'cut' | 'intersect' | 'replace';
 
 export interface PluginFaceValue {
   bodyId: string;
@@ -50,6 +50,7 @@ export type PluginGizmoAxis =
   | 'x'
   | 'y'
   | 'normal'
+  | 'inward'
   | 'radius'
   | 'tube'
   | 'path-radius'
@@ -134,6 +135,35 @@ export interface PluginFaceInputDef {
   label: string;
   type: 'face';
   optional?: boolean;
+  visibleWhen?: PluginVisibleWhen;
+  description?: string;
+}
+
+export interface PluginFacesInputDef {
+  id: string;
+  label: string;
+  type: 'faces';
+  /** Restrict picked faces to a single solid body (e.g. Shell). */
+  sameBody?: boolean;
+  optional?: boolean;
+  visibleWhen?: PluginVisibleWhen;
+  description?: string;
+}
+
+export interface PluginBodyValue {
+  bodyId: string;
+  origin: PluginVec3;
+  normal: PluginVec3;
+  x: PluginVec3;
+  y: PluginVec3;
+}
+
+export interface PluginBodyInputDef {
+  id: string;
+  label: string;
+  type: 'body';
+  optional?: boolean;
+  visibleWhen?: PluginVisibleWhen;
   description?: string;
 }
 
@@ -173,6 +203,8 @@ export type PluginInputDef =
   | PluginBooleanInputDef
   | PluginSelectInputDef
   | PluginFaceInputDef
+  | PluginFacesInputDef
+  | PluginBodyInputDef
   | PluginPlaneInputDef
   | PluginPointInputDef
   | PluginPathInputDef;
@@ -356,6 +388,12 @@ export interface PluginBuildApi {
     shape: PluginBuildOutput | PluginShapeHandle,
     distance: number,
   ): PluginShapeHandle;
+  /** Hollow a solid body by wall `thickness` mm, leaving `faces` open (or closed when passed a body). */
+  shell(
+    target: readonly PluginFaceValue[] | PluginBodyValue | null | undefined,
+    thickness: number,
+    options?: { bodyId?: string; straight?: boolean; angle?: number },
+  ): PluginBuildOutput;
   /** Active design Print Profile info (or `null` if none assigned). */
   readonly printProfile: PluginPrintProfileInfo | null;
 }

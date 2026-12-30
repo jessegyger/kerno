@@ -18,6 +18,7 @@ const PluginFeatureSchema = z.object({
   pluginName: z.string().optional(),
   values: z.record(z.string(), z.unknown()),
   faceRefs: z.record(z.string(), TopoRefSchema).optional(),
+  facesRefs: z.record(z.string(), z.array(TopoRefSchema)).optional(),
   body: z.string().optional(),
 });
 
@@ -34,6 +35,11 @@ globalCommandRegistry.register({
     if (params.faceRefs) {
       for (const [key, ref] of Object.entries(params.faceRefs)) {
         refs[`face:${key}`] = ref as TopoRef;
+      }
+    }
+    if (params.facesRefs) {
+      for (const [key, list] of Object.entries(params.facesRefs)) {
+        refs[`faces:${key}`] = list as TopoRef[];
       }
     }
     const baseLabel = params.pluginName ? `${params.pluginName} ` : 'Plugin ';

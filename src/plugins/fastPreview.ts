@@ -598,6 +598,9 @@ export function tryBuildFastPluginPreview(
     chamfer() {
       throw new NeedsKernelPreviewError();
     },
+    shell() {
+      throw new NeedsKernelPreviewError();
+    },
     printProfile: null,
   };
 

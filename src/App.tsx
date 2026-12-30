@@ -30,7 +30,6 @@ import { RevolveHud } from './ui/RevolveHud';
 import { LoftHud } from './ui/LoftHud';
 import { FilletHud } from './ui/FilletHud';
 import { ChamferHud } from './ui/ChamferHud';
-import { ShellHud } from './ui/ShellHud';
 import { ScaleHud } from './ui/ScaleHud';
 import { DraftHud } from './ui/DraftHud';
 import { PluginHud } from './plugins/PluginHud';
@@ -118,7 +117,6 @@ import './solid/revolveTool';
 import './solid/loftTool';
 import './solid/filletTool';
 import './solid/chamferTool';
-import './solid/shellTool';
 import './solid/scaleTool';
 import './solid/draftTool';
 import './solid/holeTool';
@@ -779,7 +777,6 @@ export const App: React.FC = () => {
       <LoftHud />
       <FilletHud />
       <ChamferHud />
-      <ShellHud />
       <ScaleHud />
       <DraftHud />
       <PluginHud />

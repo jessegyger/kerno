@@ -46,7 +46,6 @@ import '../solid/revolveTool';
 import '../solid/loftTool';
 import '../solid/filletTool';
 import '../solid/chamferTool';
-import '../solid/shellTool';
 import '../solid/scaleTool';
 import '../solid/draftTool';
 import '../plugins/registry';
@@ -230,7 +229,6 @@ export function SketchToolbar() {
   const settingsOpen = useSettingsStore((s) => s.open);
   const settingsSection = useSettingsStore((s) => s.section);
   const variablesOpen = useVariablesWindow((s) => s.open);
-  const pluginsWindowOpen = usePluginsWindow((s) => s.open);
   const mode = useSketchStore((s) => s.mode);
   const drawTool = useSketchStore((s) => s.tool);
   const constraintTool = useSketchStore((s) => s.constraintTool);
@@ -1394,10 +1392,12 @@ export function SketchToolbar() {
                           borderRadius: 7,
                           cursor: customizing ? 'grab' : 'pointer',
                           touchAction: 'none',
-                          color: meta.active
-                            ? cssVar('accent')
-                            : meta.tint
-                              ? mutedCategoryColor(meta.tint)
+                          color: meta.tint
+                            ? meta.active
+                              ? meta.tint
+                              : mutedCategoryColor(meta.tint)
+                            : meta.active
+                              ? cssVar('accent')
                               : cssVar('text'),
                           background: meta.active ? cssVar('accent-soft') : 'transparent',
                           border: `1px solid ${meta.active ? cssVar('accent-border') : cssVar('border')}`,
@@ -1757,7 +1757,7 @@ export function SketchToolbar() {
                         borderRadius: 7,
                         cursor: customizing ? 'grab' : isHistoryDisabled ? 'default' : 'pointer',
                         touchAction: 'none',
-                        color: active ? cssVar('accent') : mutedCategoryColor(color),
+                        color: active ? color : mutedCategoryColor(color),
                         background: active ? cssVar('accent-soft') : 'transparent',
                         border: `1px solid ${active ? cssVar('accent-border') : cssVar('border')}`,
                         opacity: !customizing && isHistoryDisabled ? 0.36 : 1,
@@ -1968,6 +1968,7 @@ export function SketchToolbar() {
               { id: 'file:insert' },
               { id: 'file:fusion-library' },
               { id: 'file:assets' },
+              { id: 'file:plugins' },
               { id: 'file:print-profiles' },
               { id: 'file:print', dividerAfter: true },
               { id: 'file:export-krno' },
@@ -2089,54 +2090,6 @@ export function SketchToolbar() {
                       </span>
                       <span style={{ flex: 1 }}>{t('chrB.menu.variables')}</span>
                     </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      aria-label="Plugins"
-                      aria-pressed={pluginsWindowOpen}
-                      onMouseEnter={() => setHoveredItemId('plugins-window')}
-                      onMouseLeave={() => setHoveredItemId(null)}
-                      onPointerDown={(ev) =>
-                        beginItemDrag(
-                          {
-                            kind: 'catalog-tool',
-                            toolId: 'plugins-window',
-                            label: 'Plugins',
-                            icon: <Puzzle size={15} />,
-                            color: cssVar('palette-primitives'),
-                          },
-                          ev,
-                        )
-                      }
-                      onClick={() => {
-                        if (performance.now() < suppressClickUntilRef.current) return;
-                        if (!customizing) {
-                          setOpenMenu(null);
-                          usePluginsWindow.getState().show();
-                        }
-                      }}
-                      style={{
-                        ...menuItemBtn(pluginsWindowOpen, false, hoveredItemId === 'plugins-window'),
-                        borderLeft: `3px solid ${cssVar('palette-primitives')}`,
-                        paddingLeft: 8,
-                        cursor: customizing ? 'grab' : 'pointer',
-                        touchAction: menuItemTouchAction,
-                        userSelect: 'none',
-                        WebkitUserSelect: 'none',
-                      }}
-                    >
-                      <span
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          color: cssVar('palette-primitives'),
-                          flex: 'none',
-                        }}
-                      >
-                        <Puzzle size={15} />
-                      </span>
-                      <span style={{ flex: 1 }}>Plugins</span>
-                    </button>
                   </>
                 ) : null}
                 <button
@@ -2204,20 +2157,53 @@ export function SketchToolbar() {
                   <span style={{ flex: 1 }}>{tTool(tool.id, tool.label)}</span>
                   {customizing ? (
                     <span style={{ fontSize: 10, color: cssVar('text-faint') }}>{t('chrB.tb.drag')}</span>
-                  ) : tool.shortcut ? (
-                    <kbd
-                      style={{
-                        fontFamily: 'ui-monospace, monospace',
-                        fontSize: 10.5,
-                        padding: '1px 5px',
-                        borderRadius: 4,
-                        background: cssVar('section-bg'),
-                        color: cssVar('text-faint'),
-                        border: `1px solid ${cssVar('border')}`,
-                      }}
-                    >
-                      {tool.shortcut}
-                    </kbd>
+                  ) : tool.pluginId || tool.shortcut ? (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flex: 'none' }}>
+                      {tool.pluginId ? (
+                        <span
+                          role="button"
+                          tabIndex={-1}
+                          title={`Plugin: ${tool.label} — click to open in Plugins editor`}
+                          aria-label={`Edit ${tool.label} plugin`}
+                          onPointerDown={(ev) => ev.stopPropagation()}
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            ev.preventDefault();
+                            setOpenMenu(null);
+                            usePluginsWindow.getState().show(tool.pluginId!);
+                          }}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            width: 19,
+                            height: 19,
+                            borderRadius: 4,
+                            background: cssVar('section-bg'),
+                            color: cssVar('palette-plugins'),
+                            border: `1px solid ${cssVar('border')}`,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <Puzzle size={11} strokeWidth={2} />
+                        </span>
+                      ) : null}
+                      {tool.shortcut ? (
+                        <kbd
+                          style={{
+                            fontFamily: 'ui-monospace, monospace',
+                            fontSize: 10.5,
+                            padding: '1px 5px',
+                            borderRadius: 4,
+                            background: cssVar('section-bg'),
+                            color: cssVar('text-faint'),
+                            border: `1px solid ${cssVar('border')}`,
+                          }}
+                        >
+                          {tool.shortcut}
+                        </kbd>
+                      ) : null}
+                    </span>
                   ) : null}
                 </button>
               </div>
