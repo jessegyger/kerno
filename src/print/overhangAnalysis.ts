@@ -713,3 +713,262 @@ export function filterSupportedJoinTriangles(
   }
   return out;
 }
+
+export interface OverhangFaceInput {
+  positions: Float32Array;
+  normals?: Float32Array;
+  indices: Uint32Array;
+  geomType?: string;
+  cylinder?: {
+    origin: readonly [number, number, number];
+    axis: readonly [number, number, number];
+    radius: number;
+  };
+}
+
+export interface OverhangSolidInput {
+  bodyId?: string;
+  faces: readonly OverhangFaceInput[];
+}
+
+interface FaceFootprint {
+  geomType: string;
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+  maxExtent: number;
+  area: number;
+  plane?: { nx: number; ny: number; nz: number; d: number };
+  cylinder?: {
+    origin: readonly [number, number, number];
+    axis: readonly [number, number, number];
+    radius: number;
+  };
+}
+
+function computeFaceFootprint(face: OverhangFaceInput): FaceFootprint {
+  const pos = face.positions;
+  const idx = face.indices;
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i + 2 < pos.length; i += 3) {
+    const x = pos[i]!;
+    const y = pos[i + 1]!;
+    const z = pos[i + 2]!;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  let area = 0;
+  let sx = 0, sy = 0, sz = 0;
+  let cx = 0, cy = 0, cz = 0;
+  for (let t = 0; t + 2 < idx.length; t += 3) {
+    const i0 = idx[t]! * 3;
+    const i1 = idx[t + 1]! * 3;
+    const i2 = idx[t + 2]! * 3;
+    const ax = pos[i0]!, ay = pos[i0 + 1]!, az = pos[i0 + 2]!;
+    const bx = pos[i1]!, by = pos[i1 + 1]!, bz = pos[i1 + 2]!;
+    const cx0 = pos[i2]!, cy0 = pos[i2 + 1]!, cz0 = pos[i2 + 2]!;
+    const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+    const e2x = cx0 - ax, e2y = cy0 - ay, e2z = cz0 - az;
+    const nx = e1y * e2z - e1z * e2y;
+    const ny = e1z * e2x - e1x * e2z;
+    const nz = e1x * e2y - e1y * e2x;
+    const twiceArea = Math.hypot(nx, ny, nz);
+    if (twiceArea < 1e-10) continue;
+    const triArea = twiceArea * 0.5;
+    area += triArea;
+    sx += nx;
+    sy += ny;
+    sz += nz;
+    cx += ((ax + bx + cx0) / 3) * triArea;
+    cy += ((ay + by + cy0) / 3) * triArea;
+    cz += ((az + bz + cz0) / 3) * triArea;
+  }
+  let plane: FaceFootprint['plane'];
+  if ((face.geomType === 'plane' || !face.geomType) && area > 1e-8) {
+    const nLen = Math.hypot(sx, sy, sz);
+    if (nLen > 1e-8) {
+      const nx = sx / nLen;
+      const ny = sy / nLen;
+      const nz = sz / nLen;
+      const d = (nx * cx + ny * cy + nz * cz) / area;
+      plane = { nx, ny, nz, d };
+    }
+  }
+  const maxExtent = Number.isFinite(minX)
+    ? Math.max(maxX - minX, maxY - minY, maxZ - minZ, 0)
+    : 0;
+  return {
+    geomType: face.geomType ?? '',
+    minX,
+    minY,
+    minZ,
+    maxX,
+    maxY,
+    maxZ,
+    maxExtent,
+    area,
+    plane,
+    cylinder: face.cylinder,
+  };
+}
+
+function isUnchangedOrTrimmedSubset(after: FaceFootprint, before: FaceFootprint): boolean {
+  if (after.geomType && before.geomType && after.geomType !== before.geomType) {
+    return false;
+  }
+  if (!Number.isFinite(after.minX) || !Number.isFinite(before.minX)) {
+    return false;
+  }
+
+  const isPlane = after.geomType === 'plane' || before.geomType === 'plane';
+  if (isPlane) {
+    if (!after.plane || !before.plane) return false;
+    const dot =
+      after.plane.nx * before.plane.nx +
+      after.plane.ny * before.plane.ny +
+      after.plane.nz * before.plane.nz;
+    if (dot < 0.999) return false;
+    if (Math.abs(after.plane.d - before.plane.d) > 0.1) return false;
+    const bboxTol = 0.05;
+    if (
+      after.minX < before.minX - bboxTol ||
+      after.maxX > before.maxX + bboxTol ||
+      after.minY < before.minY - bboxTol ||
+      after.maxY > before.maxY + bboxTol ||
+      after.minZ < before.minZ - bboxTol ||
+      after.maxZ > before.maxZ + bboxTol
+    ) {
+      return false;
+    }
+    const areaTol = Math.max(0.05, 0.005 * before.area);
+    return after.area <= before.area + areaTol;
+  }
+
+  if (after.cylinder && before.cylinder) {
+    if (Math.abs(after.cylinder.radius - before.cylinder.radius) > 0.05) return false;
+    const aAxis = after.cylinder.axis;
+    const bAxis = before.cylinder.axis;
+    const axisDot = Math.abs(
+      aAxis[0] * bAxis[0] + aAxis[1] * bAxis[1] + aAxis[2] * bAxis[2],
+    );
+    if (axisDot < 0.999) return false;
+    const dx = after.cylinder.origin[0] - before.cylinder.origin[0];
+    const dy = after.cylinder.origin[1] - before.cylinder.origin[1];
+    const dz = after.cylinder.origin[2] - before.cylinder.origin[2];
+    const along = dx * bAxis[0] + dy * bAxis[1] + dz * bAxis[2];
+    const perpX = dx - along * bAxis[0];
+    const perpY = dy - along * bAxis[1];
+    const perpZ = dz - along * bAxis[2];
+    if (Math.hypot(perpX, perpY, perpZ) > 0.05) return false;
+  }
+
+  // Curved faces (cylinders, cones, fillets, NURBS) can have slightly coarser chordal
+  // tessellation during interactive drag previews than the committed full-resolution solid.
+  const bboxTol = Math.max(0.5, 0.03 * Math.max(after.maxExtent, before.maxExtent));
+  if (
+    after.minX < before.minX - bboxTol ||
+    after.maxX > before.maxX + bboxTol ||
+    after.minY < before.minY - bboxTol ||
+    after.maxY > before.maxY + bboxTol ||
+    after.minZ < before.minZ - bboxTol ||
+    after.maxZ > before.maxZ + bboxTol
+  ) {
+    return false;
+  }
+  const areaTol = Math.max(1.0, 0.06 * before.area);
+  return after.area <= before.area + areaTol;
+}
+
+/**
+ * Compute an overhang warning ONLY for faces introduced, moved, or enlarged by a live
+ * preview operation (`afterSolids`) compared to the committed solid (`beforeSolids`).
+ *
+ * Pre-existing unchanged (or merely trimmed/shortened) overhanging faces elsewhere on the
+ * same body (such as an earlier horizontal circular hole) are excluded so pulling a
+ * vertical wall or chamfering a top edge never falsely warns about unrelated overhangs.
+ */
+export function computeIntroducedOverhangWarning(
+  afterSolids: readonly OverhangSolidInput[],
+  beforeSolids: readonly OverhangSolidInput[],
+  doc: Pick<DocumentModel, 'bodies' | 'printProfiles'>,
+  limitDeg: number,
+): { maxDeg: number; limitDeg: number } | null {
+  if (afterSolids.length === 0) return null;
+
+  const beforeByBody = new Map<string, OverhangSolidInput>();
+  for (const bs of beforeSolids) {
+    if (bs.bodyId) beforeByBody.set(bs.bodyId, bs);
+  }
+
+  const filteredSolids: {
+    bodyId?: string;
+    minAlongUpOverride?: number;
+    faces: readonly OverhangFaceInput[];
+  }[] = [];
+
+  for (const afterSolid of afterSolids) {
+    const bodyId = afterSolid.bodyId;
+    const beforeSolid = bodyId
+      ? beforeByBody.get(bodyId)
+      : beforeSolids.length === 1
+        ? beforeSolids[0]
+        : undefined;
+
+    if (!beforeSolid || beforeSolid.faces.length === 0) {
+      filteredSolids.push(afterSolid);
+      continue;
+    }
+
+    // Compute the full-body build-plate floor along Print Up before filtering faces so an
+    // elevated changed face is never mistaken for sitting on the build plate.
+    const up = bodyId ? bodyPrintUpAxis(doc.bodies[bodyId]) : ([0, 0, 1] as [number, number, number]);
+    let minAlongUp = Infinity;
+    for (const face of afterSolid.faces) {
+      const pos = face.positions;
+      for (let i = 0; i + 2 < pos.length; i += 3) {
+        const h = pos[i]! * up[0] + pos[i + 1]! * up[1] + pos[i + 2]! * up[2];
+        if (h < minAlongUp) minAlongUp = h;
+      }
+    }
+
+    const beforeFootprints = beforeSolid.faces.map(computeFaceFootprint);
+    const changedFaces: OverhangFaceInput[] = [];
+    for (const af of afterSolid.faces) {
+      const aFp = computeFaceFootprint(af);
+      let unchanged = false;
+      for (let j = 0; j < beforeFootprints.length; j += 1) {
+        if (isUnchangedOrTrimmedSubset(aFp, beforeFootprints[j]!)) {
+          unchanged = true;
+          break;
+        }
+      }
+      if (!unchanged) changedFaces.push(af);
+    }
+
+    if (changedFaces.length > 0) {
+      filteredSolids.push({
+        bodyId,
+        minAlongUpOverride: Number.isFinite(minAlongUp) ? minAlongUp : undefined,
+        faces: changedFaces,
+      });
+    }
+  }
+
+  if (filteredSolids.length === 0) return null;
+  const res = computeOverhangOverlay(filteredSolids, doc, null);
+  if (res.stats.maxAngleDeg >= limitDeg + 0.5) {
+    return {
+      maxDeg: Math.round(res.stats.maxAngleDeg),
+      limitDeg: Math.round(limitDeg),
+    };
+  }
+  return null;
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeOverhangOverlay } from './overhangAnalysis';
+import { computeIntroducedOverhangWarning, computeOverhangOverlay } from './overhangAnalysis';
 import type { DocumentModel } from '../core/document/types';
 
 function makeOverhangQuad(z: number, normal?: [number, number, number]) {
@@ -125,5 +125,147 @@ describe('computeOverhangOverlay', () => {
     expect(nFront[0]).toBeCloseTo(nBack[0], 5);
     expect(nFront[1]).toBeCloseTo(nBack[1], 5);
     expect(nFront[2]).toBeCloseTo(nBack[2], 5);
+  });
+});
+
+function makeHorizontalHoleCylinder(
+  cx: number,
+  cy: number,
+  z0: number,
+  z1: number,
+  radius: number,
+  segments: number,
+) {
+  // Inner cylindrical hole wall along Z (normals point INWARD toward cylinder axis, so top arch
+  // points downward along -Y / -Z depending on Print Up).
+  const positions: number[] = [];
+  const indices: number[] = [];
+  for (let i = 0; i <= segments; i += 1) {
+    const a = (i / segments) * Math.PI * 2;
+    const x = cx + Math.cos(a) * radius;
+    const y = cy + Math.sin(a) * radius;
+    positions.push(x, y, z0, x, y, z1);
+  }
+  for (let i = 0; i < segments; i += 1) {
+    const a0 = i * 2;
+    const a1 = a0 + 1;
+    const b0 = a0 + 2;
+    const b1 = a0 + 3;
+    // Winding for inward-facing hole wall: normal points toward (cx, cy).
+    indices.push(a0, a1, b1, a0, b1, b0);
+  }
+  return {
+    geomType: 'cylinder',
+    cylinder: { origin: [cx, cy, z0] as const, axis: [0, 0, 1] as const, radius },
+    positions: new Float32Array(positions),
+    indices: new Uint32Array(indices),
+  };
+}
+
+function makePlaneQuad(
+  p0: [number, number, number],
+  p1: [number, number, number],
+  p2: [number, number, number],
+  p3: [number, number, number],
+) {
+  return {
+    geomType: 'plane',
+    positions: new Float32Array([...p0, ...p1, ...p2, ...p3]),
+    indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+  };
+}
+
+describe('computeIntroducedOverhangWarning', () => {
+  const docWithPrintUpY: Pick<DocumentModel, 'bodies' | 'printProfiles'> = {
+    bodies: {
+      bodyA: {
+        id: 'bodyA',
+        name: 'Body1',
+        color: '#cccccc',
+        visible: true,
+        opacity: 1,
+        printOrientation: {
+          bottomNormal: [0, -1, 0],
+          bottomPoint: [0, 0, 0],
+        },
+      },
+    },
+    printProfiles: [],
+  };
+
+  it('ignores pre-existing horizontal hole overhang when pulling a vertical side wall', () => {
+    // Print Up is +Y (bottom sits at y = 0). Pre-existing horizontal hole runs along Z.
+    const bottomBefore = makePlaneQuad([0, 0, 0], [50, 0, 0], [50, 0, 40], [0, 0, 40]); // normal -Y (on bed)
+    const rightBefore = makePlaneQuad([50, 0, 0], [50, 40, 0], [50, 40, 40], [50, 0, 40]); // normal +X (vertical)
+    const holeFine = makeHorizontalHoleCylinder(25, 20, 0, 40, 10, 48);
+
+    // After pulling the +X side wall outward by +10 mm (even with coarser drag tessellation on the hole):
+    const bottomAfter = makePlaneQuad([0, 0, 0], [60, 0, 0], [60, 0, 40], [0, 0, 40]);
+    const rightAfter = makePlaneQuad([60, 0, 0], [60, 40, 0], [60, 40, 40], [60, 0, 40]);
+    const holeCoarse = makeHorizontalHoleCylinder(25, 20, 0, 40, 10, 20);
+
+    const warn = computeIntroducedOverhangWarning(
+      [{ bodyId: 'bodyA', faces: [bottomAfter, rightAfter, holeCoarse] }],
+      [{ bodyId: 'bodyA', faces: [bottomBefore, rightBefore, holeFine] }],
+      docWithPrintUpY,
+      48,
+    );
+    expect(warn).toBeNull();
+  });
+
+  it('warns when extending a floating overhang ledge even if a pre-existing hole is present', () => {
+    const bottom = makePlaneQuad([0, 0, 0], [50, 0, 0], [50, 0, 40], [0, 0, 40]);
+    const hole = makeHorizontalHoleCylinder(25, 20, 0, 40, 10, 32);
+    // Floating ledge underside at y = 25 (normal -Y, 90° overhang): grows from x=50..55 to x=50..65.
+    const ledgeBefore = makePlaneQuad([50, 25, 0], [55, 25, 0], [55, 25, 40], [50, 25, 40]);
+    const ledgeAfter = makePlaneQuad([50, 25, 0], [65, 25, 0], [65, 25, 40], [50, 25, 40]);
+
+    const warn = computeIntroducedOverhangWarning(
+      [{ bodyId: 'bodyA', faces: [bottom, hole, ledgeAfter] }],
+      [{ bodyId: 'bodyA', faces: [bottom, hole, ledgeBefore] }],
+      docWithPrintUpY,
+      48,
+    );
+    expect(warn).not.toBeNull();
+    expect(warn!.maxDeg).toBe(90);
+    expect(warn!.limitDeg).toBe(48);
+  });
+
+  it('reports only the new chamfer overhang angle rather than an unrelated pre-existing hole', () => {
+    const bottom = makePlaneQuad([0, 0, 0], [50, 0, 0], [50, 0, 40], [0, 0, 40]);
+    const hole = makeHorizontalHoleCylinder(25, 20, 0, 40, 10, 32); // ~87° overhang
+    // New 60° overhanging chamfer face (normal pointing (+cos 60°, -sin 60°, 0) = (+0.5, -0.866, 0)):
+    // Edge from (50, 4, 0) to (56.928, 8, 0) extruded along Z=0..40 -> dy/dx = 4 / 6.928 = tan(30°),
+    // outward normal is (sin 30°, -cos 30°, 0) = (0.5, -0.866, 0) -> 60° overhang from vertical!
+    const chamfer60 = makePlaneQuad(
+      [50, 4, 0],
+      [56.928, 8, 0],
+      [56.928, 8, 40],
+      [50, 4, 40],
+    );
+
+    const warn = computeIntroducedOverhangWarning(
+      [{ bodyId: 'bodyA', faces: [bottom, hole, chamfer60] }],
+      [{ bodyId: 'bodyA', faces: [bottom, hole] }],
+      docWithPrintUpY,
+      48,
+    );
+    expect(warn).not.toBeNull();
+    expect(warn!.maxDeg).toBe(60);
+    expect(warn!.limitDeg).toBe(48);
+  });
+
+  it('does not warn when a pre-existing overhanging cylinder is only trimmed shorter', () => {
+    const bottom = makePlaneQuad([0, 0, 0], [50, 0, 0], [50, 0, 40], [0, 0, 40]);
+    const holeBefore = makeHorizontalHoleCylinder(25, 20, 0, 40, 10, 36);
+    const holeTrimmed = makeHorizontalHoleCylinder(25, 20, 2, 38, 10, 24);
+
+    const warn = computeIntroducedOverhangWarning(
+      [{ bodyId: 'bodyA', faces: [bottom, holeTrimmed] }],
+      [{ bodyId: 'bodyA', faces: [bottom, holeBefore] }],
+      docWithPrintUpY,
+      48,
+    );
+    expect(warn).toBeNull();
   });
 });

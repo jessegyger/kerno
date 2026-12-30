@@ -4,7 +4,7 @@ import { useDocumentStore } from '../core/commands/store';
 import { parameterContext, userLengthMm } from '../core/expressions/parameters';
 import { formatLengthNumber } from '../core/expressions/units';
 import { useKernelStore } from '../kernel/client';
-import { computeOverhangOverlay, useOverhangStore } from '../print/overhangAnalysis';
+import { computeIntroducedOverhangWarning, useOverhangStore } from '../print/overhangAnalysis';
 import {
   checkLiveExtrudeBedFit,
   checkSolidBedFit,
@@ -300,14 +300,8 @@ export function ExtrudeHud() {
       if (!ctx || ctx.profile.showOverhangWarnings === false) return null;
       const target = bodyId ? previewSolids.filter((s) => s.bodyId === bodyId) : previewSolids;
       if (target.length === 0) return null;
-      const res = computeOverhangOverlay(target, doc, null);
-      if (res.stats.maxAngleDeg >= ctx.profile.printer.maxOverhangDeg + 0.5) {
-        return {
-          maxDeg: Math.round(res.stats.maxAngleDeg),
-          limitDeg: Math.round(ctx.profile.printer.maxOverhangDeg),
-        };
-      }
-      return null;
+      const baseline = bodyId ? solids.filter((s) => s.bodyId === bodyId) : solids;
+      return computeIntroducedOverhangWarning(target, baseline, doc, ctx.profile.printer.maxOverhangDeg);
     }
     if ((operation === 'join' || operation === 'cut') && extrudePreviewWarn) {
       const bodyId = face?.bodyId ?? null;
@@ -316,7 +310,7 @@ export function ExtrudeHud() {
       return extrudePreviewWarn;
     }
     return null;
-  }, [active, operation, previewSolids, extrudePreviewWarn, face, doc]);
+  }, [active, operation, previewSolids, solids, extrudePreviewWarn, face, doc]);
 
   if (!active) return null;
 

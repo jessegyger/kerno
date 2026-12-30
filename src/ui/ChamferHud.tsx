@@ -3,7 +3,7 @@ import { AlertTriangle } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
 import { formatLength } from '../core/expressions/units';
 import { useKernelStore } from '../kernel/client';
-import { computeOverhangOverlay } from '../print/overhangAnalysis';
+import { computeIntroducedOverhangWarning } from '../print/overhangAnalysis';
 import { resolveToolPrintContext } from '../print/printToolMath';
 import type { ChamferCornerFlavor } from '../solid/chamfer';
 import { useChamferStore } from '../solid/chamferSession';
@@ -123,20 +123,20 @@ export function ChamferHud() {
     const bodyId = edges[0]?.body ?? null;
     const ctx = resolveToolPrintContext(doc, bodyId);
     let overhangWarn: { maxDeg: number; limitDeg: number } | null = null;
-    if (ctx && previewSolids && previewSolids.length > 0) {
+    if (ctx && ctx.profile.showOverhangWarnings !== false && previewSolids && previewSolids.length > 0) {
       const target = bodyId ? previewSolids.filter((s) => s.bodyId === bodyId) : previewSolids;
       if (target.length > 0) {
-        const res = computeOverhangOverlay(target, doc, null);
-        if (res.stats.maxAngleDeg >= ctx.profile.printer.maxOverhangDeg) {
-          overhangWarn = {
-            maxDeg: Math.round(res.stats.maxAngleDeg),
-            limitDeg: Math.round(ctx.profile.printer.maxOverhangDeg),
-          };
-        }
+        const baseline = bodyId ? solids.filter((s) => s.bodyId === bodyId) : solids;
+        overhangWarn = computeIntroducedOverhangWarning(
+          target,
+          baseline,
+          doc,
+          ctx.profile.printer.maxOverhangDeg,
+        );
       }
     }
     return { angleLabel, overhangWarn };
-  }, [active, isVertexMode, mode, distance1, distance2, edges, doc, previewSolids]);
+  }, [active, isVertexMode, mode, distance1, distance2, edges, doc, previewSolids, solids]);
 
   if (!active) return null;
 
