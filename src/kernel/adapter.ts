@@ -20318,9 +20318,6 @@ function filletWithOverlapRetry(
     // same failing multi-edge kernel + Forge call a second time (doubling failure latency).
     const canPropagate = hasUnselectedTangentNeighbor(work, activeSelected);
     const inputStrict = work.isValid({ strict: true });
-    const retryStartMs = performance.now();
-    const retryBudgetMs = 15000;
-    const overRetryBudget = () => performance.now() - retryStartMs > retryBudgetMs;
     // When SMLib reports a severe geometric setback limit (<= 25% of requested radius, e.g.
     // two edges 0.10 mm apart at R=2.5 mm or 0.5 mm at R=2.0 mm), try propagate:false once if
     // applicable, then rethrow immediately instead of burning 1–2 minutes on futile retries.
@@ -20353,7 +20350,7 @@ function filletWithOverlapRetry(
           e.convexity === 'convex' &&
           (radiusForEdge ? radiusForEdge(e) : radius) > e.radius + 1e-3,
       );
-    if (activeSelected.length > 1 && !skipsNativeOrder && !overRetryBudget()) {
+    if (activeSelected.length > 1 && !skipsNativeOrder) {
       const workEdges = [...work.edges()];
       const topoOrdered = workEdges.filter((we) => activeSelected.some((se) => we.equals(se)));
       const sameOrder =
@@ -20364,7 +20361,7 @@ function filletWithOverlapRetry(
           ? [topoOrdered]
           : [topoOrdered, topoOrdered.slice().reverse()];
       for (const ordered of candidates) {
-        if (ordered.length !== activeSelected.length || overRetryBudget()) break;
+        if (ordered.length !== activeSelected.length) continue;
         try {
           const orderedRadius = radiusForEdge ? ordered.map(radiusForEdge) : radius;
           const retried = work.fillet(ordered, orderedRadius as never);
@@ -20462,17 +20459,12 @@ function filletWithOverlapRetry(
           descComponents[0]!.length !== descComponents[descComponents.length - 1]!.length
             ? [descComponents, ascComponents]
             : [descComponents];
-        if (descComponents.length > 1 && !overRetryBudget()) {
+        if (descComponents.length > 1) {
           for (const components of orders) {
-            if (overRetryBudget()) break;
             try {
               let cur = work;
               let allOk = true;
               for (let ci = 0; ci < components.length; ci += 1) {
-                if (overRetryBudget()) {
-                  allOk = false;
-                  break;
-                }
                 const comp = components[ci]!;
                 const matched: Edge[] = [];
                 for (const sp of comp) {
@@ -20511,7 +20503,6 @@ function filletWithOverlapRetry(
                     .map((sp, idx) => ({ sp, isLine: matched[idx]?.geomType === 'line' }))
                     .sort((a, b) => Number(a.isLine) - Number(b.isLine));
                   for (const item of orderedSpecs) {
-                    if (overRetryBudget()) throw new Error('fillet retry budget exceeded');
                     const sp = item.sp;
                     let bestEdge: Edge | null = null;
                     let bestDist = Infinity;
@@ -20563,7 +20554,7 @@ function filletWithOverlapRetry(
       // produces a clean, valid solid where each round blends smoothly into the last.
       // Cap edge count and wall-clock budget so large multi-edge selections (e.g. 40+ edges)
       // never stall the worker for 30–75s on an unfilletable geometry state.
-      if (selected.length <= 32 && !overRetryBudget()) {
+      if (selected.length <= 32) {
         try {
           const specs = selected.map((e) => {
             const mid = e.pointAt(0.5);
@@ -20583,10 +20574,6 @@ function filletWithOverlapRetry(
           let cur = work;
           let allApplied = true;
           for (const sp of specs) {
-            if (overRetryBudget()) {
-              allApplied = false;
-              break;
-            }
             let bestEdge: Edge | null = null;
             let bestDist = Infinity;
             for (const cand of cur.edges()) {
