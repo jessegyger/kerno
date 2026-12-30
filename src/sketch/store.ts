@@ -239,9 +239,11 @@ interface SketchState {
   /** Center is center-and-rim, twoPoint is diameter ends, threePoint is perimeter points, twoTangent/threeTangent pick curves. */
   circleMode: CircleMode;
   /** Picked tangent curves for 2-Tangent and 3-Tangent circle modes. */
-  circleTangentPicks: { curveId: string; uv: [number, number] }[];
+  circleTangentPicks: { curveId: string; uv: [number, number]; solidEdge?: PickedSketchSolidEdge }[];
   /** Hovered curve ID while picking tangent curves for 2-Tangent / 3-Tangent circle. */
   circleTangentHoverCurveId: string | null;
+  /** Hovered on-plane 3D solid edge while picking tangent curves for 2-Tangent / 3-Tangent circle. */
+  circleTangentHoverSolidEdge: PickedSketchSolidEdge | null;
   arcMode: ArcMode;
   /** Inscribed puts vertices on the circle; circumscribed puts edges tangent to it. */
   polygonMode: PolygonMode;
@@ -432,9 +434,10 @@ interface SketchState {
   setRectMode: (mode: RectMode) => void;
   startCircle: () => void;
   setCircleMode: (mode: CircleMode) => void;
-  addCircleTangentPick: (curveId: string, uv: [number, number]) => boolean;
+  addCircleTangentPick: (curveId: string, uv: [number, number], solidEdge?: PickedSketchSolidEdge) => boolean;
   commitTwoTangentCircle: (cursorUv: [number, number]) => boolean;
   setCircleTangentHoverCurveId: (curveId: string | null) => void;
+  setCircleTangentHoverSolidEdge: (edge: PickedSketchSolidEdge | null) => void;
   clearCircleTangentPicks: () => void;
   startArc: () => void;
   setArcMode: (mode: ArcMode) => void;
@@ -762,6 +765,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
   circleMode: 'center',
   circleTangentPicks: [],
   circleTangentHoverCurveId: null,
+  circleTangentHoverSolidEdge: null,
   arcMode: 'threePoint',
   polygonMode: 'inscribed',
   polygonSides: DEFAULT_POLYGON_SIDES,
@@ -975,6 +979,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       lineMode: options?.lineMode ?? 'normal',
       circleTangentPicks: [],
       circleTangentHoverCurveId: null,
+      circleTangentHoverSolidEdge: null,
     });
   },
 
@@ -1033,6 +1038,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       circleMode,
       circleTangentPicks: [],
       circleTangentHoverCurveId: null,
+      circleTangentHoverSolidEdge: null,
       draft: [],
       draftSnaps: [],
       cursor: null,
@@ -1047,8 +1053,9 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     });
   },
   setCircleTangentHoverCurveId: (circleTangentHoverCurveId) => set({ circleTangentHoverCurveId }),
+  setCircleTangentHoverSolidEdge: (circleTangentHoverSolidEdge) => set({ circleTangentHoverSolidEdge }),
   clearCircleTangentPicks: () => set({ circleTangentPicks: [], circleTangentHoverCurveId: null }),
-  addCircleTangentPick: (curveId, uv) => {
+  addCircleTangentPick: (curveId, uv, solidEdge) => {
     const { mode, tool, circleMode, sketchId, plane, circleTangentPicks, drawConstruction } = get();
     if (mode !== 'draw' || tool !== 'circle' || !sketchId || !plane) return false;
     if (circleMode !== 'twoTangent' && circleMode !== 'threeTangent') return false;
@@ -1062,13 +1069,15 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     const sketch = sketchById(doc, sketchId);
     if (!sketch) return false;
     const ctx = parameterContext(doc);
-    if (!sketchTangentCurve(sketch, curveId, ctx)) return false;
+    const pickEntry = { curveId, uv, ...(solidEdge ? { solidEdge } : {}) };
+    if (!resolveTangentPickCurve(sketch, pickEntry, ctx)) return false;
 
-    const nextPicks = [...circleTangentPicks, { curveId, uv }];
+    const nextPicks = [...circleTangentPicks, pickEntry];
     if (circleMode === 'twoTangent') {
       set({
         circleTangentPicks: nextPicks.slice(0, 2),
         circleTangentHoverCurveId: null,
+        circleTangentHoverSolidEdge: null,
         lockLength: null,
         lockAngle: null,
       });
@@ -1080,12 +1089,13 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       set({
         circleTangentPicks: nextPicks,
         circleTangentHoverCurveId: null,
+        circleTangentHoverSolidEdge: null,
       });
       return true;
     }
-    const c1 = sketchTangentCurve(sketch, nextPicks[0].curveId, ctx);
-    const c2 = sketchTangentCurve(sketch, nextPicks[1].curveId, ctx);
-    const c3 = sketchTangentCurve(sketch, nextPicks[2].curveId, ctx);
+    const c1 = resolveTangentPickCurve(sketch, nextPicks[0], ctx);
+    const c2 = resolveTangentPickCurve(sketch, nextPicks[1], ctx);
+    const c3 = resolveTangentPickCurve(sketch, nextPicks[2], ctx);
     if (!c1 || !c2 || !c3) return false;
     const hintUv: [number, number] = [
       (nextPicks[0].uv[0] + nextPicks[1].uv[0] + nextPicks[2].uv[0]) / 3,
@@ -1095,11 +1105,9 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     if (!fitted || fitted.radius < 1e-4) return false;
     const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
     const circleId = mintId('cir_');
-    const constraints: InferredCon[] = [
-      { kind: 'tangent', refs: [circleId, nextPicks[0].curveId], inferred: true },
-      { kind: 'tangent', refs: [circleId, nextPicks[1].curveId], inferred: true },
-      { kind: 'tangent', refs: [circleId, nextPicks[2].curveId], inferred: true },
-    ];
+    const constraints: InferredCon[] = nextPicks
+      .filter((p) => !p.solidEdge)
+      .map((p) => ({ kind: 'tangent' as const, refs: [circleId, p.curveId], inferred: true }));
     dispatchSketch({
       type: 'sketch.addCircle',
       version: 1,
@@ -1110,7 +1118,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
         center: [round6(fitted.center[0]), round6(fitted.center[1])],
         radius: `${round6(fitted.radius)} mm`,
         ...(drawConstruction ? { construction: true } : {}),
-        constraints,
+        ...(constraints.length > 0 ? { constraints } : {}),
       },
       meta: { source: 'ui', label: '3-Tangent Circle' },
     });
@@ -1118,6 +1126,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     set({
       circleTangentPicks: [],
       circleTangentHoverCurveId: null,
+      circleTangentHoverSolidEdge: null,
       draft: [],
       draftSnaps: [],
       lockLength: null,
@@ -1136,18 +1145,18 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     const sketch = sketchById(doc, sketchId);
     if (!sketch) return false;
     const ctx = parameterContext(doc);
-    const c1 = sketchTangentCurve(sketch, circleTangentPicks[0].curveId, ctx);
-    const c2 = sketchTangentCurve(sketch, circleTangentPicks[1].curveId, ctx);
+    const c1 = resolveTangentPickCurve(sketch, circleTangentPicks[0], ctx);
+    const c2 = resolveTangentPickCurve(sketch, circleTangentPicks[1], ctx);
     if (!c1 || !c2) return false;
     const fixedRadius = lockLength != null ? Math.abs(lockLength) / 2 : null;
     const fitted = fitTwoTangentCircle(c1, c2, cursorUv, fixedRadius);
     if (!fitted || fitted.radius < 1e-4) return false;
     const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
     const circleId = mintId('cir_');
-    const constraints: InferredCon[] = [
-      { kind: 'tangent', refs: [circleId, circleTangentPicks[0].curveId], inferred: true },
-      { kind: 'tangent', refs: [circleId, circleTangentPicks[1].curveId], inferred: true },
-    ];
+    const constraints: InferredCon[] = circleTangentPicks
+      .slice(0, 2)
+      .filter((p) => !p.solidEdge)
+      .map((p) => ({ kind: 'tangent' as const, refs: [circleId, p.curveId], inferred: true }));
     const dimensions =
       lockLength != null
         ? [
@@ -1178,6 +1187,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     set({
       circleTangentPicks: [],
       circleTangentHoverCurveId: null,
+      circleTangentHoverSolidEdge: null,
       draft: [],
       draftSnaps: [],
       lockLength: null,
@@ -3074,6 +3084,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       lineMode: 'normal',
       circleTangentPicks: [],
       circleTangentHoverCurveId: null,
+      circleTangentHoverSolidEdge: null,
       editingDimension: null,
       trimExtendPreview: null,
       selectedSplinePoint: null,
@@ -5029,6 +5040,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       drawConstruction: false,
       circleTangentPicks: [],
       circleTangentHoverCurveId: null,
+      circleTangentHoverSolidEdge: null,
       draft: [],
       draftSnaps: [],
       cursor: null,
@@ -6687,6 +6699,24 @@ function saveThreePointRectangle(
 }
 
 /** Resolve a sketch line, circle, or arc into a 2D tangent primitive for 2/3-tangent circle solving. */
+export function resolveTangentPickCurve(
+  sketch: SketchRecord,
+  pick: { curveId: string; solidEdge?: PickedSketchSolidEdge },
+  ctx: ReturnType<typeof parameterContext>,
+): TangentCurve2D | null {
+  if (pick.solidEdge) {
+    const g = pick.solidEdge.geom;
+    if (g.kind === 'line') {
+      return { kind: 'line', id: pick.curveId, a: g.a, b: g.b };
+    }
+    if (g.kind === 'circle') {
+      return { kind: 'circle', id: pick.curveId, center: g.center, radius: g.radius };
+    }
+    return null;
+  }
+  return sketchTangentCurve(sketch, pick.curveId, ctx);
+}
+
 export function sketchTangentCurve(
   sketch: SketchRecord,
   curveId: string,

@@ -3,6 +3,7 @@ import { useDocumentStore } from '../core/commands/store';
 import { lengthMm, parameterContext } from '../core/expressions/parameters';
 import { useKernelStore } from '../kernel/client';
 import { fitArc } from '../sketch/arc';
+import type { TangentCurve2D } from '../sketch/circle';
 import { curvesOnPlane, faceEdgesOnPlane, wireEdgesOnPlane, type UvSeg } from '../sketch/hostEdges';
 import { lineUv, sketchById } from '../sketch/model';
 import { snapSketchUv, type ArcSeg, type Seg, type SnapKind, type Uv } from '../sketch/snaps';
@@ -25,6 +26,23 @@ export interface PrimitiveSnapIndicator {
 
 let cachedSnaps: CachedPlaneSnaps | null = null;
 let currentSnapIndicator: PrimitiveSnapIndicator | null = null;
+let helperLines: { a: Vec3; b: Vec3 }[] = [];
+let helperLinesVersion = 0;
+
+export function getPrimitiveHelperLines(): readonly { a: Vec3; b: Vec3 }[] {
+  return helperLines;
+}
+
+export function setPrimitiveHelperLines(lines: readonly { a: Vec3; b: Vec3 }[]): void {
+  helperLines = lines.map((l) => ({ a: [...l.a] as Vec3, b: [...l.b] as Vec3 }));
+  helperLinesVersion += 1;
+}
+
+export function clearPrimitiveHelperLines(): void {
+  if (helperLines.length === 0) return;
+  helperLines = [];
+  helperLinesVersion += 1;
+}
 
 export function getPrimitiveSnapIndicator(): PrimitiveSnapIndicator | null {
   return currentSnapIndicator;
@@ -47,6 +65,7 @@ function planeCacheKey(plane: PrimitivePlane, generation: number, docFeatures: u
     y[0].toFixed(4), y[1].toFixed(4), y[2].toFixed(4),
     n[0].toFixed(4), n[1].toFixed(4), n[2].toFixed(4),
     Array.isArray(docFeatures) ? docFeatures.length : 0,
+    helperLinesVersion,
   ].join('|');
 }
 
@@ -81,7 +100,9 @@ function collectPlaneSnaps(plane: PrimitivePlane): CachedPlaneSnaps {
   const yAxis = new THREE.Vector3(...plane.y).normalize();
   const normal = new THREE.Vector3(...plane.normal).normalize();
 
-  const ends: Uv[] = [[0, 0]];
+  // Datum & construction planes snap to their origin [0, 0]; face planes have a random
+  // click point as plane.origin, so they snap to real face vertices/edges/centers instead.
+  const ends: Uv[] = plane.kind === 'face' ? [] : [[0, 0]];
   const mids: Uv[] = [];
   const segments: Seg[] = [];
   const arcs: ArcSeg[] = [];
@@ -102,6 +123,32 @@ function collectPlaneSnaps(plane: PrimitivePlane): CachedPlaneSnaps {
     } else {
       for (const face of solid.faces) {
         uvSegs.push(...faceEdgesOnPlane(face.positions, face.indices, planeFrame));
+      }
+    }
+    // Also add the center of any planar solid face lying on this plane so users can
+    // snap a Sphere/Box/Cylinder directly to the middle of a face.
+    for (const face of solid.faces) {
+      const pos = face.positions;
+      if (pos.length < 9) continue;
+      let onPlane = true;
+      let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+      for (let i = 0; i + 2 < pos.length; i += 3) {
+        const dx = pos[i]! - origin.x;
+        const dy = pos[i + 1]! - origin.y;
+        const dz = pos[i + 2]! - origin.z;
+        if (Math.abs(dx * normal.x + dy * normal.y + dz * normal.z) > 0.25) {
+          onPlane = false;
+          break;
+        }
+        const u = dx * xAxis.x + dy * xAxis.y + dz * xAxis.z;
+        const v = dx * yAxis.x + dy * yAxis.y + dz * yAxis.z;
+        if (u < minU) minU = u;
+        if (u > maxU) maxU = u;
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+      }
+      if (onPlane && Number.isFinite(minU) && maxU - minU > 1e-3 && maxV - minV > 1e-3) {
+        mids.push([(minU + maxU) * 0.5, (minV + maxV) * 0.5]);
       }
     }
   }
@@ -233,6 +280,16 @@ function collectPlaneSnaps(plane: PrimitivePlane): CachedPlaneSnaps {
     }
   }
 
+  // 3. Temporary Quick Construction Lines drawn on the active placement plane
+  for (const hl of helperLines) {
+    const a = projectToPlaneUv(new THREE.Vector3(...hl.a), origin, xAxis, yAxis, normal);
+    const b = projectToPlaneUv(new THREE.Vector3(...hl.b), origin, xAxis, yAxis, normal);
+    if (!a || !b) continue;
+    ends.push(a, b);
+    mids.push([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]);
+    segments.push({ a, b, host: true });
+  }
+
   cachedSnaps = { key, ends, mids, segments, arcs };
   return cachedSnaps;
 }
@@ -286,4 +343,56 @@ export function snapPrimitivePointOnPlane(
     snappedOrigin: result.kind !== 'free',
     snapKind: result.kind,
   };
+}
+
+/**
+ * Pick the nearest coplanar solid edge, sketch line, Quick Construction Line, or arc/circle
+ * on `plane` under `hit` (for 2-Tangent and 3-Tangent circle placement in Cylinder & plugins).
+ */
+export function pickPrimitiveTangentCurveOnPlane(
+  hit: THREE.Vector3,
+  plane: PrimitivePlane,
+  camera: THREE.Camera,
+  viewHeight: number,
+): { curve: TangentCurve2D; uv: [number, number] } | null {
+  const origin = new THREE.Vector3(...plane.origin);
+  const xAxis = new THREE.Vector3(...plane.x).normalize();
+  const yAxis = new THREE.Vector3(...plane.y).normalize();
+  const delta = hit.clone().sub(origin);
+  const raw: [number, number] = [delta.dot(xAxis), delta.dot(yAxis)];
+
+  const distToCam = Math.max(camera.position.distanceTo(hit), 0.5);
+  const wpp = worldUnitsPerPixel(camera, viewHeight, distToCam);
+  const maxDist = Math.max(wpp * 14, 0.5);
+
+  const snaps = collectPlaneSnaps(plane);
+  let bestDist = maxDist;
+  let bestCurve: TangentCurve2D | null = null;
+
+  for (let i = 0; i < snaps.segments.length; i += 1) {
+    const seg = snaps.segments[i]!;
+    const abx = seg.b[0] - seg.a[0];
+    const aby = seg.b[1] - seg.a[1];
+    const lenSq = abx * abx + aby * aby;
+    if (lenSq < 1e-10) continue;
+    const t = Math.max(0, Math.min(1, ((raw[0] - seg.a[0]) * abx + (raw[1] - seg.a[1]) * aby) / lenSq));
+    const px = seg.a[0] + abx * t;
+    const py = seg.a[1] + aby * t;
+    const d = Math.hypot(raw[0] - px, raw[1] - py);
+    if (d < bestDist) {
+      bestDist = d;
+      bestCurve = { kind: 'line', id: `seg_${i}`, a: [seg.a[0], seg.a[1]], b: [seg.b[0], seg.b[1]] };
+    }
+  }
+
+  for (let i = 0; i < snaps.arcs.length; i += 1) {
+    const arc = snaps.arcs[i]!;
+    const d = Math.abs(Math.hypot(raw[0] - arc.center[0], raw[1] - arc.center[1]) - arc.radius);
+    if (d < bestDist) {
+      bestDist = d;
+      bestCurve = { kind: 'circle', id: `arc_${i}`, center: [arc.center[0], arc.center[1]], radius: arc.radius };
+    }
+  }
+
+  return bestCurve ? { curve: bestCurve, uv: raw } : null;
 }

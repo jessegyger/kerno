@@ -8,7 +8,6 @@ import { useFilletStore } from '../solid/filletSession';
 import { useHoleStore } from '../solid/holeSession';
 import { useShellStore } from '../solid/shellSession';
 import { useDraftStore } from '../solid/draftSession';
-import { useSphereStore } from '../solid/sphereSession';
 import { useChamferStore } from '../solid/chamferSession';
 import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
 import { useRevolveStore } from '../solid/revolveSession';
@@ -478,11 +477,6 @@ export function grabDragArrow(
   if (tool === 'draft-angle2') {
     useDraftStore.getState().armAngle2();
     requestDragFocus('draft-angle2');
-    return;
-  }
-  if (tool === 'sphere-diameter') {
-    useSphereStore.getState().armDiameter();
-    requestDragFocus('sphere-diameter');
     return;
   }
   if (

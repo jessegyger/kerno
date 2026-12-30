@@ -77,10 +77,6 @@ export interface ToolGestureHost {
   /** The scale factor / distance arrow, when Scale is open. */
   scaleArrows?: ExtrudeArrow[];
   draftAngleGizmo?: AngleGizmoHandle | null;
-  /** The sphere diameter arrow, when Sphere is open. */
-  sphereArrows?: ExtrudeArrow[];
-  cylinderArrows?: ExtrudeArrow[];
-  torusArrows?: ExtrudeArrow[];
   boxArrows?: ExtrudeArrow[];
   coilArrows?: ExtrudeArrow[];
   coilAngleGizmo?: AngleGizmoHandle | null;

@@ -15,7 +15,7 @@ import { arrowUnderPointer, dragDistance } from '../viewport/pointerMath';
 import type { PipePathSegment, PipePathSpec } from './pipe';
 import { parsePipeDistance, parsePipePositiveMm, usePipeStore } from './pipeSession';
 import type { Vec3 } from './sphere';
-import { screenAlong } from './sphereGesture';
+import { screenAlong } from './primitivePick';
 
 interface PipeArrowDrag {
   kind: 'section' | 'distance';

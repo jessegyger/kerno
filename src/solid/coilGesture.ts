@@ -13,7 +13,7 @@ import {
   parseCoilSignedMm,
   useCoilStore,
 } from './coilSession';
-import { pickBestPlaneUnderPointer, rayPointOnPlane, screenAlong } from './sphereGesture';
+import { pickBestPlaneUnderPointer, rayPointOnPlane, screenAlong } from './primitivePick';
 
 interface CoilArrowDrag {
   kind: 'height' | 'diameter' | 'section';

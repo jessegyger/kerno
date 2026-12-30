@@ -38,7 +38,7 @@ export interface PluginPointValue {
   uv: [number, number];
 }
 
-export type PluginGizmoAxis = 'arrow' | 'x' | 'y' | 'normal';
+export type PluginGizmoAxis = 'arrow' | 'x' | 'y' | 'normal' | 'radius' | 'tube';
 
 export interface PluginLengthInputDef {
   id: string;
@@ -124,8 +124,8 @@ export interface PluginPointInputDef {
   type: 'point';
   /** ID of the `plane` input this point lies on. */
   on?: string;
-  /** Optional 2D marquee footprint drag after picking this point (sets x & y length inputs). */
-  footprint?: { x: string; y: string };
+  /** Optional 2D marquee footprint drag after picking this point (rectangle `{ x, y }` or circle `{ diameter }`). */
+  footprint?: { x: string; y: string } | { diameter: string };
   optional?: boolean;
   description?: string;
 }

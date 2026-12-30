@@ -17,7 +17,7 @@ import type { DocumentModel } from '../core/document/types';
  * `src/kernel/`) changes the geometry an existing design rebuilds to, without a Kernos
  * version bump, and add a `GEOMETRY_CHANGES` entry with the new epoch.
  */
-export const GEOMETRY_EPOCH = 15;
+export const GEOMETRY_EPOCH = 18;
 
 /** One release that changes the geometry some designs rebuild to. */
 export interface GeometryChange {
@@ -63,6 +63,9 @@ export const GEOMETRY_CHANGES: readonly GeometryChange[] = [
   { epoch: 13, features: ['solid.fillet', 'solid.offsetFaces'], note: 'Add angled/cylindrical/concave-cap concave fillets, convex corner rollover caps, concave-cylinder arc fillets, and concave-fillet Push/Pull extensions' },
   { epoch: 14, features: ['solid.extrude'], note: 'Preserve neighboring bosses and fillets on downward Push/Pull cuts and keep downstream fillet previews fast' },
   { epoch: 15, features: ['solid.box', 'solid.cylinder', 'solid.sphere', 'solid.torus', 'solid.pipe', 'solid.coil', 'plugin.feature'], note: 'Avoid flush-face slivers on primitive and plugin Cut operations' },
+  { epoch: 16, features: ['solid.box', 'solid.cylinder', 'solid.sphere', 'solid.torus', 'solid.pipe', 'solid.coil', 'plugin.feature'], note: 'Merge split coplanar and coaxial faces cleanly on primitive and plugin Join operations' },
+  { epoch: 17, features: ['solid.box', 'solid.cylinder', 'solid.sphere', 'solid.torus', 'solid.pipe', 'solid.coil', 'plugin.feature'], note: 'Merge Float32-snapped coplanar faces and keep face-placed primitives anchored to the clicked face' },
+  { epoch: 18, features: ['solid.box', 'solid.cylinder', 'solid.sphere', 'solid.torus', 'solid.pipe', 'solid.coil', 'plugin.feature'], note: 'Heal sub-micron Float32 coplanar split faces cleanly via trim-and-lift' },
 ];
 
 /** Installed Kernos (`@classcad/smlibwasm`) version, e.g. `0.6.79`. */

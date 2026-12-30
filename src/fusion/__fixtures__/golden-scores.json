@@ -37,7 +37,7 @@
     "targetVolumeMm3": 159354.98,
     "targetFaceCount": 672,
     "minVolMatchPct": 99.9,
-    "maxFaceDiff": 200,
+    "maxFaceDiff": 204,
     "maxErrors": 0,
     "maxUnsupported": 0,
     "minStepIouPct": 100

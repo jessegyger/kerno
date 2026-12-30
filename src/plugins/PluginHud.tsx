@@ -10,6 +10,8 @@ import { useDocumentStore } from '../core/commands/store';
 import { formatUserLength } from '../core/expressions/units';
 import { checkBedFit, resolveToolPrintContext } from '../print/printToolMath';
 import { formatSketchMm } from '../sketch/snaps';
+import type { CircleMode } from '../sketch/circle';
+import { CircleModeIcon } from '../ui/LineToolHud';
 import { BedOverflowBanner } from '../ui/BedOverflowBanner';
 import {
   HudActions,
@@ -178,28 +180,55 @@ const clearStepBtnStyle: React.CSSProperties = {
   lineHeight: 1,
 };
 
+function QuickLineIcon({ size = 15 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 18 18" fill="none" aria-hidden="true" style={{ display: 'block' }}>
+      <line
+        x1="3"
+        y1="14.5"
+        x2="14.5"
+        y2="3"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeDasharray="2.5 2"
+        strokeLinecap="round"
+      />
+      <circle cx="3" cy="14.5" r="1.6" fill="currentColor" />
+      <circle cx="14.5" cy="3" r="1.6" fill="currentColor" />
+    </svg>
+  );
+}
+
 function PluginHudBody({
   def,
   values,
   pickMode,
+  circleMode,
+  helperLineCount,
   setValue,
+  setCircleMode,
   startPickingPlane,
   clearPlane,
   startPickingPoint,
   clearPoint,
   startPickingFace,
   clearFace,
+  startHelperLine,
 }: {
   def: KernoPluginDef;
   values: Record<string, unknown>;
   pickMode: PluginPickMode;
+  circleMode: CircleMode;
+  helperLineCount: number;
   setValue: (id: string, val: unknown) => void;
+  setCircleMode: (mode: CircleMode) => void;
   startPickingPlane: (id: string) => void;
   clearPlane: (id: string) => void;
   startPickingPoint: (id: string, planeInputId?: string) => void;
   clearPoint: (id: string) => void;
   startPickingFace: (id: string) => void;
   clearFace: (id: string) => void;
+  startHelperLine: (planeInputId?: string) => void;
 }) {
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
@@ -265,11 +294,21 @@ function PluginHudBody({
     const totalChars = i.options.reduce((sum, o) => sum + o.label.length, 0);
     return i.options.length >= 3 || totalChars > 14;
   };
+  const isPrePlacementOption = (i: PluginInputDef): boolean =>
+    (i.type === 'select' || i.type === 'boolean') && i.id !== 'operation';
   const inlineParamInputs = def.inputs.filter(
     (i) => i.type !== 'plane' && i.type !== 'point' && !isWideSelect(i),
   );
+  const prePlacementInlineInputs = inlineParamInputs.filter(isPrePlacementOption);
   const sectionSelectInputs = def.inputs.filter(isWideSelect);
+  const prePlacementSectionInputs = sectionSelectInputs.filter(isPrePlacementOption);
   const firstPlaneInput = placementInputs.find((i) => i.type === 'plane');
+  const hasActivePlane = Boolean(firstPlaneInput && values[firstPlaneInput.id]);
+  const hasPointInput = placementInputs.some((i) => i.type === 'point');
+  const hasCircleFootprint = placementInputs.some(
+    (i) => i.type === 'point' && i.footprint && 'diameter' in i.footprint,
+  );
+  const drawingHelperLine = pickMode?.kind === 'helper-line';
   const placementComplete = placementInputs.every(
     (i) => i.optional || Boolean(values[i.id]),
   );
@@ -577,42 +616,109 @@ function PluginHudBody({
             </HudSteps>
           </div>
           {firstPlaneInput ? <QuickPlaneButton toolLabel={def.name} onLaunch={handleQuickPlane} /> : null}
+          {firstPlaneInput && hasPointInput && hasActivePlane ? (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => startHelperLine(firstPlaneInput.id)}
+              aria-pressed={drawingHelperLine}
+              title={
+                drawingHelperLine
+                  ? 'Cancel construction line (Esc)'
+                  : helperLineCount > 0
+                    ? `Draw another temporary construction line (${helperLineCount} active)`
+                    : 'Draw a temporary construction line on this plane to snap to its midpoint or endpoints'
+              }
+              style={{
+                width: isVertical ? 30 : 26,
+                height: isVertical ? 30 : 26,
+                padding: 0,
+                flexShrink: 0,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                borderRadius: 6,
+                border: `1px solid ${drawingHelperLine ? cssVar('accent') : cssVar('border-strong')}`,
+                background: drawingHelperLine ? 'rgba(243, 220, 162, 0.16)' : cssVar('surface-subtle'),
+                color: drawingHelperLine ? cssVar('accent') : cssVar('text'),
+                cursor: 'pointer',
+              }}
+            >
+              <QuickLineIcon />
+            </button>
+          ) : null}
         </HudPair>
       ) : null}
 
-      {placementComplete && inlineParamInputs.length > 0 ? (
-        <HudSection title="Parameters">{inlineParamInputs.map(renderParamField)}</HudSection>
+      {drawingHelperLine ? (
+        <div
+          style={{
+            fontSize: 11,
+            color: cssVar('accent'),
+            padding: '2px 2px 0',
+          }}
+        >
+          {pickMode.startPoint
+            ? 'Click end point for construction line (Esc to cancel)'
+            : 'Click start point for construction line'}
+        </div>
       ) : null}
 
-      {placementComplete
-        ? sectionSelectInputs.map((inp) => {
-            if (inp.type !== 'select') return null;
-            const val = String(values[inp.id] ?? inp.default ?? inp.options[0]?.value ?? '');
-            return (
-              <HudSection key={inp.id} title={inp.label}>
-                <HudSegmented ariaLabel={inp.label} connected>
-                  {inp.options.map((o) => (
-                    <button
-                      key={o.value}
-                      type="button"
-                      aria-pressed={val === o.value}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => setValue(inp.id, o.value)}
-                      style={{
-                        ...adaptiveModeBtnStyle('primitives', val === o.value, layout),
-                        height: isVertical ? 28 : 26,
-                        padding: isVertical ? '0 5px' : '0 8px',
-                        fontSize: isVertical ? 11 : 11.5,
-                      }}
-                    >
-                      {o.label}
-                    </button>
-                  ))}
-                </HudSegmented>
-              </HudSection>
-            );
-          })
-        : null}
+      {hasCircleFootprint && (!placementComplete || pickMode?.kind === 'circle-footprint') ? (
+        <HudSection title="Mode">
+          <div role="group" aria-label="Circle mode" style={{ display: 'inline-flex', gap: 4 }}>
+            <CircleModeIcon category="primitives" mode="center" on={circleMode === 'center'} onPick={() => setCircleMode('center')} />
+            <CircleModeIcon category="primitives" mode="twoPoint" on={circleMode === 'twoPoint'} onPick={() => setCircleMode('twoPoint')} />
+            <CircleModeIcon category="primitives" mode="threePoint" on={circleMode === 'threePoint'} onPick={() => setCircleMode('threePoint')} />
+            <CircleModeIcon category="primitives" mode="twoTangent" on={circleMode === 'twoTangent'} onPick={() => setCircleMode('twoTangent')} />
+            <CircleModeIcon category="primitives" mode="threeTangent" on={circleMode === 'threeTangent'} onPick={() => setCircleMode('threeTangent')} />
+          </div>
+          {circleMode === 'twoTangent' || circleMode === 'threeTangent' ? (
+            <div style={{ fontSize: 11, color: cssVar('text-muted'), paddingTop: 2 }}>
+              {(() => {
+                const picked = pickMode?.kind === 'circle-footprint' ? pickMode.tangentCurves.length : 0;
+                const needed = circleMode === 'twoTangent' ? 2 : 3;
+                if (circleMode === 'twoTangent' && picked >= 2) return 'Click to set diameter';
+                return `Pick ${needed} tangent edges (${picked}/${needed})`;
+              })()}
+            </div>
+          ) : null}
+        </HudSection>
+      ) : null}
+
+      {(placementComplete ? inlineParamInputs : prePlacementInlineInputs).length > 0 ? (
+        <HudSection title={placementComplete ? 'Parameters' : 'Options'}>
+          {(placementComplete ? inlineParamInputs : prePlacementInlineInputs).map(renderParamField)}
+        </HudSection>
+      ) : null}
+
+      {(placementComplete ? sectionSelectInputs : prePlacementSectionInputs).map((inp) => {
+        if (inp.type !== 'select') return null;
+        const val = String(values[inp.id] ?? inp.default ?? inp.options[0]?.value ?? '');
+        return (
+          <HudSection key={inp.id} title={inp.label}>
+            <HudSegmented ariaLabel={inp.label} connected>
+              {inp.options.map((o) => (
+                <button
+                  key={o.value}
+                  type="button"
+                  aria-pressed={val === o.value}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setValue(inp.id, o.value)}
+                  style={{
+                    ...adaptiveModeBtnStyle('primitives', val === o.value, layout),
+                    height: isVertical ? 28 : 26,
+                    padding: isVertical ? '0 5px' : '0 8px',
+                    fontSize: isVertical ? 11 : 11.5,
+                  }}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </HudSegmented>
+          </HudSection>
+        );
+      })}
 
       <BedOverflowBanner check={bedCheck} onSetMax={handleSetBedMax} />
 
@@ -639,14 +745,18 @@ export function PluginHud() {
   const editingId = usePluginToolStore((s) => s.editingId);
   const values = usePluginToolStore((s) => s.values);
   const pickMode = usePluginToolStore((s) => s.pickMode);
+  const circleMode = usePluginToolStore((s) => s.circleMode);
+  const helperLines = usePluginToolStore((s) => s.helperLines);
   const error = usePluginToolStore((s) => s.error);
   const setValue = usePluginToolStore((s) => s.setValue);
+  const setCircleMode = usePluginToolStore((s) => s.setCircleMode);
   const startPickingPlane = usePluginToolStore((s) => s.startPickingPlane);
   const clearPlane = usePluginToolStore((s) => s.clearPlane);
   const startPickingPoint = usePluginToolStore((s) => s.startPickingPoint);
   const clearPoint = usePluginToolStore((s) => s.clearPoint);
   const startPickingFace = usePluginToolStore((s) => s.startPickingFace);
   const clearFace = usePluginToolStore((s) => s.clearFace);
+  const startHelperLine = usePluginToolStore((s) => s.startHelperLine);
   const commit = usePluginToolStore((s) => s.commit);
   const close = usePluginToolStore((s) => s.close);
 
@@ -672,13 +782,17 @@ export function PluginHud() {
         def={def}
         values={values}
         pickMode={pickMode}
+        circleMode={circleMode}
+        helperLineCount={helperLines.length}
         setValue={setValue}
+        setCircleMode={setCircleMode}
         startPickingPlane={startPickingPlane}
         clearPlane={clearPlane}
         startPickingPoint={startPickingPoint}
         clearPoint={clearPoint}
         startPickingFace={startPickingFace}
         clearFace={clearFace}
+        startHelperLine={startHelperLine}
       />
     </ToolHudShell>
   );

@@ -1,4 +1,4 @@
-import { Cylinder, Plane, ThreePointArc, Wire, type BoundBox, type Edge, type Face, type Part, type Shell, type Sketch } from '@classcad/smlibwasm';
+import { Box, Cylinder, Plane, Pos, ThreePointArc, Wire, type BoundBox, type Edge, type Face, type Part, type Shell, type Sketch } from '@classcad/smlibwasm';
 import { MEET_PLANE_MM } from '../solid/meet';
 
 const PLANE_MM = MEET_PLANE_MM + 1e-4;
@@ -114,31 +114,56 @@ export function mergeCoplanarFaces(part: Part, focusBox?: MergeFocusBox, maxStep
           if (flattened) {
             current = flattened;
             changed = true;
+            tried.clear();
             break;
           }
           const nudged = nudgeCoplanar(current, origin, normal, group);
           if (nudged) {
             current = nudged;
             changed = true;
+            tried.clear();
             break;
           }
-          tried.add(key);
-          continue;
+          // Even sub-micron (< 1e-6 mm) Float32 offsets can stop `flattenSplit` and equal-sink
+          // `nudgeCoplanar` from welding two faces; only fall through when there is a real
+          // non-zero step (`>= 1e-7 mm`), otherwise mark tried and skip.
+          if (others.every((face) => Math.abs(gapOf(face)) < 1e-7)) {
+            tried.add(key);
+            continue;
+          }
         }
-        const tools = others.map((face) => ({ gap: gapOf(face), tool: face.extrude(-gapOf(face)) }));
-        for (const item of tools) {
-          const next = item.gap > 0 ? current.cut(item.tool) : current.fuse(item.tool);
-          const allowance = Math.abs(item.gap) * others.reduce((sum, face) => sum + face.area, 0) + 1;
-          // The plane can become one face while a side wall splits, so the solid's face count stays put.
-          // That join is the one to keep: hover and selection follow the faces on the plane.
-          if (
-            Number.isFinite(next.volume) &&
-            Math.abs(next.volume - current.volume) <= allowance &&
-            (next.faces().length < current.faces().length || facesOnPlane(next, origin, normal) < before) &&
-            preservesStrictValidity(current, next)
-          ) {
+        const accepts = (cand: Part | null, gap: number): cand is Part => {
+          if (!cand || !Number.isFinite(cand.volume)) return false;
+          const allowance = Math.abs(gap) * others.reduce((sum, f) => sum + f.area, 0) + 1;
+          return (
+            Math.abs(cand.volume - current.volume) <= allowance &&
+            (cand.faces().length < current.faces().length || facesOnPlane(cand, origin, normal) < before) &&
+            preservesStrictValidity(current, cand)
+          );
+        };
+        for (const face of others) {
+          const gap = gapOf(face);
+          let next: Part | null = null;
+          // Direct sliver extrude only works cleanly when |gap| >= 1e-4 mm; if it fails OR
+          // leaves the plane split, fall through to `nudgeCoplanarToPlane` (offsetFaces + flattenSplit).
+          if (Math.abs(gap) >= 1e-4) {
+            try {
+              const tool = face.extrude(-gap);
+              const raw = gap > 0 ? current.cut(tool) : current.fuse(tool);
+              if (accepts(raw, gap)) next = raw;
+            } catch {
+              next = null;
+            }
+          }
+          if (!next) {
+            const nudged = nudgeCoplanarToPlane(current, origin, normal, face, gap);
+            if (accepts(nudged, gap)) next = nudged;
+          }
+          if (next) {
             current = next;
             changed = true;
+            tried.clear();
+            break;
           }
         }
         if (changed) break;
@@ -239,7 +264,10 @@ function closeHairlineGaps(part: Part, focusBox?: MergeFocusBox): Part {
       }
       if (!best) continue;
       try {
-        const distance = Math.max(bestGap, 1e-4);
+        // Extrude slightly past the opposite face (+0.02 mm into the solid interior) so
+        // SMLib never chokes on a sub-micron hairline slab or flush face-to-face touch.
+        const overlapIntoSolid = Math.min(0.02, Math.sqrt(a.area) * 0.05);
+        const distance = Math.max(bestGap, 1e-4) + overlapIntoSolid;
         const next = current.fuse(a.face.extrude(distance));
         const allowance = distance * a.area + 1;
         if (
@@ -327,6 +355,231 @@ function onPlane(
   const point = face.center();
   const gap = (point.x - origin.x) * normal.x + (point.y - origin.y) * normal.y + (point.z - origin.z) * normal.z;
   return Math.abs(gap) <= PLANE_MM;
+}
+
+/**
+ * Sink a near-coplanar face slightly inward and extrude it back by `sink - gap` so it lands
+ * flush on `origin`/`normal` without asking SMLib to extrude a sub-micron sliver.
+ */
+function nudgeCoplanarToPlane(
+  part: Part,
+  origin: { x: number; y: number; z: number },
+  normal: { x: number; y: number; z: number },
+  face: Face,
+  gap: number,
+): Part | null {
+  // Clean trim-and-lift path: for an exterior planar group split by a tiny Float32 step
+  // (e.g. 1–20 µm), trim `bump = 0.05 mm` off the split plane with a slightly oversized box
+  // (zero coplanar side-wall degeneracy) to produce ONE single flat face, then lift that
+  // single face back up by `+bump` via `offsetFaces` to restore the exact original plane!
+  // ONLY run when every side neighbor of the plane group is planar and perpendicular to
+  // `normal` (so trimming and lifting back is 100% exact and can never alter a fillet,
+  // chamfer, draft/slope, or curved face).
+  const beforeNonPlanar = [...part.faces()].filter((f) => !f.isPlanar).length;
+  if (Math.abs(gap) <= 0.02) {
+    try {
+      const samePlane = [...part.faces()].filter((f) => onPlane(f, origin, normal));
+      if (samePlane.length >= 2) {
+        const nLen = Math.hypot(normal.x, normal.y, normal.z) || 1;
+        const nx = normal.x / nLen, ny = normal.y / nLen, nz = normal.z / nLen;
+        const hostProj = origin.x * nx + origin.y * ny + origin.z * nz;
+        const bump = 0.05;
+        let allPerpPlanarNeighbors = true;
+        for (const f of samePlane) {
+          let nbrs: Face[] = [];
+          try {
+            nbrs = [...f.neighbors()];
+          } catch {
+            allPerpPlanarNeighbors = false;
+            break;
+          }
+          for (const nb of nbrs) {
+            if (samePlane.some((sp) => sp.equals(nb))) continue;
+            if (!nb.isPlanar) {
+              allPerpPlanarNeighbors = false;
+              break;
+            }
+            const nbn = nb.normalAt();
+            if (Math.abs(nbn.x * nx + nbn.y * ny + nbn.z * nz) > 0.01) {
+              allPerpPlanarNeighbors = false;
+              break;
+            }
+            // Ensure neighbor spans at least 2*bump along the normal so trimming doesn't wipe a tiny step
+            const nbb = nb.bbox();
+            const spanX = nbb.max.x - nbb.min.x;
+            const spanY = nbb.max.y - nbb.min.y;
+            const spanZ = nbb.max.z - nbb.min.z;
+            const nSpan = Math.abs(nx) * spanX + Math.abs(ny) * spanY + Math.abs(nz) * spanZ;
+            if (nSpan < bump * 3) {
+              allPerpPlanarNeighbors = false;
+              break;
+            }
+          }
+          if (!allPerpPlanarNeighbors) break;
+        }
+        if (allPerpPlanarNeighbors) {
+          // Only run when nothing on `part` extends past `hostProj + 0.05` above this group's bbox
+          // (so trimming the outer cap cannot clip an adjacent taller boss).
+          let minX = Infinity, minY = Infinity, minZ = Infinity;
+          let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+          for (const f of samePlane) {
+            const b = f.bbox();
+            if (b.min.x < minX) minX = b.min.x;
+            if (b.min.y < minY) minY = b.min.y;
+            if (b.min.z < minZ) minZ = b.min.z;
+            if (b.max.x > maxX) maxX = b.max.x;
+            if (b.max.y > maxY) maxY = b.max.y;
+            if (b.max.z > maxZ) maxZ = b.max.z;
+          }
+          const axisIdx =
+            Math.abs(nx) > 0.999 ? 0 : Math.abs(ny) > 0.999 ? 1 : Math.abs(nz) > 0.999 ? 2 : -1;
+          if (axisIdx >= 0) {
+            const sign = axisIdx === 0 ? Math.sign(nx) : axisIdx === 1 ? Math.sign(ny) : Math.sign(nz);
+            const pad = 0.1;
+            const cutH = 0.5;
+            const dx = axisIdx === 0 ? cutH : (maxX - minX) + pad * 2;
+            const dy = axisIdx === 1 ? cutH : (maxY - minY) + pad * 2;
+            const dz = axisIdx === 2 ? cutH : (maxZ - minZ) + pad * 2;
+            const cx = axisIdx === 0 ? hostProj * sign + sign * (cutH * 0.5 - bump) : (minX + maxX) * 0.5;
+            const cy = axisIdx === 1 ? hostProj * sign + sign * (cutH * 0.5 - bump) : (minY + maxY) * 0.5;
+            const cz = axisIdx === 2 ? hostProj * sign + sign * (cutH * 0.5 - bump) : (minZ + maxZ) * 0.5;
+            // Verify no part face outside `samePlane` protrudes into the trim slab above `hostProj + 0.02`
+            const partBb = part.bbox();
+            const partExtent =
+              axisIdx === 0
+                ? sign > 0 ? partBb.max.x : -partBb.min.x
+                : axisIdx === 1
+                  ? sign > 0 ? partBb.max.y : -partBb.min.y
+                  : sign > 0 ? partBb.max.z : -partBb.min.z;
+            if (partExtent <= hostProj + 0.05) {
+              const cutter = Box(dx, dy, dz).moved(Pos(cx, cy, cz));
+              const trimmed = part.cut(cutter);
+              const trimProj = hostProj - bump;
+              const trimFaces = [...trimmed.faces()].filter((f) => {
+                if (!f.isPlanar) return false;
+                const fn = f.normalAt();
+                if (fn.x * nx + fn.y * ny + fn.z * nz < 0.999) return false;
+                const fc = f.center();
+                const proj = fc.x * nx + fc.y * ny + fc.z * nz;
+                return Math.abs(proj - trimProj) < 0.01;
+              });
+              if (trimFaces.length === 1) {
+                const lifted = trimmed.offsetFaces([trimFaces[0]!], bump);
+                if (
+                  Number.isFinite(lifted.volume) &&
+                  Math.abs(lifted.volume - part.volume) <= 1 &&
+                  [...lifted.faces()].filter((f) => !f.isPlanar).length === beforeNonPlanar &&
+                  facesOnPlane(lifted, origin, normal) < facesOnPlane(part, origin, normal) &&
+                  preservesStrictValidity(part, lifted)
+                ) {
+                  return lifted;
+                }
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // Fall through to offsetFaces / sink-and-restore below.
+    }
+  }
+
+  // Fast exact path for tiny steps (e.g. Float32 snap jitter 1–50 µm): shift the face directly
+  // onto the host plane via `offsetFaces([face], -gap)` and then flatten the coplanar split.
+  try {
+    const shifted = part.offsetFaces([face], -gap);
+    if (Number.isFinite(shifted.volume) && Math.abs(shifted.volume - part.volume) <= 1) {
+      let candidate = shifted;
+      const samePlane = [...candidate.faces()].filter((f) => onPlane(f, origin, normal));
+      if (samePlane.length >= 2) {
+        const flat = flattenSplit(candidate, samePlane);
+        if (flat) candidate = flat;
+      }
+      if (
+        facesOnPlane(candidate, origin, normal) < facesOnPlane(part, origin, normal) &&
+        preservesStrictValidity(part, candidate)
+      ) {
+        return candidate;
+      }
+    }
+  } catch {
+    // Fall through to sink-and-restore below.
+  }
+  const sink = 0.02 + Math.max(gap, 0);
+  try {
+    const center = face.center();
+    const faceNormal = face.normalAt();
+    const sunk = part.offsetFaces([face], -sink);
+    const moved = [...sunk.faces()].find((item) => {
+      if (!item.isPlanar) return false;
+      const on = item.normalAt();
+      if (faceNormal.x * on.x + faceNormal.y * on.y + faceNormal.z * on.z < 0.999) return false;
+      const point = item.center();
+      return (
+        Math.hypot(
+          point.x - (center.x - faceNormal.x * sink),
+          point.y - (center.y - faceNormal.y * sink),
+          point.z - (center.z - faceNormal.z * sink),
+        ) < 0.05
+      );
+    });
+    if (!moved) return null;
+    const restore = sink - gap;
+    if (!(restore > 1e-4)) return null;
+    // Extrude a solid filler slab starting 0.02 mm *inside* `sunk` up to the exact host plane
+    // (`restore + 0.02`) so `sunk.fuse(slab)` has solid overlap instead of a fragile flush touch.
+    const embed = 0.02;
+    let restored: Part | null = null;
+    try {
+      const deep = part.offsetFaces([face], -(sink + embed));
+      const deepFace = [...deep.faces()].find((item) => {
+        if (!item.isPlanar) return false;
+        const on = item.normalAt();
+        if (faceNormal.x * on.x + faceNormal.y * on.y + faceNormal.z * on.z < 0.999) return false;
+        const point = item.center();
+        return (
+          Math.hypot(
+            point.x - (center.x - faceNormal.x * (sink + embed)),
+            point.y - (center.y - faceNormal.y * (sink + embed)),
+            point.z - (center.z - faceNormal.z * (sink + embed)),
+          ) < 0.05
+        );
+      });
+      if (deepFace) {
+        const slab = deepFace.extrude(restore + embed);
+        const fused = sunk.fuse(slab);
+        if (Number.isFinite(fused.volume) && Math.abs(fused.volume - part.volume) <= 1) {
+          restored = fused;
+        }
+      }
+    } catch {
+      restored = null;
+    }
+    if (!restored) {
+      try {
+        const lifted = sunk.offsetFaces([moved], restore);
+        if (Number.isFinite(lifted.volume) && Math.abs(lifted.volume - part.volume) <= 1) {
+          restored = lifted;
+        }
+      } catch {
+        restored = null;
+      }
+    }
+    if (!restored) return null;
+    let candidate = restored;
+    if (facesOnPlane(candidate, origin, normal) >= facesOnPlane(part, origin, normal)) {
+      const samePlane = [...candidate.faces()].filter((f) => onPlane(f, origin, normal));
+      if (samePlane.length >= 2) {
+        const flat = flattenSplit(candidate, samePlane);
+        if (flat) candidate = flat;
+      }
+    }
+    if (facesOnPlane(candidate, origin, normal) >= facesOnPlane(part, origin, normal)) return null;
+    if (!preservesStrictValidity(part, candidate)) return null;
+    return candidate;
+  } catch {
+    return null;
+  }
 }
 
 /**

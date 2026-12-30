@@ -12,6 +12,9 @@ import { geometryOwnedBy, registerSketchTool, unregisterSketchTool } from '../sk
 import { compilePluginSource } from './loader';
 import { pluginGesture } from './pluginGesture';
 import { SAMPLE_BOX_PLUGIN_ID, SAMPLE_BOX_PLUGIN_SOURCE } from './sampleBoxPlugin';
+import { SAMPLE_CYLINDER_PLUGIN_ID, SAMPLE_CYLINDER_PLUGIN_SOURCE } from './sampleCylinderPlugin';
+import { SAMPLE_SPHERE_PLUGIN_ID, SAMPLE_SPHERE_PLUGIN_SOURCE } from './sampleSpherePlugin';
+import { SAMPLE_TORUS_PLUGIN_ID, SAMPLE_TORUS_PLUGIN_SOURCE } from './sampleTorusPlugin';
 import { setPluginDefLookup, usePluginToolStore } from './session';
 import { loadStoredPlugins, saveStoredPlugins } from './storage';
 import type { KernoPluginDef, StoredPluginRecord } from './types';
@@ -38,32 +41,148 @@ function DefaultPluginIcon() {
   );
 }
 
+function SpherePluginIcon() {
+  return React.createElement(
+    'svg',
+    { width: 18, height: 18, viewBox: '0 0 16 16', 'aria-hidden': 'true' },
+    React.createElement('circle', {
+      cx: 8,
+      cy: 8,
+      r: 5.6,
+      fill: 'currentColor',
+      fillOpacity: 0.16,
+      stroke: 'currentColor',
+      strokeWidth: 1.25,
+    }),
+    React.createElement('ellipse', {
+      cx: 8,
+      cy: 8,
+      rx: 5.6,
+      ry: 2.1,
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.05,
+      strokeOpacity: 0.85,
+    }),
+    React.createElement('ellipse', {
+      cx: 8,
+      cy: 8,
+      rx: 2.3,
+      ry: 5.6,
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 0.95,
+      strokeOpacity: 0.55,
+    }),
+  );
+}
+
+function CylinderPluginIcon() {
+  return React.createElement(
+    'svg',
+    { width: 18, height: 18, viewBox: '0 0 16 16', 'aria-hidden': 'true' },
+    React.createElement('ellipse', {
+      cx: 8,
+      cy: 4.2,
+      rx: 4.8,
+      ry: 2.1,
+      fill: 'currentColor',
+      fillOpacity: 0.18,
+      stroke: 'currentColor',
+      strokeWidth: 1.25,
+    }),
+    React.createElement('path', {
+      d: 'M3.2 4.2 V11.8 A4.8 2.1 0 0 0 12.8 11.8 V4.2',
+      fill: 'currentColor',
+      fillOpacity: 0.1,
+      stroke: 'currentColor',
+      strokeWidth: 1.25,
+      strokeLinejoin: 'round',
+    }),
+  );
+}
+
+function TorusPluginIcon() {
+  return React.createElement(
+    'svg',
+    { width: 18, height: 18, viewBox: '0 0 16 16', 'aria-hidden': 'true' },
+    React.createElement('ellipse', {
+      cx: 8,
+      cy: 8.2,
+      rx: 6,
+      ry: 3.6,
+      fill: 'currentColor',
+      fillOpacity: 0.16,
+      stroke: 'currentColor',
+      strokeWidth: 1.25,
+    }),
+    React.createElement('ellipse', {
+      cx: 8,
+      cy: 8.2,
+      rx: 2.3,
+      ry: 1.2,
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.15,
+    }),
+  );
+}
+
+const BUILTIN_PRIMITIVE_IDS = new Set([
+  SAMPLE_BOX_PLUGIN_ID,
+  SAMPLE_CYLINDER_PLUGIN_ID,
+  SAMPLE_SPHERE_PLUGIN_ID,
+  SAMPLE_TORUS_PLUGIN_ID,
+]);
+
 const compiledById = new Map<string, KernoPluginDef>();
 const registeredToolIds = new Set<string>();
 
 function toolIdForPlugin(pluginId: string): string {
   // Built-in core primitive plugins keep their canonical tool IDs so toolbars, shortcuts,
   // and `S`-menu entries work seamlessly with zero duplication.
-  if (pluginId === SAMPLE_BOX_PLUGIN_ID) return 'box';
+  if (BUILTIN_PRIMITIVE_IDS.has(pluginId)) return pluginId;
   return `plugin:${pluginId}`;
 }
 
+function iconForPlugin(pluginId: string): React.ReactElement {
+  if (pluginId === SAMPLE_SPHERE_PLUGIN_ID) return React.createElement(SpherePluginIcon);
+  if (pluginId === SAMPLE_CYLINDER_PLUGIN_ID) return React.createElement(CylinderPluginIcon);
+  if (pluginId === SAMPLE_TORUS_PLUGIN_ID) return React.createElement(TorusPluginIcon);
+  return React.createElement(DefaultPluginIcon);
+}
+
+function featureTypeForPlugin(pluginId: string): string {
+  if (pluginId === SAMPLE_BOX_PLUGIN_ID) return 'solid.box';
+  if (pluginId === SAMPLE_CYLINDER_PLUGIN_ID) return 'solid.cylinder';
+  if (pluginId === SAMPLE_SPHERE_PLUGIN_ID) return 'solid.sphere';
+  if (pluginId === SAMPLE_TORUS_PLUGIN_ID) return 'solid.torus';
+  return 'plugin.feature';
+}
+
 function buildDefaultRecords(): StoredPluginRecord[] {
-  const sample = compilePluginSource(SAMPLE_BOX_PLUGIN_SOURCE);
-  return [
-    {
-      id: sample.id,
-      name: sample.name,
-      version: sample.version ?? '1.0.0',
-      category: sample.category ?? 'Plugins',
-      description: sample.description ?? '',
+  const specs = [
+    { source: SAMPLE_BOX_PLUGIN_SOURCE, fileName: 'box.plugin.js' },
+    { source: SAMPLE_CYLINDER_PLUGIN_SOURCE, fileName: 'cylinder.plugin.js' },
+    { source: SAMPLE_SPHERE_PLUGIN_SOURCE, fileName: 'sphere.plugin.js' },
+    { source: SAMPLE_TORUS_PLUGIN_SOURCE, fileName: 'torus.plugin.js' },
+  ];
+  const now = new Date().toISOString();
+  return specs.map(({ source, fileName }) => {
+    const def = compilePluginSource(source);
+    return {
+      id: def.id,
+      name: def.name,
+      version: def.version ?? '1.0.0',
+      category: def.category ?? 'Plugins',
+      description: def.description ?? '',
       enabled: true,
       builtIn: true,
-      fileName: 'sample-box.plugin.js',
-      source: SAMPLE_BOX_PLUGIN_SOURCE,
-      updatedAt: new Date().toISOString(),
-    },
-  ];
+      fileName,
+      source,
+      updatedAt: now,
+    };
+  });
 }
 
 function syncRegisteredToolsAndWorker(records: readonly StoredPluginRecord[]): void {
@@ -86,14 +205,32 @@ function syncRegisteredToolsAndWorker(records: readonly StoredPluginRecord[]): v
         label: def.name,
         section: def.category || 'Plugins',
         family: 'primitives',
-        icon: React.createElement(DefaultPluginIcon),
+        icon: iconForPlugin(def.id),
         start: () => usePluginToolStore.getState().open(def.id),
-        featureType: def.id === SAMPLE_BOX_PLUGIN_ID ? 'solid.box' : 'plugin.feature',
+        featureType: featureTypeForPlugin(def.id),
         edit: (feature) => usePluginToolStore.getState().edit(feature),
         highlight: (feature, solids) => geometryOwnedBy(feature.id, solids),
         gesture: pluginGesture,
-        enterOrder: def.id === SAMPLE_BOX_PLUGIN_ID ? 148 : 160,
-        dismissOrder: def.id === SAMPLE_BOX_PLUGIN_ID ? 88 : 95,
+        enterOrder:
+          def.id === SAMPLE_BOX_PLUGIN_ID
+            ? 148
+            : def.id === SAMPLE_TORUS_PLUGIN_ID
+              ? 147
+              : def.id === SAMPLE_CYLINDER_PLUGIN_ID
+                ? 146
+                : def.id === SAMPLE_SPHERE_PLUGIN_ID
+                  ? 145
+                  : 160,
+        dismissOrder:
+          def.id === SAMPLE_BOX_PLUGIN_ID
+            ? 88
+            : def.id === SAMPLE_TORUS_PLUGIN_ID
+              ? 87
+              : def.id === SAMPLE_CYLINDER_PLUGIN_ID
+                ? 86
+                : def.id === SAMPLE_SPHERE_PLUGIN_ID
+                  ? 85
+                  : 95,
         enter: () => {
           const s = usePluginToolStore.getState();
           if (!s.active) return false;
@@ -103,6 +240,7 @@ function syncRegisteredToolsAndWorker(records: readonly StoredPluginRecord[]): v
         dismiss: () => {
           const s = usePluginToolStore.getState();
           if (!s.active) return false;
+          if (s.cancelHelperLine()) return true;
           s.close();
           return true;
         },
@@ -113,7 +251,7 @@ function syncRegisteredToolsAndWorker(records: readonly StoredPluginRecord[]): v
   }
 
   for (const tid of [...registeredToolIds]) {
-    const pid = tid === 'box' ? SAMPLE_BOX_PLUGIN_ID : tid.replace(/^plugin:/, '');
+    const pid = BUILTIN_PRIMITIVE_IDS.has(tid) ? tid : tid.replace(/^plugin:/, '');
     if (!nextEnabledIds.has(pid)) {
       unregisterSketchTool(tid);
       registeredToolIds.delete(tid);
@@ -143,16 +281,20 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
   initPlugins: async () => {
     if (get().initialized) return;
     const stored = await loadStoredPlugins();
-    const defaultSample = buildDefaultRecords()[0]!;
-    // Migrate any earlier `sample-box` starter record into the canonical `box` built-in plugin
+    const defaults = buildDefaultRecords();
+    const defaultById = new Map(defaults.map((d) => [d.id, d]));
+    // Migrate any earlier `sample-box` starter record into the canonical built-in plugins
     const cleaned = stored.filter((r) => !(r.id === 'sample-box' && r.builtIn));
-    let merged = cleaned.map((r) =>
-      r.id === SAMPLE_BOX_PLUGIN_ID && r.builtIn && r.version !== defaultSample.version
-        ? { ...defaultSample, enabled: r.enabled }
-        : r,
-    );
-    if (!merged.some((r) => r.id === SAMPLE_BOX_PLUGIN_ID)) {
-      merged = [defaultSample, ...merged];
+    let merged = cleaned.map((r) => {
+      const defRec = defaultById.get(r.id);
+      return defRec && r.builtIn && r.version !== defRec.version
+        ? { ...defRec, enabled: r.enabled }
+        : r;
+    });
+    for (const defRec of defaults) {
+      if (!merged.some((r) => r.id === defRec.id)) {
+        merged = [defRec, ...merged];
+      }
     }
     syncRegisteredToolsAndWorker(merged);
     set({ initialized: true, records: merged });
@@ -203,11 +345,10 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
   },
 
   resetSamplePlugin: () => {
-    const sample = buildDefaultRecords()[0]!;
-    const prev = get().records;
-    const next = prev.some((r) => r.id === sample.id)
-      ? prev.map((r) => (r.id === sample.id ? sample : r))
-      : [sample, ...prev];
+    const defaults = buildDefaultRecords();
+    const defaultIds = new Set(defaults.map((d) => d.id));
+    const userOnly = get().records.filter((r) => !defaultIds.has(r.id));
+    const next = [...defaults, ...userOnly];
     syncRegisteredToolsAndWorker(next);
     set({ records: next });
     void saveStoredPlugins(next);

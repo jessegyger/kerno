@@ -49,7 +49,7 @@ import { useAppearanceStore } from '../ui/appearanceSession';
 import { computeDocumentRecipeHash } from '../session/meshCache';
 import { useDocumentStore } from '../core/commands/store';
 import { breakOpenLineChain, cancelTouchDrawDrag, handleLineContextMenu, inferOriginPlaneForView } from '../sketch/drawGesture';
-import { sketchTangentCurve, useSketchStore } from '../sketch/store';
+import { resolveTangentPickCurve, sketchTangentCurve, useSketchStore } from '../sketch/store';
 import { withVirtualSolidEdges } from '../sketch/hostEdgePick';
 import { readSketch, sketchById, sketchInk } from '../sketch/model';
 import { featureReached, sketchShownAtPlayhead } from '../sketch/visibility';
@@ -167,13 +167,6 @@ import {
 } from '../solid/scaleSession';
 import { useDraftStore } from '../solid/draftSession';
 import { buildDraftPreviewMesh } from './draftPreviewMesh';
-import { parseSphereDiameterMm, useSphereStore } from '../solid/sphereSession';
-import {
-  parseCylinderDiameterMm,
-  parseCylinderHeightMm,
-  useCylinderStore,
-} from '../solid/cylinderSession';
-import { parseTorusLengthMm, useTorusStore } from '../solid/torusSession';
 import {
   activePluginGizmoFrame,
   activePluginPlane,
@@ -335,9 +328,6 @@ import {
 import { ExtrudeArrow, FacePull, poseExtrudeArrows, pulseBusyArrows, setExtrudeArrowHot, setExtrudePreviewBusy, syncExtrudePreview, syncFilletArrow, syncFilletArrows, syncLoopFills, syncMultiArrows } from './loopFill';
 import { syncHoleCutPreview } from './holeCutPreview';
 import { syncHoleSizeGrabber } from './holeSizeGrabber';
-import { syncSpherePreview } from './spherePreview';
-import { syncCylinderPreview } from './cylinderPreview';
-import { syncTorusPreview } from './torusPreview';
 import { coilEndRadius, syncCoilPreview } from './coilPreview';
 import {
   MESH_MODE_TINT_HEX,
@@ -558,9 +548,6 @@ function offsetHitIfIdle(x: number, y: number): { sketchId: string; constraintId
     useMeasureStore.getState().active ||
     useShellStore.getState().active ||
     useDraftStore.getState().active ||
-    useSphereStore.getState().active ||
-    useCylinderStore.getState().active ||
-    useTorusStore.getState().active ||
     usePluginToolStore.getState().active ||
     useCoilStore.getState().active ||
     useThreadStore.getState().active ||
@@ -782,42 +769,15 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const draftAngle2 = useDraftStore((s) => s.angle2);
   const draftTangentChain = useDraftStore((s) => s.tangentChain);
   const draftAnchor = useDraftStore((s) => s.anchor);
-  const sphereActive = useSphereStore((s) => s.active);
-  const sphereStep = useSphereStore((s) => s.step);
-  const spherePlane = useSphereStore((s) => s.plane);
-  const sphereCenter = useSphereStore((s) => s.center);
-  const sphereHoverPlane = useSphereStore((s) => s.hoverPlane);
-  const sphereHoverCenter = useSphereStore((s) => s.hoverCenter);
-  const sphereDiameter = useSphereStore((s) => s.diameter);
-  const sphereOperation = useSphereStore((s) => s.operation);
-  const sphereShowOriginPicker = useSphereStore((s) => s.showOriginPicker);
-  const cylinderActive = useCylinderStore((s) => s.active);
-  const cylinderStep = useCylinderStore((s) => s.step);
-  const cylinderPlane = useCylinderStore((s) => s.plane);
-  const cylinderCenter = useCylinderStore((s) => s.center);
-  const cylinderHoverPlane = useCylinderStore((s) => s.hoverPlane);
-  const cylinderHoverCenter = useCylinderStore((s) => s.hoverCenter);
-  const cylinderDiameter = useCylinderStore((s) => s.diameter);
-  const cylinderHeight = useCylinderStore((s) => s.height);
-  const cylinderOperation = useCylinderStore((s) => s.operation);
-  const cylinderShowOriginPicker = useCylinderStore((s) => s.showOriginPicker);
-  const torusActive = useTorusStore((s) => s.active);
   const pluginToolActive = usePluginToolStore((s) => s.active);
   const pluginToolId = usePluginToolStore((s) => s.pluginId);
   const pluginToolValues = usePluginToolStore((s) => s.values);
   const pluginToolPickMode = usePluginToolStore((s) => s.pickMode);
   const pluginHoverPlane = usePluginToolStore((s) => s.hoverPlane);
   const pluginHoverPoint = usePluginToolStore((s) => s.hoverPoint);
+  const pluginHoveredTangent = usePluginToolStore((s) => s.hoveredTangentCurve);
+  const pluginHelperLines = usePluginToolStore((s) => s.helperLines);
   const pluginShowOriginPicker = usePluginToolStore((s) => s.showOriginPicker);
-  const torusStep = useTorusStore((s) => s.step);
-  const torusPlane = useTorusStore((s) => s.plane);
-  const torusCenter = useTorusStore((s) => s.center);
-  const torusHoverPlane = useTorusStore((s) => s.hoverPlane);
-  const torusHoverCenter = useTorusStore((s) => s.hoverCenter);
-  const torusDiameter = useTorusStore((s) => s.diameter);
-  const torusThickness = useTorusStore((s) => s.thickness);
-  const torusOperation = useTorusStore((s) => s.operation);
-  const torusShowOriginPicker = useTorusStore((s) => s.showOriginPicker);
   const coilActive = useCoilStore((s) => s.active);
   const coilStep = useCoilStore((s) => s.step);
   const coilPlane = useCoilStore((s) => s.plane);
@@ -1425,15 +1385,6 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const draftPreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
   const draftPreviewBodyIdRef = useRef<string | null>(null);
   const draftPreviewHoldSolidsRef = useRef<readonly unknown[] | null>(null);
-  const spherePreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
-  const sphereArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
-  const sphereArrowsRef = useRef<ExtrudeArrow[]>([]);
-  const cylinderPreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
-  const cylinderArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
-  const cylinderArrowsRef = useRef<ExtrudeArrow[]>([]);
-  const torusPreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
-  const torusArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
-  const torusArrowsRef = useRef<ExtrudeArrow[]>([]);
   const pluginPreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
   const pluginArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
   const pluginArrowsRef = useRef<ExtrudeArrow[]>([]);
@@ -2154,6 +2105,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const drawConstruction = useSketchStore((s) => s.drawConstruction);
   const circleTangentPicks = useSketchStore((s) => s.circleTangentPicks);
   const circleTangentHoverCurveId = useSketchStore((s) => s.circleTangentHoverCurveId);
+  const circleTangentHoverSolidEdge = useSketchStore((s) => s.circleTangentHoverSolidEdge);
   const sketchLockLength = useSketchStore((s) => s.lockLength);
   const circleMode = useSketchStore((s) => s.circleMode);
   const polygonMode = useSketchStore((s) => s.polygonMode);
@@ -2599,12 +2551,6 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     scene.add(scaleArrowGroupRef.current);
     scene.add(draftAngleGizmoGroupRef.current);
     scene.add(draftPreviewGroupRef.current);
-    scene.add(spherePreviewGroupRef.current);
-    scene.add(sphereArrowGroupRef.current);
-    scene.add(cylinderPreviewGroupRef.current);
-    scene.add(cylinderArrowGroupRef.current);
-    scene.add(torusPreviewGroupRef.current);
-    scene.add(torusArrowGroupRef.current);
     scene.add(pluginPreviewGroupRef.current);
     scene.add(pluginArrowGroupRef.current);
     scene.add(coilPreviewGroupRef.current);
@@ -3070,9 +3016,6 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       classifyArrows(chamferArrowsRef.current, globalPreviewBusy || chamferHold.current !== null);
       classifyArrows(shellArrowsRef.current, globalPreviewBusy);
       classifyArrows(scaleArrowsRef.current, globalPreviewBusy);
-      classifyArrows(sphereArrowsRef.current, globalPreviewBusy);
-      classifyArrows(cylinderArrowsRef.current, globalPreviewBusy);
-      classifyArrows(torusArrowsRef.current, globalPreviewBusy);
       classifyArrows(pluginArrowsRef.current, globalPreviewBusy);
       classifyArrows(coilArrowsRef.current, globalPreviewBusy);
       classifyArrows(threadArrowsRef.current, globalPreviewBusy);
@@ -3266,9 +3209,6 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       if (shellArrowsRef.current.length) poseExtrudeArrows(shellArrowsRef.current, camera, container.clientHeight);
       if (scaleArrowsRef.current.length) poseExtrudeArrows(scaleArrowsRef.current, camera, container.clientHeight);
       if (draftAngleGizmoRef.current) draftAngleGizmoRef.current.pose(camera, container.clientHeight);
-      if (sphereArrowsRef.current.length) poseExtrudeArrows(sphereArrowsRef.current, camera, container.clientHeight);
-      if (cylinderArrowsRef.current.length) poseExtrudeArrows(cylinderArrowsRef.current, camera, container.clientHeight);
-      if (torusArrowsRef.current.length) poseExtrudeArrows(torusArrowsRef.current, camera, container.clientHeight);
       if (pluginArrowsRef.current.length) poseExtrudeArrows(pluginArrowsRef.current, camera, container.clientHeight);
       if (coilArrowsRef.current.length) poseExtrudeArrows(coilArrowsRef.current, camera, container.clientHeight);
       if (coilAngleGizmoRef.current) coilAngleGizmoRef.current.pose(camera, container.clientHeight);
@@ -3296,17 +3236,11 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       if (glyphRef.current) {
         const moveNow = useMoveStore.getState();
         const patRectNow = usePatternRectStore.getState();
-        const sphereNow = useSphereStore.getState();
-        const cylNow = useCylinderStore.getState();
-        const torusNow = useTorusStore.getState();
         const coilNow = useCoilStore.getState();
         const pluginNow = usePluginToolStore.getState();
         const primPicking =
-          (sphereNow.active && sphereNow.step === 'pick-center') ||
-          (cylNow.active && (cylNow.step === 'pick-center' || cylNow.step === 'pick-diameter')) ||
-          (torusNow.active && (torusNow.step === 'pick-center' || torusNow.step === 'pick-diameter')) ||
           (coilNow.active && (coilNow.step === 'pick-center' || coilNow.step === 'pick-diameter')) ||
-          (pluginNow.active && (pluginNow.pickMode?.kind === 'point' || pluginNow.pickMode?.kind === 'footprint'));
+          (pluginNow.active && (pluginNow.pickMode?.kind === 'point' || pluginNow.pickMode?.kind === 'footprint' || pluginNow.pickMode?.kind === 'circle-footprint' || pluginNow.pickMode?.kind === 'helper-line'));
         const primSnap = primPicking ? getPrimitiveSnapIndicator() : null;
         if (!primPicking) clearPrimitiveSnapIndicator();
         if (primSnap) {
@@ -3409,12 +3343,15 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       const wpp = worldUnitsPerPixel(camera, container.clientHeight, viewDist);
       const dashSize = Math.max(wpp * 10, 1e-5);
       const gapSize = Math.max(wpp * 7, 1e-5);
-      for (const group of [inkRef.current, inkOverlayRef.current]) {
+      for (const group of [inkRef.current, inkOverlayRef.current, pluginPreviewGroupRef.current]) {
         for (const child of group.children) {
           const mat = (child as Line2).material as LineMaterial | undefined;
           if (mat?.dashed) {
             mat.dashSize = dashSize;
             mat.gapSize = gapSize;
+          }
+          if (mat && 'resolution' in mat && mat.resolution instanceof THREE.Vector2) {
+            mat.resolution.set(container.clientWidth, container.clientHeight);
           }
         }
       }
@@ -3487,12 +3424,6 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       scaleArrowGroupRef.current,
       draftAngleGizmoGroupRef.current,
       draftPreviewGroupRef.current,
-      spherePreviewGroupRef.current,
-      sphereArrowGroupRef.current,
-      cylinderPreviewGroupRef.current,
-      cylinderArrowGroupRef.current,
-      torusPreviewGroupRef.current,
-      torusArrowGroupRef.current,
       pluginPreviewGroupRef.current,
       pluginArrowGroupRef.current,
       coilPreviewGroupRef.current,
@@ -5934,21 +5865,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       origin.visible = assetPlaceShowOrigin;
       return;
     }
-    if (sphereActive && sphereShowOriginPicker) {
-      origin.visible = true;
-      hoverOriginPlane(origin, sphereHoverPlane?.kind === 'datum' ? sphereHoverPlane.datum : null);
-      return;
-    }
-    if (cylinderActive && cylinderShowOriginPicker) {
-      origin.visible = true;
-      hoverOriginPlane(origin, cylinderHoverPlane?.kind === 'datum' ? cylinderHoverPlane.datum : null);
-      return;
-    }
-    if (torusActive && torusShowOriginPicker) {
-      origin.visible = true;
-      hoverOriginPlane(origin, torusHoverPlane?.kind === 'datum' ? torusHoverPlane.datum : null);
-      return;
-    }
     if (pluginToolActive && pluginShowOriginPicker) {
       origin.visible = true;
       hoverOriginPlane(origin, pluginHoverPlane?.kind === 'datum' ? pluginHoverPlane.datum : null);
@@ -5966,7 +5882,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     }
     const sk = useSketchStore.getState();
     origin.visible = sk.mode === 'pick-plane' && sk.showOrigin;
-  }, [splitBodyActive, sectionActive, sectionOrigin, sectionHoveredDatum, constructionActive, constructionTool, constructionAngleRefPicking, constructionHoveredDatum, constructionShowOriginPicker, patCircActive, patCircShowOriginAxes, assetPlaceActive, assetPlaceStep, assetPlaceShowOrigin, sphereActive, sphereShowOriginPicker, sphereHoverPlane, cylinderActive, cylinderShowOriginPicker, cylinderHoverPlane, torusActive, torusShowOriginPicker, torusHoverPlane, pluginToolActive, pluginShowOriginPicker, pluginHoverPlane, coilActive, coilShowOriginPicker, coilHoverPlane, printOrientActive, printOrientShowOrigin, printOrientHoveredOriginPlane]);
+  }, [splitBodyActive, sectionActive, sectionOrigin, sectionHoveredDatum, constructionActive, constructionTool, constructionAngleRefPicking, constructionHoveredDatum, constructionShowOriginPicker, patCircActive, patCircShowOriginAxes, assetPlaceActive, assetPlaceStep, assetPlaceShowOrigin, pluginToolActive, pluginShowOriginPicker, pluginHoverPlane, coilActive, coilShowOriginPicker, coilHoverPlane, printOrientActive, printOrientShowOrigin, printOrientHoveredOriginPlane]);
 
   useEffect(() => {
     if (!cameraController) return;
@@ -6686,13 +6602,38 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     const draftLineColor = drawConstruction ? '#d99b52' : sketchDraftColor();
     const draftDashed = drawConstruction;
     if (drawTool === 'circle' && (circleMode === 'twoTangent' || circleMode === 'threeTangent') && sketchPlane && activeSketchId) {
+      for (const pick of circleTangentPicks) {
+        if (pick.solidEdge && pick.solidEdge.pts.length >= 2) {
+          addLine(pick.solidEdge.pts, '#38bdf8', 3.4, false);
+        }
+      }
+      if (circleTangentHoverSolidEdge && circleTangentHoverSolidEdge.pts.length >= 2) {
+        addLine(circleTangentHoverSolidEdge.pts, '#bae6fd', 3.4, false);
+      }
       const sk = sketchById(document, activeSketchId);
       if (sk) {
         const ctx = parameterContext(document);
+        const hoverCurve = circleTangentHoverCurveId
+          ? sketchTangentCurve(sk, circleTangentHoverCurveId, ctx)
+          : circleTangentHoverSolidEdge?.geom.kind === 'line'
+            ? ({
+                kind: 'line' as const,
+                id: 'hover_solid_edge',
+                a: circleTangentHoverSolidEdge.geom.a,
+                b: circleTangentHoverSolidEdge.geom.b,
+              })
+            : circleTangentHoverSolidEdge?.geom.kind === 'circle'
+              ? ({
+                  kind: 'circle' as const,
+                  id: 'hover_solid_edge',
+                  center: circleTangentHoverSolidEdge.geom.center,
+                  radius: circleTangentHoverSolidEdge.geom.radius,
+                })
+              : null;
         let fitted: { center: [number, number]; radius: number } | null = null;
         if (circleMode === 'twoTangent' && circleTangentPicks.length >= 2 && cursor) {
-          const c1 = sketchTangentCurve(sk, circleTangentPicks[0].curveId, ctx);
-          const c2 = sketchTangentCurve(sk, circleTangentPicks[1].curveId, ctx);
+          const c1 = resolveTangentPickCurve(sk, circleTangentPicks[0], ctx);
+          const c2 = resolveTangentPickCurve(sk, circleTangentPicks[1], ctx);
           if (c1 && c2) {
             const curUv = toPlaneUv(new THREE.Vector3(...cursor), sketchPlane, sketchPlacement);
             fitted = fitTwoTangentCircle(
@@ -6702,28 +6643,26 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
               sketchLockLength != null ? Math.abs(sketchLockLength) / 2 : null,
             );
           }
-        } else if (circleMode === 'twoTangent' && circleTangentPicks.length === 1 && circleTangentHoverCurveId && cursor) {
-          const c1 = sketchTangentCurve(sk, circleTangentPicks[0].curveId, ctx);
-          const c2 = sketchTangentCurve(sk, circleTangentHoverCurveId, ctx);
-          if (c1 && c2) {
+        } else if (circleMode === 'twoTangent' && circleTangentPicks.length === 1 && hoverCurve && cursor) {
+          const c1 = resolveTangentPickCurve(sk, circleTangentPicks[0], ctx);
+          if (c1) {
             const curUv = toPlaneUv(new THREE.Vector3(...cursor), sketchPlane, sketchPlacement);
             const hintUv: [number, number] = [
               (circleTangentPicks[0].uv[0] + curUv[0]) / 2,
               (circleTangentPicks[0].uv[1] + curUv[1]) / 2,
             ];
-            fitted = fitTwoTangentCircle(c1, c2, hintUv, null);
+            fitted = fitTwoTangentCircle(c1, hoverCurve, hintUv, null);
           }
-        } else if (circleMode === 'threeTangent' && circleTangentPicks.length === 2 && circleTangentHoverCurveId && cursor) {
-          const c1 = sketchTangentCurve(sk, circleTangentPicks[0].curveId, ctx);
-          const c2 = sketchTangentCurve(sk, circleTangentPicks[1].curveId, ctx);
-          const c3 = sketchTangentCurve(sk, circleTangentHoverCurveId, ctx);
-          if (c1 && c2 && c3) {
+        } else if (circleMode === 'threeTangent' && circleTangentPicks.length === 2 && hoverCurve && cursor) {
+          const c1 = resolveTangentPickCurve(sk, circleTangentPicks[0], ctx);
+          const c2 = resolveTangentPickCurve(sk, circleTangentPicks[1], ctx);
+          if (c1 && c2) {
             const curUv = toPlaneUv(new THREE.Vector3(...cursor), sketchPlane, sketchPlacement);
             const hintUv: [number, number] = [
               (circleTangentPicks[0].uv[0] + circleTangentPicks[1].uv[0] + curUv[0]) / 3,
               (circleTangentPicks[0].uv[1] + circleTangentPicks[1].uv[1] + curUv[1]) / 3,
             ];
-            fitted = fitThreeTangentCircle(c1, c2, c3, hintUv);
+            fitted = fitThreeTangentCircle(c1, c2, hoverCurve, hintUv);
           }
         }
         if (fitted && fitted.radius >= 1e-4) {
@@ -7885,7 +7824,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         : committedVerticesRef.current;
     nodesRef.current?.sync(displayVertices, hoveredPointWorld, selectedPointWorld);
     markSceneDirtyRef.current?.();
-  }, [inkLines, curveHover, curveSelected, draft, cursor, snapKind, guides, snapTargets, moveActive, moveSnapIndicator, trimExtendPreview, coverSolid, sketchMode, drawTool, lineMode, rectMode, drawConstruction, circleMode, circleTangentPicks, circleTangentHoverCurveId, sketchLockLength, polygonMode, polygonSides, sketchPlane, sketchPlacement, activeSketchId, mirrorObjectIds, mirrorSolidEdges, mirrorAxisLineId, mirrorSolidAxis, offsetTarget, offsetAnchorUv, offsetHovered, offsetMode, offsetDistance, offsetDistance2, sketchMoveIds, sketchMovePivot, sketchMoveTx, sketchMoveTy, sketchMoveAngle, patternActive, patternObjectIds, patternSolidEdges, patternMode, patternAxisSwap, patternEditDirs, patternStepType, patternPick, patternCount1, patternDist1, patternCount2, patternDist2, patternAxis1Start, patternAxis1End, patternAxis2Start, patternAxis2End, patternCircActive, patternCircObjectIds, patternCircSolidEdges, patternCircCenter, patternCircCount, patternCircType, patternCircAngle, patternCircFlip, patternCircPick, patternCircCenterHover, skPatPathActive, skPatPathObjectIds, skPatPathSolidEdges, skPatPathPath, skPatPathHoveredPath, skPatPathCount, skPatPathDistance, skPatPathSpacing, skPatPathDirection, skPatPathOrientation, skPatPathStartPoint, skPatPathFlip, editingPatternId, cornerToolActive, cornerPreview, cornerHoverPreview, cornerHover, extrudeActive, revolveActive, filletPreviewUp, chamferPreviewUp, scaleActive, scaleHoveredSnap, scaleAnchor, scaleAnchorPoint, hoveredPoint, hoveredSplineHandle, selectedSplinePoint, document, themeMode, themeOverrides, fullyConstrainedSketches]);
+  }, [inkLines, curveHover, curveSelected, draft, cursor, snapKind, guides, snapTargets, moveActive, moveSnapIndicator, trimExtendPreview, coverSolid, sketchMode, drawTool, lineMode, rectMode, drawConstruction, circleMode, circleTangentPicks, circleTangentHoverCurveId, circleTangentHoverSolidEdge, sketchLockLength, polygonMode, polygonSides, sketchPlane, sketchPlacement, activeSketchId, mirrorObjectIds, mirrorSolidEdges, mirrorAxisLineId, mirrorSolidAxis, offsetTarget, offsetAnchorUv, offsetHovered, offsetMode, offsetDistance, offsetDistance2, sketchMoveIds, sketchMovePivot, sketchMoveTx, sketchMoveTy, sketchMoveAngle, patternActive, patternObjectIds, patternSolidEdges, patternMode, patternAxisSwap, patternEditDirs, patternStepType, patternPick, patternCount1, patternDist1, patternCount2, patternDist2, patternAxis1Start, patternAxis1End, patternAxis2Start, patternAxis2End, patternCircActive, patternCircObjectIds, patternCircSolidEdges, patternCircCenter, patternCircCount, patternCircType, patternCircAngle, patternCircFlip, patternCircPick, patternCircCenterHover, skPatPathActive, skPatPathObjectIds, skPatPathSolidEdges, skPatPathPath, skPatPathHoveredPath, skPatPathCount, skPatPathDistance, skPatPathSpacing, skPatPathDirection, skPatPathOrientation, skPatPathStartPoint, skPatPathFlip, editingPatternId, cornerToolActive, cornerPreview, cornerHoverPreview, cornerHover, extrudeActive, revolveActive, filletPreviewUp, chamferPreviewUp, scaleActive, scaleHoveredSnap, scaleAnchor, scaleAnchorPoint, hoveredPoint, hoveredSplineHandle, selectedSplinePoint, document, themeMode, themeOverrides, fullyConstrainedSketches]);
 
   useEffect(() => {
     const hideActiveCutMouth =
@@ -12547,392 +12486,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     themeOverrides,
   ]);
 
-  useEffect(() => {
-    const previewGroup = spherePreviewGroupRef.current;
-    const arrowGroup = sphereArrowGroupRef.current;
-
-    if (!sphereActive || !spherePlane) {
-      sphereArrowsRef.current = syncMultiArrows(arrowGroup, []);
-      if (isPrimitivePreviewHeld('sphere', kernelGeneration)) return;
-      clearSphereCutMask();
-      syncSpherePreview(previewGroup, null);
-      return;
-    }
-
-    if (sphereStep === 'pick-center') {
-      clearSphereCutMask();
-      syncSpherePreview(
-        previewGroup,
-        sphereHoverCenter
-          ? {
-              mode: 'pick-center',
-              plane: spherePlane,
-              center: sphereHoverCenter.point,
-              snappedOrigin: sphereHoverCenter.snappedOrigin,
-            }
-          : null,
-      );
-      sphereArrowsRef.current = syncMultiArrows(arrowGroup, []);
-      return;
-    }
-
-    if (sphereStep === 'size' && sphereCenter) {
-      const diameterMm = parseSphereDiameterMm(sphereDiameter) ?? 0;
-      const radius = diameterMm > 0 ? diameterMm / 2 : 0;
-      const useGpuMask =
-        radius > 0 && (sphereOperation === 'cut' || sphereOperation === 'intersect');
-      if (useGpuMask) {
-        showSphereCutMask(sphereCenter, radius, sphereOperation, themeColor('solid-edge') || '#d0cbc2');
-      } else {
-        clearSphereCutMask();
-      }
-      syncSpherePreview(
-        previewGroup,
-        radius > 0
-          ? {
-              mode: 'size',
-              plane: spherePlane,
-              center: sphereCenter,
-              radius,
-              operation: sphereOperation,
-              hasKernelPreview: useGpuMask,
-              solidMeshes:
-                sphereOperation === 'cut'
-                  ? Array.from(solidFaceMeshMapRef.current.values())
-                  : undefined,
-            }
-          : null,
-      );
-      const dir = new THREE.Vector3(...spherePlane.x).normalize();
-      const arrowSpec = [
-        {
-          id: 1 as const,
-          origin: new THREE.Vector3(...sphereCenter),
-          direction: dir,
-          normal: new THREE.Vector3(...spherePlane.normal).normalize(),
-          travel: Math.max(radius, 1),
-          convex: false,
-        },
-      ];
-      sphereArrowsRef.current = syncMultiArrows(arrowGroup, arrowSpec);
-      if (cameraController && rendererRef.current && sphereArrowsRef.current.length) {
-        poseExtrudeArrows(
-          sphereArrowsRef.current,
-          cameraController.camera,
-          rendererRef.current.domElement.clientHeight,
-        );
-      }
-      return () => {
-        sphereArrowsRef.current = syncMultiArrows(arrowGroup, []);
-        if (isPrimitivePreviewHeld('sphere', useKernelStore.getState().generation)) return;
-        clearSphereCutMask();
-        syncSpherePreview(previewGroup, null);
-      };
-    }
-
-    clearSphereCutMask();
-    syncSpherePreview(previewGroup, null);
-    sphereArrowsRef.current = syncMultiArrows(arrowGroup, []);
-  }, [
-    sphereActive,
-    sphereStep,
-    spherePlane,
-    sphereCenter,
-    sphereHoverCenter,
-    sphereDiameter,
-    sphereOperation,
-    kernelGeneration,
-    cameraController,
-    themeMode,
-    themeOverrides,
-  ]);
-
-  useEffect(() => {
-    const previewGroup = cylinderPreviewGroupRef.current;
-    const arrowGroup = cylinderArrowGroupRef.current;
-
-    if (!cylinderActive || !cylinderPlane) {
-      cylinderArrowsRef.current = syncMultiArrows(arrowGroup, []);
-      if (isPrimitivePreviewHeld('cylinder', kernelGeneration)) return;
-      clearCylinderCutMask();
-      syncCylinderPreview(previewGroup, null);
-      return;
-    }
-
-    if (cylinderStep === 'pick-center') {
-      clearCylinderCutMask();
-      syncCylinderPreview(
-        previewGroup,
-        cylinderHoverCenter
-          ? {
-              mode: 'pick-center',
-              plane: cylinderPlane,
-              center: cylinderHoverCenter.point,
-              snappedOrigin: cylinderHoverCenter.snappedOrigin,
-            }
-          : null,
-      );
-      cylinderArrowsRef.current = syncMultiArrows(arrowGroup, []);
-      return;
-    }
-
-    if (cylinderStep === 'pick-diameter' && cylinderCenter) {
-      clearCylinderCutMask();
-      const diameterMm = parseCylinderDiameterMm(cylinderDiameter) ?? 0;
-      const radius = diameterMm > 0 ? diameterMm / 2 : 0;
-      syncCylinderPreview(
-        previewGroup,
-        radius > 0
-          ? {
-              mode: 'pick-diameter',
-              plane: cylinderPlane,
-              center: cylinderCenter,
-              radius,
-            }
-          : null,
-      );
-      cylinderArrowsRef.current = syncMultiArrows(arrowGroup, []);
-      return;
-    }
-
-    if (cylinderStep === 'size' && cylinderCenter) {
-      const diameterMm = parseCylinderDiameterMm(cylinderDiameter) ?? 0;
-      const radius = diameterMm > 0 ? diameterMm / 2 : 0;
-      const heightMm = parseCylinderHeightMm(cylinderHeight) ?? 0;
-      const useGpuMask =
-        radius > 0 &&
-        Math.abs(heightMm) > 1e-4 &&
-        (cylinderOperation === 'cut' || cylinderOperation === 'intersect');
-      if (useGpuMask) {
-        showCylinderCutMask(
-          cylinderCenter,
-          cylinderPlane.normal,
-          radius,
-          heightMm,
-          cylinderOperation,
-          themeColor('solid-edge') || '#d0cbc2',
-        );
-      } else {
-        clearCylinderCutMask();
-      }
-      syncCylinderPreview(
-        previewGroup,
-        radius > 0 && Math.abs(heightMm) > 1e-4
-          ? {
-              mode: 'size',
-              plane: cylinderPlane,
-              center: cylinderCenter,
-              radius,
-              height: heightMm,
-              operation: cylinderOperation,
-              solidMeshes:
-                cylinderOperation === 'cut'
-                  ? Array.from(solidFaceMeshMapRef.current.values())
-                  : undefined,
-            }
-          : null,
-      );
-
-      const centerVec = new THREE.Vector3(...cylinderCenter);
-      const normalDir = new THREE.Vector3(...cylinderPlane.normal).normalize();
-      const xDir = new THREE.Vector3(...cylinderPlane.x).normalize();
-      const midPoint = centerVec.clone().addScaledVector(normalDir, heightMm * 0.5);
-      const arrowSpecs = [
-        {
-          id: 1 as const,
-          origin: centerVec,
-          direction: normalDir,
-          normal: xDir,
-          travel: heightMm,
-          convex: false,
-        },
-        {
-          id: 2 as const,
-          origin: midPoint,
-          direction: xDir,
-          normal: normalDir,
-          travel: Math.max(radius, 1),
-          convex: false,
-        },
-      ];
-      cylinderArrowsRef.current = syncMultiArrows(arrowGroup, arrowSpecs);
-      if (cameraController && rendererRef.current && cylinderArrowsRef.current.length) {
-        poseExtrudeArrows(
-          cylinderArrowsRef.current,
-          cameraController.camera,
-          rendererRef.current.domElement.clientHeight,
-        );
-      }
-      return () => {
-        cylinderArrowsRef.current = syncMultiArrows(arrowGroup, []);
-        if (isPrimitivePreviewHeld('cylinder', useKernelStore.getState().generation)) return;
-        clearCylinderCutMask();
-        syncCylinderPreview(previewGroup, null);
-      };
-    }
-
-    clearCylinderCutMask();
-    syncCylinderPreview(previewGroup, null);
-    cylinderArrowsRef.current = syncMultiArrows(arrowGroup, []);
-  }, [
-    cylinderActive,
-    cylinderStep,
-    cylinderPlane,
-    cylinderCenter,
-    cylinderHoverCenter,
-    cylinderDiameter,
-    cylinderHeight,
-    cylinderOperation,
-    kernelGeneration,
-    cameraController,
-    themeMode,
-    themeOverrides,
-  ]);
-
-  useEffect(() => {
-    const previewGroup = torusPreviewGroupRef.current;
-    const arrowGroup = torusArrowGroupRef.current;
-
-    if (!torusActive || !torusPlane) {
-      torusArrowsRef.current = syncMultiArrows(arrowGroup, []);
-      if (isPrimitivePreviewHeld('torus', kernelGeneration)) return;
-      clearTorusCutMask();
-      syncTorusPreview(previewGroup, null);
-      return;
-    }
-
-    if (torusStep === 'pick-center') {
-      clearTorusCutMask();
-      syncTorusPreview(
-        previewGroup,
-        torusHoverCenter
-          ? {
-              mode: 'pick-center',
-              plane: torusPlane,
-              center: torusHoverCenter.point,
-              snappedOrigin: torusHoverCenter.snappedOrigin,
-            }
-          : null,
-      );
-      torusArrowsRef.current = syncMultiArrows(arrowGroup, []);
-      return;
-    }
-
-    if (torusStep === 'pick-diameter' && torusCenter) {
-      clearTorusCutMask();
-      const diamMm = parseTorusLengthMm(torusDiameter) ?? 0;
-      const majorR = diamMm > 0 ? diamMm / 2 : 0;
-      syncTorusPreview(
-        previewGroup,
-        majorR > 0
-          ? {
-              mode: 'pick-diameter',
-              plane: torusPlane,
-              center: torusCenter,
-              majorRadius: majorR,
-            }
-          : null,
-      );
-      torusArrowsRef.current = syncMultiArrows(arrowGroup, []);
-      return;
-    }
-
-    if (torusStep === 'size' && torusCenter) {
-      const diamMm = parseTorusLengthMm(torusDiameter) ?? 0;
-      const thickMm = parseTorusLengthMm(torusThickness) ?? 0;
-      const majorR = diamMm > 0 ? diamMm / 2 : 0;
-      const minorR =
-        thickMm > 0 && majorR > 0 ? Math.min(thickMm / 2, Math.max(0.25, majorR - 0.25)) : 0;
-      const useGpuMask =
-        majorR > 0 &&
-        minorR > 0 &&
-        (torusOperation === 'cut' || torusOperation === 'intersect');
-      if (useGpuMask) {
-        showTorusCutMask(
-          torusCenter,
-          torusPlane.normal,
-          majorR,
-          minorR,
-          torusOperation,
-          themeColor('solid-edge') || '#d0cbc2',
-        );
-      } else {
-        clearTorusCutMask();
-      }
-      syncTorusPreview(
-        previewGroup,
-        majorR > 0 && minorR > 0
-          ? {
-              mode: 'size',
-              plane: torusPlane,
-              center: torusCenter,
-              majorRadius: majorR,
-              minorRadius: minorR,
-              operation: torusOperation,
-              solidMeshes:
-                torusOperation === 'cut'
-                  ? Array.from(solidFaceMeshMapRef.current.values())
-                  : undefined,
-            }
-          : null,
-      );
-
-      const centerVec = new THREE.Vector3(...torusCenter);
-      const normalDir = new THREE.Vector3(...torusPlane.normal).normalize();
-      const xDir = new THREE.Vector3(...torusPlane.x).normalize();
-      const tubeCenter = centerVec.clone().addScaledVector(xDir, majorR);
-      const arrowSpecs = [
-        {
-          id: 1 as const,
-          origin: centerVec,
-          direction: xDir,
-          normal: normalDir,
-          travel: Math.max(majorR, 1),
-          convex: false,
-        },
-        {
-          id: 2 as const,
-          origin: tubeCenter,
-          direction: normalDir,
-          normal: xDir,
-          travel: Math.max(minorR, 0.5),
-          convex: false,
-        },
-      ];
-      torusArrowsRef.current = syncMultiArrows(arrowGroup, arrowSpecs);
-      if (cameraController && rendererRef.current && torusArrowsRef.current.length) {
-        poseExtrudeArrows(
-          torusArrowsRef.current,
-          cameraController.camera,
-          rendererRef.current.domElement.clientHeight,
-        );
-      }
-      return () => {
-        torusArrowsRef.current = syncMultiArrows(arrowGroup, []);
-        if (isPrimitivePreviewHeld('torus', useKernelStore.getState().generation)) return;
-        clearTorusCutMask();
-        syncTorusPreview(previewGroup, null);
-      };
-    }
-
-    clearTorusCutMask();
-    syncTorusPreview(previewGroup, null);
-    torusArrowsRef.current = syncMultiArrows(arrowGroup, []);
-  }, [
-    torusActive,
-    torusStep,
-    torusPlane,
-    torusCenter,
-    torusHoverCenter,
-    torusDiameter,
-    torusThickness,
-    torusOperation,
-    kernelGeneration,
-    cameraController,
-    themeMode,
-    themeOverrides,
-  ]);
-
   // Declarative plugin 120 FPS preview (point dot, 2D footprint marquee, fast Three.js solids) + flush 3D drag arrows.
   useEffect(() => {
     const previewGroup = pluginPreviewGroupRef.current;
@@ -12941,19 +12494,60 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       pluginArrowsRef.current = syncMultiArrows(arrowGroup, []);
       if (isPrimitivePreviewHeld('plugin', kernelGeneration)) return;
       clearBoxCutMask();
+      clearSphereCutMask();
+      clearCylinderCutMask();
+      clearTorusCutMask();
       syncPluginFastPreview(previewGroup, null);
       return;
     }
     const def = getActivePluginDef({ active: pluginToolActive, pluginId: pluginToolId });
     if (!def) {
       clearBoxCutMask();
+      clearSphereCutMask();
+      clearCylinderCutMask();
+      clearTorusCutMask();
       syncPluginFastPreview(previewGroup, null);
+      pluginArrowsRef.current = syncMultiArrows(arrowGroup, []);
+      return;
+    }
+
+    const pickedTangents =
+      pluginToolPickMode?.kind === 'circle-footprint' ? pluginToolPickMode.tangentCurves : [];
+    const activePlaneForOverlay = activePluginPlane(
+      def,
+      pluginToolValues,
+      pluginToolPickMode && 'planeInputId' in pluginToolPickMode
+        ? pluginToolPickMode.planeInputId
+        : undefined,
+    );
+    const helperOverlay =
+      pluginHelperLines.length > 0 ||
+      pickedTangents.length > 0 ||
+      pluginHoveredTangent !== null ||
+      (pluginToolPickMode?.kind === 'helper-line' && pluginToolPickMode.startPoint && pluginHoverPoint)
+        ? {
+            lines: pluginHelperLines,
+            draft:
+              pluginToolPickMode?.kind === 'helper-line' && pluginToolPickMode.startPoint && pluginHoverPoint
+                ? { a: pluginToolPickMode.startPoint, b: pluginHoverPoint.point }
+                : null,
+            tangentPlane: activePlaneForOverlay,
+            pickedTangents,
+            hoveredTangent: pluginHoveredTangent,
+          }
+        : null;
+
+    if (pluginToolPickMode?.kind === 'helper-line') {
+      clearBoxCutMask();
+      clearSphereCutMask();
+      syncPluginFastPreview(previewGroup, null, helperOverlay);
       pluginArrowsRef.current = syncMultiArrows(arrowGroup, []);
       return;
     }
 
     if (pluginToolPickMode?.kind === 'point') {
       clearBoxCutMask();
+      clearSphereCutMask();
       const plane = activePluginPlane(def, pluginToolValues, pluginToolPickMode.planeInputId);
       syncPluginFastPreview(
         previewGroup,
@@ -12965,6 +12559,30 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
               snappedOrigin: pluginHoverPoint.snappedOrigin,
             }
           : null,
+        helperOverlay,
+      );
+      pluginArrowsRef.current = syncMultiArrows(arrowGroup, []);
+      return;
+    }
+
+    if (pluginToolPickMode?.kind === 'circle-footprint') {
+      clearBoxCutMask();
+      clearSphereCutMask();
+      clearCylinderCutMask();
+      const plane = activePluginPlane(def, pluginToolValues, pluginToolPickMode.planeInputId);
+      const ptVal = pluginToolValues[pluginToolPickMode.pointInputId] as { point?: [number, number, number] } | null;
+      const dia = parsePluginLengthMm(pluginToolValues[pluginToolPickMode.diameterInputId]) ?? 0;
+      syncPluginFastPreview(
+        previewGroup,
+        plane && ptVal?.point
+          ? {
+              mode: 'circle-footprint',
+              plane,
+              center: ptVal.point,
+              diameter: dia,
+            }
+          : null,
+        helperOverlay,
       );
       pluginArrowsRef.current = syncMultiArrows(arrowGroup, []);
       return;
@@ -12972,6 +12590,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
 
     if (pluginToolPickMode?.kind === 'footprint') {
       clearBoxCutMask();
+      clearSphereCutMask();
       const plane = activePluginPlane(def, pluginToolValues, pluginToolPickMode.planeInputId);
       const ptVal = pluginToolValues[pluginToolPickMode.pointInputId] as { point?: [number, number, number] } | null;
       const l = parsePluginLengthMm(pluginToolValues[pluginToolPickMode.xInputId]) ?? 0;
@@ -12987,6 +12606,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
               width: w,
             }
           : null,
+        helperOverlay,
       );
       pluginArrowsRef.current = syncMultiArrows(arrowGroup, []);
       return;
@@ -12994,7 +12614,8 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
 
     if (pluginToolPickMode !== null) {
       clearBoxCutMask();
-      syncPluginFastPreview(previewGroup, null);
+      clearSphereCutMask();
+      syncPluginFastPreview(previewGroup, null, helperOverlay);
       pluginArrowsRef.current = syncMultiArrows(arrowGroup, []);
       return;
     }
@@ -13003,7 +12624,19 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     const useGpuBoxMask =
       fastScene?.primitive.kind === 'box' &&
       (fastScene.operation === 'cut' || fastScene.operation === 'intersect');
+    const useGpuSphereMask =
+      fastScene?.primitive.kind === 'sphere' &&
+      (fastScene.operation === 'cut' || fastScene.operation === 'intersect');
+    const useGpuCylinderMask =
+      fastScene?.primitive.kind === 'cylinder' &&
+      (fastScene.operation === 'cut' || fastScene.operation === 'intersect');
+    const useGpuTorusMask =
+      fastScene?.primitive.kind === 'torus' &&
+      (fastScene.operation === 'cut' || fastScene.operation === 'intersect');
     if (useGpuBoxMask && fastScene.primitive.kind === 'box') {
+      clearSphereCutMask();
+      clearCylinderCutMask();
+      clearTorusCutMask();
       showBoxCutMask(
         fastScene.primitive.center,
         fastScene.primitive.x,
@@ -13017,8 +12650,54 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         fastScene.operation as 'cut' | 'intersect',
         themeColor('solid-edge') || '#d0cbc2',
       );
+    } else if (useGpuSphereMask && fastScene.primitive.kind === 'sphere') {
+      clearBoxCutMask();
+      clearCylinderCutMask();
+      clearTorusCutMask();
+      showSphereCutMask(
+        fastScene.primitive.center,
+        fastScene.primitive.diameter * 0.5,
+        fastScene.operation as 'cut' | 'intersect',
+        themeColor('solid-edge') || '#d0cbc2',
+      );
+    } else if (useGpuCylinderMask && fastScene.primitive.kind === 'cylinder') {
+      clearBoxCutMask();
+      clearSphereCutMask();
+      clearTorusCutMask();
+      const absH = Math.abs(fastScene.primitive.height);
+      const ax = fastScene.primitive.axis;
+      const aLen = Math.hypot(ax[0], ax[1], ax[2]) || 1;
+      const axisUnit: [number, number, number] = [ax[0] / aLen, ax[1] / aLen, ax[2] / aLen];
+      const basePt: [number, number, number] = [
+        fastScene.primitive.center[0] - axisUnit[0] * (absH * 0.5),
+        fastScene.primitive.center[1] - axisUnit[1] * (absH * 0.5),
+        fastScene.primitive.center[2] - axisUnit[2] * (absH * 0.5),
+      ];
+      showCylinderCutMask(
+        basePt,
+        axisUnit,
+        Math.abs(fastScene.primitive.diameter) * 0.5,
+        absH,
+        fastScene.operation as 'cut' | 'intersect',
+        themeColor('solid-edge') || '#d0cbc2',
+      );
+    } else if (useGpuTorusMask && fastScene.primitive.kind === 'torus') {
+      clearBoxCutMask();
+      clearSphereCutMask();
+      clearCylinderCutMask();
+      showTorusCutMask(
+        fastScene.primitive.center,
+        fastScene.primitive.axis,
+        Math.abs(fastScene.primitive.diameter) * 0.5,
+        Math.abs(fastScene.primitive.thickness) * 0.5,
+        fastScene.operation as 'cut' | 'intersect',
+        themeColor('solid-edge') || '#d0cbc2',
+      );
     } else {
       clearBoxCutMask();
+      clearSphereCutMask();
+      clearCylinderCutMask();
+      clearTorusCutMask();
     }
     syncPluginFastPreview(
       previewGroup,
@@ -13032,6 +12711,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
                 : undefined,
           }
         : null,
+      helperOverlay,
     );
 
     const arrowInputs = getPluginGizmoArrowInputs(def);
@@ -13062,6 +12742,37 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       const valMm = parsePluginLengthMm(pluginToolValues[inp.id]) ?? 40;
       const sign = valMm < 0 ? -1 : 1;
       const absTravel = Math.max(Math.abs(valMm), 0.5);
+      if (inp.gizmo === 'radius') {
+        const radiusOrigin =
+          fastScene?.primitive.kind === 'sphere' ||
+          fastScene?.primitive.kind === 'cylinder' ||
+          fastScene?.primitive.kind === 'torus'
+            ? new THREE.Vector3(...fastScene.primitive.center)
+            : base.clone();
+        return {
+          id: idx,
+          origin: radiusOrigin,
+          direction: xDir.clone(),
+          normal: nDir.clone(),
+          travel: Math.max(Math.abs(valMm) * 0.5, 1),
+          convex: false,
+        };
+      }
+      if (inp.gizmo === 'tube') {
+        const majorR =
+          fastScene?.primitive.kind === 'torus'
+            ? Math.abs(fastScene.primitive.diameter) * 0.5
+            : 20;
+        const tubeOrigin = base.clone().addScaledVector(xDir, majorR);
+        return {
+          id: idx,
+          origin: tubeOrigin,
+          direction: nDir.clone(),
+          normal: xDir.clone(),
+          travel: Math.max(Math.abs(valMm) * 0.5, 0.5),
+          convex: false,
+        };
+      }
       if (inp.gizmo === 'x') {
         const origin = base
           .clone()
@@ -13116,9 +12827,12 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       pluginArrowsRef.current = syncMultiArrows(arrowGroup, []);
       if (isPrimitivePreviewHeld('plugin', useKernelStore.getState().generation)) return;
       clearBoxCutMask();
+      clearSphereCutMask();
+      clearCylinderCutMask();
+      clearTorusCutMask();
       syncPluginFastPreview(previewGroup, null);
     };
-  }, [pluginToolActive, pluginToolId, pluginToolValues, pluginToolPickMode, pluginHoverPoint, document, solids, kernelGeneration, cameraController]);
+  }, [pluginToolActive, pluginToolId, pluginToolValues, pluginToolPickMode, pluginHoverPoint, pluginHoveredTangent, pluginHelperLines, document, solids, kernelGeneration, cameraController]);
 
   useEffect(() => {
     const previewGroup = coilPreviewGroupRef.current;
@@ -14300,9 +14014,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       const isHovered =
         activeEdge !== null ||
         constructionHoveredId === cp.id ||
-        (sphereHoverPlane?.kind === 'construction' && sphereHoverPlane.id === cp.id) ||
-        (cylinderHoverPlane?.kind === 'construction' && cylinderHoverPlane.id === cp.id) ||
-        (torusHoverPlane?.kind === 'construction' && torusHoverPlane.id === cp.id) ||
         (pluginHoverPlane?.kind === 'construction' && pluginHoverPlane.id === cp.id) ||
         (coilHoverPlane?.kind === 'construction' && coilHoverPlane.id === cp.id) ||
         mirrorHoveredConstructionId === cp.id ||
@@ -14387,9 +14098,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     constructionActive,
     constructionEditingId,
     constructionHoveredId,
-    sphereHoverPlane,
-    cylinderHoverPlane,
-    torusHoverPlane,
     pluginHoverPlane,
     coilHoverPlane,
     mirrorActive,
@@ -16021,9 +15729,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       shellArrows: shellArrowsRef.current,
       scaleArrows: scaleArrowsRef.current,
       draftAngleGizmo: draftAngleGizmoRef.current,
-      sphereArrows: sphereArrowsRef.current,
-      cylinderArrows: cylinderArrowsRef.current,
-      torusArrows: torusArrowsRef.current,
       pluginArrows: pluginArrowsRef.current,
       coilArrows: coilArrowsRef.current,
       coilAngleGizmo: coilAngleGizmoRef.current,
@@ -16655,9 +16360,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     useAssetPlaceStore.getState().active ||
     useShellStore.getState().active ||
     useDraftStore.getState().active ||
-    useSphereStore.getState().active ||
-    useCylinderStore.getState().active ||
-    useTorusStore.getState().active ||
     usePluginToolStore.getState().active ||
     useCoilStore.getState().active ||
     useHoleStore.getState().active;
@@ -16850,9 +16552,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
             sectionArrowsRef.current,
             constructionArrowsRef.current,
             shellArrowsRef.current,
-            sphereArrowsRef.current,
-            cylinderArrowsRef.current,
-            torusArrowsRef.current,
             pluginArrowsRef.current,
             coilArrowsRef.current,
             threadArrowsRef.current,
@@ -17038,9 +16737,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       useMeasureStore.getState().active ||
       useShellStore.getState().active ||
       useDraftStore.getState().active ||
-      useSphereStore.getState().active ||
-    useCylinderStore.getState().active ||
-    useTorusStore.getState().active ||
     usePluginToolStore.getState().active ||
     useCoilStore.getState().active ||
       useHoleStore.getState().active
@@ -17063,13 +16759,9 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       const textNow = useTextSession.getState();
       const assetPlaceNow = useAssetPlaceStore.getState();
       const pluginNow = usePluginToolStore.getState();
-      const cylNow = useCylinderStore.getState();
-      const torusNow = useTorusStore.getState();
       const coilNow = useCoilStore.getState();
       const primitiveFootprintDrawing =
-        (pluginNow.active && (pluginNow.pickMode?.kind === 'point' || pluginNow.pickMode?.kind === 'footprint')) ||
-        (cylNow.active && (cylNow.step === 'pick-center' || cylNow.step === 'pick-diameter')) ||
-        (torusNow.active && (torusNow.step === 'pick-center' || torusNow.step === 'pick-diameter')) ||
+        (pluginNow.active && (pluginNow.pickMode?.kind === 'point' || pluginNow.pickMode?.kind === 'footprint' || pluginNow.pickMode?.kind === 'circle-footprint' || pluginNow.pickMode?.kind === 'helper-line')) ||
         (coilNow.active && (coilNow.step === 'pick-center' || coilNow.step === 'pick-diameter'));
       // Once Solid Text, Asset Place, or a Primitive has picked its plane, dragging the footprint or handles owns the pointer immediately.
       // Fillet and Chamfer use left-click drag for Swipe-to-Select, so they never withhold presses for face-stack/marquee.
@@ -17103,9 +16795,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
           sectionArrowsRef.current,
           constructionArrowsRef.current,
           shellArrowsRef.current,
-          sphereArrowsRef.current,
-          cylinderArrowsRef.current,
-          torusArrowsRef.current,
           pluginArrowsRef.current,
           coilArrowsRef.current,
           threadArrowsRef.current,

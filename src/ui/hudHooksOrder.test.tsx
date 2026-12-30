@@ -24,9 +24,6 @@ import { useSweepStore } from '../solid/sweepSession';
 import { usePipeStore } from '../solid/pipeSession';
 import { usePluginToolStore } from '../plugins/session';
 import '../plugins/registry';
-import { useCylinderStore } from '../solid/cylinderSession';
-import { useSphereStore } from '../solid/sphereSession';
-import { useTorusStore } from '../solid/torusSession';
 import { useCoilStore } from '../solid/coilSession';
 import { useTextSession } from '../sketch/textSession';
 import { sketchTools, toolForFeature } from '../sketch/registry';
@@ -58,9 +55,6 @@ import { LoftHud } from './LoftHud';
 import { SweepHud } from './SweepHud';
 import { PipeHud } from './PipeHud';
 import { PluginHud } from '../plugins/PluginHud';
-import { CylinderHud } from './CylinderHud';
-import { SphereHud } from './SphereHud';
-import { TorusHud } from './TorusHud';
 import { CoilHud } from './CoilHud';
 import { TextHud } from './TextHud';
 import { ConstructionPlaneHud } from './ConstructionPlaneHud';
@@ -1073,65 +1067,87 @@ describe('HUD smoke renders', () => {
     expect(boxHtml).not.toContain('>Placement<');
 
     const cylHtml = renderWithStoreState(
-      useCylinderStore,
+      usePluginToolStore,
       {
         active: true,
+        pluginId: 'cylinder',
         editingId: null,
-        step: 'size',
-        plane: xyPlane,
-        center: [0, 0, 0],
-        centerUv: [0, 0],
-        diameter: '40',
-        height: '30',
-        operation: 'new_body',
+        editingLegacyType: null,
+        pickMode: null,
+        values: {
+          plane: xyPlane,
+          center: { point: [0, 0, 0], uv: [0, 0] },
+          diameter: '40',
+          height: '30',
+          operation: 'new_body',
+        },
+        hoverPlane: null,
+        hoverPoint: null,
+        helperLines: [],
+        showOriginPicker: false,
+        operationChosen: false,
+        activeGizmoInputId: 'height',
         error: null,
       },
-      () => renderToStaticMarkup(<CylinderHud />),
+      () => renderToStaticMarkup(<PluginHud />),
     );
-    expect(cylHtml).toContain('aria-label="Cylinder placement step"');
+    expect(cylHtml).toContain('aria-label="Cylinder placement steps"');
     expect(cylHtml).toContain('aria-label="New construction plane"');
     expect(cylHtml).toContain('gcad-hud-segmented-connected');
     expect(cylHtml).not.toContain('>Placement<');
 
     const sphereHtml = renderWithStoreState(
-      useSphereStore,
+      usePluginToolStore,
       {
         active: true,
+        pluginId: 'sphere',
         editingId: null,
-        step: 'pick-plane',
-        plane: null,
-        center: null,
-        centerUv: null,
-        diameter: '40',
-        operation: 'new_body',
+        editingLegacyType: null,
+        pickMode: { kind: 'plane', inputId: 'plane' },
+        values: { plane: null, center: null, diameter: '40', operation: 'new_body' },
+        hoverPlane: null,
+        hoverPoint: null,
+        showOriginPicker: true,
+        operationChosen: false,
+        activeGizmoInputId: 'diameter',
         error: null,
       },
-      () => renderToStaticMarkup(<SphereHud />),
+      () => renderToStaticMarkup(<PluginHud />),
     );
-    expect(sphereHtml).toContain('aria-label="Sphere placement step"');
-    expect(sphereHtml).toContain('Pick plane');
-    expect(sphereHtml).toContain('Pick center');
+    expect(sphereHtml).toContain('Sphere');
+    expect(sphereHtml).toContain('Plane');
+    expect(sphereHtml).toContain('Point');
     expect(sphereHtml).toContain('data-step-state="active"');
     expect(sphereHtml).toContain('data-step-state="missing"');
-    expect(sphereHtml).toContain('Select a plane first');
 
     const torusHtml = renderWithStoreState(
-      useTorusStore,
+      usePluginToolStore,
       {
         active: true,
+        pluginId: 'torus',
         editingId: null,
-        step: 'size',
-        plane: xyPlane,
-        center: [0, 0, 0],
-        centerUv: [0, 0],
-        diameter: '40',
-        thickness: '10',
-        operation: 'new_body',
+        editingLegacyType: null,
+        pickMode: null,
+        circleMode: 'center',
+        values: {
+          plane: xyPlane,
+          center: { point: [0, 0, 0], uv: [0, 0] },
+          diameter: '40',
+          thickness: '10',
+          operation: 'new_body',
+        },
+        hoverPlane: null,
+        hoverPoint: null,
+        hoveredTangentCurve: null,
+        helperLines: [],
+        showOriginPicker: false,
+        operationChosen: false,
+        activeGizmoInputId: 'diameter',
         error: null,
       },
-      () => renderToStaticMarkup(<TorusHud />),
+      () => renderToStaticMarkup(<PluginHud />),
     );
-    expect(torusHtml).toContain('aria-label="Torus placement step"');
+    expect(torusHtml).toContain('aria-label="Torus placement steps"');
     expect(torusHtml).toContain('aria-label="New construction plane"');
     expect(torusHtml).toContain('gcad-hud-segmented-connected');
 

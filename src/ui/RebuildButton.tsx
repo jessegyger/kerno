@@ -63,7 +63,7 @@ function staleTitle(stale: CheckpointStaleInfo): string {
 const PULSE_CSS = `
   @keyframes gcad-rebuild-pulse {
     0%, 100% { box-shadow: 0 0 0 0 transparent; background: transparent; }
-    50% { box-shadow: 0 0 0 2px var(--gcad-accent-border); background: var(--gcad-accent-soft); }
+    50% { box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.16); }
   }
   @keyframes gcad-rebuild-spin { to { transform: rotate(360deg); } }
   .gcad-rebuild-btn[data-mode='stale'] { animation: gcad-rebuild-pulse 2.4s ease-in-out infinite; }
@@ -71,8 +71,8 @@ const PULSE_CSS = `
   @media (prefers-reduced-motion: reduce) {
     .gcad-rebuild-btn[data-mode='stale'] {
       animation: none;
-      background: var(--gcad-accent-soft);
-      box-shadow: 0 0 0 1px var(--gcad-accent-border);
+      background: rgba(245, 158, 11, 0.16);
+      box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.55);
     }
     .gcad-rebuild-btn[data-mode='busy'] svg { animation: none; }
   }
@@ -122,7 +122,12 @@ export const RebuildButton: React.FC = () => {
           borderRadius: 5,
           border: 'none',
           background: 'transparent',
-          color: state.mode === 'idle' ? cssVar('text-muted') : cssVar('accent'),
+          color:
+            state.mode === 'stale'
+              ? '#f59e0b'
+              : state.mode === 'busy'
+                ? cssVar('accent')
+                : cssVar('text-muted'),
           opacity: state.disabled && state.mode !== 'busy' ? 0.35 : 1,
           cursor: state.disabled ? 'default' : 'pointer',
         }}

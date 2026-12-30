@@ -4,9 +4,9 @@ import { createNewDocument } from '../core/document/types';
 import { SMLibKernelAdapter } from '../kernel/adapter';
 import { regenerateDocument } from '../kernel/regen';
 import { toolFamily, toolForFeature } from '../sketch/registry';
-import { sphereOverlapsAnySolid } from './sphereSession';
+import { fastPreviewOverlapsAnySolid } from '../plugins/fastPreview';
 import '../core/commands/coreCommands';
-import './sphereTool';
+import '../plugins/registry';
 import '../kernel/features';
 
 describe('sphere primitive command, tool registration, and kernel evaluation', () => {
@@ -156,12 +156,18 @@ describe('sphere primitive command, tool registration, and kernel evaluation', (
     const regen = regenerateDocument(baseDoc, adapter);
     expect(regen.solids).toHaveLength(1);
 
+    const sphereOverlaps = (center: [number, number, number], radius: number) =>
+      fastPreviewOverlapsAnySolid(
+        { primitive: { kind: 'sphere', center, diameter: radius * 2 }, operation: 'new_body' },
+        regen.solids,
+      );
+
     // Out in the open (center at x=40, box ends at x=10): radius 15 does not clip
-    expect(sphereOverlapsAnySolid([40, 0, 0], 15, regen.solids)).toBe(false);
+    expect(sphereOverlaps([40, 0, 0], 15)).toBe(false);
     // Just touching at x=10 (radius 30): grazing margin keeps it false
-    expect(sphereOverlapsAnySolid([40, 0, 0], 30, regen.solids)).toBe(false);
+    expect(sphereOverlaps([40, 0, 0], 30)).toBe(false);
     // Expanding past x=10 (radius 32): clips the box -> true
-    expect(sphereOverlapsAnySolid([40, 0, 0], 32, regen.solids)).toBe(true);
+    expect(sphereOverlaps([40, 0, 0], 32)).toBe(true);
   });
 
   it('never inverts sphere cut trim domain under incremental face-cache tessellation', () => {

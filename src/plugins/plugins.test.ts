@@ -447,4 +447,97 @@ describe('Declarative plugin kernel evaluation', () => {
     // All coplanar faces must merge cleanly into a 6-face cube (zero inner seam faces!).
     expect(res.solids[0]!.faces.length).toBe(6);
   });
+
+  it('fills a notched solid with a Float32-snapped Box Join cleanly with zero fuse error or split front face', () => {
+    const doc = createNewDocument('Float32 Snapped Notch Fill');
+    useDocumentStore.getState().reset(doc);
+    const xyPlane = {
+      kind: 'datum',
+      datum: 'xy',
+      origin: [0, 0, 0],
+      x: [1, 0, 0],
+      y: [0, 1, 0],
+      normal: [0, 0, 1],
+    };
+    const x0 = -40.211935;
+    const x1 = 62.972347;
+    const y0 = -45.623833;
+    const y1 = 21.251177;
+    const totalH = 82.6385;
+    const cutW = 23.3925113;
+    const cutH = 56;
+    const stepZ = totalH - cutH;
+
+    // 1. Host block with non-round sketch coordinates
+    useDocumentStore.getState().dispatch({
+      type: 'plugin.feature',
+      version: 1,
+      params: {
+        pluginId: SAMPLE_BOX_PLUGIN_ID,
+        pluginName: 'Box',
+        values: {
+          plane: xyPlane,
+          corner: { point: [x0, y0, 0], uv: [x0, y0] },
+          length: { expr: `${x1 - x0} mm`, unit: 'length' },
+          width: { expr: `${y1 - y0} mm`, unit: 'length' },
+          height: { expr: `${totalH} mm`, unit: 'length' },
+          operation: 'new_body',
+        },
+      },
+    });
+    // 2. Cut right-side notch
+    useDocumentStore.getState().dispatch({
+      type: 'plugin.feature',
+      version: 1,
+      params: {
+        pluginId: SAMPLE_BOX_PLUGIN_ID,
+        pluginName: 'Box',
+        values: {
+          plane: { ...xyPlane, origin: [x1, y1, totalH], x: [0, -1, 0], y: [1, 0, 0] },
+          corner: { point: [Math.fround(x1), Math.fround(y1), Math.fround(totalH)], uv: [0, 0] },
+          length: { expr: `${y1 - y0} mm`, unit: 'length' },
+          width: { expr: `${-cutW} mm`, unit: 'length' },
+          height: { expr: `${-cutH} mm`, unit: 'length' },
+          operation: 'cut',
+        },
+      },
+    });
+    // 3. Fill the notch back in with a Float32-snapped corner & height (including a +1.84 µm
+    // hairline air gap on X from Float32 quantization, simulating a real viewport snap!)
+    const hostBodyId = `body_${useDocumentStore.getState().document.features[0]!.id}`;
+    const snapX = Math.fround(x1 - cutW) + 0.00184;
+    const snapW = Math.round((Math.fround(x1) - snapX) * 1e7) / 1e7;
+    const snapY = Math.fround(y0);
+    const snapZ = Math.fround(stepZ);
+    const snapH = Math.round((Math.fround(totalH) - snapZ) * 1e7) / 1e7;
+    useDocumentStore.getState().dispatch({
+      type: 'plugin.feature',
+      version: 1,
+      params: {
+        pluginId: SAMPLE_BOX_PLUGIN_ID,
+        pluginName: 'Box',
+        values: {
+          plane: {
+            ...xyPlane,
+            kind: 'face',
+            body: hostBodyId,
+            origin: [snapX, snapY, snapZ],
+            x: [0, -1, 0],
+            y: [1, 0, 0],
+          },
+          corner: { point: [snapX, snapY, snapZ], uv: [0, 0] },
+          length: { expr: `${-(y1 - y0)} mm`, unit: 'length' },
+          width: { expr: `${snapW} mm`, unit: 'length' },
+          height: { expr: `${snapH} mm`, unit: 'length' },
+          operation: 'join',
+        },
+      },
+    });
+
+    const res = regenerateDocument(useDocumentStore.getState().document, adapter);
+    expect(res.error).toBeUndefined();
+    expect(res.features[2]?.status).toBe('ok');
+    expect(res.solids).toHaveLength(1);
+    expect(res.solids[0]!.faces.length).toBe(6);
+  });
 });

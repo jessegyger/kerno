@@ -1,32 +1,30 @@
+/**
+ * Shared primitive placement & plane-picking helpers (`src/solid/primitivePick.ts`).
+ *
+ * Used by the declarative Plugin gesture engine as well as Cylinder, Torus, Coil, and Pipe.
+ */
 import * as THREE from 'three';
 import type { TopoRef } from '../core/naming/topoRef';
-import { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
+import type { ToolGestureHost } from '../sketch/gesture';
 import type { PlaneId } from '../sketch/placement';
-import { formatUserLength } from '../core/expressions/units';
-import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
 import { isPlanarFace } from '../viewport/facePullMesh';
 import type { ExtrudeArrow } from '../viewport/loopFill';
 import { worldUnitsPerPixel } from '../viewport/planes';
-import { arrowUnderPointer, dragDistance, faceFromHit, solidFaceUserData } from '../viewport/pointerMath';
+import { faceFromHit, solidFaceUserData } from '../viewport/pointerMath';
 import { intersectUnclipped } from '../viewport/sectionMesh';
-import type { PrimitivePlane, Vec3 } from './sphere';
 import { snapPrimitivePointOnPlane } from './primitiveSnap';
-import { parseSphereDiameterMm, useSphereStore } from './sphereSession';
+import type { PrimitivePlane, Vec3 } from './sphere';
 
-interface SphereRadiusDrag {
-  arrow: ExtrudeArrow;
-  origin: THREE.Vector3;
-  direction: THREE.Vector3;
-  x: number;
-  y: number;
-  startRadius: number;
-  grabAlong: number | null;
-  screenX: number;
-  screenY: number;
-  wpp: number;
+export type SphereHoverPlane =
+  | { kind: 'datum'; datum: PlaneId }
+  | { kind: 'construction'; id: string }
+  | { kind: 'face'; key: string };
+
+export interface SphereHoverCenter {
+  point: Vec3;
+  uv: [number, number];
+  snappedOrigin: boolean;
 }
-
-let radiusDrag: SphereRadiusDrag | null = null;
 
 const DATUM_PLANE_FRAMES: Record<PlaneId, { origin: Vec3; x: Vec3; y: Vec3; normal: Vec3 }> = {
   xy: { origin: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], normal: [0, 0, 1] },
@@ -78,7 +76,12 @@ function isHitPlanarFace(hit: THREE.Intersection, host: ToolGestureHost): boolea
   return isPlanarFace(face as Parameters<typeof isPlanarFace>[0]);
 }
 
-function faceTopoRef(hit: THREE.Intersection, host: ToolGestureHost, bodyId: string, faceName: string): TopoRef | null {
+function faceTopoRef(
+  hit: THREE.Intersection,
+  host: ToolGestureHost,
+  bodyId: string,
+  faceName: string,
+): TopoRef | null {
   const ud = hit.object.userData as { signature?: TopoRef['signature'] } | undefined;
   if (ud?.signature) {
     return { kind: 'topo', body: bodyId, name: faceName, signature: ud.signature, policy: 'best' };
@@ -86,7 +89,11 @@ function faceTopoRef(hit: THREE.Intersection, host: ToolGestureHost, bodyId: str
   const solid = host.solids.find((s) => s.bodyId === bodyId);
   const entry = solid?.nameTable?.faces.get(faceName);
   if (entry) {
-    return { kind: 'topo', body: bodyId, name: entry.name, signature: entry.signature, policy: 'best' };
+    // Anchor centroid to the actual hit point if the name table has a shared faceName
+    // so downstream topo resolution never jumps to a parallel face elsewhere on the solid.
+    const hitPt: Vec3 = [hit.point.x, hit.point.y, hit.point.z];
+    const sig = { ...entry.signature, centroid: hitPt };
+    return { kind: 'topo', body: bodyId, name: entry.name, signature: sig, policy: 'best' };
   }
   return null;
 }
@@ -139,10 +146,7 @@ function pickOriginPlane(host: ToolGestureHost): { plane: PlaneId; distance: num
 export function pickBestPlaneUnderPointer(host: ToolGestureHost): {
   plane: PrimitivePlane;
   faceRef: TopoRef | null;
-  hover:
-    | { kind: 'datum'; datum: PlaneId }
-    | { kind: 'construction'; id: string }
-    | { kind: 'face'; key: string };
+  hover: SphereHoverPlane;
 } | null {
   const originHit = pickOriginPlane(host);
   const cplaneHit = pickConstructionPlane(host);
@@ -218,122 +222,3 @@ export function rayPointOnPlane(
 
   return snapPrimitivePointOnPlane(hit, plane, host.camera, host.viewHeight);
 }
-
-export const sphereGesture: ToolGesture = {
-  preemptPointerDown: (event: ToolPointer, host: ToolGestureHost) => {
-    const s = useSphereStore.getState();
-    if (!s.active || s.step !== 'size') return false;
-    const arrows = host.sphereArrows ?? [];
-    const hit = arrowUnderPointer(host.raycaster, arrows, host.camera, host.pickHeight);
-    if (!hit) return false;
-
-    const currentDiam = parseSphereDiameterMm(s.diameter) ?? 40;
-    const startRadius = Math.max(0.5, currentDiam / 2);
-    const along = screenAlong(hit, host);
-    const grabAlong = dragDistance(host.raycaster.ray, hit.origin, hit.direction, host.camera);
-
-    radiusDrag = {
-      arrow: hit,
-      origin: hit.origin.clone(),
-      direction: hit.direction.clone(),
-      x: event.clientX,
-      y: event.clientY,
-      startRadius,
-      grabAlong,
-      screenX: along.screenX,
-      screenY: along.screenY,
-      wpp: along.wpp,
-    };
-
-    host.markArrow(arrows, hit);
-    host.setCursor('grabbing');
-    grabDragArrow('sphere-diameter');
-    return true;
-  },
-
-  preemptPointerMove: (event: ToolPointer, host: ToolGestureHost) => {
-    if (!radiusDrag) return false;
-    const nowAlong = dragDistance(host.raycaster.ray, radiusDrag.origin, radiusDrag.direction, host.camera);
-    let delta: number;
-    if (nowAlong !== null && radiusDrag.grabAlong !== null) {
-      delta = nowAlong - radiusDrag.grabAlong;
-    } else {
-      const dx = event.clientX - radiusDrag.x;
-      const dy = event.clientY - radiusDrag.y;
-      delta = (dx * radiusDrag.screenX + dy * radiusDrag.screenY) * radiusDrag.wpp;
-    }
-    const nextRadius = Math.max(0.5, Math.round((radiusDrag.startRadius + delta) * 2) / 2);
-    const nextDiameter = nextRadius * 2;
-    useSphereStore.getState().setDiameter(formatUserLength(nextDiameter), 'drag');
-    return true;
-  },
-
-  preemptPointerUp: (_event: ToolPointer, host: ToolGestureHost) => {
-    if (!radiusDrag) return false;
-    radiusDrag = null;
-    host.setCursor('default');
-    requestDragFocus('sphere-diameter');
-    return true;
-  },
-
-  hoverPointerMove: (_event: ToolPointer, host: ToolGestureHost) => {
-    const s = useSphereStore.getState();
-    if (!s.active) return false;
-
-    if (s.step === 'pick-plane') {
-      const hit = pickBestPlaneUnderPointer(host);
-      if (hit) {
-        s.setHoverPlane(hit.hover);
-        host.hoverFace?.(hit.hover.kind === 'face' ? hit.hover.key : null);
-        host.setCursor('pointer');
-      } else {
-        s.setHoverPlane(null);
-        host.hoverFace?.(null);
-        host.setCursor('default');
-      }
-      return true;
-    }
-
-    if (s.step === 'pick-center' && s.plane) {
-      host.hoverFace?.(null);
-      const pt = rayPointOnPlane(host, s.plane);
-      s.setHoverCenter(pt);
-      host.setCursor(pt ? 'crosshair' : 'default');
-      return true;
-    }
-
-    if (s.step === 'size') {
-      const arrows = host.sphereArrows ?? [];
-      const hit = arrowUnderPointer(host.raycaster, arrows, host.camera, host.pickHeight);
-      host.markArrow(arrows, hit);
-      host.setCursor(hit ? 'grab' : 'default');
-      return true;
-    }
-
-    return false;
-  },
-
-  pointerDown: (_event: ToolPointer, host: ToolGestureHost) => {
-    const s = useSphereStore.getState();
-    if (!s.active) return false;
-
-    if (s.step === 'pick-plane') {
-      const hit = pickBestPlaneUnderPointer(host);
-      if (hit) {
-        host.hoverFace?.(null);
-        s.pickPlane(hit.plane, hit.faceRef);
-      }
-      return true;
-    }
-
-    if (s.step === 'pick-center' && s.plane) {
-      const pt = rayPointOnPlane(host, s.plane);
-      if (pt) {
-        s.pickCenter(pt.uv, pt.point);
-      }
-      return true;
-    }
-
-    return false;
-  },
-};

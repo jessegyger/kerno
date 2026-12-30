@@ -9,9 +9,10 @@
 import * as THREE from 'three';
 import { formatUserLength } from '../core/expressions/units';
 import { completeTopoRef } from '../core/naming/topoRef';
+import { fitThreeTangentCircle, fitTwoTangentCircle, type CircleMode } from '../sketch/circle';
 import type { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
-import { pickBestPlaneUnderPointer, rayPointOnPlane, screenAlong } from '../solid/sphereGesture';
-import { getPrimitiveSnapIndicator } from '../solid/primitiveSnap';
+import { pickBestPlaneUnderPointer, rayPointOnPlane, screenAlong } from '../solid/primitivePick';
+import { getPrimitiveSnapIndicator, pickPrimitiveTangentCurveOnPlane } from '../solid/primitiveSnap';
 import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
 import { arrowUnderPointer, dragDistance } from '../viewport/pointerMath';
 import {
@@ -29,6 +30,7 @@ interface PluginArrowDrag {
   min?: number;
   max?: number;
   sign: 1 | -1;
+  scale: number;
   origin: THREE.Vector3;
   direction: THREE.Vector3;
   x: number;
@@ -69,6 +71,87 @@ function formatExactLength(mm: number): string {
   return Object.is(exact, -0) ? '0' : String(exact);
 }
 
+function projectToPlaneUv(
+  pt: [number, number, number],
+  plane: { origin: [number, number, number]; x: [number, number, number]; y: [number, number, number] },
+): [number, number] {
+  const dx = pt[0] - plane.origin[0];
+  const dy = pt[1] - plane.origin[1];
+  const dz = pt[2] - plane.origin[2];
+  return [
+    dx * plane.x[0] + dy * plane.x[1] + dz * plane.x[2],
+    dx * plane.y[0] + dy * plane.y[1] + dz * plane.y[2],
+  ];
+}
+
+function worldFromPlaneUv(
+  uv: [number, number],
+  plane: { origin: [number, number, number]; x: [number, number, number]; y: [number, number, number] },
+): [number, number, number] {
+  return [
+    plane.origin[0] + plane.x[0] * uv[0] + plane.y[0] * uv[1],
+    plane.origin[1] + plane.x[1] * uv[0] + plane.y[1] * uv[1],
+    plane.origin[2] + plane.x[2] * uv[0] + plane.y[2] * uv[1],
+  ];
+}
+
+function computeCircleFromMode(
+  mode: CircleMode,
+  points: readonly [number, number, number][],
+  cursor: [number, number, number],
+  plane: { origin: [number, number, number]; x: [number, number, number]; y: [number, number, number] },
+  snapped: boolean,
+): { diameter: number; center?: { point: [number, number, number]; uv: [number, number] } } | null {
+  const p0 = points[0];
+  if (!p0) return null;
+  if (mode === 'center') {
+    const dist = Math.hypot(cursor[0] - p0[0], cursor[1] - p0[1], cursor[2] - p0[2]);
+    return { diameter: Math.abs(footprintDim(dist * 2, snapped)) };
+  }
+  if (mode === 'twoPoint' || (mode === 'threePoint' && points.length < 2)) {
+    const dist = Math.hypot(cursor[0] - p0[0], cursor[1] - p0[1], cursor[2] - p0[2]);
+    const mid: [number, number, number] = [
+      (p0[0] + cursor[0]) * 0.5,
+      (p0[1] + cursor[1]) * 0.5,
+      (p0[2] + cursor[2]) * 0.5,
+    ];
+    return {
+      diameter: Math.abs(footprintDim(dist, snapped)),
+      center: { point: mid, uv: projectToPlaneUv(mid, plane) },
+    };
+  }
+  // threePoint with 2 points already placed + cursor as 3rd point
+  const p1 = points[1]!;
+  const a = projectToPlaneUv(p0, plane);
+  const b = projectToPlaneUv(p1, plane);
+  const c = projectToPlaneUv(cursor, plane);
+  const d = 2 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
+  if (Math.abs(d) < 1e-8) return null;
+  const a2 = a[0] * a[0] + a[1] * a[1];
+  const b2 = b[0] * b[0] + b[1] * b[1];
+  const c2 = c[0] * c[0] + c[1] * c[1];
+  const ux = (a2 * (b[1] - c[1]) + b2 * (c[1] - a[1]) + c2 * (a[1] - b[1])) / d;
+  const uy = (a2 * (c[0] - b[0]) + b2 * (a[0] - c[0]) + c2 * (b[0] - a[0])) / d;
+  const r = Math.hypot(a[0] - ux, a[1] - uy);
+  if (!Number.isFinite(r) || r < 1e-4) return null;
+  const centerUv: [number, number] = [ux, uy];
+  return {
+    diameter: Math.abs(footprintDim(r * 2, true)),
+    center: { point: worldFromPlaneUv(centerUv, plane), uv: centerUv },
+  };
+}
+
+function rayHitOnPlane(
+  host: ToolGestureHost,
+  plane: { origin: [number, number, number]; normal: [number, number, number] },
+): THREE.Vector3 | null {
+  const origin = new THREE.Vector3(...plane.origin);
+  const normal = new THREE.Vector3(...plane.normal).normalize();
+  const mathPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, origin);
+  const hit = new THREE.Vector3();
+  return host.raycaster.ray.intersectPlane(mathPlane, hit) ? hit : null;
+}
+
 export const pluginGesture: ToolGesture = {
   preemptPointerDown: (event: ToolPointer, host: ToolGestureHost) => {
     const state = usePluginToolStore.getState();
@@ -92,6 +175,7 @@ export const pluginGesture: ToolGesture = {
       min: arrowInput.min,
       max: arrowInput.max,
       sign: startVal < 0 ? -1 : 1,
+      scale: arrowInput.gizmo === 'radius' || arrowInput.gizmo === 'tube' ? 2 : 1,
       origin: hit.origin.clone(),
       direction: hit.direction.clone(),
       x: event.clientX,
@@ -126,7 +210,7 @@ export const pluginGesture: ToolGesture = {
       const dy = event.clientY - activeDrag.y;
       delta = (dx * activeDrag.screenX + dy * activeDrag.screenY) * activeDrag.wpp;
     }
-    let nextVal = snapHalfMm(activeDrag.startVal + delta * activeDrag.sign);
+    let nextVal = snapHalfMm(activeDrag.startVal + delta * activeDrag.sign * activeDrag.scale);
     if (activeDrag.min !== undefined) nextVal = Math.max(activeDrag.min, nextVal);
     if (activeDrag.max !== undefined) nextVal = Math.min(activeDrag.max, nextVal);
     usePluginToolStore.getState().setValue(activeDrag.inputId, formatUserLength(nextVal), 'drag');
@@ -162,17 +246,91 @@ export const pluginGesture: ToolGesture = {
       return true;
     }
 
-    if (state.pickMode?.kind === 'point') {
+    if (state.pickMode?.kind === 'point' || state.pickMode?.kind === 'helper-line') {
       const plane = activePluginPlane(def, state.values, state.pickMode.planeInputId);
       host.hoverFace?.(null);
       if (plane) {
+        if (state.pickMode.kind === 'point' && (state.circleMode === 'twoTangent' || state.circleMode === 'threeTangent')) {
+          const pointDef = def.inputs.find((i) => i.id === (state.pickMode as { inputId: string }).inputId && i.type === 'point');
+          if (pointDef && pointDef.type === 'point' && pointDef.footprint && 'diameter' in pointDef.footprint) {
+            const hit = rayHitOnPlane(host, plane);
+            const picked = hit ? pickPrimitiveTangentCurveOnPlane(hit, plane, host.camera, host.viewHeight) : null;
+            state.setHoveredTangentCurve(picked?.curve ?? null);
+            state.setHoverPoint(null);
+            host.setCursor(picked ? 'pointer' : 'crosshair');
+            return true;
+          }
+        }
+        state.setHoveredTangentCurve(null);
         const pt = rayPointOnPlane(host, plane);
         state.setHoverPoint(pt);
         host.setCursor(pt ? 'crosshair' : 'default');
       } else {
+        state.setHoveredTangentCurve(null);
         state.setHoverPoint(null);
         host.setCursor('default');
       }
+      return true;
+    }
+
+    if (state.pickMode?.kind === 'circle-footprint') {
+      const plane = activePluginPlane(def, state.values, state.pickMode.planeInputId);
+      host.hoverFace?.(null);
+      if (plane) {
+        if (state.circleMode === 'twoTangent') {
+          if (state.pickMode.tangentCurves.length >= 2) {
+            state.setHoveredTangentCurve(null);
+            const pt = rayPointOnPlane(host, plane);
+            if (pt) {
+              const sol = fitTwoTangentCircle(
+                state.pickMode.tangentCurves[0]!,
+                state.pickMode.tangentCurves[1]!,
+                pt.uv,
+              );
+              if (sol) {
+                state.previewCircleFootprint(sol.diameter, {
+                  point: worldFromPlaneUv(sol.center, plane),
+                  uv: sol.center,
+                });
+              }
+            }
+          } else {
+            const hit = rayHitOnPlane(host, plane);
+            const picked = hit ? pickPrimitiveTangentCurveOnPlane(hit, plane, host.camera, host.viewHeight) : null;
+            state.setHoveredTangentCurve(picked?.curve ?? null);
+            host.setCursor(picked ? 'pointer' : 'crosshair');
+            return true;
+          }
+        } else if (state.circleMode === 'threeTangent') {
+          const hit = rayHitOnPlane(host, plane);
+          const picked = hit ? pickPrimitiveTangentCurveOnPlane(hit, plane, host.camera, host.viewHeight) : null;
+          state.setHoveredTangentCurve(picked?.curve ?? null);
+          if (picked && state.pickMode.tangentCurves.length === 2) {
+            const sol = fitThreeTangentCircle(
+              state.pickMode.tangentCurves[0]!,
+              state.pickMode.tangentCurves[1]!,
+              picked.curve,
+              picked.uv,
+            );
+            if (sol) {
+              state.previewCircleFootprint(sol.diameter, {
+                point: worldFromPlaneUv(sol.center, plane),
+                uv: sol.center,
+              });
+            }
+          }
+          host.setCursor(picked ? 'pointer' : 'crosshair');
+          return true;
+        } else {
+          const pt = rayPointOnPlane(host, plane);
+          if (pt) {
+            const snapped = pt.snappedOrigin || getPrimitiveSnapIndicator() !== null;
+            const circ = computeCircleFromMode(state.circleMode, state.pickMode.points, pt.point, plane, snapped);
+            if (circ) state.previewCircleFootprint(circ.diameter, circ.center);
+          }
+        }
+      }
+      host.setCursor('crosshair');
       return true;
     }
 
@@ -248,7 +406,7 @@ export const pluginGesture: ToolGesture = {
         if (hit && hit.hover.kind === 'face') {
           const frame = activePluginGizmoFrame(def, state.values);
           const axisRaw =
-            arrowInput.gizmo === 'x'
+            arrowInput.gizmo === 'x' || arrowInput.gizmo === 'radius'
               ? frame.x
               : arrowInput.gizmo === 'y'
                 ? frame.y
@@ -261,6 +419,9 @@ export const pluginGesture: ToolGesture = {
           const dy = hit.plane.origin[1] - frame.origin[1];
           const dz = hit.plane.origin[2] - frame.origin[2];
           let dist = Math.round((dx * ax + dy * ay + dz * az) * 1e7) / 1e7;
+          if (arrowInput.gizmo === 'radius' || arrowInput.gizmo === 'tube') {
+            dist = Math.round(Math.abs(dist) * 2 * 1e7) / 1e7;
+          }
           if (arrowInput.min !== undefined) dist = Math.max(arrowInput.min, dist);
           if (arrowInput.max !== undefined) dist = Math.min(arrowInput.max, dist);
           if (Math.abs(dist) > 1e-4) {
@@ -284,13 +445,38 @@ export const pluginGesture: ToolGesture = {
       return true;
     }
 
-    if (state.pickMode.kind === 'point') {
+    if (state.pickMode.kind === 'helper-line') {
       const plane = activePluginPlane(def, state.values, state.pickMode.planeInputId);
       if (plane) {
         const pt = rayPointOnPlane(host, plane);
         if (pt) {
+          state.placeHelperLinePoint(pt.point);
+        }
+      }
+      return true;
+    }
+
+    if (state.pickMode.kind === 'point') {
+      const plane = activePluginPlane(def, state.values, state.pickMode.planeInputId);
+      if (plane) {
+        const pointDef = def.inputs.find((i) => i.id === state.pickMode?.kind && false) ??
+          def.inputs.find((i) => i.id === (state.pickMode as { inputId: string }).inputId && i.type === 'point');
+        const isCirclePoint = Boolean(
+          pointDef && pointDef.type === 'point' && pointDef.footprint && 'diameter' in pointDef.footprint,
+        );
+        if (isCirclePoint && (state.circleMode === 'twoTangent' || state.circleMode === 'threeTangent')) {
+          const hit = rayHitOnPlane(host, plane);
+          const picked = hit ? pickPrimitiveTangentCurveOnPlane(hit, plane, host.camera, host.viewHeight) : null;
+          if (picked) {
+            state.pickTangentCurve(picked.curve, state.pickMode.inputId, state.pickMode.planeInputId);
+          }
+          return true;
+        }
+        const pt = rayPointOnPlane(host, plane);
+        if (pt) {
           state.pickPoint(pt.uv, pt.point);
-          if (usePluginToolStore.getState().pickMode?.kind === 'footprint') {
+          const nextKind = usePluginToolStore.getState().pickMode?.kind;
+          if (nextKind === 'footprint' || nextKind === 'circle-footprint') {
             footprintDrag = {
               startX: event.clientX,
               startY: event.clientY,
@@ -303,6 +489,76 @@ export const pluginGesture: ToolGesture = {
           }
         }
       }
+      return true;
+    }
+
+    if (state.pickMode.kind === 'circle-footprint') {
+      footprintDrag = null;
+      const plane = activePluginPlane(def, state.values, state.pickMode.planeInputId);
+      if (plane) {
+        if (state.circleMode === 'twoTangent') {
+          if (state.pickMode.tangentCurves.length < 2) {
+            const hit = rayHitOnPlane(host, plane);
+            const picked = hit ? pickPrimitiveTangentCurveOnPlane(hit, plane, host.camera, host.viewHeight) : null;
+            if (picked) {
+              state.pickTangentCurve(picked.curve, state.pickMode.pointInputId, state.pickMode.planeInputId);
+            }
+            return true;
+          }
+          const pt = rayPointOnPlane(host, plane);
+          if (pt) {
+            const sol = fitTwoTangentCircle(
+              state.pickMode.tangentCurves[0]!,
+              state.pickMode.tangentCurves[1]!,
+              pt.uv,
+            );
+            if (sol) {
+              state.confirmCircleFootprint(sol.diameter, {
+                point: worldFromPlaneUv(sol.center, plane),
+                uv: sol.center,
+              });
+              return true;
+            }
+          }
+          return true;
+        }
+        if (state.circleMode === 'threeTangent') {
+          const hit = rayHitOnPlane(host, plane);
+          const picked = hit ? pickPrimitiveTangentCurveOnPlane(hit, plane, host.camera, host.viewHeight) : null;
+          if (!picked) return true;
+          if (state.pickMode.tangentCurves.length < 2) {
+            state.pickTangentCurve(picked.curve, state.pickMode.pointInputId, state.pickMode.planeInputId);
+            return true;
+          }
+          const sol = fitThreeTangentCircle(
+            state.pickMode.tangentCurves[0]!,
+            state.pickMode.tangentCurves[1]!,
+            picked.curve,
+            picked.uv,
+          );
+          if (sol) {
+            state.confirmCircleFootprint(sol.diameter, {
+              point: worldFromPlaneUv(sol.center, plane),
+              uv: sol.center,
+            });
+          }
+          return true;
+        }
+        const pt = rayPointOnPlane(host, plane);
+        if (pt) {
+          if (state.circleMode === 'threePoint' && state.pickMode.points.length < 2) {
+            state.advanceCircleFootprint(pt.point);
+            return true;
+          }
+          const snapped = pt.snappedOrigin || getPrimitiveSnapIndicator() !== null;
+          const circ = computeCircleFromMode(state.circleMode, state.pickMode.points, pt.point, plane, snapped);
+          if (circ) {
+            state.confirmCircleFootprint(circ.diameter, circ.center);
+            return true;
+          }
+        }
+      }
+      state.confirmCircleFootprint();
       return true;
     }
 
@@ -360,7 +616,11 @@ export const pluginGesture: ToolGesture = {
     if (!footprintDrag) return false;
     const state = usePluginToolStore.getState();
     const def = getActivePluginDef(state);
-    if (!state.active || !def || state.pickMode?.kind !== 'footprint') {
+    if (
+      !state.active ||
+      !def ||
+      (state.pickMode?.kind !== 'footprint' && state.pickMode?.kind !== 'circle-footprint')
+    ) {
       footprintDrag = null;
       return false;
     }
@@ -379,9 +639,14 @@ export const pluginGesture: ToolGesture = {
         const dy = pt.point[1] - ptVal.point[1];
         const dz = pt.point[2] - ptVal.point[2];
         const snapped = pt.snappedOrigin || getPrimitiveSnapIndicator() !== null;
-        const len = footprintDim(dx * plane.x[0] + dy * plane.x[1] + dz * plane.x[2], snapped);
-        const wid = footprintDim(dx * plane.y[0] + dy * plane.y[1] + dz * plane.y[2], snapped);
-        state.previewFootprint(len, wid);
+        if (state.pickMode.kind === 'circle-footprint') {
+          const circ = computeCircleFromMode(state.circleMode, state.pickMode.points, pt.point, plane, snapped);
+          if (circ) state.previewCircleFootprint(circ.diameter, circ.center);
+        } else {
+          const len = footprintDim(dx * plane.x[0] + dy * plane.x[1] + dz * plane.x[2], snapped);
+          const wid = footprintDim(dx * plane.y[0] + dy * plane.y[1] + dz * plane.y[2], snapped);
+          state.previewFootprint(len, wid);
+        }
       }
     }
     host.setCursor('crosshair');
@@ -396,7 +661,13 @@ export const pluginGesture: ToolGesture = {
     if (!drag.dragged) return;
     const state = usePluginToolStore.getState();
     const def = getActivePluginDef(state);
-    if (!state.active || !def || state.pickMode?.kind !== 'footprint') return;
+    if (
+      !state.active ||
+      !def ||
+      (state.pickMode?.kind !== 'footprint' && state.pickMode?.kind !== 'circle-footprint')
+    ) {
+      return;
+    }
     const plane = activePluginPlane(def, state.values, state.pickMode.planeInputId);
     const ptVal = state.values[state.pickMode.pointInputId] as { point?: [number, number, number] } | null;
     if (plane && ptVal?.point) {
@@ -406,12 +677,26 @@ export const pluginGesture: ToolGesture = {
         const dy = pt.point[1] - ptVal.point[1];
         const dz = pt.point[2] - ptVal.point[2];
         const snapped = pt.snappedOrigin || getPrimitiveSnapIndicator() !== null;
-        const len = footprintDim(dx * plane.x[0] + dy * plane.x[1] + dz * plane.x[2], snapped);
-        const wid = footprintDim(dx * plane.y[0] + dy * plane.y[1] + dz * plane.y[2], snapped);
-        state.confirmFootprint(len, wid);
+        if (state.pickMode.kind === 'circle-footprint') {
+          if (state.circleMode === 'threePoint' && state.pickMode.points.length < 2) {
+            state.advanceCircleFootprint(pt.point);
+          } else {
+            const circ = computeCircleFromMode(state.circleMode, state.pickMode.points, pt.point, plane, snapped);
+            if (circ) state.confirmCircleFootprint(circ.diameter, circ.center);
+            else state.confirmCircleFootprint();
+          }
+        } else {
+          const len = footprintDim(dx * plane.x[0] + dy * plane.x[1] + dz * plane.x[2], snapped);
+          const wid = footprintDim(dx * plane.y[0] + dy * plane.y[1] + dz * plane.y[2], snapped);
+          state.confirmFootprint(len, wid);
+        }
+      } else if (state.pickMode.kind === 'circle-footprint') {
+        state.confirmCircleFootprint();
       } else {
         state.confirmFootprint();
       }
+    } else if (state.pickMode.kind === 'circle-footprint') {
+      state.confirmCircleFootprint();
     } else {
       state.confirmFootprint();
     }

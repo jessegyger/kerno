@@ -11,8 +11,13 @@
  * Also renders native Step 2 point-snap dots and 2D footprint marquee rectangles on the plane.
  */
 import * as THREE from 'three';
+import { Line2 } from 'three/examples/jsm/lines/Line2.js';
+import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import type { DocumentModel } from '../core/document/types';
 import { angleDeg, lengthMm, parameterContext, type ExpressionInput } from '../core/expressions/parameters';
+import { SKETCH_CURVE_WIDTH } from '../sketch/style';
+import type { TangentCurve2D } from '../sketch/circle';
 import { themeColor } from '../ui/theme';
 import {
   attachPrimitivePreviewEdges,
@@ -105,10 +110,11 @@ export function fastPreviewOverlapsAnySolid(
     [yx, yy, yz] = b.y;
     [zx, zy, zz] = b.normal;
     const r = p.diameter * 0.5;
-    const margin = Math.min(0.1, r * 0.05, p.height * 0.05);
+    const absH = Math.abs(p.height);
+    const margin = Math.min(0.1, r * 0.05, absH * 0.05);
     hx = r - margin;
     hy = r - margin;
-    hz = p.height * 0.5 - margin;
+    hz = absH * 0.5 - margin;
   } else if (p.kind === 'sphere') {
     [cx, cy, cz] = p.center;
     const r = Math.max(0.01, p.diameter * 0.5 - Math.min(0.1, p.diameter * 0.025));
@@ -173,7 +179,14 @@ export function fastPreviewOverlapsAnySolid(
         ];
         for (const [px, py, pz] of samples) {
           const rx = px - cx, ry = py - cy, rz = pz - cz;
-          if (
+          if (p.kind === 'sphere') {
+            if (rx * rx + ry * ry + rz * rz < hx * hx) return true;
+          } else if (p.kind === 'cylinder') {
+            const lx = rx * xx + ry * xy + rz * xz;
+            const ly = rx * yx + ry * yy + rz * yz;
+            const lz = rx * zx + ry * zy + rz * zz;
+            if (lx * lx + ly * ly < hx * hx && Math.abs(lz) < hz) return true;
+          } else if (
             Math.abs(rx * xx + ry * xy + rz * xz) < hx &&
             Math.abs(rx * yx + ry * yy + rz * yz) < hy &&
             Math.abs(rx * zx + ry * zy + rz * zz) < hz
@@ -499,16 +512,136 @@ export type PluginViewportOverlayState =
       width: number;
     }
   | {
+      mode: 'circle-footprint';
+      plane: PluginPlaneValue;
+      center: PluginVec3;
+      diameter: number;
+    }
+  | {
       mode: 'primitive';
       scene: FastPluginPreviewScene;
       solidMeshes?: THREE.Mesh[];
     };
 
+export interface PluginHelperLineOverlay {
+  lines: readonly { a: PluginVec3; b: PluginVec3 }[];
+  draft?: { a: PluginVec3; b: PluginVec3 } | null;
+  tangentPlane?: PluginPlaneValue | null;
+  pickedTangents?: readonly TangentCurve2D[];
+  hoveredTangent?: TangentCurve2D | null;
+}
+
+function addTangentCurveHighlight(
+  group: THREE.Group,
+  plane: PluginPlaneValue,
+  curve: TangentCurve2D,
+  color: string,
+  resolution: THREE.Vector2,
+): void {
+  const toWorld = (uv: [number, number]): [number, number, number] => [
+    plane.origin[0] + plane.x[0] * uv[0] + plane.y[0] * uv[1] + plane.normal[0] * 0.05,
+    plane.origin[1] + plane.x[1] * uv[0] + plane.y[1] * uv[1] + plane.normal[1] * 0.05,
+    plane.origin[2] + plane.x[2] * uv[0] + plane.y[2] * uv[1] + plane.normal[2] * 0.05,
+  ];
+  const flat: number[] = [];
+  if (curve.kind === 'line') {
+    const a = toWorld(curve.a);
+    const b = toWorld(curve.b);
+    flat.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+  } else {
+    const segs = 48;
+    for (let i = 0; i <= segs; i += 1) {
+      const ang = (i / segs) * Math.PI * 2;
+      const p = toWorld([
+        curve.center[0] + Math.cos(ang) * curve.radius,
+        curve.center[1] + Math.sin(ang) * curve.radius,
+      ]);
+      flat.push(p[0], p[1], p[2]);
+    }
+  }
+  const geo = new LineGeometry();
+  geo.setPositions(flat);
+  const mat = new LineMaterial({
+    color,
+    linewidth: 3.4,
+    depthTest: false,
+    depthWrite: false,
+    transparent: true,
+    toneMapped: false,
+    resolution,
+  });
+  const line = new Line2(geo, mat);
+  line.frustumCulled = false;
+  line.renderOrder = 226;
+  line.raycast = () => null;
+  group.add(line);
+}
+
+function addDashedHelperLine(
+  group: THREE.Group,
+  a: PluginVec3,
+  b: PluginVec3,
+  resolution: THREE.Vector2,
+  opacity: number,
+): void {
+  const va = new THREE.Vector3(a[0], a[1], a[2]);
+  const vb = new THREE.Vector3(b[0], b[1], b[2]);
+  if (va.distanceTo(vb) < 1e-4) return;
+  const geo = new LineGeometry();
+  geo.setPositions([a[0], a[1], a[2], b[0], b[1], b[2]]);
+  const mat = new LineMaterial({
+    color: '#d99b52',
+    linewidth: SKETCH_CURVE_WIDTH,
+    depthTest: false,
+    depthWrite: false,
+    transparent: true,
+    opacity,
+    toneMapped: false,
+    resolution,
+    dashed: true,
+    dashSize: 4,
+    gapSize: 2.8,
+  });
+  const line = new Line2(geo, mat);
+  line.frustumCulled = false;
+  line.computeLineDistances();
+  line.renderOrder = 225;
+  line.raycast = () => null;
+  group.add(line);
+}
+
 export function syncPluginFastPreview(
   group: THREE.Group,
   state: PluginViewportOverlayState,
+  helpers?: PluginHelperLineOverlay | null,
+  resolution?: THREE.Vector2,
 ): void {
   disposeGroup(group);
+
+  if (helpers) {
+    const res =
+      resolution ??
+      new THREE.Vector2(
+        typeof window !== 'undefined' ? window.innerWidth : 1280,
+        typeof window !== 'undefined' ? window.innerHeight : 720,
+      );
+    for (const hl of helpers.lines) {
+      addDashedHelperLine(group, hl.a, hl.b, res, 1);
+    }
+    if (helpers.draft) {
+      addDashedHelperLine(group, helpers.draft.a, helpers.draft.b, res, 0.78);
+    }
+    if (helpers.tangentPlane) {
+      const pickedColor = themeColor('palette-primitives') || '#34d399';
+      for (const tc of helpers.pickedTangents ?? []) {
+        addTangentCurveHighlight(group, helpers.tangentPlane, tc, pickedColor, res);
+      }
+      if (helpers.hoveredTangent) {
+        addTangentCurveHighlight(group, helpers.tangentPlane, helpers.hoveredTangent, '#93c5fd', res);
+      }
+    }
+  }
+
   if (!state) return;
 
   if (state.mode === 'point-dot') {
@@ -570,6 +703,60 @@ export function syncPluginFastPreview(
     return;
   }
 
+  if (state.mode === 'circle-footprint') {
+    const { plane, center, diameter } = state;
+    const radius = Math.abs(diameter) * 0.5;
+    if (!(radius > 1e-4)) return;
+    const accentHex = themeColor('palette-primitives') || '#34d399';
+    const c = new THREE.Vector3(...center);
+    const xVec = new THREE.Vector3(...plane.x).normalize();
+    const yVec = new THREE.Vector3(...plane.y).normalize();
+    const nVec = new THREE.Vector3(...plane.normal).normalize();
+    const lift = nVec.clone().multiplyScalar(0.04);
+    const segs = 48;
+    const rim: THREE.Vector3[] = [];
+    for (let i = 0; i <= segs; i += 1) {
+      const a = (i / segs) * Math.PI * 2;
+      rim.push(
+        c
+          .clone()
+          .addScaledVector(xVec, Math.cos(a) * radius)
+          .addScaledVector(yVec, Math.sin(a) * radius)
+          .add(lift),
+      );
+    }
+    const fanPts: THREE.Vector3[] = [];
+    const cLift = c.clone().add(lift);
+    for (let i = 0; i < segs; i += 1) {
+      fanPts.push(cLift, rim[i]!, rim[i + 1]!);
+    }
+    const fillGeo = new THREE.BufferGeometry().setFromPoints(fanPts);
+    const fillMat = new THREE.MeshBasicMaterial({
+      color: accentHex,
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const fill = new THREE.Mesh(fillGeo, fillMat);
+    fill.renderOrder = 219;
+    fill.raycast = () => null;
+    group.add(fill);
+
+    const outlineGeo = new THREE.BufferGeometry().setFromPoints(rim);
+    const outlineMat = new THREE.LineBasicMaterial({
+      color: accentHex,
+      depthTest: false,
+      transparent: true,
+      opacity: 0.98,
+    });
+    const outline = new THREE.Line(outlineGeo, outlineMat);
+    outline.renderOrder = 222;
+    outline.raycast = () => null;
+    group.add(outline);
+    return;
+  }
+
   const { primitive, operation } = state.scene;
   const isCut = operation === 'cut';
   const isIntersect = operation === 'intersect';
@@ -585,9 +772,9 @@ export function syncPluginFastPreview(
     mat4.setPosition(primitive.center[0], primitive.center[1], primitive.center[2]);
   } else if (primitive.kind === 'cylinder') {
     geo = new THREE.CylinderGeometry(
-      primitive.diameter * 0.5,
-      primitive.diameter * 0.5,
-      primitive.height,
+      Math.abs(primitive.diameter) * 0.5,
+      Math.abs(primitive.diameter) * 0.5,
+      Math.abs(primitive.height),
       40,
     );
     const axis = new THREE.Vector3(...primitive.axis).normalize();

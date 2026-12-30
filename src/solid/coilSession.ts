@@ -13,7 +13,7 @@ import { useKernelStore } from '../kernel/client';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
 import { formatSketchMm } from '../sketch/snaps';
 import { requestDragFocus } from '../ui/dragInput';
-import type { SphereHoverCenter, SphereHoverPlane } from './sphereSession';
+import type { SphereHoverCenter, SphereHoverPlane } from './primitivePick';
 import { clearHeldPrimitivePreview, holdPrimitivePreview } from './primitivePreviewHold';
 import type { CoilSection } from './coil';
 import './coil';

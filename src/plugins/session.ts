@@ -13,16 +13,19 @@ import type { DocumentModel, FeatureNode } from '../core/document/types';
 import {
   parameterContext,
   toExpression,
+  toLengthExpression,
   userLengthMm,
   type ExpressionInput,
 } from '../core/expressions/parameters';
 import type { TopoRef } from '../core/naming/topoRef';
 import { useKernelStore } from '../kernel/client';
+import type { CircleMode, TangentCurve2D } from '../sketch/circle';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
 import { PLUGIN_PREVIEW_ID } from '../solid/filletPreview';
 import { clearHeldPrimitivePreview, holdPrimitivePreview } from '../solid/primitivePreviewHold';
 import type { PrimitivePlane } from '../solid/sphere';
-import type { SphereHoverCenter, SphereHoverPlane } from '../solid/sphereSession';
+import type { SphereHoverCenter, SphereHoverPlane } from '../solid/primitivePick';
+import { clearPrimitiveHelperLines, setPrimitiveHelperLines } from '../solid/primitiveSnap';
 import { formatUserLength } from '../core/expressions/units';
 import { requestDragFocus } from '../ui/dragInput';
 import './command';
@@ -50,21 +53,36 @@ export function setPluginDefLookup(fn: (id: string) => KernoPluginDef | null): v
   pluginDefLookup = fn;
 }
 
+export type PluginCircleDrawMode = CircleMode;
+
 export type PluginPickMode =
   | { kind: 'plane'; inputId: string }
   | { kind: 'point'; inputId: string; planeInputId?: string }
   | { kind: 'footprint'; pointInputId: string; planeInputId?: string; xInputId: string; yInputId: string }
+  | {
+      kind: 'circle-footprint';
+      pointInputId: string;
+      planeInputId?: string;
+      diameterInputId: string;
+      points: PluginVec3[];
+      tangentCurves: TangentCurve2D[];
+    }
   | { kind: 'face'; inputId: string }
+  | { kind: 'helper-line'; returnPickMode: PluginPickMode; planeInputId?: string; startPoint: PluginVec3 | null }
   | null;
 
 export interface PluginToolState {
   active: boolean;
   pluginId: string | null;
   editingId: string | null;
+  editingLegacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | null;
   values: Record<string, unknown>;
   pickMode: PluginPickMode;
+  circleMode: PluginCircleDrawMode;
   hoverPlane: SphereHoverPlane | null;
   hoverPoint: SphereHoverCenter | null;
+  hoveredTangentCurve: TangentCurve2D | null;
+  helperLines: { a: PluginVec3; b: PluginVec3 }[];
   showOriginPicker: boolean;
   operationChosen: boolean;
   /** Which gizmo-bound length input is currently active (receives click-a-face distance snap). */
@@ -78,6 +96,7 @@ export interface PluginToolState {
   setActiveGizmoInputId: (inputId: string | null) => void;
   setHoverPlane: (hover: SphereHoverPlane | null) => void;
   setHoverPoint: (hover: SphereHoverCenter | null) => void;
+  setHoveredTangentCurve: (curve: TangentCurve2D | null) => void;
   startPickingPlane: (inputId: string) => void;
   pickPlane: (plane: PrimitivePlane, faceRef?: TopoRef | null) => void;
   clearPlane: (inputId: string) => void;
@@ -85,10 +104,19 @@ export interface PluginToolState {
   pickPoint: (uv: [number, number], point: PluginVec3) => void;
   previewFootprint: (xMm: number, yMm: number) => void;
   confirmFootprint: (xMm?: number, yMm?: number) => void;
+  previewCircleFootprint: (diameterMm: number, centerOverride?: { point: PluginVec3; uv: [number, number] }) => void;
+  advanceCircleFootprint: (point: PluginVec3) => void;
+  pickTangentCurve: (curve: TangentCurve2D, pointInputId: string, planeInputId?: string) => void;
+  confirmCircleFootprint: (diameterMm?: number, centerOverride?: { point: PluginVec3; uv: [number, number] }) => void;
+  setCircleMode: (mode: PluginCircleDrawMode) => void;
   clearPoint: (inputId: string) => void;
   startPickingFace: (inputId: string) => void;
   pickFace: (face: PluginFaceValue) => void;
   clearFace: (inputId: string) => void;
+  startHelperLine: (planeInputId?: string) => void;
+  placeHelperLinePoint: (point: PluginVec3) => void;
+  cancelHelperLine: () => boolean;
+  clearHelperLines: () => void;
   commit: () => boolean;
 }
 
@@ -401,10 +429,14 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
   active: false,
   pluginId: null,
   editingId: null,
+  editingLegacyType: null,
   values: {},
   pickMode: null,
+  circleMode: 'center',
   hoverPlane: null,
   hoverPoint: null,
+  hoveredTangentCurve: null,
+  helperLines: [],
   showOriginPicker: false,
   operationChosen: false,
   activeGizmoInputId: null,
@@ -415,6 +447,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     if (!def) return;
     if (get().active) get().close();
     clearHeldPrimitivePreview('plugin');
+    clearPrimitiveHelperLines();
     activateTool('pluginTool');
     const values = defaultPluginInputValues(def);
     const pickMode = nextRequiredPickMode(def, values);
@@ -423,10 +456,13 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       active: true,
       pluginId: def.id,
       editingId: null,
+      editingLegacyType: null,
       values,
       pickMode,
       hoverPlane: null,
       hoverPoint: null,
+      hoveredTangentCurve: null,
+      helperLines: [],
       showOriginPicker: pickMode?.kind === 'plane',
       operationChosen: false,
       activeGizmoInputId: defaultGizmo?.id ?? null,
@@ -437,7 +473,20 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
 
   edit: (feature) => {
     let pluginId = typeof feature.params.pluginId === 'string' ? feature.params.pluginId : '';
-    if (!pluginId && feature.type === 'solid.box') pluginId = 'box';
+    let legacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | null = null;
+    if (!pluginId && feature.type === 'solid.box') {
+      pluginId = 'box';
+      legacyType = 'solid.box';
+    } else if (!pluginId && feature.type === 'solid.sphere') {
+      pluginId = 'sphere';
+      legacyType = 'solid.sphere';
+    } else if (!pluginId && feature.type === 'solid.cylinder') {
+      pluginId = 'cylinder';
+      legacyType = 'solid.cylinder';
+    } else if (!pluginId && feature.type === 'solid.torus') {
+      pluginId = 'torus';
+      legacyType = 'solid.torus';
+    }
     if (pluginId === 'sample-box') pluginId = 'box';
     const def = pluginDefLookup(pluginId);
     if (!def) return;
@@ -446,41 +495,71 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     activateTool('pluginTool');
     useKernelStore.getState().holdSolidsForEdit();
     rollBeforeFeature(feature.id);
+    const exprStr = (raw: unknown, fallback: string) =>
+      typeof raw === 'object' && raw !== null && 'expr' in raw
+        ? String((raw as { expr: string }).expr)
+        : String(raw ?? fallback);
+    const defaultPlane: PluginPlaneValue = {
+      kind: 'datum',
+      datum: 'xy',
+      origin: [0, 0, 0],
+      x: [1, 0, 0],
+      y: [0, 1, 0],
+      normal: [0, 0, 1],
+    };
     const values =
-      feature.type === 'solid.box'
+      legacyType === 'solid.box'
         ? {
-            plane: feature.params.plane ?? {
-              kind: 'datum',
-              datum: 'xy',
-              origin: [0, 0, 0],
-              x: [1, 0, 0],
-              y: [0, 1, 0],
-              normal: [0, 0, 1],
-            },
+            plane: feature.params.plane ?? defaultPlane,
             corner: {
               point: Array.isArray(feature.params.corner) ? feature.params.corner : [0, 0, 0],
               uv: Array.isArray(feature.params.cornerUv) ? feature.params.cornerUv : [0, 0],
             },
-            length:
-              typeof feature.params.length === 'object' && feature.params.length !== null && 'expr' in feature.params.length
-                ? String((feature.params.length as { expr: string }).expr)
-                : String(feature.params.length ?? '40'),
-            width:
-              typeof feature.params.width === 'object' && feature.params.width !== null && 'expr' in feature.params.width
-                ? String((feature.params.width as { expr: string }).expr)
-                : String(feature.params.width ?? '40'),
-            height:
-              typeof feature.params.height === 'object' && feature.params.height !== null && 'expr' in feature.params.height
-                ? String((feature.params.height as { expr: string }).expr)
-                : String(feature.params.height ?? '40'),
+            length: exprStr(feature.params.length, '40'),
+            width: exprStr(feature.params.width, '40'),
+            height: exprStr(feature.params.height, '40'),
             operation: String(feature.params.operation ?? 'new_body'),
           }
-        : hydrateValuesFromFeature(def, feature);
+        : legacyType === 'solid.sphere'
+          ? {
+              plane: feature.params.plane ?? defaultPlane,
+              center: {
+                point: Array.isArray(feature.params.center) ? feature.params.center : [0, 0, 0],
+                uv: Array.isArray(feature.params.centerUv) ? feature.params.centerUv : [0, 0],
+              },
+              diameter: exprStr(feature.params.diameter, '40'),
+              placement: 'center',
+              operation: String(feature.params.operation ?? 'new_body'),
+            }
+          : legacyType === 'solid.cylinder'
+            ? {
+                plane: feature.params.plane ?? defaultPlane,
+                center: {
+                  point: Array.isArray(feature.params.center) ? feature.params.center : [0, 0, 0],
+                  uv: Array.isArray(feature.params.centerUv) ? feature.params.centerUv : [0, 0],
+                },
+                diameter: exprStr(feature.params.diameter, '40'),
+                height: exprStr(feature.params.height, '40'),
+                operation: String(feature.params.operation ?? 'new_body'),
+              }
+            : legacyType === 'solid.torus'
+              ? {
+                  plane: feature.params.plane ?? defaultPlane,
+                  center: {
+                    point: Array.isArray(feature.params.center) ? feature.params.center : [0, 0, 0],
+                    uv: Array.isArray(feature.params.centerUv) ? feature.params.centerUv : [0, 0],
+                  },
+                  diameter: exprStr(feature.params.diameter, '40'),
+                  thickness: exprStr(feature.params.thickness, '10'),
+                  operation: String(feature.params.operation ?? 'new_body'),
+                }
+              : hydrateValuesFromFeature(def, feature);
     const defaultGizmo = getPluginGizmoArrowInputs(def).find((i) => i.gizmo === 'normal' || i.gizmo === 'arrow') ?? getPluginGizmoArrowInputs(def)[0] ?? null;
     set({
       active: true,
       pluginId: def.id,
       editingId: feature.id,
+      editingLegacyType: legacyType,
       values,
       pickMode: null,
       hoverPlane: null,
@@ -500,15 +579,20 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     }
     const editing = get().editingId;
     clearHeldPrimitivePreview('plugin');
+    clearPrimitiveHelperLines();
     useKernelStore.getState().clearPreview();
+    clearPrimitiveHelperLines();
     set({
       active: false,
       pluginId: null,
       editingId: null,
+      editingLegacyType: null,
       values: {},
       pickMode: null,
       hoverPlane: null,
       hoverPoint: null,
+      hoveredTangentCurve: null,
+      helperLines: [],
       showOriginPicker: false,
       activeGizmoInputId: null,
       error: null,
@@ -541,6 +625,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
 
   setHoverPlane: (hoverPlane) => set({ hoverPlane }),
   setHoverPoint: (hoverPoint) => set({ hoverPoint }),
+  setHoveredTangentCurve: (hoveredTangentCurve) => set({ hoveredTangentCurve }),
 
   startPickingPlane: (inputId) => {
     set({
@@ -577,11 +662,14 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       }
     }
     const nextPick = nextRequiredPickMode(def, nextValues);
+    clearPrimitiveHelperLines();
     set({
       values: nextValues,
       pickMode: nextPick,
       hoverPlane: null,
       hoverPoint: null,
+      hoveredTangentCurve: null,
+      helperLines: [],
       showOriginPicker: nextPick?.kind === 'plane',
       error: null,
     });
@@ -599,11 +687,14 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
         }
       }
     }
+    clearPrimitiveHelperLines();
     set({
       values: nextValues,
       pickMode: { kind: 'plane', inputId },
       hoverPlane: null,
       hoverPoint: null,
+      hoveredTangentCurve: null,
+      helperLines: [],
       showOriginPicker: true,
       error: null,
     });
@@ -631,6 +722,25 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       [pointInputId]: { point, uv } satisfies PluginPointValue,
     };
     if (pointDef && pointDef.type === 'point' && pointDef.footprint) {
+      if ('diameter' in pointDef.footprint) {
+        nextValues[pointDef.footprint.diameter] = '0';
+        set({
+          values: nextValues,
+          pickMode: {
+            kind: 'circle-footprint',
+            pointInputId,
+            planeInputId: pointDef.on,
+            diameterInputId: pointDef.footprint.diameter,
+            points: [point],
+            tangentCurves: [],
+          },
+          hoverPoint: null,
+          showOriginPicker: false,
+          error: null,
+        });
+        useKernelStore.getState().clearPreview();
+        return;
+      }
       // Zero out x/y while entering footprint drag so it never flashes the default +40x+40
       // box in the opposite quadrant before the pointer moves.
       nextValues[pointDef.footprint.x] = '0';
@@ -711,6 +821,113 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     schedulePluginPreview();
   },
 
+  previewCircleFootprint: (diameterMm, centerOverride) => {
+    const state = get();
+    if (state.pickMode?.kind !== 'circle-footprint') return;
+    const { diameterInputId, pointInputId } = state.pickMode;
+    set((s) => ({
+      values: {
+        ...s.values,
+        ...(centerOverride ? { [pointInputId]: centerOverride satisfies PluginPointValue } : {}),
+        [diameterInputId]: formatSnappedLength(Math.abs(diameterMm)),
+      },
+      error: null,
+    }));
+  },
+
+  advanceCircleFootprint: (point) => {
+    const state = get();
+    if (state.pickMode?.kind !== 'circle-footprint') return;
+    set({
+      pickMode: {
+        ...state.pickMode,
+        points: [...state.pickMode.points, point],
+      },
+      error: null,
+    });
+  },
+
+  pickTangentCurve: (curve, pointInputId, planeInputId) => {
+    const state = get();
+    const def = getActivePluginDef(state);
+    if (!def) return;
+    if (state.pickMode?.kind === 'circle-footprint') {
+      set({
+        pickMode: {
+          ...state.pickMode,
+          tangentCurves: [...state.pickMode.tangentCurves, curve],
+        },
+        error: null,
+      });
+      return;
+    }
+    const pointDef = def.inputs.find((i) => i.id === pointInputId && i.type === 'point');
+    if (!pointDef || pointDef.type !== 'point' || !pointDef.footprint || !('diameter' in pointDef.footprint)) {
+      return;
+    }
+    set({
+      values: { ...state.values, [pointDef.footprint.diameter]: '0' },
+      pickMode: {
+        kind: 'circle-footprint',
+        pointInputId,
+        planeInputId: planeInputId ?? pointDef.on,
+        diameterInputId: pointDef.footprint.diameter,
+        points: [],
+        tangentCurves: [curve],
+      },
+      hoverPoint: null,
+      showOriginPicker: false,
+      error: null,
+    });
+    useKernelStore.getState().clearPreview();
+  },
+
+  confirmCircleFootprint: (diameterMm, centerOverride) => {
+    const state = get();
+    const def = getActivePluginDef(state);
+    if (!def || state.pickMode?.kind !== 'circle-footprint') return;
+    const { diameterInputId, pointInputId } = state.pickMode;
+    const nextValues: Record<string, unknown> = { ...state.values };
+    if (centerOverride) {
+      nextValues[pointInputId] = centerOverride satisfies PluginPointValue;
+    }
+    const dDef = def.inputs.find((i) => i.id === diameterInputId);
+    const fallbackD = dDef && 'default' in dDef ? String(dDef.default ?? '40') : '40';
+    if (typeof diameterMm === 'number' && Number.isFinite(diameterMm) && Math.abs(diameterMm) > 1e-4) {
+      nextValues[diameterInputId] = formatSnappedLength(Math.abs(diameterMm));
+    } else if (!(Math.abs(parsePluginLengthMm(nextValues[diameterInputId]) ?? 0) > 1e-4)) {
+      nextValues[diameterInputId] = fallbackD;
+    }
+    const nextPick = nextRequiredPickMode(def, nextValues);
+    const resolvedValues =
+      nextPick === null ? maybeAutoOperation(def, nextValues, state.operationChosen) : nextValues;
+    set({
+      values: resolvedValues,
+      pickMode: nextPick,
+      hoverPoint: null,
+      showOriginPicker: nextPick?.kind === 'plane',
+      error: null,
+    });
+    schedulePluginPreview();
+  },
+
+  setCircleMode: (circleMode) => {
+    const state = get();
+    // If switching circle mode mid-draw, reset to picking the first point cleanly
+    if (state.pickMode?.kind === 'circle-footprint') {
+      const { pointInputId, planeInputId } = state.pickMode;
+      set({
+        circleMode,
+        values: { ...state.values, [pointInputId]: null },
+        pickMode: { kind: 'point', inputId: pointInputId, planeInputId },
+        hoverPoint: null,
+        error: null,
+      });
+      return;
+    }
+    set({ circleMode });
+  },
+
   clearPoint: (inputId) => {
     const state = get();
     const def = getActivePluginDef(state);
@@ -762,6 +979,81 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     schedulePluginPreview();
   },
 
+  startHelperLine: (planeInputId) => {
+    const state = get();
+    if (!state.active) return;
+    if (state.pickMode?.kind === 'helper-line') {
+      // Toggle off back to previous pick mode
+      set({
+        pickMode: state.pickMode.returnPickMode,
+        hoverPoint: null,
+        error: null,
+      });
+      return;
+    }
+    const def = getActivePluginDef(state);
+    const plane = def ? activePluginPlane(def, state.values, planeInputId) : null;
+    if (!plane) return;
+    // Remember what pick mode to return to (if already in size mode, stay in point pick or size)
+    const fallbackPointInput = def?.inputs.find((i) => i.type === 'point');
+    const returnPickMode: PluginPickMode =
+      state.pickMode ??
+      (fallbackPointInput && fallbackPointInput.type === 'point' && !state.values[fallbackPointInput.id]
+        ? { kind: 'point', inputId: fallbackPointInput.id, planeInputId: fallbackPointInput.on }
+        : null);
+    set({
+      pickMode: {
+        kind: 'helper-line',
+        returnPickMode,
+        planeInputId,
+        startPoint: null,
+      },
+      hoverPlane: null,
+      hoverPoint: null,
+      showOriginPicker: false,
+      error: null,
+    });
+  },
+
+  placeHelperLinePoint: (point) => {
+    const state = get();
+    if (state.pickMode?.kind !== 'helper-line') return;
+    if (!state.pickMode.startPoint) {
+      set({
+        pickMode: { ...state.pickMode, startPoint: point },
+        error: null,
+      });
+      return;
+    }
+    const a = state.pickMode.startPoint;
+    const dist = Math.hypot(point[0] - a[0], point[1] - a[1], point[2] - a[2]);
+    if (dist < 1e-4) return;
+    const nextLines = [...state.helperLines, { a, b: point }];
+    setPrimitiveHelperLines(nextLines);
+    set({
+      helperLines: nextLines,
+      pickMode: state.pickMode.returnPickMode,
+      hoverPoint: null,
+      error: null,
+    });
+  },
+
+  cancelHelperLine: () => {
+    const state = get();
+    if (state.pickMode?.kind !== 'helper-line') return false;
+    set({
+      pickMode: state.pickMode.returnPickMode,
+      hoverPoint: null,
+      error: null,
+    });
+    return true;
+  },
+
+  clearHelperLines: () => {
+    clearPrimitiveHelperLines();
+    set({ helperLines: [] });
+  },
+
   commit: () => {
     const state = get();
     const def = getActivePluginDef(state);
@@ -804,24 +1096,110 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
 
     if (editingId) {
       resumeFeatureTip();
-      const refs: Record<string, TopoRef> = {};
-      for (const [k, ref] of Object.entries(faceRefs)) {
-        refs[`face:${k}`] = ref;
-      }
-      useDocumentStore.getState().dispatch({
-        type: 'feature.update',
-        version: 1,
-        params: {
-          featureId: editingId,
+      if (state.editingLegacyType === 'solid.sphere') {
+        const planeVal = state.values.plane as PluginPlaneValue | null;
+        const centerVal = state.values.center as PluginPointValue | null;
+        const refs: Record<string, TopoRef> = {};
+        if (faceRefs.plane) refs.face = faceRefs.plane;
+        useDocumentStore.getState().dispatch({
+          type: 'feature.update',
+          version: 1,
           params: {
-            pluginId: def.id,
-            pluginVersion: def.version ?? '1.0.0',
-            pluginName: def.name,
-            values: stored,
+            featureId: editingId,
+            params: {
+              diameter: toLengthExpression(String(state.values.diameter ?? '40')),
+              center: centerVal?.point ?? [0, 0, 0],
+              ...(centerVal?.uv ? { centerUv: centerVal.uv } : {}),
+              ...(planeVal ? { plane: stored.plane } : {}),
+              operation: String(state.values.operation ?? 'new_body'),
+            },
+            refs,
           },
-          refs,
-        },
-      });
+        });
+      } else if (state.editingLegacyType === 'solid.cylinder') {
+        const planeVal = state.values.plane as PluginPlaneValue | null;
+        const centerVal = state.values.center as PluginPointValue | null;
+        const refs: Record<string, TopoRef> = {};
+        if (faceRefs.plane) refs.face = faceRefs.plane;
+        useDocumentStore.getState().dispatch({
+          type: 'feature.update',
+          version: 1,
+          params: {
+            featureId: editingId,
+            params: {
+              diameter: toLengthExpression(String(state.values.diameter ?? '40')),
+              height: toLengthExpression(String(state.values.height ?? '40')),
+              center: centerVal?.point ?? [0, 0, 0],
+              ...(centerVal?.uv ? { centerUv: centerVal.uv } : {}),
+              ...(planeVal ? { plane: stored.plane } : {}),
+              operation: String(state.values.operation ?? 'new_body'),
+            },
+            refs,
+          },
+        });
+      } else if (state.editingLegacyType === 'solid.torus') {
+        const planeVal = state.values.plane as PluginPlaneValue | null;
+        const centerVal = state.values.center as PluginPointValue | null;
+        const refs: Record<string, TopoRef> = {};
+        if (faceRefs.plane) refs.face = faceRefs.plane;
+        useDocumentStore.getState().dispatch({
+          type: 'feature.update',
+          version: 1,
+          params: {
+            featureId: editingId,
+            params: {
+              diameter: toLengthExpression(String(state.values.diameter ?? '40')),
+              thickness: toLengthExpression(String(state.values.thickness ?? '10')),
+              center: centerVal?.point ?? [0, 0, 0],
+              ...(centerVal?.uv ? { centerUv: centerVal.uv } : {}),
+              ...(planeVal ? { plane: stored.plane } : {}),
+              operation: String(state.values.operation ?? 'new_body'),
+            },
+            refs,
+          },
+        });
+      } else if (state.editingLegacyType === 'solid.box') {
+        const planeVal = state.values.plane as PluginPlaneValue | null;
+        const cornerVal = state.values.corner as PluginPointValue | null;
+        const refs: Record<string, TopoRef> = {};
+        if (faceRefs.plane) refs.face = faceRefs.plane;
+        useDocumentStore.getState().dispatch({
+          type: 'feature.update',
+          version: 1,
+          params: {
+            featureId: editingId,
+            params: {
+              length: toLengthExpression(String(state.values.length ?? '40')),
+              width: toLengthExpression(String(state.values.width ?? '40')),
+              height: toLengthExpression(String(state.values.height ?? '40')),
+              corner: cornerVal?.point ?? [0, 0, 0],
+              ...(cornerVal?.uv ? { cornerUv: cornerVal.uv } : {}),
+              ...(planeVal ? { plane: stored.plane } : {}),
+              operation: String(state.values.operation ?? 'new_body'),
+            },
+            refs,
+          },
+        });
+      } else {
+        const refs: Record<string, TopoRef> = {};
+        for (const [k, ref] of Object.entries(faceRefs)) {
+          refs[`face:${k}`] = ref;
+        }
+        useDocumentStore.getState().dispatch({
+          type: 'feature.update',
+          version: 1,
+          params: {
+            featureId: editingId,
+            params: {
+              pluginId: def.id,
+              pluginVersion: def.version ?? '1.0.0',
+              pluginName: def.name,
+              values: stored,
+            },
+            refs,
+          },
+        });
+      }
     } else {
       useDocumentStore.getState().dispatch({
         type: 'plugin.feature',
@@ -836,14 +1214,18 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       });
     }
 
+    clearPrimitiveHelperLines();
     set({
       active: false,
       pluginId: null,
       editingId: null,
+      editingLegacyType: null,
       values: {},
       pickMode: null,
       hoverPlane: null,
       hoverPoint: null,
+      hoveredTangentCurve: null,
+      helperLines: [],
       showOriginPicker: false,
       activeGizmoInputId: null,
       error: null,

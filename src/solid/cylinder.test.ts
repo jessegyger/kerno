@@ -5,7 +5,7 @@ import { SMLibKernelAdapter } from '../kernel/adapter';
 import { regenerateDocument } from '../kernel/regen';
 import { toolFamily, toolForFeature } from '../sketch/registry';
 import '../core/commands/coreCommands';
-import './cylinderTool';
+import '../plugins/registry';
 import '../kernel/features';
 
 describe('cylinder primitive command, tool registration, and kernel evaluation', () => {

@@ -4,8 +4,6 @@ import type { ToolGestureHost } from '../sketch/gesture';
 import { pluginGesture } from '../plugins/pluginGesture';
 import '../plugins/registry';
 import { usePluginToolStore } from '../plugins/session';
-import { cylinderGesture } from './cylinderGesture';
-import { useCylinderStore } from './cylinderSession';
 import { createPrimitivePreviewMaterial } from '../viewport/primitivePreviewStyle';
 import { syncMultiArrows } from '../viewport/loopFill';
 
@@ -47,7 +45,6 @@ const XY_PLANE = {
 describe('Primitive preview material, arrow draw order, and press-drag-release footprint', () => {
   afterEach(() => {
     usePluginToolStore.getState().close();
-    useCylinderStore.getState().close();
   });
 
   it('uses opaque solid-face material for new_body/join and keeps 3D arrows in transparent pass above previews', () => {
@@ -123,28 +120,23 @@ describe('Primitive preview material, arrow draw order, and press-drag-release f
   });
 
   it('confirms Cylinder diameter on S Pen drag-release while keeping click-click working', () => {
-    useCylinderStore.setState({
-      active: true,
-      step: 'pick-center',
-      plane: XY_PLANE,
-      center: null,
-      centerUv: null,
-    });
+    usePluginToolStore.getState().open('cylinder');
+    usePluginToolStore.getState().pickPlane(XY_PLANE, null);
 
-    cylinderGesture.pointerDown!(
+    pluginGesture.pointerDown!(
       { clientX: 100, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'pen', pointerId: 3 },
       mockPlaneHost([0, 0, 0]),
     );
-    expect(useCylinderStore.getState().step).toBe('pick-diameter');
-    cylinderGesture.pointerMove!(
+    expect(usePluginToolStore.getState().pickMode?.kind).toBe('circle-footprint');
+    pluginGesture.pointerMove!(
       { clientX: 170, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'pen', pointerId: 3 },
       mockPlaneHost([15, 0, 0]),
     );
-    cylinderGesture.pointerUp!(
+    pluginGesture.pointerUp!(
       { clientX: 170, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'pen', pointerId: 3 },
       mockPlaneHost([15, 0, 0]),
     );
-    expect(useCylinderStore.getState().step).toBe('size');
-    expect(useCylinderStore.getState().diameter).toContain('30');
+    expect(usePluginToolStore.getState().pickMode).toBeNull();
+    expect(String(usePluginToolStore.getState().values.diameter)).toContain('30');
   });
 });

@@ -16,6 +16,9 @@ import { applyPrimitiveBoolean } from '../solid/primitiveBoolean';
 import type { PrimitiveOperation } from '../solid/sphere';
 import { compilePluginSource } from './loader';
 import { SAMPLE_BOX_PLUGIN_ID, SAMPLE_BOX_PLUGIN_SOURCE } from './sampleBoxPlugin';
+import { SAMPLE_CYLINDER_PLUGIN_ID, SAMPLE_CYLINDER_PLUGIN_SOURCE } from './sampleCylinderPlugin';
+import { SAMPLE_SPHERE_PLUGIN_ID, SAMPLE_SPHERE_PLUGIN_SOURCE } from './sampleSpherePlugin';
+import { SAMPLE_TORUS_PLUGIN_ID, SAMPLE_TORUS_PLUGIN_SOURCE } from './sampleTorusPlugin';
 import type {
   KernoPluginDef,
   PluginBooleanOp,
@@ -33,12 +36,20 @@ import type {
 const workerPlugins = new Map<string, KernoPluginDef>();
 
 function ensureBuiltInWorkerPlugins(): void {
-  if (!workerPlugins.has(SAMPLE_BOX_PLUGIN_ID)) {
-    try {
-      const def = compilePluginSource(SAMPLE_BOX_PLUGIN_SOURCE);
-      workerPlugins.set(def.id, def);
-    } catch {
-      // ignore
+  const builtIns = [
+    { id: SAMPLE_BOX_PLUGIN_ID, source: SAMPLE_BOX_PLUGIN_SOURCE },
+    { id: SAMPLE_CYLINDER_PLUGIN_ID, source: SAMPLE_CYLINDER_PLUGIN_SOURCE },
+    { id: SAMPLE_SPHERE_PLUGIN_ID, source: SAMPLE_SPHERE_PLUGIN_SOURCE },
+    { id: SAMPLE_TORUS_PLUGIN_ID, source: SAMPLE_TORUS_PLUGIN_SOURCE },
+  ];
+  for (const item of builtIns) {
+    if (!workerPlugins.has(item.id)) {
+      try {
+        const def = compilePluginSource(item.source);
+        workerPlugins.set(def.id, def);
+      } catch {
+        // ignore
+      }
     }
   }
 }
@@ -275,13 +286,16 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) 
               const resolved = resolveTopoRef(faceRef.name, faceRef.signature, faceRef.policy, host.nameTable);
               if (resolved.status !== 'error' && resolved.entities.length > 0) {
                 const entity = resolved.entities[0]!;
-                const live = adapter.faceFrame(host.shape, entity.name);
+                // Use `resolveFacePlane` with `planeVal.origin` as a spatial hint so that
+                // if multiple faces share `entity.name` (e.g. parallel step/top faces), we
+                // always resolve the exact face the user clicked instead of jumping to another!
+                const live = adapter.resolveFacePlane(host.shape, entity.name, planeVal.origin);
                 if (live) {
                   planeVal = {
                     ...planeVal,
                     body: host.bodyId,
                     faceName: entity.name,
-                    origin: live.center,
+                    origin: live.origin,
                     normal: live.normal,
                   };
                 }
@@ -416,25 +430,26 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) 
 
     cylinder(diameter, height, options) {
       const radius = Math.abs(diameter) * 0.5;
-      if (!(radius > 1e-4) || !(Math.abs(height) > 1e-4)) {
+      const absH = Math.abs(height);
+      if (!(radius > 1e-4) || !(absH > 1e-4)) {
         throw new Error('Cylinder diameter and height must be greater than zero.');
       }
       const axis = asVec3(options?.axis, [0, 0, 1]);
       const aLen = Math.hypot(axis[0], axis[1], axis[2]) || 1;
       const dir: PluginVec3 = [axis[0] / aLen, axis[1] / aLen, axis[2] / aLen];
       const center = asVec3(options?.center, [0, 0, 0]);
-      // `createCylinder` takes baseCenter and extends `height` along axisDir.
+      // `createCylinder` takes baseCenter and extends positive `absH` along axisDir.
       const baseCenter: PluginVec3 = [
-        center[0] - dir[0] * (height * 0.5),
-        center[1] - dir[1] * (height * 0.5),
-        center[2] - dir[2] * (height * 0.5),
+        center[0] - dir[0] * (absH * 0.5),
+        center[1] - dir[1] * (absH * 0.5),
+        center[2] - dir[2] * (absH * 0.5),
       ];
       const built = adapter.createCylinder(
         nextShapeIdx === 0 ? feature.id : stampId(`cyl${nextShapeIdx}`),
         baseCenter,
         dir,
         radius,
-        height,
+        absH,
       );
       return {
         shape: registerShape(built),

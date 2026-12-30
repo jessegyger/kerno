@@ -33,9 +33,6 @@ import { ChamferHud } from './ui/ChamferHud';
 import { ShellHud } from './ui/ShellHud';
 import { ScaleHud } from './ui/ScaleHud';
 import { DraftHud } from './ui/DraftHud';
-import { SphereHud } from './ui/SphereHud';
-import { CylinderHud } from './ui/CylinderHud';
-import { TorusHud } from './ui/TorusHud';
 import { PluginHud } from './plugins/PluginHud';
 import { usePluginStore } from './plugins/registry';
 import { CoilHud } from './ui/CoilHud';
@@ -125,7 +122,6 @@ import './solid/chamferTool';
 import './solid/shellTool';
 import './solid/scaleTool';
 import './solid/draftTool';
-import './solid/sphereTool';
 import './solid/holeTool';
 import './solid/combineTool';
 import './solid/combineKeys';
@@ -787,9 +783,6 @@ export const App: React.FC = () => {
       <ShellHud />
       <ScaleHud />
       <DraftHud />
-      <SphereHud />
-      <CylinderHud />
-      <TorusHud />
       <PluginHud />
       <CoilHud />
       <PipeHud />

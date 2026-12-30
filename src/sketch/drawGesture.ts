@@ -5,6 +5,7 @@ import { faceFromHit, outlineOnFace, solidFaceUserData } from '../viewport/point
 import { fromPlaneUv, hoverOriginPlane, rayPointOnPlane, toPlaneUv } from '../viewport/planes';
 import { intersectUnclipped } from '../viewport/sectionMesh';
 import type { ToolGestureHost, ToolPointer } from './gesture';
+import { solidEdgeOnSketchPlane } from './hostEdgePick';
 import { sketchById } from './model';
 import { sketchPlaneBeatsFace, sketchPlaneUnderRay, type SketchPlaneTarget } from './planePick';
 import { placementOnFace, projectWorldOriginToPlane, type SketchPlacement } from './placement';
@@ -523,6 +524,16 @@ function drawDown(event: ToolPointer, host: ToolGestureHost): boolean {
       const curveHit = host.sketchCurveAt?.(event) ?? null;
       if (curveHit && curveHit.sketchId === sketch.sketchId) {
         sketch.addCircleTangentPick(curveHit.lineId, [uv[0], uv[1]]);
+      } else if (sketch.sketchId) {
+        const solidEdge = solidEdgeOnSketchPlane(event, host, sketch.sketchId);
+        if (solidEdge) {
+          sketch.setCircleTangentHoverSolidEdge(null);
+          sketch.addCircleTangentPick(
+            `solid:${solidEdge.bodyId}:${solidEdge.edgeName}`,
+            [uv[0], uv[1]],
+            solidEdge,
+          );
+        }
       }
       return true;
     }
@@ -707,12 +718,26 @@ function drawMove(event: ToolPointer, host: ToolGestureHost): boolean {
         curveHit && curveHit.sketchId === sketch.sketchId && !sketch.circleTangentPicks.some((p) => p.curveId === curveHit.lineId)
           ? curveHit.lineId
           : null;
+      const hoverSolidEdge =
+        !hoverId && sketch.sketchId ? solidEdgeOnSketchPlane(event, host, sketch.sketchId) : null;
       if (hoverId !== sketch.circleTangentHoverCurveId) {
         sketch.setCircleTangentHoverCurveId(hoverId);
       }
-      host.setCursor(hoverId ? 'pointer' : '');
-    } else if (sketch.circleTangentHoverCurveId !== null) {
-      sketch.setCircleTangentHoverCurveId(null);
+      const prevSolid = sketch.circleTangentHoverSolidEdge;
+      const sameSolid =
+        prevSolid?.bodyId === hoverSolidEdge?.bodyId &&
+        prevSolid?.edgeName === hoverSolidEdge?.edgeName;
+      if (!sameSolid) {
+        sketch.setCircleTangentHoverSolidEdge(hoverSolidEdge);
+      }
+      host.setCursor(hoverId || hoverSolidEdge ? 'pointer' : '');
+    } else {
+      if (sketch.circleTangentHoverCurveId !== null) {
+        sketch.setCircleTangentHoverCurveId(null);
+      }
+      if (sketch.circleTangentHoverSolidEdge !== null) {
+        sketch.setCircleTangentHoverSolidEdge(null);
+      }
       host.setCursor('');
     }
     if (hit) {

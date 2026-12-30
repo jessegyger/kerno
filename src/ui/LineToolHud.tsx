@@ -2721,7 +2721,17 @@ function CircumscribedPolygonGlyph() {
   );
 }
 
-function CircleModeIcon({ mode, on, onPick }: { mode: CircleMode; on: boolean; onPick: () => void }) {
+export function CircleModeIcon({
+  mode,
+  on,
+  onPick,
+  category = 'sketch',
+}: {
+  mode: CircleMode;
+  on: boolean;
+  onPick: () => void;
+  category?: 'sketch' | 'primitives';
+}) {
   const t = useT();
   const label =
     mode === 'center'
@@ -2745,7 +2755,7 @@ function CircleModeIcon({ mode, on, onPick }: { mode: CircleMode; on: boolean; o
         onPick();
       }}
       style={{
-        ...hudModeBtnStyle('sketch', on),
+        ...hudModeBtnStyle(category, on),
         width: 28,
         padding: 0,
         display: 'inline-flex',

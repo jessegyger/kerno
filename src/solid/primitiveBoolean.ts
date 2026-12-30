@@ -114,7 +114,7 @@ export function applyPrimitiveBoolean(
     if (targetSet && targetSet.size > 0) {
       for (let i = 0; i < next.length; i += 1) {
         if (!targetSet.has(next[i].bodyId)) continue;
-        const joined = adapter.joinTouching(next[i].shape, tool.shape);
+        const joined = adapter.fuseFlush(next[i].shape, tool.shape, true);
         next[i] = {
           bodyId: next[i].bodyId,
           shape: joined,
@@ -127,7 +127,7 @@ export function applyPrimitiveBoolean(
       }
     }
     if (hostIndex >= 0) {
-      const joined = adapter.joinTouching(next[hostIndex].shape, tool.shape);
+      const joined = adapter.fuseFlush(next[hostIndex].shape, tool.shape, true);
       next[hostIndex] = {
         bodyId: next[hostIndex].bodyId,
         shape: joined,
