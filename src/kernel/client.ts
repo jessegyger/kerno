@@ -8,6 +8,7 @@ import { documentRecipeKey } from '../core/document/recipe';
 import { useDocumentStore } from '../core/commands/store';
 import { KernelExportOptions, RefinedRegionPatch, RegionRefinementTarget, TessellatedSolid } from './adapter';
 import { DEFAULT_RESOLVED_TESS_QUALITY, type ResolvedTessQuality } from './tessQuality';
+import type { WorkerPluginPayload } from '../plugins/types';
 import type { RawBbox } from '../fusion/bodyMatch';
 import type { PrintMesh } from '../print/printMesh';
 import type {
@@ -127,6 +128,7 @@ export interface KernelClientState {
     operation?: 'join' | 'cut' | 'new',
   ) => void;
   setTessQuality: (quality: ResolvedTessQuality) => void;
+  syncPlugins: (plugins: WorkerPluginPayload[]) => void;
   clearPreview: () => void;
   holdPreview: () => void;
   /** Freeze the currently rendered solids in `previewSolids` across a feature-edit rollback so editing never flashes pre-feature geometry. */
@@ -144,6 +146,7 @@ let workerInstance: KernelWorkerLike | null = null;
 const workerQueue = new WorkerPostQueue();
 let currentGeneration = 0;
 let activeTessQuality: ResolvedTessQuality = DEFAULT_RESOLVED_TESS_QUALITY;
+let activeWorkerPlugins: WorkerPluginPayload[] = [];
 let currentPreviewGeneration = 0;
 let previewWorkerBusy = false;
 let inFlightPreviewStartedAt = 0;
@@ -631,6 +634,9 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         if (inFlightMaxFilletStartedAt > 0) inFlightMaxFilletStartedAt = now;
         workerQueue.markReady(workerInstance);
         workerInstance?.postMessage({ type: 'SET_TESS_QUALITY', quality: activeTessQuality });
+        if (activeWorkerPlugins.length > 0) {
+          workerInstance?.postMessage({ type: 'SYNC_PLUGINS', plugins: activeWorkerPlugins });
+        }
         return;
       }
       if (data.type === 'EXPORT_RESULT') {
@@ -1387,6 +1393,13 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     set({ hydratedFromCache: false });
     if (workerInstance) {
       postToWorker({ type: 'SET_TESS_QUALITY', quality });
+    }
+  },
+
+  syncPlugins: (plugins: WorkerPluginPayload[]) => {
+    activeWorkerPlugins = plugins.slice();
+    if (workerInstance) {
+      postToWorker({ type: 'SYNC_PLUGINS', plugins: activeWorkerPlugins });
     }
   },
 

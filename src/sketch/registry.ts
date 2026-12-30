@@ -101,6 +101,16 @@ function withKeyPatch(tool: SketchToolDef): SketchToolDef {
 }
 
 const tools: SketchToolDef[] = [];
+const registryListeners = new Set<() => void>();
+
+function notifyRegistryListeners() {
+  for (const fn of registryListeners) fn();
+}
+
+export function subscribeSketchTools(listener: () => void): () => void {
+  registryListeners.add(listener);
+  return () => registryListeners.delete(listener);
+}
 
 /** Last command the user started or edited. Space runs this again. */
 let lastCommandId: string | null = null;
@@ -129,6 +139,15 @@ export function registerSketchTool(tool: SketchToolDef) {
   const at = tools.findIndex((item) => item.id === tool.id);
   if (at >= 0) tools[at] = next;
   else tools.push(next);
+  notifyRegistryListeners();
+}
+
+export function unregisterSketchTool(id: string) {
+  const at = tools.findIndex((item) => item.id === id);
+  if (at >= 0) {
+    tools.splice(at, 1);
+    notifyRegistryListeners();
+  }
 }
 
 /** Start a registered command so Space can repeat it. */

@@ -19,6 +19,7 @@ import { BedOverflowBanner } from './BedOverflowBanner';
 import { documentLoops } from '../sketch/loops';
 import { regionKeysOf, useSelectionStore } from '../session/selection';
 import { computeFacePinchLimit } from '../solid/facePinchLimit';
+import { lastSolidBodyId } from '../solid/extrude';
 import { effectiveFaceBinding, isOpposingThinWallPair, type FaceOffsetType, type FacePullMode, useExtrudeStore } from '../solid/session';
 import { ExtrudeOperation, ExtrudeSpan } from '../solid/span';
 import { frameVectors } from '../viewport/planes';
@@ -117,14 +118,7 @@ export function ExtrudeHud() {
   const previewSolids = useKernelStore((s) => s.previewSolids);
   const unit = useDisplayLengthUnit();
   const doc = useDocumentStore((s) => s.document);
-  const hasBody = doc.features.some(
-    (feature) =>
-      feature.type === 'solid.box' ||
-      feature.type === 'solid.extrude' ||
-      feature.type === 'solid.revolve' ||
-      feature.type === 'solid.loft' ||
-      feature.type === 'solid.import',
-  );
+  const hasBody = solids.length > 0 || Boolean(lastSolidBodyId(doc));
 
   const currentDistanceMm = useMemo(() => {
     if (!active || !distance.trim()) return 0;

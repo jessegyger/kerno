@@ -36,7 +36,8 @@ import { DraftHud } from './ui/DraftHud';
 import { SphereHud } from './ui/SphereHud';
 import { CylinderHud } from './ui/CylinderHud';
 import { TorusHud } from './ui/TorusHud';
-import { BoxHud } from './ui/BoxHud';
+import { PluginHud } from './plugins/PluginHud';
+import { usePluginStore } from './plugins/registry';
 import { CoilHud } from './ui/CoilHud';
 import { PipeHud } from './ui/PipeHud';
 import { SweepHud } from './ui/SweepHud';
@@ -180,6 +181,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     void ensureSketchSolver().then(() => useSketchStore.setState({ solverReady: true }));
     initWorker();
+    void usePluginStore.getState().initPlugins();
     void useCloudStore.getState().init();
   }, [initWorker]);
 
@@ -788,7 +790,7 @@ export const App: React.FC = () => {
       <SphereHud />
       <CylinderHud />
       <TorusHud />
-      <BoxHud />
+      <PluginHud />
       <CoilHud />
       <PipeHud />
       <SweepHud />

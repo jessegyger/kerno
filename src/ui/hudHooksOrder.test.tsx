@@ -22,7 +22,8 @@ import { useThreadStore } from '../solid/threadSession';
 import { useLoftStore } from '../solid/loftSession';
 import { useSweepStore } from '../solid/sweepSession';
 import { usePipeStore } from '../solid/pipeSession';
-import { useBoxStore } from '../solid/boxSession';
+import { usePluginToolStore } from '../plugins/session';
+import '../plugins/registry';
 import { useCylinderStore } from '../solid/cylinderSession';
 import { useSphereStore } from '../solid/sphereSession';
 import { useTorusStore } from '../solid/torusSession';
@@ -56,7 +57,7 @@ import { ThreadHud } from './ThreadHud';
 import { LoftHud } from './LoftHud';
 import { SweepHud } from './SweepHud';
 import { PipeHud } from './PipeHud';
-import { BoxHud } from './BoxHud';
+import { PluginHud } from '../plugins/PluginHud';
 import { CylinderHud } from './CylinderHud';
 import { SphereHud } from './SphereHud';
 import { TorusHud } from './TorusHud';
@@ -1047,23 +1048,25 @@ describe('HUD smoke renders', () => {
     };
 
     const boxHtml = renderWithStoreState(
-      useBoxStore,
+      usePluginToolStore,
       {
         active: true,
+        pluginId: 'box',
         editingId: null,
-        step: 'size',
-        plane: xyPlane,
-        corner: [0, 0, 0],
-        cornerUv: [0, 0],
-        length: '40',
-        width: '30',
-        height: '20',
-        operation: 'new_body',
+        pickMode: null,
+        values: {
+          plane: xyPlane,
+          corner: { point: [0, 0, 0], uv: [0, 0] },
+          length: '40',
+          width: '30',
+          height: '20',
+          operation: 'new_body',
+        },
         error: null,
       },
-      () => renderToStaticMarkup(<BoxHud />),
+      () => renderToStaticMarkup(<PluginHud />),
     );
-    expect(boxHtml).toContain('aria-label="Box placement step"');
+    expect(boxHtml).toContain('aria-label="Box placement steps"');
     expect(boxHtml).toContain('aria-label="New construction plane"');
     expect(boxHtml).toContain('gcad-hud-segmented-connected');
     expect(boxHtml).toContain('data-step-state="done"');

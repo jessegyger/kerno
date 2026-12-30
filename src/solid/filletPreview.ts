@@ -25,6 +25,7 @@ import { THREAD_PREVIEW_ID } from './threadPreview';
 export const FILLET_PREVIEW_ID = 'preview_fillet';
 export const FACE_PULL_PREVIEW_ID = 'preview_face_pull';
 export const MOVE_PREVIEW_ID = 'preview_move';
+export const PLUGIN_PREVIEW_ID = 'preview_plugin';
 
 function withoutKernelStatus(feature: FeatureNode): FeatureNode {
   if (feature.status === undefined && feature.statusMessage === undefined) return feature;
@@ -199,7 +200,8 @@ export function applyFilletPreviewResult<T>(
       feature.id === MOVE_PREVIEW_ID ||
       feature.id === SHELL_PREVIEW_ID ||
       feature.id === HOLE_PREVIEW_ID ||
-      feature.id === THREAD_PREVIEW_ID,
+      feature.id === THREAD_PREVIEW_ID ||
+      feature.id === PLUGIN_PREVIEW_ID,
   );
   if (!preview) return { solids: null, error: null };
   if (preview.status === 'error') {
@@ -222,6 +224,8 @@ export function applyFilletPreviewResult<T>(
                       ? 'Hole failed.'
                       : preview.id === THREAD_PREVIEW_ID
                         ? 'Thread failed.'
+                        : preview.id === PLUGIN_PREVIEW_ID
+                          ? 'Plugin preview failed.'
                 : 'Fillet failed.';
     return { solids, error: preview.statusMessage || failed };
   }

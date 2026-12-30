@@ -98,6 +98,8 @@ export interface ToolGestureHost {
   constructionArrows?: ExtrudeArrow[];
   /** The plane-at-angle rotation ring gizmo, when Plane at Angle is open. */
   constructionAngleGizmo?: AngleGizmoHandle | null;
+  /** Generic declarative plugin drag arrow(s), when a plugin tool is active. */
+  pluginArrows?: ExtrudeArrow[];
   /** The revolve rotation ring gizmo, when Revolve is open. */
   revolveAngleGizmo?: AngleGizmoHandle | null;
   /** The loft profile twist ring gizmo, when Loft is open. */

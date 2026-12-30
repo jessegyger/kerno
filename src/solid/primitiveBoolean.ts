@@ -37,7 +37,7 @@ export function applyPrimitiveBoolean(
     for (let i = 0; i < next.length; i += 1) {
       if (targetSet && !targetSet.has(next[i].bodyId)) continue;
       if (!adapter.overlaps(next[i].shape, tool.shape)) continue;
-      const cut = adapter.cut(next[i].shape, tool.shape);
+      const cut = adapter.cutFlush(next[i].shape, tool.shape);
       next[i] = {
         bodyId: next[i].bodyId,
         shape: cut,
@@ -47,7 +47,7 @@ export function applyPrimitiveBoolean(
     }
     if (touched.length === 0) {
       if (hostIndex >= 0 && (!targetSet || targetSet.has(next[hostIndex].bodyId))) {
-        const cut = adapter.cut(next[hostIndex].shape, tool.shape);
+        const cut = adapter.cutFlush(next[hostIndex].shape, tool.shape);
         next[hostIndex] = {
           bodyId: next[hostIndex].bodyId,
           shape: cut,

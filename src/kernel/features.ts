@@ -33,3 +33,4 @@ import '../solid/cylinderEval';
 import '../solid/torusEval';
 import '../solid/splitBodyEval';
 import '../solid/textEval';
+import '../plugins/pluginEval';

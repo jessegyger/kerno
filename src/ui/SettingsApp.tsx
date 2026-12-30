@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { ArrowLeftRight, Cable, ChevronDown, Cloud, Compass, Globe, Info, Keyboard, LayoutGrid, Monitor, Palette, RotateCcw, Search, Settings2, Sparkles, Wifi, X } from 'lucide-react';
+import { ArrowLeftRight, Cable, ChevronDown, Cloud, Compass, Globe, Info, Keyboard, LayoutGrid, Monitor, Palette, Puzzle, RotateCcw, Search, Settings2, Sparkles, Wifi, X } from 'lucide-react';
 import { CLOUD_SYNC_BUILD_ENABLED, formatBytes } from '../cloud/plans';
 import { useCloudStore } from '../cloud/cloudStore';
 import { ExportDialog, ImportDialog, InsertIntoDesignDialog } from './FileDialogs';
@@ -31,6 +31,7 @@ import { ToolbarsSettingsPanel } from './ToolbarsSettingsPanel';
 import { GraphicsSettingsPanel } from './GraphicsSettingsPanel';
 import { NavigationSettingsPanel } from './NavigationSettingsPanel';
 import { KeybindingsSettingsPanel } from './KeybindingsSettingsPanel';
+import { PluginsSettingsPanel } from './PluginsSettingsPanel';
 import {
   SETTINGS_RESIZE_EDGES,
   dragSettingsFrame,
@@ -76,6 +77,12 @@ const SECTIONS: { id: SettingsSection; label: string; icon: ReactNode; blurb: st
     label: 'Keybindings',
     icon: <Keyboard size={15} />,
     blurb: 'Multi-key, mouse button, and S Pen bindings for tools, navigation, and edit controls',
+  },
+  {
+    id: 'plugins',
+    label: 'Plugins',
+    icon: <Puzzle size={15} />,
+    blurb: 'Load single-file .js CAD plugins and edit them live in the playground',
   },
   {
     id: 'import-export',
@@ -385,6 +392,7 @@ export function SettingsSectionPane({
         {section === 'network' && <NetworkSettingsPanel />}
         {section === 'ai' && <AiSettingsPanel />}
         {section === 'fusion-bridge' && <FusionBridgeSetupSection />}
+        {section === 'plugins' && <PluginsSettingsPanel />}
         {section === 'about' && <AboutSettingsPanel />}
       </div>
     </div>

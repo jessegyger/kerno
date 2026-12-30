@@ -63,6 +63,7 @@ export type DragInputId =
   | 'revolve-angle-2'
   | 'loft-twist'
   | 'sketch-offset'
+  | `plugin-${string}`
   | 'sketch-offset-2'
   | 'sketch-fillet-radius'
   | 'sketch-fillet-d2'
@@ -408,6 +409,7 @@ export function grabDragArrow(
     | 'revolve-angle-2'
     | 'loft-twist'
     | 'sketch-offset'
+  | `plugin-${string}`
     | 'sketch-offset-2'
     | 'sketch-fillet-radius'
     | 'sketch-fillet-d2'

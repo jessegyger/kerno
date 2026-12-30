@@ -150,6 +150,7 @@ const PRIMITIVE_TYPES = new Set([
   'solid.torus',
   'solid.pipe',
   'solid.coil',
+  'plugin.feature',
 ]);
 
 const MODIFIER_TYPES_WITH_BODY_FALLBACK = new Set([

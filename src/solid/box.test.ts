@@ -5,7 +5,7 @@ import { SMLibKernelAdapter } from '../kernel/adapter';
 import { regenerateDocument } from '../kernel/regen';
 import { toolFamily, toolForFeature } from '../sketch/registry';
 import '../core/commands/coreCommands';
-import './boxTool';
+import '../plugins/registry';
 import '../kernel/features';
 
 describe('box primitive command, tool registration, and kernel evaluation', () => {

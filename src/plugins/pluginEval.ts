@@ -1,0 +1,569 @@
+/**
+ * Geometry Worker evaluator for declarative Kerno plugins (`plugin.feature`).
+ *
+ * Runs inside the Geometry Worker (and headless Node/Vitest) without leaking any
+ * `@classcad/smlibwasm` internals to plugin code.
+ */
+import type { DocumentModel, FeatureNode } from '../core/document/types';
+import { angleDeg, lengthMm, type ExpressionInput } from '../core/expressions/parameters';
+import { resolveTopoRef } from '../core/naming/names';
+import type { TopoRef } from '../core/naming/topoRef';
+import type { ShapeHandle, SMLibKernelAdapter } from '../kernel/adapter';
+import { registerFeatureEvaluator, type BuiltBody } from '../kernel/featureEval';
+import { resolveDocumentConstructionPlanes } from '../construction/planes';
+import { resolveBodyPrintProfile } from '../print/printProfiles';
+import { applyPrimitiveBoolean } from '../solid/primitiveBoolean';
+import type { PrimitiveOperation } from '../solid/sphere';
+import { compilePluginSource } from './loader';
+import { SAMPLE_BOX_PLUGIN_ID, SAMPLE_BOX_PLUGIN_SOURCE } from './sampleBoxPlugin';
+import type {
+  KernoPluginDef,
+  PluginBooleanOp,
+  PluginBuildApi,
+  PluginBuildOutput,
+  PluginFaceValue,
+  PluginPlaneValue,
+  PluginPointValue,
+  PluginPrintProfileInfo,
+  PluginShapeHandle,
+  PluginVec3,
+  WorkerPluginPayload,
+} from './types';
+
+const workerPlugins = new Map<string, KernoPluginDef>();
+
+function ensureBuiltInWorkerPlugins(): void {
+  if (!workerPlugins.has(SAMPLE_BOX_PLUGIN_ID)) {
+    try {
+      const def = compilePluginSource(SAMPLE_BOX_PLUGIN_SOURCE);
+      workerPlugins.set(def.id, def);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+ensureBuiltInWorkerPlugins();
+
+/** Replace the Geometry Worker's active compiled plugin table from main-thread records. */
+export function syncWorkerPlugins(plugins: readonly WorkerPluginPayload[]): void {
+  workerPlugins.clear();
+  for (const item of plugins) {
+    try {
+      const def = compilePluginSource(item.source);
+      workerPlugins.set(def.id, def);
+    } catch {
+      // Invalid plugin is surfaced on main thread; skip cleanly in worker
+    }
+  }
+}
+
+/** Register a single compiled plugin directly (useful for headless Vitest tests). */
+export function registerWorkerPluginDef(def: KernoPluginDef): void {
+  workerPlugins.set(def.id, def);
+}
+
+export function unregisterWorkerPluginDef(id: string): void {
+  workerPlugins.delete(id);
+}
+
+function asVec3(raw: unknown, fallback: PluginVec3): PluginVec3 {
+  if (Array.isArray(raw) && raw.length >= 3) {
+    const x = Number(raw[0]);
+    const y = Number(raw[1]);
+    const z = Number(raw[2]);
+    if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) return [x, y, z];
+  }
+  return fallback;
+}
+
+function buildPrintProfileInfo(doc: DocumentModel, bodyId?: string): PluginPrintProfileInfo | null {
+  const resolved = resolveBodyPrintProfile(doc, bodyId ?? '');
+  if (!resolved) return null;
+  const p = resolved.profile;
+  return {
+    printerName: p.printer.name,
+    nozzleMm: p.nozzleMm ?? p.printer.nozzleMm ?? 0.4,
+    layerHeightMm: p.layerHeightMm ?? p.printer.layerHeightMm ?? 0.2,
+    maxOverhangDeg: p.printer.maxOverhangDeg ?? 45,
+    bedX: p.printer.bedX,
+    bedY: p.printer.bedY,
+    bedZ: p.printer.bedZ,
+    clearanceSnugMm: p.material.clearanceSnugMm ?? 0.15,
+    clearanceStandardMm: p.material.clearanceStandardMm ?? 0.25,
+    clearanceLooseMm: p.material.clearanceLooseMm ?? 0.4,
+  };
+}
+
+function orthonormalBasisFromNormal(n: PluginVec3): { x: PluginVec3; y: PluginVec3; normal: PluginVec3 } {
+  const nLen = Math.hypot(n[0], n[1], n[2]) || 1;
+  const nz: PluginVec3 = [n[0] / nLen, n[1] / nLen, n[2] / nLen];
+  const ref: PluginVec3 = Math.abs(nz[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  const cx = ref[1] * nz[2] - ref[2] * nz[1];
+  const cy = ref[2] * nz[0] - ref[0] * nz[2];
+  const cz = ref[0] * nz[1] - ref[1] * nz[0];
+  const cLen = Math.hypot(cx, cy, cz) || 1;
+  const x: PluginVec3 = [cx / cLen, cy / cLen, cz / cLen];
+  const y: PluginVec3 = [
+    nz[1] * x[2] - nz[2] * x[1],
+    nz[2] * x[0] - nz[0] * x[2],
+    nz[0] * x[1] - nz[1] * x[0],
+  ];
+  return { x, y, normal: nz };
+}
+
+function resolveFaceInputValue(
+  adapter: SMLibKernelAdapter,
+  feature: FeatureNode,
+  bodies: BuiltBody[],
+  inputId: string,
+  rawVal: unknown,
+): { face: PluginFaceValue | null; warning?: string } {
+  const refEntry = feature.refs[`face:${inputId}`];
+  const faceRef =
+    refEntry && !Array.isArray(refEntry) && refEntry.kind === 'topo'
+      ? (refEntry as TopoRef)
+      : null;
+
+  const stored = rawVal && typeof rawVal === 'object' ? (rawVal as Partial<PluginFaceValue>) : null;
+  if (faceRef) {
+    const host = bodies.find((b) => b.bodyId === faceRef.body);
+    if (host) {
+      const resolved = resolveTopoRef(faceRef.name, faceRef.signature, faceRef.policy, host.nameTable);
+      if (resolved.status !== 'error' && resolved.entities.length > 0) {
+        const entity = resolved.entities[0]!;
+        const live = adapter.faceFrame(host.shape, entity.name);
+        const origin: PluginVec3 = live
+          ? live.center
+          : asVec3(stored?.origin, entity.signature.centroid as PluginVec3);
+        const normal: PluginVec3 = live
+          ? live.normal
+          : asVec3(stored?.normal, [0, 0, 1]);
+        const basis = orthonormalBasisFromNormal(normal);
+        return {
+          face: {
+            bodyId: host.bodyId,
+            faceName: entity.name,
+            origin,
+            normal: basis.normal,
+            x: stored?.x ? asVec3(stored.x, basis.x) : basis.x,
+            y: stored?.y ? asVec3(stored.y, basis.y) : basis.y,
+            faceRef,
+          },
+          ...(resolved.status === 'warning'
+            ? { warning: resolved.message || 'Placement face was split; using best match.' }
+            : {}),
+        };
+      }
+    }
+  }
+
+  if (stored && stored.bodyId && stored.faceName) {
+    const normal = asVec3(stored.normal, [0, 0, 1]);
+    const basis = orthonormalBasisFromNormal(normal);
+    return {
+      face: {
+        bodyId: stored.bodyId,
+        faceName: stored.faceName,
+        origin: asVec3(stored.origin, [0, 0, 0]),
+        normal: basis.normal,
+        x: asVec3(stored.x, basis.x),
+        y: asVec3(stored.y, basis.y),
+      },
+    };
+  }
+  return { face: null };
+}
+
+registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) => {
+  const pluginId = typeof feature.params.pluginId === 'string' ? feature.params.pluginId : '';
+  const pluginName =
+    typeof feature.params.pluginName === 'string' && feature.params.pluginName
+      ? feature.params.pluginName
+      : pluginId || 'Plugin';
+
+  const def =
+    workerPlugins.get(pluginId) ??
+    (pluginId === 'sample-box' ? workerPlugins.get(SAMPLE_BOX_PLUGIN_ID) : undefined);
+  if (!def) {
+    // Graceful missing-plugin fallback: keep existing geometry intact and surface a clear warning.
+    return {
+      kind: 'pass',
+      status: 'warning',
+      statusMessage: `Plugin "${pluginName}" (${pluginId}) is not installed. Load it in Settings → Plugins to rebuild or edit.`,
+    };
+  }
+
+  const rawValues =
+    feature.params.values && typeof feature.params.values === 'object'
+      ? (feature.params.values as Record<string, unknown>)
+      : {};
+
+  const evaluatedInputs: Record<string, unknown> = {};
+  let firstHostBodyId: string | undefined;
+  let faceWarning: string | undefined;
+
+  for (const inp of def.inputs) {
+    const raw = rawValues[inp.id];
+    switch (inp.type) {
+      case 'length': {
+        const exprInput = (raw ?? inp.default ?? '20') as ExpressionInput;
+        const mm = lengthMm(exprInput, ctx);
+        if (!Number.isFinite(mm)) throw new Error(`Invalid length expression for "${inp.label}".`);
+        evaluatedInputs[inp.id] = mm;
+        break;
+      }
+      case 'angle': {
+        const exprInput = (raw ?? inp.default ?? '0') as ExpressionInput;
+        const deg = angleDeg(exprInput, ctx);
+        if (!Number.isFinite(deg)) throw new Error(`Invalid angle expression for "${inp.label}".`);
+        evaluatedInputs[inp.id] = deg;
+        break;
+      }
+      case 'number': {
+        const num = Number(raw ?? inp.default ?? 0);
+        if (!Number.isFinite(num)) throw new Error(`Invalid number for "${inp.label}".`);
+        evaluatedInputs[inp.id] = inp.integer ? Math.round(num) : num;
+        break;
+      }
+      case 'text':
+        evaluatedInputs[inp.id] = String(raw ?? inp.default ?? '');
+        break;
+      case 'boolean':
+        evaluatedInputs[inp.id] = raw === undefined ? Boolean(inp.default) : Boolean(raw);
+        break;
+      case 'select':
+        evaluatedInputs[inp.id] = String(raw ?? inp.default ?? inp.options[0]?.value ?? '');
+        break;
+      case 'face': {
+        const resolved = resolveFaceInputValue(adapter, feature, bodies, inp.id, raw);
+        if (!resolved.face && !inp.optional) {
+          throw new Error(`Select a face for "${inp.label}".`);
+        }
+        evaluatedInputs[inp.id] = resolved.face;
+        if (resolved.face && !firstHostBodyId) firstHostBodyId = resolved.face.bodyId;
+        if (resolved.warning && !faceWarning) faceWarning = resolved.warning;
+        break;
+      }
+      case 'plane': {
+        const stored = raw && typeof raw === 'object' ? (raw as Partial<PluginPlaneValue>) : null;
+        if (!stored) {
+          if (!inp.optional) throw new Error(`Select a plane for "${inp.label}".`);
+          evaluatedInputs[inp.id] = null;
+          break;
+        }
+        let planeVal: PluginPlaneValue = {
+          kind: stored.kind ?? 'datum',
+          datum: stored.datum,
+          constructionId: stored.constructionId,
+          body: stored.body,
+          faceName: stored.faceName,
+          origin: asVec3(stored.origin, [0, 0, 0]),
+          x: asVec3(stored.x, [1, 0, 0]),
+          y: asVec3(stored.y, [0, 1, 0]),
+          normal: asVec3(stored.normal, [0, 0, 1]),
+        };
+        if (planeVal.kind === 'face') {
+          const refEntry = feature.refs[`face:${inp.id}`];
+          const faceRef =
+            refEntry && !Array.isArray(refEntry) && refEntry.kind === 'topo'
+              ? (refEntry as TopoRef)
+              : null;
+          if (faceRef) {
+            const host = bodies.find((b) => b.bodyId === faceRef.body);
+            if (host) {
+              const resolved = resolveTopoRef(faceRef.name, faceRef.signature, faceRef.policy, host.nameTable);
+              if (resolved.status !== 'error' && resolved.entities.length > 0) {
+                const entity = resolved.entities[0]!;
+                const live = adapter.faceFrame(host.shape, entity.name);
+                if (live) {
+                  planeVal = {
+                    ...planeVal,
+                    body: host.bodyId,
+                    faceName: entity.name,
+                    origin: live.center,
+                    normal: live.normal,
+                  };
+                }
+                if (resolved.status === 'warning' && !faceWarning) {
+                  faceWarning = resolved.message || 'Placement face was split; using best match.';
+                }
+              }
+            }
+          }
+          if (planeVal.body && !firstHostBodyId) firstHostBodyId = planeVal.body;
+        } else if (planeVal.kind === 'construction' && planeVal.constructionId) {
+          const live = resolveDocumentConstructionPlanes(doc).find((p) => p.id === planeVal.constructionId);
+          if (live) {
+            planeVal = {
+              ...planeVal,
+              origin: live.origin,
+              x: live.x,
+              y: live.y,
+              normal: live.normal,
+            };
+          }
+        }
+        evaluatedInputs[inp.id] = planeVal;
+        break;
+      }
+      case 'point': {
+        const stored = raw && typeof raw === 'object' ? (raw as Partial<PluginPointValue>) : null;
+        if (!stored) {
+          if (!inp.optional) throw new Error(`Pick a point for "${inp.label}".`);
+          evaluatedInputs[inp.id] = null;
+          break;
+        }
+        const uv: [number, number] =
+          Array.isArray(stored.uv) && stored.uv.length >= 2
+            ? [Number(stored.uv[0]) || 0, Number(stored.uv[1]) || 0]
+            : [0, 0];
+        const refPlane = inp.on ? (evaluatedInputs[inp.on] as PluginPlaneValue | null | undefined) : null;
+        const storedWorld = Array.isArray(stored.point) ? asVec3(stored.point, [0, 0, 0]) : null;
+        let point: PluginVec3;
+        if (refPlane && refPlane.kind === 'face' && storedWorld) {
+          // Project the stored world point onto the live face plane so moving the host face
+          // carries the point along the normal without shifting it by (liveCenter - pickOrigin)!
+          const dx = storedWorld[0] - refPlane.origin[0];
+          const dy = storedWorld[1] - refPlane.origin[1];
+          const dz = storedWorld[2] - refPlane.origin[2];
+          const alongN =
+            dx * refPlane.normal[0] + dy * refPlane.normal[1] + dz * refPlane.normal[2];
+          point = [
+            storedWorld[0] - refPlane.normal[0] * alongN,
+            storedWorld[1] - refPlane.normal[1] * alongN,
+            storedWorld[2] - refPlane.normal[2] * alongN,
+          ];
+        } else if (refPlane) {
+          point = [
+            refPlane.origin[0] + refPlane.x[0] * uv[0] + refPlane.y[0] * uv[1],
+            refPlane.origin[1] + refPlane.x[1] * uv[0] + refPlane.y[1] * uv[1],
+            refPlane.origin[2] + refPlane.x[2] * uv[0] + refPlane.y[2] * uv[1],
+          ];
+        } else {
+          point = storedWorld ?? [0, 0, 0];
+        }
+        evaluatedInputs[inp.id] = { point, uv } satisfies PluginPointValue;
+        break;
+      }
+    }
+  }
+
+  // Track kernel handles created during `build(inputs, api)` so plugin code never sees raw handles.
+  const shapeRegistry = new Map<string, { shape: ShapeHandle; nameTable: BuiltBody['nameTable'] }>();
+  let nextShapeIdx = 0;
+
+  const registerShape = (built: {
+    shape: ShapeHandle;
+    nameTable: BuiltBody['nameTable'];
+  }): PluginShapeHandle => {
+    const id = `ps_${nextShapeIdx++}`;
+    shapeRegistry.set(id, built);
+    return { __pluginShape: true, id };
+  };
+
+  const unwrapShape = (input: PluginBuildOutput | PluginShapeHandle): {
+    shape: ShapeHandle;
+    nameTable: BuiltBody['nameTable'];
+  } => {
+    const handle = '__pluginShape' in input ? input : input?.shape;
+    if (!handle || !handle.__pluginShape) {
+      throw new Error('Expected a valid shape returned from `api.*` inside plugin `build()`.');
+    }
+    const found = shapeRegistry.get(handle.id);
+    if (!found) {
+      throw new Error(`Unknown plugin shape handle "${handle.id}".`);
+    }
+    return found;
+  };
+
+  const stampId = (suffix: string) => `${feature.id}.${suffix}`;
+
+  const api: PluginBuildApi = {
+    box(length, width, height, options) {
+      const absL = Math.abs(length);
+      const absW = Math.abs(width);
+      const absH = Math.abs(height);
+      if (!(absL > 1e-4) || !(absW > 1e-4) || !(absH > 1e-4)) {
+        throw new Error('Box dimensions must all be greater than zero.');
+      }
+      const center = asVec3(options?.center, [0, 0, 0]);
+      const normal = asVec3(options?.normal, [0, 0, 1]);
+      const basis =
+        options?.x && options?.y
+          ? {
+              x: asVec3(options.x, [1, 0, 0]),
+              y: asVec3(options.y, [0, 1, 0]),
+              normal,
+            }
+          : orthonormalBasisFromNormal(normal);
+      const built = adapter.createOrientedBox(
+        nextShapeIdx === 0 ? feature.id : stampId(`box${nextShapeIdx}`),
+        center,
+        basis.x,
+        basis.y,
+        basis.normal,
+        absL,
+        absW,
+        absH,
+      );
+      return {
+        shape: registerShape(built),
+        operation: options?.operation,
+        targetBodyId: options?.targetBodyId,
+      };
+    },
+
+    cylinder(diameter, height, options) {
+      const radius = Math.abs(diameter) * 0.5;
+      if (!(radius > 1e-4) || !(Math.abs(height) > 1e-4)) {
+        throw new Error('Cylinder diameter and height must be greater than zero.');
+      }
+      const axis = asVec3(options?.axis, [0, 0, 1]);
+      const aLen = Math.hypot(axis[0], axis[1], axis[2]) || 1;
+      const dir: PluginVec3 = [axis[0] / aLen, axis[1] / aLen, axis[2] / aLen];
+      const center = asVec3(options?.center, [0, 0, 0]);
+      // `createCylinder` takes baseCenter and extends `height` along axisDir.
+      const baseCenter: PluginVec3 = [
+        center[0] - dir[0] * (height * 0.5),
+        center[1] - dir[1] * (height * 0.5),
+        center[2] - dir[2] * (height * 0.5),
+      ];
+      const built = adapter.createCylinder(
+        nextShapeIdx === 0 ? feature.id : stampId(`cyl${nextShapeIdx}`),
+        baseCenter,
+        dir,
+        radius,
+        height,
+      );
+      return {
+        shape: registerShape(built),
+        operation: options?.operation,
+        targetBodyId: options?.targetBodyId,
+      };
+    },
+
+    sphere(diameter, options) {
+      const radius = Math.abs(diameter) * 0.5;
+      if (!(radius > 1e-4)) throw new Error('Sphere diameter must be greater than zero.');
+      const center = asVec3(options?.center, [0, 0, 0]);
+      const built = adapter.createSphere(
+        nextShapeIdx === 0 ? feature.id : stampId(`sph${nextShapeIdx}`),
+        center,
+        radius,
+      );
+      return {
+        shape: registerShape(built),
+        operation: options?.operation,
+        targetBodyId: options?.targetBodyId,
+      };
+    },
+
+    torus(diameter, thickness, options) {
+      const majorR = Math.abs(diameter) * 0.5;
+      const minorR = Math.abs(thickness) * 0.5;
+      if (!(majorR > 1e-4) || !(minorR > 1e-4) || minorR >= majorR) {
+        throw new Error('Torus diameter must be larger than its thickness.');
+      }
+      const center = asVec3(options?.center, [0, 0, 0]);
+      const axis = asVec3(options?.axis, [0, 0, 1]);
+      const built = adapter.createTorus(
+        nextShapeIdx === 0 ? feature.id : stampId(`tor${nextShapeIdx}`),
+        center,
+        axis,
+        majorR,
+        minorR,
+      );
+      return {
+        shape: registerShape(built),
+        operation: options?.operation,
+        targetBodyId: options?.targetBodyId,
+      };
+    },
+
+    fuse(a, b) {
+      const sa = unwrapShape(a);
+      const sb = unwrapShape(b);
+      const res = adapter.combineBodies({
+        operation: 'join',
+        targets: [{ id: 'a', shape: sa.shape }],
+        tools: [{ id: 'b', shape: sb.shape }],
+      });
+      if (!res[0]) throw new Error('Plugin boolean fuse produced no geometry.');
+      return registerShape(res[0]);
+    },
+
+    cut(a, b) {
+      const sa = unwrapShape(a);
+      const sb = unwrapShape(b);
+      const res = adapter.combineBodies({
+        operation: 'cut',
+        targets: [{ id: 'a', shape: sa.shape }],
+        tools: [{ id: 'b', shape: sb.shape }],
+      });
+      if (!res[0]) throw new Error('Plugin boolean cut produced no geometry.');
+      return registerShape(res[0]);
+    },
+
+    intersect(a, b) {
+      const sa = unwrapShape(a);
+      const sb = unwrapShape(b);
+      const res = adapter.combineBodies({
+        operation: 'intersect',
+        targets: [{ id: 'a', shape: sa.shape }],
+        tools: [{ id: 'b', shape: sb.shape }],
+      });
+      if (!res[0]) throw new Error('Plugin boolean intersect produced no geometry.');
+      return registerShape(res[0]);
+    },
+
+    translate(shape, delta) {
+      const s = unwrapShape(shape);
+      const d = asVec3(delta, [0, 0, 0]);
+      const built = adapter.transformBody(s.shape, {
+        tx: d[0],
+        ty: d[1],
+        tz: d[2],
+        rxDeg: 0,
+        ryDeg: 0,
+        rzDeg: 0,
+        pivot: [0, 0, 0],
+        copy: true,
+      });
+      return registerShape(built);
+    },
+
+    scale(shape, factor, center) {
+      const s = unwrapShape(shape);
+      const built = adapter.scaleSolid(s.shape, factor, center ?? 'center');
+      return registerShape(built);
+    },
+
+    printProfile: buildPrintProfileInfo(doc, firstHostBodyId),
+  };
+
+  const result = def.build(evaluatedInputs, api);
+  if (!result || typeof result !== 'object') {
+    throw new Error(`Plugin "${def.name}" build() must return a shape from api.*`);
+  }
+
+  const finalShape = unwrapShape(result);
+  const op: PrimitiveOperation =
+    !('__pluginShape' in result) && result.operation
+      ? (result.operation as PluginBooleanOp)
+      : 'new_body';
+  const targetBodyId =
+    !('__pluginShape' in result) && result.targetBodyId
+      ? result.targetBodyId
+      : firstHostBodyId;
+
+  return applyPrimitiveBoolean(
+    adapter,
+    feature,
+    bodies,
+    finalShape,
+    op,
+    targetBodyId,
+    faceWarning,
+  );
+});

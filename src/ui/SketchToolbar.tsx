@@ -48,7 +48,7 @@ import '../solid/chamferTool';
 import '../solid/shellTool';
 import '../solid/scaleTool';
 import '../solid/draftTool';
-import '../solid/boxTool';
+import '../plugins/registry';
 import '../solid/sphereTool';
 import '../solid/cylinderTool';
 import '../solid/torusTool';

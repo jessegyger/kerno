@@ -473,8 +473,33 @@ export function lastSolidBodyId(doc: DocumentModel): string | null {
   for (let i = 0; i < limit; i++) {
     const feature = doc.features[i];
     if (!feature || feature.suppressed) continue;
-    if (feature.type === 'solid.box') body = 'body_main';
-    else if (
+    if (feature.type === 'solid.box') {
+      if (feature.params.corner === undefined && feature.params.plane === undefined) {
+        body = 'body_main';
+      } else if (typeof feature.params.body === 'string' && feature.params.body) {
+        body = feature.params.body;
+      } else if (!feature.params.operation || feature.params.operation === 'new_body') {
+        body = `body_${feature.id}`;
+      }
+    } else if (
+      feature.type === 'solid.cylinder' ||
+      feature.type === 'solid.sphere' ||
+      feature.type === 'solid.torus' ||
+      feature.type === 'solid.pipe' ||
+      feature.type === 'solid.coil' ||
+      feature.type === 'solid.sweep' ||
+      feature.type === 'plugin.feature'
+    ) {
+      const op =
+        feature.type === 'plugin.feature' && feature.params.values && typeof feature.params.values === 'object'
+          ? (feature.params.values as Record<string, unknown>).operation
+          : feature.params.operation;
+      if (typeof feature.params.body === 'string' && feature.params.body) {
+        body = feature.params.body;
+      } else if (!op || op === 'new_body') {
+        body = `body_${feature.id}`;
+      }
+    } else if (
       (feature.type === 'solid.extrude' ||
         feature.type === 'solid.revolve' ||
         feature.type === 'solid.loft' ||

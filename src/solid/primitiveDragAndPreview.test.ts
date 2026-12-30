@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ToolGestureHost } from '../sketch/gesture';
-import { boxGesture } from './boxGesture';
-import { useBoxStore } from './boxSession';
+import { pluginGesture } from '../plugins/pluginGesture';
+import '../plugins/registry';
+import { usePluginToolStore } from '../plugins/session';
 import { cylinderGesture } from './cylinderGesture';
 import { useCylinderStore } from './cylinderSession';
 import { createPrimitivePreviewMaterial } from '../viewport/primitivePreviewStyle';
@@ -45,7 +46,7 @@ const XY_PLANE = {
 
 describe('Primitive preview material, arrow draw order, and press-drag-release footprint', () => {
   afterEach(() => {
-    useBoxStore.getState().close();
+    usePluginToolStore.getState().close();
     useCylinderStore.getState().close();
   });
 
@@ -87,43 +88,38 @@ describe('Primitive preview material, arrow draw order, and press-drag-release f
   });
 
   it('confirms Box footprint on S Pen drag-release while keeping click-click working', () => {
-    useBoxStore.setState({
-      active: true,
-      step: 'pick-corner1',
-      plane: XY_PLANE,
-      corner: null,
-      cornerUv: null,
-    });
+    usePluginToolStore.getState().open('box');
+    usePluginToolStore.getState().pickPlane(XY_PLANE, null);
 
-    // Click without dragging stays in pick-corner2 so click-click still works.
-    boxGesture.pointerDown!(
+    // Click without dragging enters footprint mode so click-click still works.
+    pluginGesture.pointerDown!(
       { clientX: 100, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'pen', pointerId: 1 },
       mockPlaneHost([0, 0, 0]),
     );
-    expect(useBoxStore.getState().step).toBe('pick-corner2');
-    boxGesture.pointerUp!(
+    expect(usePluginToolStore.getState().pickMode?.kind).toBe('footprint');
+    pluginGesture.pointerUp!(
       { clientX: 101, clientY: 101, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'pen', pointerId: 1 },
       mockPlaneHost([0, 0, 0]),
     );
-    expect(useBoxStore.getState().step).toBe('pick-corner2');
+    expect(usePluginToolStore.getState().pickMode?.kind).toBe('footprint');
 
-    // Reset to pick-corner1 and drag >= 8px -> release immediately confirms into 3D size step!
-    useBoxStore.setState({ step: 'pick-corner1', corner: null, cornerUv: null });
-    boxGesture.pointerDown!(
+    // Reset to point pick and drag >= 8px -> release immediately confirms into 3D size step!
+    usePluginToolStore.getState().clearPoint('corner');
+    pluginGesture.pointerDown!(
       { clientX: 100, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'pen', pointerId: 2 },
       mockPlaneHost([0, 0, 0]),
     );
-    boxGesture.pointerMove!(
+    pluginGesture.pointerMove!(
       { clientX: 180, clientY: 160, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'pen', pointerId: 2 },
       mockPlaneHost([30, 20, 0]),
     );
-    boxGesture.pointerUp!(
+    pluginGesture.pointerUp!(
       { clientX: 180, clientY: 160, shiftKey: false, ctrlKey: false, metaKey: false, pointerType: 'pen', pointerId: 2 },
       mockPlaneHost([30, 20, 0]),
     );
-    expect(useBoxStore.getState().step).toBe('size');
-    expect(useBoxStore.getState().length).toContain('30');
-    expect(useBoxStore.getState().width).toContain('20');
+    expect(usePluginToolStore.getState().pickMode).toBeNull();
+    expect(String(usePluginToolStore.getState().values.length)).toContain('30');
+    expect(String(usePluginToolStore.getState().values.width)).toContain('20');
   });
 
   it('confirms Cylinder diameter on S Pen drag-release while keeping click-click working', () => {

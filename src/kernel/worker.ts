@@ -28,6 +28,8 @@ import {
   regenerateDocument,
 } from './regen';
 import { ensureSketchSolver } from '../sketch/solver';
+import { syncWorkerPlugins } from '../plugins/pluginEval';
+import type { WorkerPluginPayload } from '../plugins/types';
 import { bodyPrintUpAxis } from '../print/printProfiles';
 import {
   applyMeshFeaturesToSolids,
@@ -175,6 +177,11 @@ export interface WorkerSetTessQualityRequest {
   quality: ResolvedTessQuality;
 }
 
+export interface WorkerSyncPluginsRequest {
+  type: 'SYNC_PLUGINS';
+  plugins: WorkerPluginPayload[];
+}
+
 export type WorkerRequest =
   | WorkerRegenRequest
   | WorkerProbeRequest
@@ -186,7 +193,8 @@ export type WorkerRequest =
   | WorkerRefineRegionRequest
   | WorkerFindMaxFilletRequest
   | WorkerPreviewFacePullRequest
-  | WorkerSetTessQualityRequest;
+  | WorkerSetTessQualityRequest
+  | WorkerSyncPluginsRequest;
 
 export interface WorkerRegenResponse {
   type: 'REGEN_RESULT';
@@ -793,6 +801,11 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
   if (data.type === 'SET_TESS_QUALITY') {
     adapter.setTessQuality(data.quality);
+    return;
+  }
+
+  if (data.type === 'SYNC_PLUGINS') {
+    syncWorkerPlugins(data.plugins);
     return;
   }
 

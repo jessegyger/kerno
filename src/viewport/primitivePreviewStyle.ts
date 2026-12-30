@@ -113,3 +113,73 @@ export function attachPrimitivePreviewEdges(
   edges.renderOrder = 7;
   mesh.add(edges);
 }
+
+/**
+ * Unified vibrant red Cut preview shell + crisp red & x-ray edges matching Extrude Cut
+ * (`#e03e36` translucent volume, `#ff5247` crisp edges, `#ff6b61` x-ray edges).
+ */
+export function buildUnifiedCutPreviewGroup(
+  geom: THREE.BufferGeometry,
+  thresholdAngle = 25,
+): THREE.Group {
+  const root = new THREE.Group();
+
+  const frontMat = new THREE.MeshStandardMaterial({
+    color: '#e03e36',
+    roughness: 0.35,
+    metalness: 0.05,
+    side: THREE.FrontSide,
+    transparent: true,
+    opacity: 0.34,
+    depthTest: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const frontMesh = new THREE.Mesh(geom, frontMat);
+  frontMesh.renderOrder = 140;
+  frontMesh.raycast = () => null;
+  frontMesh.userData = { sharedGeometry: true };
+  root.add(frontMesh);
+
+  const xrayMat = new THREE.MeshBasicMaterial({
+    color: '#e03e36',
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.14,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const xrayMesh = new THREE.Mesh(geom, xrayMat);
+  xrayMesh.renderOrder = 141;
+  xrayMesh.raycast = () => null;
+  xrayMesh.userData = { sharedGeometry: true };
+  root.add(xrayMesh);
+
+  const edgeGeom = new THREE.EdgesGeometry(geom, thresholdAngle);
+  const edges = new THREE.LineSegments(
+    edgeGeom,
+    new THREE.LineBasicMaterial({ color: '#ff5247', transparent: false, opacity: 1 }),
+  );
+  edges.renderOrder = 142;
+  edges.raycast = () => null;
+  root.add(edges);
+
+  const xrayEdges = new THREE.LineSegments(
+    edgeGeom,
+    new THREE.LineBasicMaterial({
+      color: '#ff6b61',
+      transparent: true,
+      opacity: 0.45,
+      depthTest: false,
+      depthWrite: false,
+    }),
+  );
+  xrayEdges.renderOrder = 143;
+  xrayEdges.raycast = () => null;
+  xrayEdges.userData = { sharedGeometry: true };
+  root.add(xrayEdges);
+
+  return root;
+}

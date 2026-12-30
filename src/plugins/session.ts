@@ -1,0 +1,861 @@
+/**
+ * Generic interactive session for any declarative Kerno plugin (`src/plugins/session.ts`).
+ *
+ * Supports Kerno's full native multi-step placement workflow:
+ *   1. `plane` input -> Origin XY/XZ/YZ 3D cards, construction planes, or solid faces
+ *   2. `point` input -> on-plane point pick with Origin/vertex snapping & crosshair cursor
+ *   3. `size` -> live 3D B-Rep preview + multi-axis 3D drag arrows (`x`, `y`, `normal`)
+ */
+import { create } from 'zustand';
+import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
+import { useDocumentStore } from '../core/commands/store';
+import type { DocumentModel, FeatureNode } from '../core/document/types';
+import {
+  parameterContext,
+  toExpression,
+  userLengthMm,
+  type ExpressionInput,
+} from '../core/expressions/parameters';
+import type { TopoRef } from '../core/naming/topoRef';
+import { useKernelStore } from '../kernel/client';
+import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
+import { PLUGIN_PREVIEW_ID } from '../solid/filletPreview';
+import { clearHeldPrimitivePreview, holdPrimitivePreview } from '../solid/primitivePreviewHold';
+import type { PrimitivePlane } from '../solid/sphere';
+import type { SphereHoverCenter, SphereHoverPlane } from '../solid/sphereSession';
+import { formatUserLength } from '../core/expressions/units';
+import { requestDragFocus } from '../ui/dragInput';
+import './command';
+import {
+  fastPreviewOverlapsAnySolid,
+  fastPreviewTouchesAnySolid,
+  tryBuildFastPluginPreview,
+} from './fastPreview';
+import { defaultPluginInputValues } from './loader';
+import type {
+  KernoPluginDef,
+  PluginFaceValue,
+  PluginLengthInputDef,
+  PluginPlaneValue,
+  PluginPointValue,
+  PluginVec3,
+} from './types';
+
+const PREVIEW_FEATURE_ID = PLUGIN_PREVIEW_ID;
+
+/** Lookup callback registered by `src/plugins/registry.ts` to avoid circular imports. */
+let pluginDefLookup: (id: string) => KernoPluginDef | null = () => null;
+
+export function setPluginDefLookup(fn: (id: string) => KernoPluginDef | null): void {
+  pluginDefLookup = fn;
+}
+
+export type PluginPickMode =
+  | { kind: 'plane'; inputId: string }
+  | { kind: 'point'; inputId: string; planeInputId?: string }
+  | { kind: 'footprint'; pointInputId: string; planeInputId?: string; xInputId: string; yInputId: string }
+  | { kind: 'face'; inputId: string }
+  | null;
+
+export interface PluginToolState {
+  active: boolean;
+  pluginId: string | null;
+  editingId: string | null;
+  values: Record<string, unknown>;
+  pickMode: PluginPickMode;
+  hoverPlane: SphereHoverPlane | null;
+  hoverPoint: SphereHoverCenter | null;
+  showOriginPicker: boolean;
+  operationChosen: boolean;
+  /** Which gizmo-bound length input is currently active (receives click-a-face distance snap). */
+  activeGizmoInputId: string | null;
+  error: string | null;
+
+  open: (pluginId: string) => void;
+  edit: (feature: FeatureNode) => void;
+  close: () => void;
+  setValue: (inputId: string, value: unknown, source?: 'type' | 'drag') => void;
+  setActiveGizmoInputId: (inputId: string | null) => void;
+  setHoverPlane: (hover: SphereHoverPlane | null) => void;
+  setHoverPoint: (hover: SphereHoverCenter | null) => void;
+  startPickingPlane: (inputId: string) => void;
+  pickPlane: (plane: PrimitivePlane, faceRef?: TopoRef | null) => void;
+  clearPlane: (inputId: string) => void;
+  startPickingPoint: (inputId: string, planeInputId?: string) => void;
+  pickPoint: (uv: [number, number], point: PluginVec3) => void;
+  previewFootprint: (xMm: number, yMm: number) => void;
+  confirmFootprint: (xMm?: number, yMm?: number) => void;
+  clearPoint: (inputId: string) => void;
+  startPickingFace: (inputId: string) => void;
+  pickFace: (face: PluginFaceValue) => void;
+  clearFace: (inputId: string) => void;
+  commit: () => boolean;
+}
+
+export function getActivePluginDef(
+  state: Pick<PluginToolState, 'active' | 'pluginId'>,
+): KernoPluginDef | null {
+  if (!state.active || !state.pluginId) return null;
+  return pluginDefLookup(state.pluginId);
+}
+
+export function getPluginGizmoArrowInputs(def: KernoPluginDef | null): PluginLengthInputDef[] {
+  if (!def) return [];
+  const out: PluginLengthInputDef[] = [];
+  for (const inp of def.inputs) {
+    if (inp.type === 'length' && inp.gizmo) out.push(inp);
+  }
+  return out;
+}
+
+export function parsePluginLengthMm(raw: unknown): number | null {
+  const text = String(raw ?? '').trim();
+  if (!text) return null;
+  try {
+    const doc = useDocumentStore.getState().document;
+    const mm = userLengthMm(text, parameterContext(doc));
+    return Number.isFinite(mm) ? mm : null;
+  } catch {
+    return null;
+  }
+}
+
+export function activePluginPlane(
+  def: KernoPluginDef,
+  values: Record<string, unknown>,
+  planeInputId?: string,
+): PluginPlaneValue | null {
+  if (planeInputId) {
+    const p = values[planeInputId] as PluginPlaneValue | null | undefined;
+    if (p && Array.isArray(p.origin) && Array.isArray(p.normal)) return p;
+  }
+  for (const inp of def.inputs) {
+    if (inp.type === 'plane') {
+      const p = values[inp.id] as PluginPlaneValue | null | undefined;
+      if (p && Array.isArray(p.origin) && Array.isArray(p.normal)) return p;
+    }
+  }
+  return null;
+}
+
+export function activePluginGizmoFrame(
+  def: KernoPluginDef,
+  values: Record<string, unknown>,
+): { origin: PluginVec3; x: PluginVec3; y: PluginVec3; normal: PluginVec3 } {
+  const plane = activePluginPlane(def, values);
+  let pointVal: PluginPointValue | null = null;
+  for (const inp of def.inputs) {
+    if (inp.type === 'point') {
+      const pt = values[inp.id] as PluginPointValue | null | undefined;
+      if (pt && Array.isArray(pt.point)) {
+        pointVal = pt;
+        break;
+      }
+    }
+  }
+  if (plane) {
+    return {
+      origin: pointVal ? pointVal.point : plane.origin,
+      x: plane.x,
+      y: plane.y,
+      normal: plane.normal,
+    };
+  }
+  for (const inp of def.inputs) {
+    if (inp.type === 'face') {
+      const f = values[inp.id] as PluginFaceValue | null | undefined;
+      if (f && Array.isArray(f.origin) && Array.isArray(f.normal)) {
+        return { origin: f.origin, x: f.x, y: f.y, normal: f.normal };
+      }
+    }
+  }
+  return { origin: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], normal: [0, 0, 1] };
+}
+
+function nextRequiredPickMode(
+  def: KernoPluginDef,
+  values: Record<string, unknown>,
+): PluginPickMode {
+  for (const inp of def.inputs) {
+    if (inp.type === 'plane' && !inp.optional && !values[inp.id]) {
+      return { kind: 'plane', inputId: inp.id };
+    }
+    if (inp.type === 'point' && !inp.optional && !values[inp.id]) {
+      return { kind: 'point', inputId: inp.id, planeInputId: inp.on };
+    }
+    if (inp.type === 'face' && !inp.optional && !values[inp.id]) {
+      return { kind: 'face', inputId: inp.id };
+    }
+  }
+  return null;
+}
+
+function serializePluginValues(
+  def: KernoPluginDef,
+  values: Record<string, unknown>,
+): { stored: Record<string, unknown>; faceRefs: Record<string, TopoRef> } {
+  const stored: Record<string, unknown> = {};
+  const faceRefs: Record<string, TopoRef> = {};
+  for (const inp of def.inputs) {
+    const raw = values[inp.id];
+    if (inp.type === 'length') {
+      stored[inp.id] = toExpression(String(raw ?? inp.default ?? '20'), 'length');
+    } else if (inp.type === 'angle') {
+      stored[inp.id] = toExpression(String(raw ?? inp.default ?? '0'), 'angle');
+    } else if (inp.type === 'face') {
+      const f = raw as PluginFaceValue | null | undefined;
+      if (f) {
+        stored[inp.id] = {
+          bodyId: f.bodyId,
+          faceName: f.faceName,
+          origin: f.origin,
+          normal: f.normal,
+          x: f.x,
+          y: f.y,
+        };
+        if (f.faceRef) faceRefs[inp.id] = f.faceRef;
+      } else {
+        stored[inp.id] = null;
+      }
+    } else if (inp.type === 'plane') {
+      const p = raw as PluginPlaneValue | null | undefined;
+      if (p) {
+        stored[inp.id] = {
+          kind: p.kind,
+          ...(p.datum ? { datum: p.datum } : {}),
+          ...(p.constructionId ? { constructionId: p.constructionId } : {}),
+          ...(p.body ? { body: p.body } : {}),
+          ...(p.faceName ? { faceName: p.faceName } : {}),
+          origin: p.origin,
+          x: p.x,
+          y: p.y,
+          normal: p.normal,
+        };
+        if (p.faceRef) faceRefs[inp.id] = p.faceRef;
+      } else {
+        stored[inp.id] = null;
+      }
+    } else if (inp.type === 'point') {
+      const pt = raw as PluginPointValue | null | undefined;
+      stored[inp.id] = pt ? { point: pt.point, uv: pt.uv } : null;
+    } else {
+      stored[inp.id] = raw;
+    }
+  }
+  return { stored, faceRefs };
+}
+
+function hydrateValuesFromFeature(
+  def: KernoPluginDef,
+  feature: FeatureNode,
+): Record<string, unknown> {
+  const defaults = defaultPluginInputValues(def);
+  const saved =
+    feature.params.values && typeof feature.params.values === 'object'
+      ? (feature.params.values as Record<string, unknown>)
+      : {};
+  const out: Record<string, unknown> = { ...defaults };
+  for (const inp of def.inputs) {
+    const raw = saved[inp.id];
+    if (raw === undefined) continue;
+    if (inp.type === 'length' || inp.type === 'angle') {
+      if (typeof raw === 'object' && raw !== null && 'expr' in raw) {
+        out[inp.id] = String((raw as { expr: string }).expr);
+      } else {
+        out[inp.id] = String(raw);
+      }
+    } else if (inp.type === 'face' || inp.type === 'plane') {
+      const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+      const refEntry = feature.refs[`face:${inp.id}`];
+      const faceRef =
+        refEntry && !Array.isArray(refEntry) && refEntry.kind === 'topo'
+          ? (refEntry as TopoRef)
+          : undefined;
+      out[inp.id] = obj ? { ...obj, ...(faceRef ? { faceRef } : {}) } : null;
+    } else {
+      out[inp.id] = raw;
+    }
+  }
+  return out;
+}
+
+function buildPreviewDoc(
+  doc: DocumentModel,
+  def: KernoPluginDef,
+  values: Record<string, unknown>,
+  editingId: string | null,
+): DocumentModel | null {
+  for (const inp of def.inputs) {
+    if ((inp.type === 'face' || inp.type === 'plane' || inp.type === 'point') && !inp.optional && !values[inp.id]) {
+      return null;
+    }
+  }
+  const { stored, faceRefs } = serializePluginValues(def, values);
+  const refs: Record<string, TopoRef> = {};
+  for (const [k, ref] of Object.entries(faceRefs)) {
+    refs[`face:${k}`] = ref;
+  }
+  const previewFeature: FeatureNode = {
+    id: editingId ?? PREVIEW_FEATURE_ID,
+    type: 'plugin.feature',
+    typeVersion: 1,
+    name: def.name,
+    suppressed: false,
+    params: {
+      pluginId: def.id,
+      pluginVersion: def.version ?? '1.0.0',
+      pluginName: def.name,
+      values: stored,
+    },
+    refs,
+    status: 'ok',
+  };
+
+  const limit =
+    doc.rollbackIndex !== null && doc.rollbackIndex !== undefined
+      ? Math.min(doc.rollbackIndex, doc.features.length)
+      : doc.features.length;
+  const prefix = doc.features.slice(0, limit).filter((f) => f.id !== editingId);
+  return {
+    ...doc,
+    features: [...prefix, previewFeature],
+    rollbackIndex: null,
+  };
+}
+
+let previewTimer: ReturnType<typeof setTimeout> | null = null;
+
+function schedulePluginPreview(): void {
+  if (previewTimer) clearTimeout(previewTimer);
+  const stateNow = usePluginToolStore.getState();
+  const defNow = getActivePluginDef(stateNow);
+  if (!defNow || stateNow.pickMode !== null) {
+    useKernelStore.getState().clearPreview();
+    return;
+  }
+  const docNow = useDocumentStore.getState().document;
+  // If the plugin can render via 120 FPS main-thread Three.js primitives, skip the WASM worker!
+  if (tryBuildFastPluginPreview(defNow, stateNow.values, docNow) !== null) {
+    useKernelStore.getState().clearPreview();
+    return;
+  }
+  previewTimer = setTimeout(() => {
+    previewTimer = null;
+    const state = usePluginToolStore.getState();
+    const def = getActivePluginDef(state);
+    if (!def || state.pickMode !== null) return;
+    const doc = useDocumentStore.getState().document;
+    const previewDoc = buildPreviewDoc(doc, def, state.values, state.editingId);
+    if (previewDoc) {
+      useKernelStore.getState().regeneratePreview(previewDoc);
+    } else {
+      useKernelStore.getState().clearPreview();
+    }
+  }, 45);
+}
+
+function maybeAutoOperation(
+  def: KernoPluginDef,
+  values: Record<string, unknown>,
+  operationChosen: boolean,
+): Record<string, unknown> {
+  if (operationChosen) return values;
+  const opInput = def.inputs.find(
+    (i) =>
+      i.id === 'operation' &&
+      i.type === 'select' &&
+      i.options.some((o) => o.value === 'cut') &&
+      i.options.some((o) => o.value === 'new_body'),
+  );
+  if (!opInput || opInput.type !== 'select') return values;
+  const hasJoin = opInput.options.some((o) => o.value === 'join');
+  const solids = useKernelStore.getState().solids;
+  if (solids.length === 0) return values;
+  const doc = useDocumentStore.getState().document;
+  const fastScene = tryBuildFastPluginPreview(def, values, doc);
+  if (!fastScene) return values;
+  const overlaps = fastPreviewOverlapsAnySolid(fastScene, solids);
+  let desired: string;
+  if (overlaps) {
+    desired = 'cut';
+  } else if (hasJoin && fastPreviewTouchesAnySolid(fastScene, solids)) {
+    desired = 'join';
+  } else {
+    desired = 'new_body';
+  }
+  if (values.operation === desired) return values;
+  return { ...values, operation: desired };
+}
+
+function formatSnappedLength(mm: number): string {
+  if (!Number.isFinite(mm)) return '0';
+  const clean4 = Math.round(mm * 1e4) / 1e4;
+  if (Math.abs(mm - clean4) < 1e-7) return formatUserLength(clean4);
+  // Preserve 1e-7 mm precision for snapped geometry so coplanar faces stay well within
+  // SMLib's 1e-6 mm merge tolerance and never leave a micro-step seam on Join!
+  const exact = Math.round(mm * 1e7) / 1e7;
+  return Object.is(exact, -0) ? '0' : String(exact);
+}
+
+export const usePluginToolStore = create<PluginToolState>((set, get) => ({
+  active: false,
+  pluginId: null,
+  editingId: null,
+  values: {},
+  pickMode: null,
+  hoverPlane: null,
+  hoverPoint: null,
+  showOriginPicker: false,
+  operationChosen: false,
+  activeGizmoInputId: null,
+  error: null,
+
+  open: (pluginId) => {
+    const def = pluginDefLookup(pluginId);
+    if (!def) return;
+    if (get().active) get().close();
+    clearHeldPrimitivePreview('plugin');
+    activateTool('pluginTool');
+    const values = defaultPluginInputValues(def);
+    const pickMode = nextRequiredPickMode(def, values);
+    const defaultGizmo = getPluginGizmoArrowInputs(def).find((i) => i.gizmo === 'normal' || i.gizmo === 'arrow') ?? getPluginGizmoArrowInputs(def)[0] ?? null;
+    set({
+      active: true,
+      pluginId: def.id,
+      editingId: null,
+      values,
+      pickMode,
+      hoverPlane: null,
+      hoverPoint: null,
+      showOriginPicker: pickMode?.kind === 'plane',
+      operationChosen: false,
+      activeGizmoInputId: defaultGizmo?.id ?? null,
+      error: null,
+    });
+    schedulePluginPreview();
+  },
+
+  edit: (feature) => {
+    let pluginId = typeof feature.params.pluginId === 'string' ? feature.params.pluginId : '';
+    if (!pluginId && feature.type === 'solid.box') pluginId = 'box';
+    if (pluginId === 'sample-box') pluginId = 'box';
+    const def = pluginDefLookup(pluginId);
+    if (!def) return;
+    if (get().active) get().close();
+    clearHeldPrimitivePreview('plugin');
+    activateTool('pluginTool');
+    useKernelStore.getState().holdSolidsForEdit();
+    rollBeforeFeature(feature.id);
+    const values =
+      feature.type === 'solid.box'
+        ? {
+            plane: feature.params.plane ?? {
+              kind: 'datum',
+              datum: 'xy',
+              origin: [0, 0, 0],
+              x: [1, 0, 0],
+              y: [0, 1, 0],
+              normal: [0, 0, 1],
+            },
+            corner: {
+              point: Array.isArray(feature.params.corner) ? feature.params.corner : [0, 0, 0],
+              uv: Array.isArray(feature.params.cornerUv) ? feature.params.cornerUv : [0, 0],
+            },
+            length:
+              typeof feature.params.length === 'object' && feature.params.length !== null && 'expr' in feature.params.length
+                ? String((feature.params.length as { expr: string }).expr)
+                : String(feature.params.length ?? '40'),
+            width:
+              typeof feature.params.width === 'object' && feature.params.width !== null && 'expr' in feature.params.width
+                ? String((feature.params.width as { expr: string }).expr)
+                : String(feature.params.width ?? '40'),
+            height:
+              typeof feature.params.height === 'object' && feature.params.height !== null && 'expr' in feature.params.height
+                ? String((feature.params.height as { expr: string }).expr)
+                : String(feature.params.height ?? '40'),
+            operation: String(feature.params.operation ?? 'new_body'),
+          }
+        : hydrateValuesFromFeature(def, feature);
+    const defaultGizmo = getPluginGizmoArrowInputs(def).find((i) => i.gizmo === 'normal' || i.gizmo === 'arrow') ?? getPluginGizmoArrowInputs(def)[0] ?? null;
+    set({
+      active: true,
+      pluginId: def.id,
+      editingId: feature.id,
+      values,
+      pickMode: null,
+      hoverPlane: null,
+      hoverPoint: null,
+      showOriginPicker: false,
+      operationChosen: true,
+      activeGizmoInputId: defaultGizmo?.id ?? null,
+      error: null,
+    });
+    schedulePluginPreview();
+  },
+
+  close: () => {
+    if (previewTimer) {
+      clearTimeout(previewTimer);
+      previewTimer = null;
+    }
+    const editing = get().editingId;
+    clearHeldPrimitivePreview('plugin');
+    useKernelStore.getState().clearPreview();
+    set({
+      active: false,
+      pluginId: null,
+      editingId: null,
+      values: {},
+      pickMode: null,
+      hoverPlane: null,
+      hoverPoint: null,
+      showOriginPicker: false,
+      activeGizmoInputId: null,
+      error: null,
+    });
+    deactivateTool('pluginTool');
+    if (editing) resumeFeatureTip();
+  },
+
+  setValue: (inputId, value, source) => {
+    const state = get();
+    const def = getActivePluginDef(state);
+    const nextOpChosen = inputId === 'operation' ? true : state.operationChosen;
+    let nextValues: Record<string, unknown> = { ...state.values, [inputId]: value };
+    if (def && inputId !== 'operation' && state.pickMode === null) {
+      nextValues = maybeAutoOperation(def, nextValues, nextOpChosen);
+    }
+    set({
+      values: nextValues,
+      operationChosen: nextOpChosen,
+      ...(source === 'drag' ? { activeGizmoInputId: inputId } : {}),
+      error: null,
+    });
+    if (source === 'drag') {
+      requestDragFocus(`plugin-${inputId}`);
+    }
+    schedulePluginPreview();
+  },
+
+  setActiveGizmoInputId: (activeGizmoInputId) => set({ activeGizmoInputId }),
+
+  setHoverPlane: (hoverPlane) => set({ hoverPlane }),
+  setHoverPoint: (hoverPoint) => set({ hoverPoint }),
+
+  startPickingPlane: (inputId) => {
+    set({
+      pickMode: { kind: 'plane', inputId },
+      hoverPlane: null,
+      hoverPoint: null,
+      showOriginPicker: true,
+      error: null,
+    });
+  },
+
+  pickPlane: (plane, faceRef) => {
+    const state = get();
+    const def = getActivePluginDef(state);
+    if (!def || state.pickMode?.kind !== 'plane') return;
+    const planeInputId = state.pickMode.inputId;
+    const val: PluginPlaneValue = {
+      kind: plane.kind,
+      ...(plane.datum ? { datum: plane.datum } : {}),
+      ...(plane.constructionId ? { constructionId: plane.constructionId } : {}),
+      ...(plane.body ? { body: plane.body } : {}),
+      ...(plane.faceName ? { faceName: plane.faceName } : {}),
+      origin: plane.origin,
+      x: plane.x,
+      y: plane.y,
+      normal: plane.normal,
+      ...(faceRef ? { faceRef } : {}),
+    };
+    // Clear any point inputs that depend on this plane so the user places a fresh point on the new plane
+    const nextValues: Record<string, unknown> = { ...state.values, [planeInputId]: val };
+    for (const inp of def.inputs) {
+      if (inp.type === 'point' && (!inp.on || inp.on === planeInputId)) {
+        nextValues[inp.id] = null;
+      }
+    }
+    const nextPick = nextRequiredPickMode(def, nextValues);
+    set({
+      values: nextValues,
+      pickMode: nextPick,
+      hoverPlane: null,
+      hoverPoint: null,
+      showOriginPicker: nextPick?.kind === 'plane',
+      error: null,
+    });
+    schedulePluginPreview();
+  },
+
+  clearPlane: (inputId) => {
+    const state = get();
+    const def = getActivePluginDef(state);
+    const nextValues: Record<string, unknown> = { ...state.values, [inputId]: null };
+    if (def) {
+      for (const inp of def.inputs) {
+        if (inp.type === 'point' && (!inp.on || inp.on === inputId)) {
+          nextValues[inp.id] = null;
+        }
+      }
+    }
+    set({
+      values: nextValues,
+      pickMode: { kind: 'plane', inputId },
+      hoverPlane: null,
+      hoverPoint: null,
+      showOriginPicker: true,
+      error: null,
+    });
+    schedulePluginPreview();
+  },
+
+  startPickingPoint: (inputId, planeInputId) => {
+    set({
+      pickMode: { kind: 'point', inputId, planeInputId },
+      hoverPlane: null,
+      hoverPoint: null,
+      showOriginPicker: false,
+      error: null,
+    });
+  },
+
+  pickPoint: (uv, point) => {
+    const state = get();
+    const def = getActivePluginDef(state);
+    if (!def || state.pickMode?.kind !== 'point') return;
+    const pointInputId = state.pickMode.inputId;
+    const pointDef = def.inputs.find((i) => i.id === pointInputId && i.type === 'point');
+    const nextValues: Record<string, unknown> = {
+      ...state.values,
+      [pointInputId]: { point, uv } satisfies PluginPointValue,
+    };
+    if (pointDef && pointDef.type === 'point' && pointDef.footprint) {
+      // Zero out x/y while entering footprint drag so it never flashes the default +40x+40
+      // box in the opposite quadrant before the pointer moves.
+      nextValues[pointDef.footprint.x] = '0';
+      nextValues[pointDef.footprint.y] = '0';
+      set({
+        values: nextValues,
+        pickMode: {
+          kind: 'footprint',
+          pointInputId,
+          planeInputId: pointDef.on,
+          xInputId: pointDef.footprint.x,
+          yInputId: pointDef.footprint.y,
+        },
+        hoverPoint: null,
+        showOriginPicker: false,
+        error: null,
+      });
+      useKernelStore.getState().clearPreview();
+      return;
+    }
+    const nextPick = nextRequiredPickMode(def, nextValues);
+    const resolvedValues =
+      nextPick === null ? maybeAutoOperation(def, nextValues, state.operationChosen) : nextValues;
+    set({
+      values: resolvedValues,
+      pickMode: nextPick,
+      hoverPoint: null,
+      showOriginPicker: nextPick?.kind === 'plane',
+      error: null,
+    });
+    schedulePluginPreview();
+  },
+
+  previewFootprint: (xMm, yMm) => {
+    const state = get();
+    if (state.pickMode?.kind !== 'footprint') return;
+    const { xInputId, yInputId } = state.pickMode;
+    set((s) => ({
+      values: {
+        ...s.values,
+        [xInputId]: formatSnappedLength(xMm),
+        [yInputId]: formatSnappedLength(yMm),
+      },
+      error: null,
+    }));
+  },
+
+  confirmFootprint: (xMm, yMm) => {
+    const state = get();
+    const def = getActivePluginDef(state);
+    if (!def || state.pickMode?.kind !== 'footprint') return;
+    const { xInputId, yInputId } = state.pickMode;
+    const nextValues: Record<string, unknown> = { ...state.values };
+    const xDef = def.inputs.find((i) => i.id === xInputId);
+    const yDef = def.inputs.find((i) => i.id === yInputId);
+    const fallbackX = xDef && 'default' in xDef ? String(xDef.default ?? '40') : '40';
+    const fallbackY = yDef && 'default' in yDef ? String(yDef.default ?? '40') : '40';
+    if (typeof xMm === 'number' && Number.isFinite(xMm) && Math.abs(xMm) > 1e-4) {
+      nextValues[xInputId] = formatSnappedLength(xMm);
+    } else if (!(Math.abs(parsePluginLengthMm(nextValues[xInputId]) ?? 0) > 1e-4)) {
+      nextValues[xInputId] = fallbackX;
+    }
+    if (typeof yMm === 'number' && Number.isFinite(yMm) && Math.abs(yMm) > 1e-4) {
+      nextValues[yInputId] = formatSnappedLength(yMm);
+    } else if (!(Math.abs(parsePluginLengthMm(nextValues[yInputId]) ?? 0) > 1e-4)) {
+      nextValues[yInputId] = fallbackY;
+    }
+    const nextPick = nextRequiredPickMode(def, nextValues);
+    const resolvedValues =
+      nextPick === null ? maybeAutoOperation(def, nextValues, state.operationChosen) : nextValues;
+    set({
+      values: resolvedValues,
+      pickMode: nextPick,
+      hoverPoint: null,
+      showOriginPicker: nextPick?.kind === 'plane',
+      error: null,
+    });
+    schedulePluginPreview();
+  },
+
+  clearPoint: (inputId) => {
+    const state = get();
+    const def = getActivePluginDef(state);
+    const inp = def?.inputs.find((i) => i.id === inputId && i.type === 'point');
+    const planeInputId = inp && inp.type === 'point' ? inp.on : undefined;
+    set((s) => ({
+      values: { ...s.values, [inputId]: null },
+      pickMode: { kind: 'point', inputId, planeInputId },
+      hoverPoint: null,
+      showOriginPicker: false,
+      error: null,
+    }));
+    schedulePluginPreview();
+  },
+
+  startPickingFace: (inputId) => {
+    set((s) => ({
+      pickMode:
+        s.pickMode?.kind === 'face' && s.pickMode.inputId === inputId
+          ? null
+          : { kind: 'face', inputId },
+      hoverPlane: null,
+      hoverPoint: null,
+      showOriginPicker: false,
+      error: null,
+    }));
+  },
+
+  pickFace: (face) => {
+    const state = get();
+    const def = getActivePluginDef(state);
+    if (!def || state.pickMode?.kind !== 'face') return;
+    const nextValues = { ...state.values, [state.pickMode.inputId]: face };
+    const nextPick = nextRequiredPickMode(def, nextValues);
+    set({
+      values: nextValues,
+      pickMode: nextPick,
+      showOriginPicker: nextPick?.kind === 'plane',
+      error: null,
+    });
+    schedulePluginPreview();
+  },
+
+  clearFace: (inputId) => {
+    set((s) => ({
+      values: { ...s.values, [inputId]: null },
+      error: null,
+    }));
+    schedulePluginPreview();
+  },
+
+  commit: () => {
+    const state = get();
+    const def = getActivePluginDef(state);
+    if (!def) return false;
+
+    const doc = useDocumentStore.getState().document;
+    const ctx = parameterContext(doc);
+
+    for (const inp of def.inputs) {
+      const raw = state.values[inp.id];
+      if ((inp.type === 'face' || inp.type === 'plane' || inp.type === 'point') && !inp.optional && !raw) {
+        set({ error: `Pick ${inp.label} first.` });
+        return false;
+      }
+      if (inp.type === 'length') {
+        try {
+          const mm = userLengthMm(String(raw ?? inp.default ?? '20') as ExpressionInput, ctx);
+          if (!Number.isFinite(mm)) throw new Error('invalid');
+          if (inp.min !== undefined && mm < inp.min) {
+            set({ error: `${inp.label} must be at least ${inp.min} mm.` });
+            return false;
+          }
+        } catch {
+          set({ error: `Invalid expression for "${inp.label}".` });
+          return false;
+        }
+      }
+    }
+
+    const { stored, faceRefs } = serializePluginValues(def, state.values);
+    const editingId = state.editingId;
+
+    if (previewTimer) {
+      clearTimeout(previewTimer);
+      previewTimer = null;
+    }
+
+    useKernelStore.getState().holdPreview();
+    holdPrimitivePreview('plugin');
+
+    if (editingId) {
+      resumeFeatureTip();
+      const refs: Record<string, TopoRef> = {};
+      for (const [k, ref] of Object.entries(faceRefs)) {
+        refs[`face:${k}`] = ref;
+      }
+      useDocumentStore.getState().dispatch({
+        type: 'feature.update',
+        version: 1,
+        params: {
+          featureId: editingId,
+          params: {
+            pluginId: def.id,
+            pluginVersion: def.version ?? '1.0.0',
+            pluginName: def.name,
+            values: stored,
+          },
+          refs,
+        },
+      });
+    } else {
+      useDocumentStore.getState().dispatch({
+        type: 'plugin.feature',
+        version: 1,
+        params: {
+          pluginId: def.id,
+          pluginVersion: def.version ?? '1.0.0',
+          pluginName: def.name,
+          values: stored,
+          ...(Object.keys(faceRefs).length > 0 ? { faceRefs } : {}),
+        },
+      });
+    }
+
+    set({
+      active: false,
+      pluginId: null,
+      editingId: null,
+      values: {},
+      pickMode: null,
+      hoverPlane: null,
+      hoverPoint: null,
+      showOriginPicker: false,
+      activeGizmoInputId: null,
+      error: null,
+    });
+    deactivateTool('pluginTool');
+    return true;
+  },
+}));
+
+registerToolSession({
+  id: 'pluginTool',
+  section: 'Primitives',
+  isActive: () => usePluginToolStore.getState().active,
+  close: () => usePluginToolStore.getState().close(),
+});
