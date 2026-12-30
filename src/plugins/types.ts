@@ -12,7 +12,9 @@ export type PluginPathValue = PipePathSpec;
 
 export interface PluginVisibleWhen {
   inputId: string;
-  equals: string | boolean | number;
+  equals?: string | boolean | number;
+  /** Show when the referenced input has a non-empty / truthy value (e.g. an optional face was picked). */
+  truthy?: boolean;
 }
 
 export type PluginBooleanOp = 'new_body' | 'join' | 'cut' | 'intersect' | 'replace' | 'replaceBodies';
@@ -68,7 +70,12 @@ export type PluginGizmoAxis =
   | 'path-radius'
   | 'path-wall'
   | 'path-start'
-  | 'path-end';
+  | 'path-end'
+  | 'scale-factor'
+  | 'scale-distance'
+  | 'scale-sx'
+  | 'scale-sy'
+  | 'scale-sz';
 
 export interface PluginLengthInputDef {
   id: string;
@@ -461,6 +468,12 @@ export interface PluginBuildApi {
     },
     plane: PluginPlaneValue | null | undefined,
     options?: { operation?: 'join' | 'newBody'; halfMode?: boolean; halfSide?: 1 | -1 },
+  ): PluginBuildOutput;
+  /** Scale one or more existing solid bodies uniformly or non-uniformly about center, origin, or a custom 3D point. */
+  scaleBodies(
+    targets: readonly PluginBodyValue[] | PluginBodyValue | null | undefined,
+    factor: number | PluginVec3,
+    options?: { anchor?: 'center' | 'origin' | PluginVec3 },
   ): PluginBuildOutput;
   /** Active design Print Profile info (or `null` if none assigned). */
   readonly printProfile: PluginPrintProfileInfo | null;

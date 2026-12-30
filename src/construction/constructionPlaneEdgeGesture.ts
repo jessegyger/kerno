@@ -12,7 +12,7 @@ import { useExtrudeStore } from '../solid/session';
 import { useFilletStore } from '../solid/filletSession';
 import { useHoleStore } from '../solid/holeSession';
 import { useLoftStore } from '../solid/loftSession';
-import { useMirrorStore } from '../solid/mirrorSession';
+import { usePluginToolStore } from '../plugins/session';
 import { usePatternCircStore } from '../solid/patternCircSession';
 import { usePatternPathStore } from '../solid/patternPathSession';
 import { usePatternRectStore } from '../solid/patternRectSession';
@@ -87,7 +87,7 @@ function planeEdgeAllowed(): boolean {
     useFilletStore.getState().active ||
     useChamferStore.getState().active ||
     useCombineStore.getState().active ||
-    useMirrorStore.getState().active ||
+    usePluginToolStore.getState().active ||
     usePatternRectStore.getState().active ||
     usePatternCircStore.getState().active ||
     usePatternPathStore.getState().active ||

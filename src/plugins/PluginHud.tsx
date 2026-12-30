@@ -8,7 +8,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useDocumentStore } from '../core/commands/store';
 import { formatUserLength } from '../core/expressions/units';
-import { checkBedFit, resolveToolPrintContext } from '../print/printToolMath';
+import { checkBedFit, orientedSolidSpans, resolveToolPrintContext } from '../print/printToolMath';
+import { useKernelStore } from '../kernel/client';
 import { formatSketchMm } from '../sketch/snaps';
 import type { CircleMode } from '../sketch/circle';
 import { CircleModeIcon } from '../ui/LineToolHud';
@@ -88,34 +89,81 @@ function PluginNumberStepper({
   input,
   value,
   category,
+  inputRef,
   onChange,
 }: {
   input: PluginNumberInputDef;
   value: number;
   category: HudCategory;
+  inputRef?: (el: HTMLInputElement | null) => void;
   onChange: (next: number) => void;
 }) {
   const layout = useHudLayout();
   const [draft, setDraft] = useState(String(value));
   const [focused, setFocused] = useState(false);
+  const localInputRef = useRef<HTMLInputElement | null>(null);
+  const lastTypedValRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!focused) setDraft(String(value));
+    // Sync external updates (e.g. 3D arrow drags!) even while the input is focused
+    // for drag-to-type — only skip overwriting when the user is mid-typing the same number (e.g. "0.").
+    if (focused && lastTypedValRef.current !== null && Math.abs(lastTypedValRef.current - value) < 1e-9) {
+      return;
+    }
+    lastTypedValRef.current = null;
+    setDraft(String(value));
+    if (focused && localInputRef.current) {
+      const el = localInputRef.current;
+      requestAnimationFrame(() => {
+        if (document.activeElement === el) el.select();
+      });
+    }
   }, [value, focused]);
 
   const step = input.step ?? (input.integer ? 1 : 0.5);
+  const axisDotColor =
+    input.gizmo === 'scale-sx'
+      ? '#ef4444'
+      : input.gizmo === 'scale-sy'
+        ? '#22c55e'
+        : input.gizmo === 'scale-sz'
+          ? '#3b82f6'
+          : null;
+  const isScaleFactor =
+    input.gizmo === 'scale-factor' ||
+    input.gizmo === 'scale-sx' ||
+    input.gizmo === 'scale-sy' ||
+    input.gizmo === 'scale-sz';
 
   const clampAndApply = (raw: number) => {
     let next = input.integer ? Math.round(raw) : roundStepValue(raw, step);
     if (input.min !== undefined) next = Math.max(input.min, next);
     if (input.max !== undefined) next = Math.min(input.max, next);
+    lastTypedValRef.current = null;
     onChange(next);
     setDraft(String(next));
   };
 
   return (
     <div style={{ ...adaptiveFieldBoxStyle(category, focused, layout), paddingRight: 2 }}>
+      {axisDotColor ? (
+        <span
+          aria-hidden="true"
+          style={{
+            width: 6,
+            height: 6,
+            borderRadius: '50%',
+            background: axisDotColor,
+            flexShrink: 0,
+            marginLeft: 2,
+          }}
+        />
+      ) : null}
       <input
+        ref={(el) => {
+          localInputRef.current = el;
+          inputRef?.(el);
+        }}
         type="text"
         inputMode="decimal"
         value={draft}
@@ -125,6 +173,7 @@ function PluginNumberStepper({
         }}
         onBlur={() => {
           setFocused(false);
+          lastTypedValRef.current = null;
           const n = Number.parseFloat(draft.replace(',', '.'));
           if (Number.isFinite(n)) clampAndApply(n);
           else setDraft(String(value));
@@ -137,11 +186,13 @@ function PluginNumberStepper({
             let next = input.integer ? Math.round(n) : n;
             if (input.min !== undefined) next = Math.max(input.min, next);
             if (input.max !== undefined) next = Math.min(input.max, next);
+            lastTypedValRef.current = next;
             onChange(next);
           }
         }}
-        style={adaptiveInputStyle(layout, 58)}
+        style={adaptiveInputStyle(layout, 54)}
       />
+      {isScaleFactor ? <span style={{ ...hudUnitStyle, paddingRight: 2 }}>×</span> : null}
       <div
         style={{
           display: 'flex',
@@ -283,61 +334,125 @@ function PluginHudBody({
   const hudCategory: HudCategory = pluginHudCategory(def);
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [hotField, setHotField] = useState<string | null>(null);
+  const previewSolids = useKernelStore((s) => s.previewSolids);
+  const solids = useKernelStore((s) => s.solids);
 
   const bedCheck = useMemo(() => {
     if (pickMode !== null) return null;
     const ctx = resolveToolPrintContext(doc, null);
     if (!ctx) return null;
     const scene = tryBuildFastPluginPreview(def, values, doc);
-    if (!scene) return null;
-    const p = scene.primitive;
-    let dx = 0, dy = 0, dz = 0;
-    if (p.kind === 'box') {
-      dx = p.length; dy = p.width; dz = p.height;
-    } else if (p.kind === 'cylinder') {
-      dx = p.diameter; dy = p.diameter; dz = p.height;
-    } else if (p.kind === 'sphere') {
-      dx = p.diameter; dy = p.diameter; dz = p.diameter;
-    } else if (p.kind === 'torus') {
-      dx = p.diameter + p.thickness; dy = dx; dz = p.thickness;
-    } else if (p.kind === 'coil') {
-      dx = p.diameter + p.sectionSize; dy = dx; dz = Math.abs(p.height) + p.sectionSize;
-    } else if (p.kind === 'mesh') {
-      dx = Math.max(0, p.bbox.max[0] - p.bbox.min[0]);
-      dy = Math.max(0, p.bbox.max[1] - p.bbox.min[1]);
-      dz = Math.max(0, p.bbox.max[2] - p.bbox.min[2]);
-    } else {
-      let minX = Infinity, minY = Infinity, minZ = Infinity;
-      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-      for (const pt of p.path.points) {
-        if (pt[0] < minX) minX = pt[0];
-        if (pt[1] < minY) minY = pt[1];
-        if (pt[2] < minZ) minZ = pt[2];
-        if (pt[0] > maxX) maxX = pt[0];
-        if (pt[1] > maxY) maxY = pt[1];
-        if (pt[2] > maxZ) maxZ = pt[2];
+    if (scene) {
+      const p = scene.primitive;
+      if (p.kind === 'scale-transform') {
+        for (const bid of p.bodyIds) {
+          const baseSolid = solids.find((s) => s.bodyId === bid);
+          if (!baseSolid) continue;
+          const bodyCtx = resolveToolPrintContext(doc, bid) ?? ctx;
+          const spans = orientedSolidSpans(baseSolid.faces, bodyCtx.upAxis);
+          if (!spans) continue;
+          const check = checkBedFit(spans.spanX * p.sx, spans.spanY * p.sy, spans.spanZ * p.sz, bodyCtx.profile);
+          if (!check.fits) return check;
+        }
+        return null;
       }
-      if (Number.isFinite(minX)) {
-        dx = (maxX - minX) + p.sectionSize;
-        dy = (maxY - minY) + p.sectionSize;
-        dz = (maxZ - minZ) + p.sectionSize;
+      let dx = 0, dy = 0, dz = 0;
+      if (p.kind === 'box') {
+        dx = p.length; dy = p.width; dz = p.height;
+      } else if (p.kind === 'cylinder') {
+        dx = p.diameter; dy = p.diameter; dz = p.height;
+      } else if (p.kind === 'sphere') {
+        dx = p.diameter; dy = p.diameter; dz = p.diameter;
+      } else if (p.kind === 'torus') {
+        dx = p.diameter + p.thickness; dy = dx; dz = p.thickness;
+      } else if (p.kind === 'coil') {
+        dx = p.diameter + p.sectionSize; dy = dx; dz = Math.abs(p.height) + p.sectionSize;
+      } else if (p.kind === 'mesh') {
+        dx = Math.max(0, p.bbox.max[0] - p.bbox.min[0]);
+        dy = Math.max(0, p.bbox.max[1] - p.bbox.min[1]);
+        dz = Math.max(0, p.bbox.max[2] - p.bbox.min[2]);
+      } else {
+        let minX = Infinity, minY = Infinity, minZ = Infinity;
+        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        for (const pt of p.path.points) {
+          if (pt[0] < minX) minX = pt[0];
+          if (pt[1] < minY) minY = pt[1];
+          if (pt[2] < minZ) minZ = pt[2];
+          if (pt[0] > maxX) maxX = pt[0];
+          if (pt[1] > maxY) maxY = pt[1];
+          if (pt[2] > maxZ) maxZ = pt[2];
+        }
+        if (Number.isFinite(minX)) {
+          dx = (maxX - minX) + p.sectionSize;
+          dy = (maxY - minY) + p.sectionSize;
+          dz = (maxZ - minZ) + p.sectionSize;
+        }
+      }
+      if (dx <= 0 && dy <= 0 && dz <= 0) return null;
+      const check = checkBedFit(dx, dy, dz, ctx.profile);
+      return check.fits ? null : check;
+    }
+
+    // Kernel-preview plugins (Mirror, Scale, Shell, custom B-Rep plugins):
+    // check every preview solid against the active body/document Print Profile!
+    if (previewSolids && previewSolids.length > 0) {
+      for (const s of previewSolids) {
+        const bodyCtx = resolveToolPrintContext(doc, s.bodyId) ?? ctx;
+        const spans = orientedSolidSpans(s.faces, bodyCtx.upAxis);
+        if (!spans) continue;
+        const check = checkBedFit(spans.spanX, spans.spanY, spans.spanZ, bodyCtx.profile);
+        if (!check.fits) return check;
       }
     }
-    if (dx <= 0 && dy <= 0 && dz <= 0) return null;
-    const check = checkBedFit(dx, dy, dz, ctx.profile);
-    return check.fits ? null : check;
-  }, [def, values, doc, pickMode]);
+    return null;
+  }, [def, values, doc, pickMode, previewSolids, solids]);
+
+  const isCondVisible = (inp: PluginInputDef): boolean => {
+    if (!('visibleWhen' in inp) || !inp.visibleWhen) return true;
+    const val = values[inp.visibleWhen.inputId];
+    if (inp.visibleWhen.truthy) return Boolean(val);
+    return val === inp.visibleWhen.equals;
+  };
+
+  const canSetBedMax = useMemo(() => {
+    for (const inp of def.inputs) {
+      if (!isCondVisible(inp)) continue;
+      if (inp.type === 'length' && inp.gizmo && inp.gizmo !== 'scale-distance') return true;
+      if (
+        inp.type === 'number' &&
+        (inp.gizmo === 'scale-factor' || inp.gizmo === 'scale-sx' || inp.gizmo === 'scale-sy' || inp.gizmo === 'scale-sz')
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }, [def, values]);
 
   const handleSetBedMax = () => {
     if (!bedCheck) return;
     for (const inp of def.inputs) {
-      if (inp.type !== 'length' || !inp.gizmo) continue;
-      const cur = parsePluginLengthMm(values[inp.id]);
-      if (cur === null) continue;
-      const limit =
-        inp.gizmo === 'x' ? bedCheck.matchedBedX : inp.gizmo === 'y' ? bedCheck.matchedBedY : bedCheck.bedZ;
-      if (Math.abs(cur) > limit) {
-        setValue(inp.id, formatUserLength((cur < 0 ? -1 : 1) * limit));
+      if (!isCondVisible(inp)) continue;
+      if (inp.type === 'length' && inp.gizmo && inp.gizmo !== 'scale-distance') {
+        const cur = parsePluginLengthMm(values[inp.id]);
+        if (cur === null) continue;
+        const limit =
+          inp.gizmo === 'x' ? bedCheck.matchedBedX : inp.gizmo === 'y' ? bedCheck.matchedBedY : bedCheck.bedZ;
+        if (Math.abs(cur) > limit) {
+          setValue(inp.id, formatUserLength((cur < 0 ? -1 : 1) * limit));
+        }
+      } else if (inp.type === 'number' && inp.gizmo === 'scale-factor') {
+        const cur = Number(values[inp.id] ?? 1) || 1;
+        const next = Math.max(0.01, Math.floor(cur * bedCheck.maxUniformScale * 1000) / 1000);
+        setValue(inp.id, next);
+      } else if (inp.type === 'number' && inp.gizmo === 'scale-sx' && bedCheck.overflowX > 0.05 && bedCheck.spanX > 1e-6) {
+        const cur = Number(values[inp.id] ?? 1) || 1;
+        setValue(inp.id, Math.max(0.01, Math.floor(cur * (bedCheck.matchedBedX / bedCheck.spanX) * 1000) / 1000));
+      } else if (inp.type === 'number' && inp.gizmo === 'scale-sy' && bedCheck.overflowY > 0.05 && bedCheck.spanY > 1e-6) {
+        const cur = Number(values[inp.id] ?? 1) || 1;
+        setValue(inp.id, Math.max(0.01, Math.floor(cur * (bedCheck.matchedBedY / bedCheck.spanY) * 1000) / 1000));
+      } else if (inp.type === 'number' && inp.gizmo === 'scale-sz' && bedCheck.overflowZ > 0.05 && bedCheck.spanZ > 1e-6) {
+        const cur = Number(values[inp.id] ?? 1) || 1;
+        setValue(inp.id, Math.max(0.01, Math.floor(cur * (bedCheck.bedZ / bedCheck.spanZ) * 1000) / 1000));
       }
     }
   };
@@ -345,7 +460,7 @@ function PluginHudBody({
   useEffect(() => {
     const unsubs: (() => void)[] = [];
     for (const inp of def.inputs) {
-      if ((inp.type === 'length' || inp.type === 'angle') && inp.gizmo) {
+      if ((inp.type === 'length' || inp.type === 'angle' || inp.type === 'number') && inp.gizmo) {
         unsubs.push(
           bindDraggedInput(`plugin-${inp.id}`, () => inputRefs.current[inp.id] ?? null),
         );
@@ -359,7 +474,9 @@ function PluginHudBody({
   const isInputVisible = (i: PluginInputDef, depth = 0): boolean => {
     if (depth > 4) return true;
     if ('visibleWhen' in i && i.visibleWhen) {
-      if (values[i.visibleWhen.inputId] !== i.visibleWhen.equals) return false;
+      const val = values[i.visibleWhen.inputId];
+      const ok = i.visibleWhen.truthy ? Boolean(val) : val === i.visibleWhen.equals;
+      if (!ok) return false;
       const parent = def.inputs.find((p) => p.id === i.visibleWhen!.inputId);
       if (parent && !isInputVisible(parent, depth + 1)) return false;
     }
@@ -538,6 +655,9 @@ function PluginHudBody({
               input={inp}
               value={Number.isFinite(num) ? num : inp.default}
               category={hudCategory}
+              inputRef={(el) => {
+                inputRefs.current[inp.id] = el;
+              }}
               onChange={(next) => setValue(inp.id, next)}
             />
           </HudField>
@@ -1008,7 +1128,9 @@ function PluginHudBody({
                 const has = Boolean(pt);
                 const isActive = pickMode?.kind === 'point' && pickMode.inputId === inp.id;
                 const ptText = pt
-                  ? `${formatSketchMm(pt.uv[0])}, ${formatSketchMm(pt.uv[1])}`
+                  ? inp.type === 'point' && !inp.on
+                    ? `${formatSketchMm(pt.point[0])}, ${formatSketchMm(pt.point[1])}, ${formatSketchMm(pt.point[2])}`
+                    : `${formatSketchMm(pt.uv[0])}, ${formatSketchMm(pt.uv[1])}`
                   : inp.label;
                 return (
                   <span
@@ -1209,7 +1331,7 @@ function PluginHudBody({
         </HudSection>
       ) : null}
 
-      <BedOverflowBanner check={bedCheck} onSetMax={handleSetBedMax} />
+      <BedOverflowBanner check={bedCheck} onSetMax={canSetBedMax ? handleSetBedMax : null} />
 
       {(() => {
         const canOk =

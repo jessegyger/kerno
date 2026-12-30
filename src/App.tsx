@@ -30,7 +30,6 @@ import { RevolveHud } from './ui/RevolveHud';
 import { LoftHud } from './ui/LoftHud';
 import { FilletHud } from './ui/FilletHud';
 import { ChamferHud } from './ui/ChamferHud';
-import { ScaleHud } from './ui/ScaleHud';
 import { DraftHud } from './ui/DraftHud';
 import { PluginHud } from './plugins/PluginHud';
 import { usePluginStore } from './plugins/registry';
@@ -38,7 +37,6 @@ import { SweepHud } from './ui/SweepHud';
 import { HoleHud } from './ui/HoleHud';
 import { ThreadHud } from './ui/ThreadHud';
 import { CombineHud } from './ui/CombineHud';
-import { MirrorHud } from './ui/MirrorHud';
 import { PatternRectHud } from './ui/PatternRectHud';
 import { PatternCircHud } from './ui/PatternCircHud';
 import { PatternPathHud } from './ui/PatternPathHud';
@@ -116,12 +114,10 @@ import './solid/revolveTool';
 import './solid/loftTool';
 import './solid/filletTool';
 import './solid/chamferTool';
-import './solid/scaleTool';
 import './solid/draftTool';
 import './solid/holeTool';
 import './solid/combineTool';
 import './solid/combineKeys';
-import './solid/mirrorTool';
 import './solid/patternRectTool';
 import './solid/patternCircTool';
 import './solid/patternPathTool';
@@ -775,14 +771,12 @@ export const App: React.FC = () => {
       <LoftHud />
       <FilletHud />
       <ChamferHud />
-      <ScaleHud />
       <DraftHud />
       <PluginHud />
       <SweepHud />
       <HoleHud />
       <ThreadHud />
       <CombineHud />
-      <MirrorHud />
       <PatternRectHud />
       <PatternCircHud />
       <PatternPathHud />

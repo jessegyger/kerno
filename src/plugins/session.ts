@@ -89,7 +89,7 @@ export interface PluginToolState {
   active: boolean;
   pluginId: string | null;
   editingId: string | null;
-  editingLegacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | 'solid.mirror' | null;
+  editingLegacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | 'solid.mirror' | 'solid.scale' | null;
   values: Record<string, unknown>;
   pickMode: PluginPickMode;
   circleMode: PluginCircleDrawMode;
@@ -187,12 +187,14 @@ export function getPluginGizmoArrowInputs(
   const out: (PluginLengthInputDef | PluginNumberInputDef)[] = [];
   for (const inp of def.inputs) {
     if ((inp.type === 'length' || inp.type === 'number') && inp.gizmo) {
-      if (values && inp.visibleWhen && values[inp.visibleWhen.inputId] !== inp.visibleWhen.equals) {
-        continue;
-      }
+      if (values && !isPluginInputVisible(inp, values)) continue;
       out.push(inp);
     }
   }
+  // When a Reference Face distance arrow (`scale-distance`) is active, show only that arrow
+  // instead of overlapping with the default bounding-box scale arrows.
+  const distArrow = out.find((i) => i.gizmo === 'scale-distance');
+  if (distArrow) return [distArrow];
   return out;
 }
 
@@ -203,9 +205,7 @@ export function getPluginAngleGizmoInput(
   if (!def) return null;
   for (const inp of def.inputs) {
     if (inp.type === 'angle' && inp.gizmo === 'angle') {
-      if (values && inp.visibleWhen && values[inp.visibleWhen.inputId] !== inp.visibleWhen.equals) {
-        continue;
-      }
+      if (values && !isPluginInputVisible(inp, values)) continue;
       return inp;
     }
   }
@@ -273,9 +273,61 @@ export function isPluginInputVisible(
   values: Record<string, unknown>,
 ): boolean {
   if ('visibleWhen' in inp && inp.visibleWhen) {
-    return values[inp.visibleWhen.inputId] === inp.visibleWhen.equals;
+    const val = values[inp.visibleWhen.inputId];
+    if (inp.visibleWhen.truthy) return Boolean(val);
+    return val === inp.visibleWhen.equals;
   }
   return true;
+}
+
+export function pluginScaleBodiesBoxAndAnchor(
+  values: Record<string, unknown>,
+  solids: readonly { bodyId?: string; faces: readonly { positions: Float32Array }[] }[],
+): {
+  min: [number, number, number];
+  max: [number, number, number];
+  anchor: [number, number, number];
+} | null {
+  const rawBodies = Array.isArray(values.bodies)
+    ? (values.bodies as Array<{ bodyId?: string } | string>)
+    : [];
+  const bodyIds = rawBodies
+    .map((b) => (typeof b === 'string' ? b : b?.bodyId ?? ''))
+    .filter(Boolean);
+  if (bodyIds.length === 0) return null;
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  let found = false;
+  for (const s of solids) {
+    if (!s.bodyId || !bodyIds.includes(s.bodyId)) continue;
+    for (const face of s.faces) {
+      const pos = face.positions;
+      for (let i = 0; i + 2 < pos.length; i += 3) {
+        const x = pos[i]!;
+        const y = pos[i + 1]!;
+        const z = pos[i + 2]!;
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (z < minZ) minZ = z;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+        if (z > maxZ) maxZ = z;
+        found = true;
+      }
+    }
+  }
+  if (!found) return null;
+  const anchorMode = String(values.anchor ?? 'center');
+  const ptVal = values.point as PluginPointValue | null | undefined;
+  let anchor: [number, number, number];
+  if (anchorMode === 'origin') {
+    anchor = [0, 0, 0];
+  } else if (anchorMode === 'point' && ptVal && Array.isArray(ptVal.point)) {
+    anchor = ptVal.point;
+  } else {
+    anchor = [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5];
+  }
+  return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ], anchor };
 }
 
 export function bodyValueForSolidId(bodyId: string): PluginBodyValue {
@@ -747,7 +799,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
 
   edit: (feature) => {
     let pluginId = typeof feature.params.pluginId === 'string' ? feature.params.pluginId : '';
-    let legacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | 'solid.mirror' | null = null;
+    let legacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | 'solid.mirror' | 'solid.scale' | null = null;
     if (!pluginId && feature.type === 'solid.box') {
       pluginId = 'box';
       legacyType = 'solid.box';
@@ -775,6 +827,9 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     } else if (!pluginId && feature.type === 'solid.mirror') {
       pluginId = 'mirror';
       legacyType = 'solid.mirror';
+    } else if (!pluginId && feature.type === 'solid.scale') {
+      pluginId = 'scale';
+      legacyType = 'solid.scale';
     }
     if (pluginId === 'sample-box') pluginId = 'box';
     const def = pluginDefLookup(pluginId);
@@ -1007,6 +1062,30 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
                             operation: feature.params.operation === 'newBody' ? 'newBody' : 'join',
                           };
                         })()
+                    : legacyType === 'solid.scale'
+                      ? (() => {
+                          const rawBodies = Array.isArray(feature.params.bodies)
+                            ? (feature.params.bodies as string[]).filter((s) => typeof s === 'string' && s)
+                            : [];
+                          const rawPt = Array.isArray(feature.params.point) && feature.params.point.length === 3
+                            ? (feature.params.point as PluginVec3)
+                            : null;
+                          const numVal = (raw: unknown, fb: number) => {
+                            const s = exprStr(raw, String(fb));
+                            const n = Number.parseFloat(s);
+                            return Number.isFinite(n) && n > 0 ? n : fb;
+                          };
+                          return {
+                            mode: feature.params.mode === 'nonUniform' ? 'nonUniform' : 'uniform',
+                            bodies: rawBodies.map((bid) => bodyValueForSolidId(bid)),
+                            anchor: feature.params.anchor === 'origin' ? 'origin' : feature.params.anchor === 'point' ? 'point' : 'center',
+                            point: rawPt ? { point: rawPt, uv: [0, 0] as [number, number] } : null,
+                            factor: numVal(feature.params.factor, 1),
+                            sx: numVal(feature.params.sx, 1),
+                            sy: numVal(feature.params.sy, 1),
+                            sz: numVal(feature.params.sz, 1),
+                          };
+                        })()
                     : hydrateValuesFromFeature(def, feature);
     const defaultGizmo = getPluginGizmoArrowInputs(def).find((i) => i.gizmo === 'normal' || i.gizmo === 'arrow') ?? getPluginGizmoArrowInputs(def)[0] ?? null;
     set({
@@ -1073,7 +1152,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
           if (!visible) {
             if (inp.type === 'bodies' || inp.type === 'faces' || inp.type === 'features') {
               nextValues = { ...nextValues, [inp.id]: [] };
-            } else if (inp.type === 'body' || inp.type === 'face') {
+            } else if (inp.type === 'body' || inp.type === 'face' || inp.type === 'point') {
               nextValues = { ...nextValues, [inp.id]: null };
             }
           } else if (inp.type === 'body' && !nextValues[inp.id]) {
@@ -1083,7 +1162,50 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
             }
           }
         }
-        nextPick = nextRequiredPickMode(def, nextValues);
+        // Switching Scale Origin -> Point resets scale to 1 and enters 3D point picking immediately.
+        if (inputId === 'anchor' && value === 'point' && def.inputs.some((i) => i.id === 'point' && i.type === 'point')) {
+          if ('factor' in nextValues) nextValues.factor = 1;
+          if ('sx' in nextValues) nextValues.sx = 1;
+          if ('sy' in nextValues) nextValues.sy = 1;
+          if ('sz' in nextValues) nextValues.sz = 1;
+          if ('deltaDistance' in nextValues) nextValues.deltaDistance = '0';
+          nextPick = { kind: 'point', inputId: 'point' };
+        } else {
+          nextPick = nextRequiredPickMode(def, nextValues);
+        }
+      }
+
+      // Keep Scale `deltaDistance` and `factor` / `sx` / `sy` / `sz` synchronized when `refFace` is picked.
+      const refFaceVal = nextValues.refFace as PluginFaceValue | null | undefined;
+      if (refFaceVal && Array.isArray(refFaceVal.origin) && Array.isArray(refFaceVal.normal)) {
+        const boxAnchor = pluginScaleBodiesBoxAndAnchor(nextValues, useKernelStore.getState().solids);
+        if (boxAnchor) {
+          const baseDist =
+            (refFaceVal.origin[0] - boxAnchor.anchor[0]) * refFaceVal.normal[0] +
+            (refFaceVal.origin[1] - boxAnchor.anchor[1]) * refFaceVal.normal[1] +
+            (refFaceVal.origin[2] - boxAnchor.anchor[2]) * refFaceVal.normal[2];
+          if (Math.abs(baseDist) > 1e-4) {
+            const domAxis: 'sx' | 'sy' | 'sz' =
+              Math.abs(refFaceVal.normal[0]) >= Math.abs(refFaceVal.normal[1]) &&
+              Math.abs(refFaceVal.normal[0]) >= Math.abs(refFaceVal.normal[2])
+                ? 'sx'
+                : Math.abs(refFaceVal.normal[1]) >= Math.abs(refFaceVal.normal[2])
+                  ? 'sy'
+                  : 'sz';
+            if (inputId === 'deltaDistance') {
+              const delta = parsePluginLengthMm(value) ?? 0;
+              const nextFactor = Math.max(0.01, Math.round(((baseDist + delta) / baseDist) * 10000) / 10000);
+              if (nextValues.mode === 'nonUniform') {
+                nextValues[domAxis] = nextFactor;
+              } else {
+                nextValues.factor = nextFactor;
+              }
+            } else if (inputId === 'factor' || inputId === domAxis) {
+              const f = Math.max(0.01, Number(value) || 1);
+              nextValues.deltaDistance = formatSnappedLength(baseDist * (f - 1));
+            }
+          }
+        }
       }
       if (inputId !== 'operation' && nextPick === null) {
         nextValues = maybeAutoOperation(def, nextValues, nextOpChosen);
@@ -1626,7 +1748,28 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     const state = get();
     const def = getActivePluginDef(state);
     if (!def || state.pickMode?.kind !== 'face') return;
-    const nextValues = { ...state.values, [state.pickMode.inputId]: face };
+    const inputId = state.pickMode.inputId;
+    const nextValues: Record<string, unknown> = { ...state.values, [inputId]: face };
+    // For Scale Reference Face: preserve current visual scale by initializing `deltaDistance`.
+    if (inputId === 'refFace' && 'deltaDistance' in nextValues) {
+      const boxAnchor = pluginScaleBodiesBoxAndAnchor(nextValues, useKernelStore.getState().solids);
+      if (boxAnchor) {
+        const baseDist =
+          (face.origin[0] - boxAnchor.anchor[0]) * face.normal[0] +
+          (face.origin[1] - boxAnchor.anchor[1]) * face.normal[1] +
+          (face.origin[2] - boxAnchor.anchor[2]) * face.normal[2];
+        const curFactor =
+          nextValues.mode === 'nonUniform'
+            ? Math.abs(face.normal[0]) >= Math.abs(face.normal[1]) &&
+              Math.abs(face.normal[0]) >= Math.abs(face.normal[2])
+              ? Number(nextValues.sx ?? 1) || 1
+              : Math.abs(face.normal[1]) >= Math.abs(face.normal[2])
+                ? Number(nextValues.sy ?? 1) || 1
+                : Number(nextValues.sz ?? 1) || 1
+            : Number(nextValues.factor ?? 1) || 1;
+        nextValues.deltaDistance = formatSnappedLength(baseDist * (curFactor - 1));
+      }
+    }
     const nextPick = nextRequiredPickMode(def, nextValues);
     set({
       values: nextValues,
@@ -2195,6 +2338,34 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
             },
           });
         }
+      } else if (state.editingLegacyType === 'solid.scale') {
+        const rawBodies = Array.isArray(state.values.bodies)
+          ? (state.values.bodies as PluginBodyValue[]).map((b) => b.bodyId).filter(Boolean)
+          : [];
+        const anchor =
+          state.values.anchor === 'origin'
+            ? 'origin'
+            : state.values.anchor === 'point'
+              ? 'point'
+              : 'center';
+        const ptVal = state.values.point as PluginPointValue | null | undefined;
+        useDocumentStore.getState().dispatch({
+          type: 'feature.update',
+          version: 1,
+          params: {
+            id: editingId,
+            params: {
+              bodies: rawBodies,
+              mode: state.values.mode === 'nonUniform' ? 'nonUniform' : 'uniform',
+              factor: toExpression(String(state.values.factor ?? '1'), 'scalar'),
+              sx: toExpression(String(state.values.sx ?? '1'), 'scalar'),
+              sy: toExpression(String(state.values.sy ?? '1'), 'scalar'),
+              sz: toExpression(String(state.values.sz ?? '1'), 'scalar'),
+              anchor,
+              ...(anchor === 'point' && ptVal?.point ? { point: ptVal.point } : {}),
+            },
+          },
+        });
       } else if (state.editingLegacyType === 'solid.box') {
         const planeVal = state.values.plane as PluginPlaneValue | null;
         const cornerVal = state.values.corner as PluginPointValue | null;

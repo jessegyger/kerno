@@ -26,8 +26,9 @@ import {
   parseConstructionPlaneBounds,
   resolveDocumentConstructionPlanes,
 } from './planes';
-import { mirrorGesture } from '../solid/mirrorGesture';
-import { useMirrorStore } from '../solid/mirrorSession';
+import { pluginGesture } from '../plugins/pluginGesture';
+import { usePluginToolStore } from '../plugins/session';
+import '../plugins/registry';
 import { sectionAnalysisGesture } from '../solid/sectionAnalysisGesture';
 import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
 import * as THREE from 'three';
@@ -346,14 +347,17 @@ describe('construction planes: offset plane & plane at angle', () => {
       buttons: 0,
     };
 
-    // Mirror plane step hover
-    useMirrorStore.getState().open();
-    useMirrorStore.getState().setPick('plane');
-    mirrorGesture.claimPointerMove?.(ev, makeHost(true));
-    expect(useMirrorStore.getState().hoveredConstructionId).toBe('cp_hover_1');
-    mirrorGesture.claimPointerMove?.(ev, makeHost(false));
-    expect(useMirrorStore.getState().hoveredConstructionId).toBeNull();
-    useMirrorStore.getState().close();
+    // Mirror plane step hover (via built-in Mirror plugin)
+    usePluginToolStore.getState().open('mirror');
+    usePluginToolStore.getState().startPickingPlane('plane');
+    pluginGesture.hoverPointerMove?.(ev, makeHost(true));
+    expect(usePluginToolStore.getState().hoverPlane).toEqual({
+      kind: 'construction',
+      id: 'cp_hover_1',
+    });
+    pluginGesture.hoverPointerMove?.(ev, makeHost(false));
+    expect(usePluginToolStore.getState().hoverPlane).toBeNull();
+    usePluginToolStore.getState().close();
 
     // Section Analysis hover
     useSectionAnalysisStore.getState().open();

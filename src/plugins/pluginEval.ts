@@ -21,6 +21,7 @@ import { BUILTIN_COIL_PLUGIN_ID, BUILTIN_COIL_PLUGIN_SOURCE } from './builtins/c
 import { BUILTIN_CYLINDER_PLUGIN_ID, BUILTIN_CYLINDER_PLUGIN_SOURCE } from './builtins/cylinderPlugin';
 import { BUILTIN_MIRROR_PLUGIN_ID, BUILTIN_MIRROR_PLUGIN_SOURCE } from './builtins/mirrorPlugin';
 import { BUILTIN_PIPE_PLUGIN_ID, BUILTIN_PIPE_PLUGIN_SOURCE } from './builtins/pipePlugin';
+import { BUILTIN_SCALE_PLUGIN_ID, BUILTIN_SCALE_PLUGIN_SOURCE } from './builtins/scalePlugin';
 import { BUILTIN_SHELL_PLUGIN_ID, BUILTIN_SHELL_PLUGIN_SOURCE } from './builtins/shellPlugin';
 import { BUILTIN_SPLIT_BODY_PLUGIN_ID, BUILTIN_SPLIT_BODY_PLUGIN_SOURCE } from './builtins/splitBodyPlugin';
 import { BUILTIN_SPHERE_PLUGIN_ID, BUILTIN_SPHERE_PLUGIN_SOURCE } from './builtins/spherePlugin';
@@ -52,6 +53,7 @@ function ensureBuiltInWorkerPlugins(): void {
     { id: BUILTIN_CYLINDER_PLUGIN_ID, source: BUILTIN_CYLINDER_PLUGIN_SOURCE },
     { id: BUILTIN_MIRROR_PLUGIN_ID, source: BUILTIN_MIRROR_PLUGIN_SOURCE },
     { id: BUILTIN_PIPE_PLUGIN_ID, source: BUILTIN_PIPE_PLUGIN_SOURCE },
+    { id: BUILTIN_SCALE_PLUGIN_ID, source: BUILTIN_SCALE_PLUGIN_SOURCE },
     { id: BUILTIN_SHELL_PLUGIN_ID, source: BUILTIN_SHELL_PLUGIN_SOURCE },
     { id: BUILTIN_SPLIT_BODY_PLUGIN_ID, source: BUILTIN_SPLIT_BODY_PLUGIN_SOURCE },
     { id: BUILTIN_SPHERE_PLUGIN_ID, source: BUILTIN_SPHERE_PLUGIN_SOURCE },
@@ -235,6 +237,15 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
   let firstHostBodyId: string | undefined;
   let faceWarning: string | undefined;
 
+  const isVisible = (inp: KernoPluginDef['inputs'][number]): boolean => {
+    if ('visibleWhen' in inp && inp.visibleWhen) {
+      const val = evaluatedInputs[inp.visibleWhen.inputId];
+      if (inp.visibleWhen.truthy) return Boolean(val);
+      return val === inp.visibleWhen.equals;
+    }
+    return true;
+  };
+
   for (const inp of def.inputs) {
     const raw = rawValues[inp.id];
     switch (inp.type) {
@@ -269,7 +280,7 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
         break;
       case 'face': {
         const resolved = resolveFaceInputValue(adapter, feature, bodies, inp.id, raw);
-        if (!resolved.face && !inp.optional) {
+        if (!resolved.face && !inp.optional && isVisible(inp)) {
           throw new Error(`Select a face for "${inp.label}".`);
         }
         evaluatedInputs[inp.id] = resolved.face;
@@ -416,7 +427,7 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
       case 'point': {
         const stored = raw && typeof raw === 'object' ? (raw as Partial<PluginPointValue>) : null;
         if (!stored) {
-          if (!inp.optional) throw new Error(`Pick a point for "${inp.label}".`);
+          if (!inp.optional && isVisible(inp)) throw new Error(`Pick a point for "${inp.label}".`);
           evaluatedInputs[inp.id] = null;
           break;
         }
@@ -455,7 +466,7 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
       case 'path': {
         const pathVal = raw && typeof raw === 'object' ? (raw as PluginPathValue) : null;
         if (!pathVal || !Array.isArray(pathVal.segments) || pathVal.segments.length === 0) {
-          if (!inp.optional) {
+          if (!inp.optional && isVisible(inp)) {
             throw new Error(`Plugin "${pluginName}" requires "${inp.label}" to be selected.`);
           }
           evaluatedInputs[inp.id] = null;
@@ -1162,6 +1173,54 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
           shape: registerShape({ shape: item.shape, nameTable: item.nameTable }),
           wasSplit: touchedSet.has(item.id),
         })),
+      };
+    },
+
+    scaleBodies(targetsInput, factor, options) {
+      if (!bodies.length) throw new Error('Scale needs at least one solid body.');
+      const targetList = Array.isArray(targetsInput)
+        ? targetsInput
+        : targetsInput && typeof targetsInput === 'object' && 'bodyId' in targetsInput
+          ? [targetsInput]
+          : [];
+      const targetIds: string[] = [];
+      for (const item of targetList) {
+        if (item?.bodyId && !targetIds.includes(item.bodyId)) {
+          targetIds.push(item.bodyId);
+        }
+      }
+      if (targetIds.length === 0) {
+        throw new Error('Select at least one body to scale.');
+      }
+      if (Array.isArray(factor)) {
+        if (!(factor[0] > 1e-4 && factor[1] > 1e-4 && factor[2] > 1e-4)) {
+          throw new Error('Scale X, Y, and Z factors must be greater than zero.');
+        }
+      } else if (!(factor > 1e-4)) {
+        throw new Error('Scale factor must be greater than zero.');
+      }
+      const anchor = options?.anchor ?? 'center';
+      const byId = new Map(bodies.map((b) => [b.bodyId, b]));
+      const replacedTargetIds: string[] = [];
+      const outputBodies: Array<{ bodyId: string; shape: PluginShapeHandle; wasSplit?: boolean }> = [];
+      for (const bid of targetIds) {
+        const host = byId.get(bid);
+        if (!host) continue;
+        const built = adapter.scaleSolid(host.shape, factor, anchor);
+        replacedTargetIds.push(host.bodyId);
+        outputBodies.push({
+          bodyId: host.bodyId,
+          shape: registerShape({ shape: built.shape, nameTable: built.nameTable }),
+          wasSplit: true,
+        });
+      }
+      if (outputBodies.length === 0) {
+        throw new Error('Selected body was not found.');
+      }
+      return {
+        operation: 'replaceBodies',
+        replacedTargetIds,
+        outputBodies,
       };
     },
 

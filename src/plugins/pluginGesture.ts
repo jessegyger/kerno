@@ -15,7 +15,12 @@ import type { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gestur
 import { snapRotationAngle } from '../solid/moveSnap';
 import { closestRatioOnPipePath, pickPipePathUnderPointer } from '../solid/pathPick';
 import { pickBestPlaneUnderPointer, rayPointOnPlane, screenAlong } from '../solid/primitivePick';
-import { getPrimitiveSnapIndicator, pickPrimitiveTangentCurveOnPlane } from '../solid/primitiveSnap';
+import {
+  clearPrimitiveSnapIndicator,
+  getPrimitiveSnapIndicator,
+  pickPrimitiveTangentCurveOnPlane,
+  setPrimitiveSnapIndicator,
+} from '../solid/primitiveSnap';
 import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
 import { arrowUnderPointer, dragDistance, faceFromHit } from '../viewport/pointerMath';
 import {
@@ -27,6 +32,7 @@ import {
   getPluginGizmoArrowInputs,
   isPluginInputVisible,
   parsePluginLengthMm,
+  pluginScaleBodiesBoxAndAnchor,
   usePluginToolStore,
 } from './session';
 import type { PluginFaceValue, PluginPathValue } from './types';
@@ -41,6 +47,7 @@ interface PluginArrowDrag {
   max?: number;
   sign: 1 | -1;
   scale: number;
+  scaleBaseExtent?: number;
   origin: THREE.Vector3;
   direction: THREE.Vector3;
   x: number;
@@ -185,6 +192,73 @@ function rayHitOnPlane(
   return host.raycaster.ray.intersectPlane(mathPlane, hit) ? hit : null;
 }
 
+function pickFreeSpace3DPoint(
+  host: ToolGestureHost,
+): { point: [number, number, number]; uv: [number, number]; snappedOrigin: boolean } | null {
+  const toScreenPx = (pt: THREE.Vector3): [number, number] | null => {
+    const p = pt.clone().project(host.camera);
+    if (p.z < -1 || p.z > 1) return null;
+    return [((p.x + 1) * 0.5) * host.viewWidth, ((1 - p.y) * 0.5) * host.viewHeight];
+  };
+  const pointerPx = toScreenPx(
+    host.raycaster.ray.origin.clone().addScaledVector(host.raycaster.ray.direction, 10),
+  );
+  const faceHit = pickAnySolidFaceUnderPointer(host);
+  const hitPx = faceHit
+    ? toScreenPx(new THREE.Vector3(...faceHit.origin))
+    : pointerPx;
+  let bestPt: [number, number, number] | null = faceHit ? faceHit.origin : null;
+  let bestPxDist = 14;
+  let bestSnapKind: 'endpoint' | 'midpoint' | 'center' | null = null;
+  let snappedOrigin = false;
+
+  if (hitPx) {
+    // 1. Check world origin [0, 0, 0]
+    const origPx = toScreenPx(new THREE.Vector3(0, 0, 0));
+    if (origPx) {
+      const d = Math.hypot(origPx[0] - hitPx[0], origPx[1] - hitPx[1]);
+      if (d < bestPxDist) {
+        bestPxDist = d;
+        bestPt = [0, 0, 0];
+        bestSnapKind = 'center';
+        snappedOrigin = true;
+      }
+    }
+    // 2. Check ALL visible solids' vertices (endpoints) and straight-edge midpoints
+    for (const solid of host.solids ?? []) {
+      for (const edge of solid.edges ?? []) {
+        const pts = edge.points;
+        if (!pts || pts.length < 6) continue;
+        const p0 = new THREE.Vector3(pts[0]!, pts[1]!, pts[2]!);
+        const p1 = new THREE.Vector3(pts[pts.length - 3]!, pts[pts.length - 2]!, pts[pts.length - 1]!);
+        const mid = p0.clone().add(p1).multiplyScalar(0.5);
+        for (const [cand, kind] of [
+          [p0, 'endpoint'],
+          [p1, 'endpoint'],
+          [mid, 'midpoint'],
+        ] as const) {
+          const sp = toScreenPx(cand);
+          if (!sp) continue;
+          const d = Math.hypot(sp[0] - hitPx[0], sp[1] - hitPx[1]);
+          if (d < bestPxDist) {
+            bestPxDist = d;
+            bestPt = [cand.x, cand.y, cand.z];
+            bestSnapKind = kind;
+            snappedOrigin = false;
+          }
+        }
+      }
+    }
+  }
+  if (bestPt && bestSnapKind) {
+    setPrimitiveSnapIndicator({ kind: bestSnapKind, point: bestPt });
+  } else {
+    clearPrimitiveSnapIndicator();
+  }
+  if (!bestPt) return null;
+  return { point: bestPt, uv: [0, 0], snappedOrigin };
+}
+
 function pickAnySolidFaceUnderPointer(host: ToolGestureHost): {
   pickKey: string;
   bodyId: string;
@@ -228,7 +302,8 @@ function pickAnySolidFaceUnderPointer(host: ToolGestureHost): {
 export const pluginGesture: ToolGesture = {
   preemptPointerDown: (event: ToolPointer, host: ToolGestureHost) => {
     const state = usePluginToolStore.getState();
-    if (!state.active || state.pickMode !== null) return false;
+    if (!state.active) return false;
+    if (state.pickMode !== null && state.pickMode.kind !== 'bodies') return false;
     const def = getActivePluginDef(state);
 
     // 1. Check 3D circular angle turner dial first (if active plugin has an angle gizmo)
@@ -275,7 +350,9 @@ export const pluginGesture: ToolGesture = {
     const startVal =
       arrowInput.type === 'number'
         ? Number(state.values[arrowInput.id] ?? arrowInput.default ?? 1)
-        : (parsePluginLengthMm(state.values[arrowInput.id]) ?? 40);
+        : arrowInput.gizmo === 'scale-distance'
+          ? (parsePluginLengthMm(state.values[arrowInput.id]) ?? 0)
+          : (parsePluginLengthMm(state.values[arrowInput.id]) ?? 40);
     const along = screenAlong(hit, host);
     const grabAlong = dragDistance(host.raycaster.ray, hit.origin, hit.direction, host.camera);
     const pathVal =
@@ -284,6 +361,29 @@ export const pluginGesture: ToolGesture = {
       typeof state.values.path === 'object'
         ? (state.values.path as PluginPathValue)
         : null;
+
+    let scaleBaseExtent: number | undefined;
+    if (
+      arrowInput.gizmo === 'scale-factor' ||
+      arrowInput.gizmo === 'scale-sx' ||
+      arrowInput.gizmo === 'scale-sy' ||
+      arrowInput.gizmo === 'scale-sz'
+    ) {
+      const boxAnchor = pluginScaleBodiesBoxAndAnchor(state.values, host.solids ?? []);
+      if (boxAnchor) {
+        const axisIdx =
+          arrowInput.gizmo === 'scale-sx'
+            ? 0
+            : arrowInput.gizmo === 'scale-sy'
+              ? 1
+              : 2;
+        const posDist = boxAnchor.max[axisIdx] - boxAnchor.anchor[axisIdx];
+        const negDist = boxAnchor.anchor[axisIdx] - boxAnchor.min[axisIdx];
+        scaleBaseExtent = Math.max(1, posDist, negDist);
+      } else {
+        scaleBaseExtent = 20;
+      }
+    }
 
     activeDrag = {
       inputId: arrowInput.id,
@@ -300,6 +400,7 @@ export const pluginGesture: ToolGesture = {
         arrowInput.gizmo === 'path-radius'
           ? 2
           : 1,
+      scaleBaseExtent,
       origin: hit.origin.clone(),
       direction: hit.direction.clone(),
       x: event.clientX,
@@ -379,6 +480,20 @@ export const pluginGesture: ToolGesture = {
       const dx = event.clientX - activeDrag.x;
       const dy = event.clientY - activeDrag.y;
       delta = (dx * activeDrag.screenX + dy * activeDrag.screenY) * activeDrag.wpp;
+    }
+    if (activeDrag.gizmo === 'scale-distance') {
+      const nextDelta = Math.round((activeDrag.startVal + delta) * 2) / 2;
+      usePluginToolStore.getState().setValue(activeDrag.inputId, formatExactLength(nextDelta), 'drag');
+      return true;
+    }
+    if (activeDrag.scaleBaseExtent && activeDrag.scaleBaseExtent > 0) {
+      const rawFactor = activeDrag.startVal + delta / activeDrag.scaleBaseExtent;
+      const snappedFactor = Math.max(
+        activeDrag.min ?? 0.01,
+        Math.round(rawFactor * 100) / 100,
+      );
+      usePluginToolStore.getState().setValue(activeDrag.inputId, snappedFactor, 'drag');
+      return true;
     }
     let nextVal = snapHalfMm(activeDrag.startVal + delta * activeDrag.sign * activeDrag.scale);
     if (activeDrag.gizmo === 'path-wall') {
@@ -468,6 +583,11 @@ export const pluginGesture: ToolGesture = {
         }
         state.setHoveredTangentCurve(null);
         const pt = rayPointOnPlane(host, plane);
+        state.setHoverPoint(pt);
+        host.setCursor(pt ? 'crosshair' : 'default');
+      } else if (state.pickMode.kind === 'point' && !state.pickMode.planeInputId) {
+        state.setHoveredTangentCurve(null);
+        const pt = pickFreeSpace3DPoint(host);
         state.setHoverPoint(pt);
         host.setCursor(pt ? 'crosshair' : 'default');
       } else {
@@ -856,6 +976,11 @@ export const pluginGesture: ToolGesture = {
               host.capturePointer?.(event.pointerId);
             }
           }
+        }
+      } else if (!state.pickMode.planeInputId) {
+        const pt = pickFreeSpace3DPoint(host);
+        if (pt) {
+          state.pickPoint(pt.uv, pt.point);
         }
       }
       return true;

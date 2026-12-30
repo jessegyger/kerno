@@ -26,11 +26,9 @@ import '../solid/extrudeTool';
 import '../solid/revolveTool';
 import '../solid/filletTool';
 import '../solid/chamferTool';
-import '../solid/scaleTool';
 import '../solid/draftTool';
 import '../solid/holeTool';
 import '../solid/combineTool';
-import '../solid/mirrorTool';
 import '../solid/patternRectTool';
 import '../solid/patternCircTool';
 import '../solid/moveTool';
@@ -38,7 +36,6 @@ import '../solid/headlessFeatureTools';
 import '../sketch/textTool';
 import '../construction/constructionPlaneTools';
 import { ConstructionMark, SketchMark } from './marks';
-import { isEligibleMirrorFeature, useMirrorStore } from '../solid/mirrorSession';
 import { usePluginToolStore } from '../plugins/session';
 import { FeatureMenu, featureForFace } from './featureMenu';
 import { cssVar } from './theme';
@@ -158,17 +155,17 @@ export const Timeline: React.FC = () => {
   const select = useSelectionStore((s) => s.selectFeature);
   const selectionItems = useSelectionStore((s) => s.items);
   const selectedId = featureIdForSelection(selectionItems, document.features, solids);
-  const mirrorPickingFeatures = useMirrorStore(
-    (s) => s.active && s.type === 'features' && s.pick === 'objects',
-  );
-  const mirrorFeatureIds = useMirrorStore((s) => s.featureIds);
-  const mirrorEditingId = useMirrorStore((s) => s.editingId);
   const pluginPickingFeatures = usePluginToolStore(
     (s) => s.active && s.pickMode?.kind === 'features',
   );
   const pluginPickInputId = usePluginToolStore((s) =>
     s.active && s.pickMode?.kind === 'features' ? s.pickMode.inputId : null,
   );
+  const pluginPickedFeatureIds = usePluginToolStore((s) => {
+    if (!s.active || s.pickMode?.kind !== 'features') return null;
+    const raw = s.values[s.pickMode.inputId];
+    return Array.isArray(raw) ? (raw as string[]) : null;
+  });
   const rowRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
@@ -785,11 +782,8 @@ export const Timeline: React.FC = () => {
         {document.features.map((feature, index) => {
           const rolled = document.rollbackIndex !== null && index >= document.rollbackIndex;
           const hidden = feature.visible === false;
-          const eligibleForMirror =
-            mirrorPickingFeatures &&
-            isEligibleMirrorFeature(feature, index, document.rollbackIndex, mirrorEditingId);
-          const selected = mirrorPickingFeatures
-            ? mirrorFeatureIds.includes(feature.id)
+          const selected = pluginPickingFeatures
+            ? Boolean(pluginPickedFeatureIds?.includes(feature.id))
             : selectedId === feature.id;
           const report = reports.find((item) => item.id === feature.id);
           const displayName = tDefaultName(feature.name);
@@ -806,24 +800,20 @@ export const Timeline: React.FC = () => {
                   ? t('chrA.timeline.featureHidden', { name: displayName })
                   : report?.statusMessage
                     ? `${displayName}: ${report.statusMessage}`
-                    : eligibleForMirror
+                    : pluginPickingFeatures
                       ? t('chrA.timeline.featureMirrorToggle', { name: displayName })
                       : displayName
               }
               onMouseEnter={() => {
-                if (eligibleForMirror) {
-                  useMirrorStore.getState().setHoveredFeature(feature.id);
+                if (pluginPickingFeatures) {
+                  usePluginToolStore.getState().setHoverFeatureId(feature.id);
                 } else {
                   hover(feature.id);
                 }
               }}
               onMouseLeave={() => {
-                if (pluginPickingFeatures && pluginPickInputId) {
-                  usePluginToolStore.getState().toggleFeature(pluginPickInputId, feature.id);
-                  return;
-                }
-                if (mirrorPickingFeatures) {
-                  useMirrorStore.getState().setHoveredFeature(null);
+                if (pluginPickingFeatures) {
+                  usePluginToolStore.getState().setHoverFeatureId(null);
                 } else {
                   hover(null);
                 }
@@ -839,20 +829,10 @@ export const Timeline: React.FC = () => {
                   usePluginToolStore.getState().toggleFeature(pluginPickInputId, feature.id);
                   return;
                 }
-                if (mirrorPickingFeatures) {
-                  if (eligibleForMirror) {
-                    useMirrorStore.getState().toggleFeaturePick(feature.id);
-                  } else {
-                    useMirrorStore
-                      .getState()
-                      .setError(t('chrA.timeline.cannotMirror', { name: feature.name }));
-                  }
-                  return;
-                }
                 select(feature.id);
               }}
               onDoubleClick={() => {
-                if (waiting || mirrorPickingFeatures) return;
+                if (waiting || pluginPickingFeatures) return;
                 if (feature.type === 'sketch') editSketch(feature.id);
                 else {
                   useSelectionStore.getState().clearFeature();

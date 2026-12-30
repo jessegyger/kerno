@@ -48,6 +48,10 @@ export function getPrimitiveSnapIndicator(): PrimitiveSnapIndicator | null {
   return currentSnapIndicator;
 }
 
+export function setPrimitiveSnapIndicator(indicator: PrimitiveSnapIndicator | null): void {
+  currentSnapIndicator = indicator;
+}
+
 export function clearPrimitiveSnapIndicator(): void {
   currentSnapIndicator = null;
 }

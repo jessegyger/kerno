@@ -106,6 +106,14 @@ type FastPrimitive =
       solids: THREE.BufferGeometry[];
       cutters: THREE.BufferGeometry[];
       bbox: { min: PluginVec3; max: PluginVec3 };
+    }
+  | {
+      kind: 'scale-transform';
+      bodyIds: string[];
+      sx: number;
+      sy: number;
+      sz: number;
+      anchor: 'center' | 'origin' | PluginVec3;
     };
 
 export interface FastPluginPreviewScene {
@@ -123,6 +131,7 @@ export function fastPreviewOverlapsAnySolid(
 ): boolean {
   if (!scene || solids.length === 0) return false;
   const p = scene.primitive;
+  if (p.kind === 'scale-transform') return false;
 
   // Compute oriented box / bounding extents of the primitive
   let cx: number, cy: number, cz: number;
@@ -330,6 +339,7 @@ export function fastPreviewTouchesAnySolid(
 ): boolean {
   if (!scene || solids.length === 0) return false;
   const p = scene.primitive;
+  if (p.kind === 'scale-transform') return false;
   const pad = touchTol * 2;
   const expanded: FastPrimitive =
     p.kind === 'box'
@@ -432,6 +442,7 @@ function bakePrimitiveToMesh(p: FastPrimitive): { solids: THREE.BufferGeometry[]
   }
   let geo: THREE.BufferGeometry;
   const mat4 = new THREE.Matrix4();
+  if (p.kind === 'scale-transform') throw new NeedsKernelPreviewError();
   if (p.kind === 'box') {
     geo = new THREE.BoxGeometry(p.length, p.width, p.height);
     const xv = new THREE.Vector3(...p.x).normalize();
@@ -722,6 +733,7 @@ export function tryBuildFastPluginPreview(
     },
     translate(shape, delta) {
       const s = unwrap(shape);
+      if (s.kind === 'scale-transform') throw new NeedsKernelPreviewError();
       const d = asVec3(delta, [0, 0, 0]);
       if (s.kind === 'mesh') {
         const m = bakePrimitiveToMesh(s);
@@ -869,6 +881,32 @@ export function tryBuildFastPluginPreview(
     },
     mirrorSolid() {
       throw new NeedsKernelPreviewError();
+    },
+    scaleBodies(targetsInput, factor, options) {
+      const targetList = Array.isArray(targetsInput)
+        ? targetsInput
+        : targetsInput && typeof targetsInput === 'object' && 'bodyId' in targetsInput
+          ? [targetsInput]
+          : [];
+      const bodyIds = targetList
+        .map((item) => (typeof item === 'string' ? item : item?.bodyId ?? ''))
+        .filter(Boolean);
+      if (bodyIds.length === 0) throw new NeedsKernelPreviewError();
+      const [sx, sy, sz]: [number, number, number] = Array.isArray(factor)
+        ? [Math.max(0.01, Number(factor[0]) || 1), Math.max(0.01, Number(factor[1]) || 1), Math.max(0.01, Number(factor[2]) || 1)]
+        : [Math.max(0.01, Number(factor) || 1), Math.max(0.01, Number(factor) || 1), Math.max(0.01, Number(factor) || 1)];
+      const anchor = options?.anchor ?? 'center';
+      return {
+        shape: reg({
+          kind: 'scale-transform',
+          bodyIds,
+          sx,
+          sy,
+          sz,
+          anchor,
+        }),
+        operation: 'replaceBodies',
+      };
     },
     printProfile: null,
   };
@@ -1754,6 +1792,7 @@ export function syncPluginFastPreview(
   }
 
   const { primitive, operation } = state.scene;
+  if (primitive.kind === 'scale-transform') return;
   const isCut = operation === 'cut';
   const isIntersect = operation === 'intersect';
 

@@ -3,7 +3,6 @@ import path from 'node:path';
 import ts from 'typescript';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { useMirrorStore } from '../solid/mirrorSession';
 import { useRevolveStore } from '../solid/revolveSession';
 import { useMoveStore } from '../solid/moveSession';
 import { useCombineStore } from '../solid/combineSession';
@@ -11,7 +10,6 @@ import { usePatternRectStore } from '../solid/patternRectSession';
 import { usePatternCircStore } from '../solid/patternCircSession';
 import { usePatternPathStore } from '../solid/patternPathSession';
 import { useDraftStore } from '../solid/draftSession';
-import { useScaleStore } from '../solid/scaleSession';
 import { useFilletStore } from '../solid/filletSession';
 import { useChamferStore } from '../solid/chamferSession';
 import { useExtrudeStore } from '../solid/session';
@@ -31,7 +29,6 @@ import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
 import { useMeasureStore } from '../measure/measureSession';
 import { useAlignStore } from '../solid/alignSession';
 import { useOverhangStore } from '../print/overhangAnalysis';
-import { MirrorHud } from './MirrorHud';
 import { RevolveHud } from './RevolveHud';
 import { MoveHud } from './MoveHud';
 import { CombineHud } from './CombineHud';
@@ -39,7 +36,6 @@ import { PatternRectHud } from './PatternRectHud';
 import { PatternCircHud } from './PatternCircHud';
 import { PatternPathHud } from './PatternPathHud';
 import { DraftHud } from './DraftHud';
-import { ScaleHud } from './ScaleHud';
 import { FilletHud } from './FilletHud';
 import { ChamferHud } from './ChamferHud';
 import { ExtrudeHud } from './ExtrudeHud';
@@ -498,93 +494,6 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('Corner');
     expect(html).toContain('Tangent Chain');
     expect(html).toContain('gcad-hud-segmented-connected');
-  });
-
-  it('renders ScaleHud with selection step badge, connected Type/Origin toggles, and Scale section', () => {
-    const html = renderWithStoreState(
-      useScaleStore,
-      {
-        active: true,
-        editingId: null,
-        pickStep: 'bodies',
-        bodies: [],
-        mode: 'uniform',
-        factor: '1',
-        sx: '1',
-        sy: '1',
-        sz: '1',
-        anchor: 'center',
-        anchorPoint: null,
-        refFace: null,
-        deltaDistance: '0',
-        error: null,
-      },
-      () => renderToStaticMarkup(<ScaleHud />),
-    );
-    expect(html).toContain('Scale');
-    expect(html).toContain('Select bodies');
-    expect(html).toContain('data-step-state="active"');
-    expect(html).toContain('aria-required="true"');
-    expect(html).toContain('Type');
-    expect(html).toContain('Origin');
-    expect(html).toContain('Reference');
-    expect(html).toContain('gcad-hud-segmented-connected');
-  });
-
-  it('hides the fallback Reset tool button while in Edit mode', () => {
-    const html = renderWithStoreState(
-      useScaleStore,
-      {
-        active: true,
-        editingId: 'feat_1',
-        pickStep: 'bodies',
-        bodies: ['body_1'],
-        mode: 'uniform',
-        factor: '1',
-        error: null,
-      },
-      () => renderToStaticMarkup(<ScaleHud />),
-    );
-    expect(html).toContain('Edit Scale');
-    expect(html).not.toContain('aria-label="Reset Edit Scale"');
-  });
-
-  it('renders MirrorHud pilot layout with folder tabs, labeled sections, icon-only quick plane, and connected operation toggle', () => {
-    const html = renderWithStoreState(
-      useMirrorStore,
-      {
-        active: true,
-        editingId: null,
-        type: 'bodies',
-        pick: 'objects',
-        operation: 'join',
-        halfMode: true,
-        halfSide: 1,
-        bodyIds: ['body_1'],
-        faces: [],
-        featureIds: [],
-        plane: null,
-        error: null,
-      },
-      () => renderToStaticMarkup(<MirrorHud />),
-    );
-    expect(html).toContain('role="tablist"');
-    expect(html).toContain('Bodies');
-    expect(html).toContain('Faces');
-    expect(html).toContain('Features');
-    expect(html).toContain('Pick plane');
-    expect(html).toContain('data-step-state="done"');
-    expect(html).toContain('data-step-state="missing"');
-    expect(html).toContain('aria-required="true"');
-    expect(html).not.toContain('>References<');
-    expect(html).toContain('Symmetry');
-    expect(html).toContain('Mirror Half');
-    expect(html).toContain('Side A');
-    expect(html).toContain('Operation');
-    expect(html).toContain('gcad-hud-segmented-connected');
-    expect(html).toContain('aria-label="New construction plane"');
-    expect(html).not.toContain('<span>Plane</span>');
-    expect(html).not.toContain('Show numpad');
   });
 
   it('renders RevolveHud with numbered steps, icon-only Origin toggle, Extent, and connected Operation row', () => {

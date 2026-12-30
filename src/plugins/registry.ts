@@ -17,6 +17,7 @@ import { BUILTIN_COIL_PLUGIN_ID, BUILTIN_COIL_PLUGIN_SOURCE } from './builtins/c
 import { BUILTIN_CYLINDER_PLUGIN_ID, BUILTIN_CYLINDER_PLUGIN_SOURCE } from './builtins/cylinderPlugin';
 import { BUILTIN_MIRROR_PLUGIN_ID, BUILTIN_MIRROR_PLUGIN_SOURCE } from './builtins/mirrorPlugin';
 import { BUILTIN_PIPE_PLUGIN_ID, BUILTIN_PIPE_PLUGIN_SOURCE } from './builtins/pipePlugin';
+import { BUILTIN_SCALE_PLUGIN_ID, BUILTIN_SCALE_PLUGIN_SOURCE } from './builtins/scalePlugin';
 import { BUILTIN_SHELL_PLUGIN_ID, BUILTIN_SHELL_PLUGIN_SOURCE } from './builtins/shellPlugin';
 import { BUILTIN_SPLIT_BODY_PLUGIN_ID, BUILTIN_SPLIT_BODY_PLUGIN_SOURCE } from './builtins/splitBodyPlugin';
 import { BUILTIN_SPHERE_PLUGIN_ID, BUILTIN_SPHERE_PLUGIN_SOURCE } from './builtins/spherePlugin';
@@ -248,6 +249,7 @@ const BUILTIN_PRIMITIVE_IDS = new Set([
   BUILTIN_CYLINDER_PLUGIN_ID,
   BUILTIN_MIRROR_PLUGIN_ID,
   BUILTIN_PIPE_PLUGIN_ID,
+  BUILTIN_SCALE_PLUGIN_ID,
   BUILTIN_SHELL_PLUGIN_ID,
   BUILTIN_SPLIT_BODY_PLUGIN_ID,
   BUILTIN_SPHERE_PLUGIN_ID,
@@ -320,6 +322,13 @@ export function defaultIconSvgForPlugin(pluginId: string): string {
   <path d="M14 5.4 L10.4 3.7 L9.6 5.2 L9.6 10.6 L13.2 12.3 L14 10.8 Z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
 </svg>`;
   }
+  if (pluginId === BUILTIN_SCALE_PLUGIN_ID) {
+    return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+  <rect x="2.5" y="7.5" width="6" height="6" rx="1" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.2"/>
+  <rect x="2.5" y="2.5" width="11" height="11" rx="1.2" stroke="currentColor" stroke-width="1.15" stroke-dasharray="2 1.5"/>
+  <path d="M8.8 7.2 12.6 3.4M10.2 3.4h2.4v2.4" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`;
+  }
   return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
   <path d="M8 2 13.5 5.1v5.8L8 14 2.5 10.9V5.1L8 2Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
   <path d="M2.5 5.1 8 8.2l5.5-3.1M8 8.2V14" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"/>
@@ -340,10 +349,10 @@ export function iconForPlugin(pluginId: string, iconSvg?: string): React.ReactEl
   if (pluginId === BUILTIN_PIPE_PLUGIN_ID) return React.createElement(PipePluginIcon);
   if (pluginId === BUILTIN_SHELL_PLUGIN_ID) return React.createElement(ShellPluginIcon);
   if (pluginId === BUILTIN_SPLIT_BODY_PLUGIN_ID) return React.createElement(SplitBodyPluginIcon);
-  if (pluginId === BUILTIN_MIRROR_PLUGIN_ID) {
+  if (pluginId === BUILTIN_MIRROR_PLUGIN_ID || pluginId === BUILTIN_SCALE_PLUGIN_ID) {
     return React.createElement('span', {
       style: { display: 'inline-flex', width: 18, height: 18, alignItems: 'center', justifyContent: 'center' },
-      dangerouslySetInnerHTML: { __html: defaultIconSvgForPlugin(BUILTIN_MIRROR_PLUGIN_ID) },
+      dangerouslySetInnerHTML: { __html: defaultIconSvgForPlugin(pluginId) },
     });
   }
   return React.createElement(DefaultPluginIcon);
@@ -355,6 +364,7 @@ const DEFAULT_BUILTIN_SOURCES: Record<string, string> = {
   [BUILTIN_CYLINDER_PLUGIN_ID]: BUILTIN_CYLINDER_PLUGIN_SOURCE,
   [BUILTIN_MIRROR_PLUGIN_ID]: BUILTIN_MIRROR_PLUGIN_SOURCE,
   [BUILTIN_PIPE_PLUGIN_ID]: BUILTIN_PIPE_PLUGIN_SOURCE,
+  [BUILTIN_SCALE_PLUGIN_ID]: BUILTIN_SCALE_PLUGIN_SOURCE,
   [BUILTIN_SHELL_PLUGIN_ID]: BUILTIN_SHELL_PLUGIN_SOURCE,
   [BUILTIN_SPLIT_BODY_PLUGIN_ID]: BUILTIN_SPLIT_BODY_PLUGIN_SOURCE,
   [BUILTIN_SPHERE_PLUGIN_ID]: BUILTIN_SPHERE_PLUGIN_SOURCE,
@@ -372,6 +382,7 @@ function featureTypeForPlugin(pluginId: string): string {
   if (pluginId === BUILTIN_CYLINDER_PLUGIN_ID) return 'solid.cylinder';
   if (pluginId === BUILTIN_MIRROR_PLUGIN_ID) return 'solid.mirror';
   if (pluginId === BUILTIN_PIPE_PLUGIN_ID) return 'solid.pipe';
+  if (pluginId === BUILTIN_SCALE_PLUGIN_ID) return 'solid.scale';
   if (pluginId === BUILTIN_SHELL_PLUGIN_ID) return 'solid.shell';
   if (pluginId === BUILTIN_SPLIT_BODY_PLUGIN_ID) return 'solid.splitBody';
   if (pluginId === BUILTIN_SPHERE_PLUGIN_ID) return 'solid.sphere';
@@ -386,6 +397,7 @@ function buildDefaultRecords(): StoredPluginRecord[] {
     { source: BUILTIN_CYLINDER_PLUGIN_SOURCE, fileName: 'cylinder.plugin.js' },
     { source: BUILTIN_MIRROR_PLUGIN_SOURCE, fileName: 'mirror.plugin.js' },
     { source: BUILTIN_PIPE_PLUGIN_SOURCE, fileName: 'pipe.plugin.js' },
+    { source: BUILTIN_SCALE_PLUGIN_SOURCE, fileName: 'scale.plugin.js' },
     { source: BUILTIN_SHELL_PLUGIN_SOURCE, fileName: 'shell.plugin.js' },
     { source: BUILTIN_SPLIT_BODY_PLUGIN_SOURCE, fileName: 'split-body.plugin.js' },
     { source: BUILTIN_SPHERE_PLUGIN_SOURCE, fileName: 'sphere.plugin.js' },
