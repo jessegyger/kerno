@@ -70,6 +70,8 @@ export interface SketchToolDef {
   featureType?: string;
   /** Plugin ID when this tool is powered by a Kerno `.js` plugin. */
   pluginId?: string;
+  /** Optional custom accent color override (hex) for custom-themed plugins. */
+  customColor?: string;
   /** Roll the model back to this feature and reopen its arrow. */
   edit?: (feature: FeatureNode) => void;
   /** Geometry this feature owns. The timeline hover uses this. A body hover does not. */

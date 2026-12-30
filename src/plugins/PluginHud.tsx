@@ -12,6 +12,7 @@ import { checkBedFit, resolveToolPrintContext } from '../print/printToolMath';
 import { formatSketchMm } from '../sketch/snaps';
 import type { CircleMode } from '../sketch/circle';
 import { CircleModeIcon } from '../ui/LineToolHud';
+import { OriginPickerMark } from '../ui/marks';
 import { BedOverflowBanner } from '../ui/BedOverflowBanner';
 import {
   HudActions,
@@ -34,6 +35,7 @@ import {
 import { QuickPlaneButton, launchQuickPlane, resolveQuickPrimitivePlane } from '../ui/QuickPlaneButton';
 import { VariableOfferInput } from '../ui/VariableOfferInput';
 import { bindDraggedInput } from '../ui/dragInput';
+import type { HudCategory } from '../ui/hudStyles';
 import { hudCommitBtnStyle, hudUnitStyle } from '../ui/hudStyles';
 import { LengthUnitLabel } from '../ui/UnitLabel';
 import { cssVar } from '../ui/theme';
@@ -65,7 +67,20 @@ function planeLabel(plane: PluginPlaneValue | null | undefined, fallback: string
   if (!plane) return fallback;
   if (plane.kind === 'datum') return (plane.datum ?? 'xy').toUpperCase();
   if (plane.kind === 'construction') return 'Plane';
+  if (plane.kind === 'sketchCurve') {
+    const n = plane.lineIds?.length ?? 1;
+    return n > 1 ? `${n} curves` : 'Sketch Curve';
+  }
   return 'Face';
+}
+
+function pluginHudCategory(def: KernoPluginDef): HudCategory {
+  if (def.color) return 'plugins';
+  if (def.category === 'Solid') return 'solid';
+  if (def.category === 'Construction') return 'construction';
+  if (def.category === 'Sketch') return 'sketch';
+  if (def.category === 'Custom' || def.category === 'Plugins') return 'plugins';
+  return 'primitives';
 }
 
 function PluginNumberStepper({
@@ -76,7 +91,7 @@ function PluginNumberStepper({
 }: {
   input: PluginNumberInputDef;
   value: number;
-  category: 'solid' | 'primitives';
+  category: HudCategory;
   onChange: (next: number) => void;
 }) {
   const layout = useHudLayout();
@@ -221,6 +236,8 @@ function PluginHudBody({
   clearFaces,
   startPickingBody,
   clearBody,
+  startPickingBodies,
+  clearBodies,
   startPickingPath,
   clearPath,
   startHelperLine,
@@ -242,6 +259,8 @@ function PluginHudBody({
   clearFaces: (id: string) => void;
   startPickingBody: (id: string) => void;
   clearBody: (id: string) => void;
+  startPickingBodies: (id: string) => void;
+  clearBodies: (id: string) => void;
   startPickingPath: (id: string) => void;
   clearPath: (id: string) => void;
   startHelperLine: (planeInputId?: string) => void;
@@ -249,7 +268,8 @@ function PluginHudBody({
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
   const doc = useDocumentStore((s) => s.document);
-  const hudCategory: 'solid' | 'primitives' = def.category === 'Solid' ? 'solid' : 'primitives';
+  const showOriginPicker = usePluginToolStore((s) => s.showOriginPicker);
+  const hudCategory: HudCategory = pluginHudCategory(def);
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [hotField, setHotField] = useState<string | null>(null);
 
@@ -332,7 +352,7 @@ function PluginHudBody({
   };
   const placementInputs = def.inputs.filter(
     (i) =>
-      (i.type === 'plane' || i.type === 'point' || i.type === 'path' || i.type === 'faces' || i.type === 'body') &&
+      (i.type === 'plane' || i.type === 'point' || i.type === 'path' || i.type === 'faces' || i.type === 'body' || i.type === 'bodies') &&
       isInputVisible(i),
   );
   const isWideSelect = (i: PluginInputDef): boolean => {
@@ -349,6 +369,7 @@ function PluginHudBody({
       i.type !== 'path' &&
       i.type !== 'faces' &&
       i.type !== 'body' &&
+      i.type !== 'bodies' &&
       !isWideSelect(i) &&
       isInputVisible(i),
   );
@@ -356,7 +377,10 @@ function PluginHudBody({
   const sectionSelectInputs = def.inputs.filter((i) => isWideSelect(i) && isInputVisible(i));
   const prePlacementSectionInputs = sectionSelectInputs.filter(isPrePlacementOption);
   const firstPlaneInput = placementInputs.find((i) => i.type === 'plane');
-  const hasActivePlane = Boolean(firstPlaneInput && values[firstPlaneInput.id]);
+  const firstPlaneVal = firstPlaneInput ? values[firstPlaneInput.id] : null;
+  const hasActivePlane = Array.isArray(firstPlaneVal)
+    ? firstPlaneVal.length > 0
+    : Boolean(firstPlaneVal);
   const hasPointInput = placementInputs.some((i) => i.type === 'point');
   const hasCircleFootprint = placementInputs.some(
     (i) => i.type === 'point' && i.footprint && 'diameter' in i.footprint,
@@ -365,18 +389,32 @@ function PluginHudBody({
   const placementComplete = placementInputs.every((i) => {
     if ('optional' in i && i.optional) return true;
     const v = values[i.id];
-    if (i.type === 'faces') return Array.isArray(v) && v.length > 0;
+    if (i.type === 'faces' || i.type === 'bodies') return Array.isArray(v) && v.length > 0;
+    if (i.type === 'plane' && Array.isArray(v)) return v.length > 0;
     return Boolean(v);
   });
 
   const handleQuickPlane = (kind: Parameters<typeof launchQuickPlane>[0]) => {
     if (!firstPlaneInput) return;
-    const prevPlane = values[firstPlaneInput.id] as PluginPlaneValue | null | undefined;
+    const prevValues = { ...values };
+    const rawPrev = values[firstPlaneInput.id];
+    const prevPlane = (Array.isArray(rawPrev) ? rawPrev[rawPrev.length - 1] : rawPrev) as
+      | PluginPlaneValue
+      | null
+      | undefined;
     launchQuickPlane(kind, def.name, (planeId) => {
       const store = usePluginToolStore.getState();
-      store.open(def.id);
       const nextPlane = resolveQuickPrimitivePlane(planeId) ?? prevPlane;
-      if (nextPlane) store.pickPlane(nextPlane, null);
+      if (nextPlane && nextPlane.kind !== 'sketchCurve') {
+        store.restoreWithPlane(
+          def.id,
+          prevValues,
+          firstPlaneInput.id,
+          nextPlane as Parameters<typeof store.pickPlane>[0],
+        );
+      } else {
+        store.open(def.id);
+      }
     });
   };
 
@@ -643,24 +681,35 @@ function PluginHudBody({
             <HudSteps ariaLabel={`${def.name} placement steps`}>
               {placementInputs.map((inp, idx) => {
                 if (inp.type === 'plane') {
-                  const plane = values[inp.id] as PluginPlaneValue | null | undefined;
-                  const has = Boolean(plane);
+                  const rawPlane = values[inp.id];
+                  const planeList = Array.isArray(rawPlane)
+                    ? (rawPlane as PluginPlaneValue[])
+                    : rawPlane
+                      ? [rawPlane as PluginPlaneValue]
+                      : [];
+                  const has = planeList.length > 0;
                   const isActive = pickMode?.kind === 'plane' && pickMode.inputId === inp.id;
+                  const stepLabel =
+                    planeList.length === 0
+                      ? inp.label
+                      : planeList.length === 1
+                        ? planeLabel(planeList[0], inp.label)
+                        : `${planeList.length} tools`;
                   return (
                     <span
                       key={inp.id}
                       data-step-state={has ? 'done' : 'active'}
-                      style={hudStepSegmentStateStyle('primitives', isActive, has, idx > 0, isVertical)}
+                      style={hudStepSegmentStateStyle(hudCategory, isActive, has, idx > 0, isVertical)}
                     >
                       <button
                         type="button"
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => startPickingPlane(inp.id)}
                         aria-pressed={isActive}
-                        style={hudStepHitStateBtnStyle('primitives', isActive, has)}
+                        style={hudStepHitStateBtnStyle(hudCategory, isActive, has)}
                       >
                         <HudStepBadge step={idx + 1} active={isActive} done={has} />
-                        <span style={hudStepTextStyle}>{planeLabel(plane, inp.label)}</span>
+                        <span style={hudStepTextStyle}>{stepLabel}</span>
                       </button>
                       {has ? (
                         <button
@@ -668,6 +717,53 @@ function PluginHudBody({
                           aria-label={`Clear ${inp.label}`}
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={() => clearPlane(inp.id)}
+                          style={clearStepBtnStyle}
+                        >
+                          ×
+                        </button>
+                      ) : null}
+                    </span>
+                  );
+                }
+                if (inp.type === 'bodies') {
+                  const list = Array.isArray(values[inp.id])
+                    ? (values[inp.id] as PluginBodyValue[])
+                    : [];
+                  const has = list.length > 0;
+                  const isActive = pickMode?.kind === 'bodies' && pickMode.inputId === inp.id;
+                  const bodiesText = has
+                    ? list.length === 1
+                      ? (doc.bodies[list[0]!.bodyId]?.name ?? '1 body')
+                      : `${list.length} bodies`
+                    : `Pick ${inp.label}`;
+                  return (
+                    <span
+                      key={inp.id}
+                      data-step-state={has ? 'done' : 'active'}
+                      style={hudStepSegmentStateStyle(
+                        hudCategory,
+                        isActive,
+                        has,
+                        idx > 0,
+                        isVertical,
+                      )}
+                    >
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => startPickingBodies(inp.id)}
+                        aria-pressed={isActive}
+                        style={hudStepHitStateBtnStyle(hudCategory, isActive, has)}
+                      >
+                        <HudStepBadge step={idx + 1} active={isActive} done={has} />
+                        <span style={hudStepTextStyle}>{bodiesText}</span>
+                      </button>
+                      {has ? (
+                        <button
+                          type="button"
+                          aria-label={`Clear ${inp.label}`}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => clearBodies(inp.id)}
                           style={clearStepBtnStyle}
                         >
                           ×
@@ -821,14 +917,14 @@ function PluginHudBody({
                   <span
                     key={inp.id}
                     data-step-state={has ? 'done' : isActive ? 'active' : 'missing'}
-                    style={hudStepSegmentStateStyle('primitives', isActive, has, idx > 0, isVertical)}
+                    style={hudStepSegmentStateStyle(hudCategory, isActive, has, idx > 0, isVertical)}
                   >
                     <button
                       type="button"
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => startPickingPoint(inp.id, inp.type === 'point' ? inp.on : undefined)}
                       aria-pressed={isActive}
-                      style={hudStepHitStateBtnStyle('primitives', isActive, has)}
+                      style={hudStepHitStateBtnStyle(hudCategory, isActive, has)}
                     >
                       <HudStepBadge step={idx + 1} active={isActive} done={has} />
                       <span style={hudStepTextStyle}>{ptText}</span>
@@ -920,9 +1016,42 @@ function PluginHudBody({
         </HudSection>
       ) : null}
 
-      {(placementComplete ? inlineParamInputs : prePlacementInlineInputs).length > 0 ? (
+      {(placementComplete ? inlineParamInputs : prePlacementInlineInputs).length > 0 || (firstPlaneInput && def.inputs[0]?.type !== 'plane') ? (
         <HudSection title={placementComplete ? 'Parameters' : 'Options'}>
-          {(placementComplete ? inlineParamInputs : prePlacementInlineInputs).map(renderParamField)}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, width: '100%' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minWidth: 0 }}>
+              {(placementComplete ? inlineParamInputs : prePlacementInlineInputs).map(renderParamField)}
+            </div>
+            {firstPlaneInput && def.inputs[0]?.type !== 'plane' ? (
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => usePluginToolStore.getState().toggleOriginPicker()}
+                aria-label="Toggle Origin Planes"
+                aria-pressed={showOriginPicker}
+                title={showOriginPicker ? 'Hide Origin planes (XY / XZ / YZ)' : 'Show Origin planes (XY / XZ / YZ)'}
+                style={{
+                  width: 28,
+                  height: 28,
+                  padding: 0,
+                  flexShrink: 0,
+                  alignSelf: 'flex-start',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  borderRadius: 6,
+                  border: `1px solid ${showOriginPicker ? cssVar(`palette-${hudCategory}`) : cssVar('border')}`,
+                  background: showOriginPicker
+                    ? `color-mix(in srgb, ${cssVar(`palette-${hudCategory}`)} 16%, transparent)`
+                    : cssVar('section-bg'),
+                  color: showOriginPicker ? cssVar(`palette-${hudCategory}`) : cssVar('text-muted'),
+                  cursor: 'pointer',
+                }}
+              >
+                <OriginPickerMark size={16} />
+              </button>
+            ) : null}
+          </div>
         </HudSection>
       ) : null}
 
@@ -994,6 +1123,8 @@ export function PluginHud() {
   const clearFaces = usePluginToolStore((s) => s.clearFaces);
   const startPickingBody = usePluginToolStore((s) => s.startPickingBody);
   const clearBody = usePluginToolStore((s) => s.clearBody);
+  const startPickingBodies = usePluginToolStore((s) => s.startPickingBodies);
+  const clearBodies = usePluginToolStore((s) => s.clearBodies);
   const startPickingPath = usePluginToolStore((s) => s.startPickingPath);
   const clearPath = usePluginToolStore((s) => s.clearPath);
   const startHelperLine = usePluginToolStore((s) => s.startHelperLine);
@@ -1007,9 +1138,10 @@ export function PluginHud() {
     def.inputs.filter((i) => i.type === 'plane' || i.type === 'point').length >= 2 ||
     def.inputs.some((i) => i.type === 'select' && i.options.length >= 3 && i.options.length <= 4);
 
-  return (
+  const shellCategory = pluginHudCategory(def);
+  const shellEl = (
     <ToolHudShell
-      category={def.category === 'Solid' ? 'solid' : 'primitives'}
+      category={shellCategory}
       toolId={`plugin-${def.id}`}
       title={editingId ? `Edit ${def.name}` : def.name}
       verticalWidth={needsWiderHud ? 256 : undefined}
@@ -1036,10 +1168,20 @@ export function PluginHud() {
         clearFaces={clearFaces}
         startPickingBody={startPickingBody}
         clearBody={clearBody}
+        startPickingBodies={startPickingBodies}
+        clearBodies={clearBodies}
         startPickingPath={startPickingPath}
         clearPath={clearPath}
         startHelperLine={startHelperLine}
       />
     </ToolHudShell>
   );
+  if (def.color) {
+    return (
+      <div style={{ ['--gcad-palette-plugins' as string]: def.color, display: 'contents' }}>
+        {shellEl}
+      </div>
+    );
+  }
+  return shellEl;
 }

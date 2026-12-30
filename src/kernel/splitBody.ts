@@ -236,12 +236,147 @@ function alignZPartToAxis(
   return out.moved(new smlib.Location(origin));
 }
 
+export interface DetectedTorus {
+  origin: [number, number, number];
+  axis: [number, number, number];
+  majorRadius: number;
+  minorRadius: number;
+}
+
+/**
+ * Detects an analytic torus on a B-Rep face — both native `geomType === 'torus'`
+ * faces and rolling-ball `bspline` / `revolution` fillets between a cylinder and
+ * a perpendicular plane (e.g. a circular fillet around a boss or hole rim).
+ */
+export function detectAnalyticTorusFromFace(
+  face: Face,
+  positions?: ArrayLike<number>,
+): DetectedTorus | null {
+  try {
+    if (face.isPlanar) return null;
+    if (face.geomType === 'torus') {
+      const ax = face.axis;
+      const majorR = face.majorRadius;
+      const minorR = face.radius;
+      if (ax && Number.isFinite(majorR) && majorR > 1e-6 && Number.isFinite(minorR) && minorR > 1e-6) {
+        return {
+          origin: [ax.origin.x, ax.origin.y, ax.origin.z],
+          axis: normalizeVec([ax.direction.x, ax.direction.y, ax.direction.z]),
+          majorRadius: majorR,
+          minorRadius: minorR,
+        };
+      }
+      return null;
+    }
+    if (face.geomType === 'cylinder' || face.geomType === 'cone' || face.geomType === 'sphere') {
+      return null;
+    }
+    const nbs = [...face.neighbors()];
+    const cylNb = nbs.find((nb) => nb.geomType === 'cylinder' && nb.axis && Number.isFinite(nb.radius));
+    if (!cylNb || !cylNb.axis) return null;
+    const cylOrigin: [number, number, number] = [cylNb.axis.origin.x, cylNb.axis.origin.y, cylNb.axis.origin.z];
+    const dir = normalizeVec([cylNb.axis.direction.x, cylNb.axis.direction.y, cylNb.axis.direction.z]);
+    const cylR = cylNb.radius;
+    if (!Number.isFinite(cylR) || cylR <= 1e-6) return null;
+
+    const planeNb = nbs.find((nb) => {
+      if (!nb.isPlanar) return false;
+      const pn = nb.normalAt();
+      return Math.abs(pn.x * dir[0] + pn.y * dir[1] + pn.z * dir[2]) > 0.995;
+    });
+    if (!planeNb) return null;
+    const pc = planeNb.center();
+    const zPlane =
+      (pc.x - cylOrigin[0]) * dir[0] +
+      (pc.y - cylOrigin[1]) * dir[1] +
+      (pc.z - cylOrigin[2]) * dir[2];
+
+    const projectRz = (px: number, py: number, pz: number): [number, number] => {
+      const dx = px - cylOrigin[0];
+      const dy = py - cylOrigin[1];
+      const dz = pz - cylOrigin[2];
+      const z = dx * dir[0] + dy * dir[1] + dz * dir[2];
+      const rx = dx - dir[0] * z;
+      const ry = dy - dir[1] * z;
+      const rz = dz - dir[2] * z;
+      return [Math.hypot(rx, ry, rz), z];
+    };
+
+    const samples: [number, number][] = [];
+    for (const v of face.vertices()) {
+      const p = v.point;
+      samples.push(projectRz(p.x, p.y, p.z));
+    }
+    for (const e of face.edges()) {
+      for (const t of [0.25, 0.5, 0.75]) {
+        try {
+          const m = e.pointAt(t);
+          samples.push(projectRz(m.x, m.y, m.z));
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (positions && positions.length >= 9) {
+      const vCount = Math.floor(positions.length / 3);
+      const stride = Math.max(1, Math.floor(vCount / 16));
+      for (let i = 0; i < vCount; i += stride) {
+        samples.push(projectRz(positions[i * 3]!, positions[i * 3 + 1]!, positions[i * 3 + 2]!));
+      }
+    }
+    if (samples.length < 3) return null;
+
+    let zMin = Infinity;
+    let zMax = -Infinity;
+    let rMin = Infinity;
+    let rMax = -Infinity;
+    for (const [r, z] of samples) {
+      if (z < zMin) zMin = z;
+      if (z > zMax) zMax = z;
+      if (r < rMin) rMin = r;
+      if (r > rMax) rMax = r;
+    }
+
+    const zCyl = Math.abs(zMin - zPlane) < Math.abs(zMax - zPlane) ? zMax : zMin;
+    const minorR = Math.abs(zCyl - zPlane);
+    if (minorR <= 1e-4) return null;
+    const rPlane = Math.abs(rMin - cylR) < Math.abs(rMax - cylR) ? rMax : rMin;
+    const tol = Math.max(0.08, minorR * 0.025);
+    if (Math.abs(Math.abs(rPlane - cylR) - minorR) > tol) return null;
+    if (rPlane <= 1e-4) return null;
+
+    // Verify all sampled points lie on the torus cross-section circle (rPlane, zCyl, minorR).
+    for (const [r, z] of samples) {
+      const dist = Math.hypot(r - rPlane, z - zCyl);
+      if (Math.abs(dist - minorR) > tol) return null;
+    }
+
+    return {
+      origin: [
+        cylOrigin[0] + dir[0] * zCyl,
+        cylOrigin[1] + dir[1] * zCyl,
+        cylOrigin[2] + dir[2] * zCyl,
+      ],
+      axis: dir,
+      majorRadius: rPlane,
+      minorRadius: minorR,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function buildExtendedAnalyticSolid(
   smlib: typeof import('@classcad/smlibwasm'),
   part: Part,
   face: Face,
 ): Part | null {
   try {
+    const detectedTorus = detectAnalyticTorusFromFace(face);
+    if (detectedTorus) {
+      const torus = smlib.Torus(detectedTorus.majorRadius, detectedTorus.minorRadius);
+      return alignZPartToAxis(smlib, torus, detectedTorus.origin, detectedTorus.axis);
+    }
     const gt = face.geomType;
     const ax = face.axis;
     const r0 = face.radius;

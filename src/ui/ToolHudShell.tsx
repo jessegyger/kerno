@@ -695,7 +695,7 @@ export function ToolHudShell({
   const explicitWidth =
     panelMaximized && maxRect
       ? maxRect.width
-      : (resize?.width ?? effectiveSavedWidth ?? (isVertical ? verticalWidth : undefined));
+      : (resize?.width ?? effectiveSavedWidth ?? (isVertical || isPanel ? verticalWidth : undefined));
   // Command tool bars (`variant="tool"`) grow and shrink dynamically with their options
   // (e.g. Extrude Push/Pull vs Sketch Extrude vs 2-Sides), so never pin them to a stale
   // saved height that clips the OK button when there is room below. Only `variant="panel"`
@@ -705,7 +705,7 @@ export function ToolHudShell({
       ? maxRect.height
       : autoHeight || !isPanel
         ? resize?.height
-        : (resize?.height ?? savedSize?.height ?? (isVertical ? defaultHeight : undefined));
+        : (resize?.height ?? savedSize?.height ?? defaultHeight);
 
   const hasTopHeaderBar = isPanel || isVertical || isPhoneHorizontal;
   const availableMaxHeight =

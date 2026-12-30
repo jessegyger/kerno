@@ -30,7 +30,6 @@ import '../solid/scaleTool';
 import '../solid/draftTool';
 import '../solid/holeTool';
 import '../solid/combineTool';
-import '../solid/splitBodyTool';
 import '../solid/mirrorTool';
 import '../solid/patternRectTool';
 import '../solid/patternCircTool';

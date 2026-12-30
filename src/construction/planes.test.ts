@@ -28,8 +28,6 @@ import {
 } from './planes';
 import { mirrorGesture } from '../solid/mirrorGesture';
 import { useMirrorStore } from '../solid/mirrorSession';
-import { splitBodyGesture } from '../solid/splitBodyGesture';
-import { useSplitBodyStore } from '../solid/splitBodySession';
 import { sectionAnalysisGesture } from '../solid/sectionAnalysisGesture';
 import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
 import * as THREE from 'three';
@@ -356,15 +354,6 @@ describe('construction planes: offset plane & plane at angle', () => {
     mirrorGesture.claimPointerMove?.(ev, makeHost(false));
     expect(useMirrorStore.getState().hoveredConstructionId).toBeNull();
     useMirrorStore.getState().close();
-
-    // Split Body tool step hover
-    useSplitBodyStore.getState().open();
-    useSplitBodyStore.getState().setPick('tool');
-    splitBodyGesture.claimPointerMove?.(ev, makeHost(true));
-    expect(useSplitBodyStore.getState().hoveredConstructionId).toBe('cp_hover_1');
-    splitBodyGesture.claimPointerMove?.(ev, makeHost(false));
-    expect(useSplitBodyStore.getState().hoveredConstructionId).toBeNull();
-    useSplitBodyStore.getState().close();
 
     // Section Analysis hover
     useSectionAnalysisStore.getState().open();

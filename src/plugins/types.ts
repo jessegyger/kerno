@@ -15,7 +15,7 @@ export interface PluginVisibleWhen {
   equals: string | boolean | number;
 }
 
-export type PluginBooleanOp = 'new_body' | 'join' | 'cut' | 'intersect' | 'replace';
+export type PluginBooleanOp = 'new_body' | 'join' | 'cut' | 'intersect' | 'replace' | 'replaceBodies';
 
 export interface PluginFaceValue {
   bodyId: string;
@@ -28,7 +28,7 @@ export interface PluginFaceValue {
 }
 
 export interface PluginPlaneValue {
-  kind: 'datum' | 'construction' | 'face';
+  kind: 'datum' | 'construction' | 'face' | 'sketchCurve';
   datum?: 'xy' | 'xz' | 'yz';
   constructionId?: string;
   body?: string;
@@ -38,6 +38,16 @@ export interface PluginPlaneValue {
   y: PluginVec3;
   normal: PluginVec3;
   faceRef?: TopoRef;
+  /** Present when `kind === 'sketchCurve'`. */
+  sketchId?: string;
+  lineIds?: string[];
+  sketchPlane?: 'xy' | 'xz' | 'yz';
+  sketchPlacement?: {
+    origin: PluginVec3;
+    x: PluginVec3;
+    y: PluginVec3;
+    normal: PluginVec3;
+  } | null;
 }
 
 export interface PluginPointValue {
@@ -167,11 +177,28 @@ export interface PluginBodyInputDef {
   description?: string;
 }
 
+export interface PluginBodiesInputDef {
+  id: string;
+  label: string;
+  type: 'bodies';
+  optional?: boolean;
+  visibleWhen?: PluginVisibleWhen;
+  description?: string;
+}
+
 export interface PluginPlaneInputDef {
   id: string;
   label: string;
   type: 'plane';
   optional?: boolean;
+  /** Allow selecting multiple splitting planes/faces at once. */
+  multiple?: boolean;
+  /** Allow picking sketch curves in addition to datum/construction planes and planar faces. */
+  allowSketchCurve?: boolean;
+  /** Allow picking curved solid faces (cylinders, spheres, tori, fillets) as splitting/reference surfaces. */
+  allowCurvedFaces?: boolean;
+  /** Optional 3D viewport overlay style for picked planes/surfaces (`'cut'` draws extended red cutting planes/cylinders/tori and tints selected construction planes red). */
+  overlay?: 'cut';
   description?: string;
 }
 
@@ -205,6 +232,7 @@ export type PluginInputDef =
   | PluginFaceInputDef
   | PluginFacesInputDef
   | PluginBodyInputDef
+  | PluginBodiesInputDef
   | PluginPlaneInputDef
   | PluginPointInputDef
   | PluginPathInputDef;
@@ -299,9 +327,16 @@ export interface PluginPrintProfileInfo {
 }
 
 export interface PluginBuildOutput {
-  shape: PluginShapeHandle;
+  shape?: PluginShapeHandle;
   operation?: PluginBooleanOp;
   targetBodyId?: string;
+  /** Multi-body replacement result (used by `operation: 'replaceBodies'`, e.g. `api.splitBody`). */
+  replacedTargetIds?: string[];
+  outputBodies?: Array<{
+    bodyId: string;
+    shape: PluginShapeHandle;
+    wasSplit?: boolean;
+  }>;
 }
 
 /**
@@ -394,6 +429,12 @@ export interface PluginBuildApi {
     thickness: number,
     options?: { bodyId?: string; straight?: boolean; angle?: number },
   ): PluginBuildOutput;
+  /** Split one or more solid bodies across one or more planes, faces (flat or curved), or sketch curves. */
+  splitBody(
+    targets: readonly PluginBodyValue[] | PluginBodyValue | null | undefined,
+    tool: PluginPlaneValue | readonly PluginPlaneValue[] | null | undefined,
+    options?: { extendTool?: boolean },
+  ): PluginBuildOutput;
   /** Active design Print Profile info (or `null` if none assigned). */
   readonly printProfile: PluginPrintProfileInfo | null;
 }
@@ -406,6 +447,10 @@ export interface KernoPluginDef {
   description?: string;
   /** Optional inline SVG markup for the tool icon. */
   iconSvg?: string;
+  /** Optional custom hex accent color (e.g. `'#14b8a6'`). */
+  color?: string;
+  /** Set to `false` to skip live WASM B-Rep preview while picking inputs (e.g. Split Body, where overlays show cutting tools on the unsplit body). Defaults to `true`. */
+  livePreview?: boolean;
   inputs: readonly PluginInputDef[];
   build: (
     inputs: Record<string, unknown>,
@@ -418,6 +463,8 @@ export interface StoredPluginRecord {
   name: string;
   version: string;
   category: string;
+  color?: string;
+  iconSvg?: string;
   description: string;
   enabled: boolean;
   builtIn?: boolean;

@@ -109,7 +109,7 @@ function connectOpenChains(segments: [number, number][][]): [number, number][][]
   return chains;
 }
 
-function resolveSketchChains3d(
+export function resolveSketchChains3d(
   doc: DocumentModel,
   tool: Extract<SplitBodyToolRef, { kind: 'sketchCurve' }>,
   ctx: EvalContext,

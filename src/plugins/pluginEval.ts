@@ -21,10 +21,13 @@ import { SAMPLE_COIL_PLUGIN_ID, SAMPLE_COIL_PLUGIN_SOURCE } from './sampleCoilPl
 import { SAMPLE_CYLINDER_PLUGIN_ID, SAMPLE_CYLINDER_PLUGIN_SOURCE } from './sampleCylinderPlugin';
 import { SAMPLE_PIPE_PLUGIN_ID, SAMPLE_PIPE_PLUGIN_SOURCE } from './samplePipePlugin';
 import { SAMPLE_SHELL_PLUGIN_ID, SAMPLE_SHELL_PLUGIN_SOURCE } from './sampleShellPlugin';
+import { SAMPLE_SPLIT_BODY_PLUGIN_ID, SAMPLE_SPLIT_BODY_PLUGIN_SOURCE } from './sampleSplitBodyPlugin';
 import { SAMPLE_SPHERE_PLUGIN_ID, SAMPLE_SPHERE_PLUGIN_SOURCE } from './sampleSpherePlugin';
 import { SAMPLE_TORUS_PLUGIN_ID, SAMPLE_TORUS_PLUGIN_SOURCE } from './sampleTorusPlugin';
+import { resolveSketchChains3d } from '../solid/splitBodyEval';
 import type {
   KernoPluginDef,
+  PluginBodyValue,
   PluginBooleanOp,
   PluginBuildApi,
   PluginBuildOutput,
@@ -47,6 +50,7 @@ function ensureBuiltInWorkerPlugins(): void {
     { id: SAMPLE_CYLINDER_PLUGIN_ID, source: SAMPLE_CYLINDER_PLUGIN_SOURCE },
     { id: SAMPLE_PIPE_PLUGIN_ID, source: SAMPLE_PIPE_PLUGIN_SOURCE },
     { id: SAMPLE_SHELL_PLUGIN_ID, source: SAMPLE_SHELL_PLUGIN_SOURCE },
+    { id: SAMPLE_SPLIT_BODY_PLUGIN_ID, source: SAMPLE_SPLIT_BODY_PLUGIN_SOURCE },
     { id: SAMPLE_SPHERE_PLUGIN_ID, source: SAMPLE_SPHERE_PLUGIN_SOURCE },
     { id: SAMPLE_TORUS_PLUGIN_ID, source: SAMPLE_TORUS_PLUGIN_SOURCE },
   ];
@@ -280,69 +284,111 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) 
         if (!firstHostBodyId) firstHostBodyId = stored.bodyId;
         break;
       }
-      case 'plane': {
-        const stored = raw && typeof raw === 'object' ? (raw as Partial<PluginPlaneValue>) : null;
-        if (!stored) {
-          if (!inp.optional) throw new Error(`Select a plane for "${inp.label}".`);
-          evaluatedInputs[inp.id] = null;
-          break;
+      case 'bodies': {
+        const rawList = Array.isArray(raw) ? (raw as Array<Partial<PluginBodyValue> | string>) : [];
+        const out: PluginBodyValue[] = [];
+        const seen = new Set<string>();
+        for (const item of rawList) {
+          const bid = typeof item === 'string' ? item : item?.bodyId;
+          if (!bid || seen.has(bid)) continue;
+          seen.add(bid);
+          out.push({
+            bodyId: bid,
+            origin: typeof item === 'object' ? asVec3(item?.origin, [0, 0, 0]) : [0, 0, 0],
+            normal: typeof item === 'object' ? asVec3(item?.normal, [0, 0, 1]) : [0, 0, 1],
+            x: typeof item === 'object' ? asVec3(item?.x, [1, 0, 0]) : [1, 0, 0],
+            y: typeof item === 'object' ? asVec3(item?.y, [0, 1, 0]) : [0, 1, 0],
+          });
+          if (!firstHostBodyId) firstHostBodyId = bid;
         }
-        let planeVal: PluginPlaneValue = {
-          kind: stored.kind ?? 'datum',
-          datum: stored.datum,
-          constructionId: stored.constructionId,
-          body: stored.body,
-          faceName: stored.faceName,
-          origin: asVec3(stored.origin, [0, 0, 0]),
-          x: asVec3(stored.x, [1, 0, 0]),
-          y: asVec3(stored.y, [0, 1, 0]),
-          normal: asVec3(stored.normal, [0, 0, 1]),
-        };
-        if (planeVal.kind === 'face') {
-          const refEntry = feature.refs[`face:${inp.id}`];
-          const faceRef =
-            refEntry && !Array.isArray(refEntry) && refEntry.kind === 'topo'
-              ? (refEntry as TopoRef)
-              : null;
-          if (faceRef) {
-            const host = bodies.find((b) => b.bodyId === faceRef.body);
-            if (host) {
-              const resolved = resolveTopoRef(faceRef.name, faceRef.signature, faceRef.policy, host.nameTable);
-              if (resolved.status !== 'error' && resolved.entities.length > 0) {
-                const entity = resolved.entities[0]!;
-                // Use `resolveFacePlane` with `planeVal.origin` as a spatial hint so that
-                // if multiple faces share `entity.name` (e.g. parallel step/top faces), we
-                // always resolve the exact face the user clicked instead of jumping to another!
-                const live = adapter.resolveFacePlane(host.shape, entity.name, planeVal.origin);
-                if (live) {
-                  planeVal = {
-                    ...planeVal,
-                    body: host.bodyId,
-                    faceName: entity.name,
-                    origin: live.origin,
-                    normal: live.normal,
-                  };
+        evaluatedInputs[inp.id] = out;
+        break;
+      }
+      case 'plane': {
+        const resolveSinglePlane = (stored: Partial<PluginPlaneValue>, refKey: string): PluginPlaneValue => {
+          let planeVal: PluginPlaneValue = {
+            kind: stored.kind ?? 'datum',
+            datum: stored.datum,
+            constructionId: stored.constructionId,
+            body: stored.body,
+            faceName: stored.faceName,
+            origin: asVec3(stored.origin, [0, 0, 0]),
+            x: asVec3(stored.x, [1, 0, 0]),
+            y: asVec3(stored.y, [0, 1, 0]),
+            normal: asVec3(stored.normal, [0, 0, 1]),
+            ...(stored.kind === 'sketchCurve'
+              ? {
+                  sketchId: stored.sketchId,
+                  lineIds: Array.isArray(stored.lineIds) ? stored.lineIds : [],
+                  sketchPlane: stored.sketchPlane,
+                  sketchPlacement: stored.sketchPlacement ?? null,
                 }
-                if (resolved.status === 'warning' && !faceWarning) {
-                  faceWarning = resolved.message || 'Placement face was split; using best match.';
+              : {}),
+          };
+          if (planeVal.kind === 'face') {
+            const refEntry = feature.refs[refKey];
+            const faceRef =
+              refEntry && !Array.isArray(refEntry) && refEntry.kind === 'topo'
+                ? (refEntry as TopoRef)
+                : null;
+            if (faceRef) {
+              const host = bodies.find((b) => b.bodyId === faceRef.body);
+              if (host) {
+                const resolved = resolveTopoRef(faceRef.name, faceRef.signature, faceRef.policy, host.nameTable);
+                if (resolved.status !== 'error' && resolved.entities.length > 0) {
+                  const entity = resolved.entities[0]!;
+                  const live = adapter.resolveFacePlane(host.shape, entity.name, planeVal.origin);
+                  if (live) {
+                    planeVal = {
+                      ...planeVal,
+                      body: host.bodyId,
+                      faceName: entity.name,
+                      origin: live.origin,
+                      normal: live.normal,
+                    };
+                  } else {
+                    planeVal = { ...planeVal, body: host.bodyId, faceName: entity.name };
+                  }
+                  if (resolved.status === 'warning' && !faceWarning) {
+                    faceWarning = resolved.message || 'Placement face was split; using best match.';
+                  }
                 }
               }
             }
+            if (planeVal.body && !firstHostBodyId) firstHostBodyId = planeVal.body;
+          } else if (planeVal.kind === 'construction' && planeVal.constructionId) {
+            const live = resolveDocumentConstructionPlanes(doc).find((p) => p.id === planeVal.constructionId);
+            if (live) {
+              planeVal = {
+                ...planeVal,
+                origin: live.origin,
+                x: live.x,
+                y: live.y,
+                normal: live.normal,
+              };
+            }
           }
-          if (planeVal.body && !firstHostBodyId) firstHostBodyId = planeVal.body;
-        } else if (planeVal.kind === 'construction' && planeVal.constructionId) {
-          const live = resolveDocumentConstructionPlanes(doc).find((p) => p.id === planeVal.constructionId);
-          if (live) {
-            planeVal = {
-              ...planeVal,
-              origin: live.origin,
-              x: live.x,
-              y: live.y,
-              normal: live.normal,
-            };
+          return planeVal;
+        };
+
+        if (Array.isArray(raw)) {
+          const list = (raw as Partial<PluginPlaneValue>[])
+            .filter((item) => item && typeof item === 'object')
+            .map((item, idx) => resolveSinglePlane(item, `face:${inp.id}:${idx}`));
+          if (list.length === 0 && !inp.optional) {
+            throw new Error(`Select a plane for "${inp.label}".`);
           }
+          evaluatedInputs[inp.id] = list;
+          break;
         }
-        evaluatedInputs[inp.id] = planeVal;
+        const stored = raw && typeof raw === 'object' ? (raw as Partial<PluginPlaneValue>) : null;
+        if (!stored) {
+          if (!inp.optional) throw new Error(`Select a plane for "${inp.label}".`);
+          evaluatedInputs[inp.id] = inp.multiple ? [] : null;
+          break;
+        }
+        const single = resolveSinglePlane(stored, `face:${inp.id}`);
+        evaluatedInputs[inp.id] = inp.multiple ? [single] : single;
         break;
       }
       case 'point': {
@@ -862,6 +908,112 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) 
       };
     },
 
+    splitBody(targetsInput, toolsInput, options) {
+      if (!bodies.length) throw new Error('Split Body requires at least one solid body.');
+      const targetList = Array.isArray(targetsInput)
+        ? targetsInput
+        : targetsInput && typeof targetsInput === 'object' && 'bodyId' in targetsInput
+          ? [targetsInput]
+          : [];
+      const targetIds: string[] = [];
+      const byId = new Map(bodies.map((b) => [b.bodyId, b]));
+      let currentPieces: Array<{ id: string; sourceBodyId: string; wasSplit: boolean; shape: ShapeHandle; nameTable: BuiltBody['nameTable'] }> = [];
+      for (const item of targetList) {
+        if (!item?.bodyId || targetIds.includes(item.bodyId)) continue;
+        const found = byId.get(item.bodyId);
+        if (found) {
+          targetIds.push(found.bodyId);
+          currentPieces.push({
+            id: found.bodyId,
+            sourceBodyId: found.bodyId,
+            wasSplit: false,
+            shape: found.shape,
+            nameTable: found.nameTable,
+          });
+        }
+      }
+      if (currentPieces.length === 0) {
+        throw new Error('Select at least one target body to split.');
+      }
+      const toolList: PluginPlaneValue[] = Array.isArray(toolsInput)
+        ? (toolsInput as readonly PluginPlaneValue[]).filter(
+            (t): t is PluginPlaneValue => Boolean(t && typeof t === 'object'),
+          )
+        : toolsInput && typeof toolsInput === 'object'
+          ? [toolsInput as PluginPlaneValue]
+          : [];
+      if (toolList.length === 0) {
+        throw new Error('Select a splitting plane, face, or sketch curve.');
+      }
+      const extendTool = options?.extendTool !== false;
+      const allExistingIds = new Set(bodies.map((b) => b.bodyId));
+
+      for (let ti = 0; ti < toolList.length; ti += 1) {
+        const tool = toolList[ti]!;
+        let adapterTool: Parameters<SMLibKernelAdapter['splitBodies']>[0]['tool'];
+        if (tool.kind === 'sketchCurve' && tool.sketchId && tool.lineIds && tool.lineIds.length > 0) {
+          const resolved = resolveSketchChains3d(
+            doc,
+            {
+              kind: 'sketchCurve',
+              sketchId: tool.sketchId,
+              lineIds: tool.lineIds,
+              plane: tool.sketchPlane ?? 'xy',
+              placement: tool.sketchPlacement ?? null,
+            },
+            ctx,
+          );
+          adapterTool = {
+            kind: 'sketchSheet',
+            chains3d: resolved.chains3d,
+            normal: resolved.normal,
+          };
+        } else if (tool.kind === 'face' && tool.body && tool.faceName) {
+          const toolBody = byId.get(tool.body);
+          if (toolBody) {
+            adapterTool = {
+              kind: 'face',
+              shape: toolBody.shape,
+              faceName: tool.faceName,
+              at: asVec3(tool.origin, [0, 0, 0]),
+            };
+          } else {
+            adapterTool = {
+              kind: 'plane',
+              origin: asVec3(tool.origin, [0, 0, 0]),
+              normal: asVec3(tool.normal, [0, 0, 1]),
+            };
+          }
+        } else {
+          adapterTool = {
+            kind: 'plane',
+            origin: asVec3(tool.origin, [0, 0, 0]),
+            normal: asVec3(tool.normal, [0, 0, 1]),
+          };
+        }
+
+        const nextPieces = adapter.splitBodies({
+          featureId: toolList.length > 1 ? `${feature.id}_${ti}` : feature.id,
+          targets: currentPieces.map((p) => ({ id: p.id, shape: p.shape })),
+          existingBodyIds: [...allExistingIds],
+          extendTool,
+          tool: adapterTool,
+        });
+        for (const p of nextPieces) allExistingIds.add(p.id);
+        currentPieces = nextPieces;
+      }
+
+      return {
+        operation: 'replaceBodies',
+        replacedTargetIds: targetIds,
+        outputBodies: currentPieces.map((piece) => ({
+          bodyId: piece.id,
+          shape: registerShape({ shape: piece.shape, nameTable: piece.nameTable }),
+          wasSplit: piece.wasSplit,
+        })),
+      };
+    },
+
     printProfile: buildPrintProfileInfo(doc, firstHostBodyId),
   };
 
@@ -870,9 +1022,46 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) 
     throw new Error(`Plugin "${def.name}" build() must return a shape from api.*`);
   }
 
-  const finalShape = unwrapShape(result);
   const rawOp: PluginBooleanOp =
     !('__pluginShape' in result) && result.operation ? result.operation : 'new_body';
+
+  if (
+    rawOp === 'replaceBodies' &&
+    !('__pluginShape' in result) &&
+    Array.isArray(result.outputBodies) &&
+    Array.isArray(result.replacedTargetIds)
+  ) {
+    const targetSet = new Set(result.replacedTargetIds);
+    const next: BuiltBody[] = [];
+    const touched: string[] = [];
+    let inserted = false;
+    for (const body of bodies) {
+      if (!targetSet.has(body.bodyId)) {
+        next.push(body);
+        continue;
+      }
+      if (!inserted) {
+        inserted = true;
+        for (const out of result.outputBodies) {
+          const built = unwrapShape(out.shape);
+          next.push({
+            bodyId: out.bodyId,
+            shape: built.shape,
+            nameTable: built.nameTable,
+          });
+          if (out.wasSplit) touched.push(out.bodyId);
+        }
+      }
+    }
+    return {
+      kind: 'solid',
+      bodies: next,
+      touched,
+      ...(faceWarning ? { warning: faceWarning } : {}),
+    };
+  }
+
+  const finalShape = unwrapShape(result);
   const targetBodyId =
     !('__pluginShape' in result) && result.targetBodyId
       ? result.targetBodyId
@@ -901,7 +1090,7 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) 
     feature,
     bodies,
     finalShape,
-    (rawOp === 'replace' ? 'new_body' : rawOp) as PrimitiveOperation,
+    (rawOp === 'replace' || rawOp === 'replaceBodies' ? 'new_body' : rawOp) as PrimitiveOperation,
     targetBodyId,
     faceWarning,
   );

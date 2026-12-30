@@ -206,11 +206,8 @@ import { isPrimitivePreviewHeld } from '../solid/primitivePreviewHold';
 import { holeFaceAxes, useHoleStore } from '../solid/holeSession';
 import { buildHoleDragMesh, warmupHoleDragPreview } from '../kernel/holeDragPreview';
 import { HOLE_THROUGH_PAST_MM, drillPointAngleOf, holePreset, holeToolSpec, throughHoleDepth } from '../solid/holePresets';
+import { PLUGIN_PREVIEW_ID } from '../solid/filletPreview';
 import { useCombineStore } from '../solid/combineSession';
-import { SPLIT_BODY_PREVIEW_ID } from '../solid/splitBodyPreview';
-import { useSplitBodyStore } from '../solid/splitBodySession';
-import { BUILTIN_DATUMS } from '../core/document/types';
-import { datumIdForPlane } from '../solid/splitBody';
 import { useMirrorStore } from '../solid/mirrorSession';
 import { usePatternCircStore } from '../solid/patternCircSession';
 import { solidPatternCircWheelDegrees } from '../solid/patternCircGesture';
@@ -529,7 +526,6 @@ function offsetHitIfIdle(x: number, y: number): { sketchId: string; constraintId
     useRevolveStore.getState().active ||
     useFilletStore.getState().active ||
     useCombineStore.getState().active ||
-    useSplitBodyStore.getState().active ||
     useMirrorStore.getState().active ||
     usePatternRectStore.getState().active ||
     usePatternCircStore.getState().active ||
@@ -834,16 +830,6 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const combineClearanceFaces = useCombineStore((s) => s.clearanceFaces);
   const combineHoveredBodyId = useCombineStore((s) => s.hoveredBodyId);
   const combineHoveredFace = useCombineStore((s) => s.hoveredFace);
-  const splitBodyActive = useSplitBodyStore((s) => s.active);
-  const splitBodyPick = useSplitBodyStore((s) => s.pick);
-  const splitBodyTargets = useSplitBodyStore((s) => s.targetBodies);
-  const splitBodyTool = useSplitBodyStore((s) => s.tool);
-  const splitBodyExtendTool = useSplitBodyStore((s) => s.extendTool);
-  const splitBodyHoveredBodyId = useSplitBodyStore((s) => s.hoveredBodyId);
-  const splitBodyHoveredDatum = useSplitBodyStore((s) => s.hoveredDatum);
-  const splitBodyHoveredFace = useSplitBodyStore((s) => s.hoveredFace);
-  const splitBodyHoveredSketchCurve = useSplitBodyStore((s) => s.hoveredSketchCurve);
-  const splitBodyHoveredConstructionId = useSplitBodyStore((s) => s.hoveredConstructionId);
   const mirrorActive = useMirrorStore((s) => s.active);
   const mirrorType = useMirrorStore((s) => s.type);
   const mirrorPick = useMirrorStore((s) => s.pick);
@@ -1323,7 +1309,6 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const combineOverlayGroupRef = useRef<THREE.Group>(new THREE.Group());
   const combinePickGroupRef = useRef<THREE.Group>(new THREE.Group());
   const splitBodyOverlayGroupRef = useRef<THREE.Group>(new THREE.Group());
-  const splitBodyPickGroupRef = useRef<THREE.Group>(new THREE.Group());
   const mirrorOverlayGroupRef = useRef<THREE.Group>(new THREE.Group());
   const mirrorPickGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sectionCapGroupRef = useRef<THREE.Group>(new THREE.Group());
@@ -4572,7 +4557,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
           sectionActive ||
           printOrientActive ||
           mirrorActive ||
-          splitBodyActive ||
           combineActive ||
           patRectActive ||
           patCircActive ||
@@ -4788,24 +4772,47 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
           !!combineHoveredFace &&
           combineHoveredFace.bodyId === solid.bodyId &&
           combineHoveredFace.faceName === face.faceName;
-        const hasSplitPreview = splitBodyActive && !!(previewSolids && previewSolids.length > 0);
-        const isSplitTarget = splitBodyActive && !hasSplitPreview && splitBodyTargets.includes(solid.bodyId);
-        const isSplitBodyHover = splitBodyActive && !hasSplitPreview && splitBodyHoveredBodyId === solid.bodyId;
-        const isSplitHoveredFace =
-          splitBodyActive &&
-          splitBodyPick === 'tool' &&
-          !!splitBodyHoveredFace &&
-          splitBodyHoveredFace.bodyId === solid.bodyId &&
-          (splitBodyHoveredFace.pickToken && face.pickToken
-            ? splitBodyHoveredFace.pickToken === face.pickToken
-            : splitBodyHoveredFace.faceName === face.faceName);
-        const isSplitToolFace =
-          splitBodyActive &&
+        const hasSplitPreview =
+          pluginToolActive && pluginToolId === 'split-body' && !!(previewSolids && previewSolids.length > 0);
+        const pluginPickedBody =
+          pluginToolActive &&
           !hasSplitPreview &&
-          splitBodyTool?.kind === 'face' &&
-          splitBodyTool.body === solid.bodyId &&
-          splitBodyTool.faceName === face.faceName;
-        const isSplitPreviewCap = hasSplitPreview && face.faceName.includes(SPLIT_BODY_PREVIEW_ID);
+          Object.values(pluginToolValues).some((v) => {
+            if (Array.isArray(v)) {
+              return v.some(
+                (item) =>
+                  item &&
+                  typeof item === 'object' &&
+                  'bodyId' in item &&
+                  !('faceName' in item) &&
+                  (item as { bodyId: string }).bodyId === solid.bodyId,
+              );
+            }
+            return false;
+          });
+        const activeCutDefForFace = pluginToolActive
+          ? getActivePluginDef({ active: pluginToolActive, pluginId: pluginToolId })
+          : null;
+        const cutPlaneInpForFace = activeCutDefForFace?.inputs.find(
+          (i) => i.type === 'plane' && i.overlay === 'cut',
+        );
+        const cutPlaneRaw = cutPlaneInpForFace ? pluginToolValues[cutPlaneInpForFace.id] : null;
+        const cutPlaneItems = Array.isArray(cutPlaneRaw)
+          ? (cutPlaneRaw as Array<{ kind?: string; body?: string; faceName?: string }>)
+          : cutPlaneRaw && typeof cutPlaneRaw === 'object'
+            ? [cutPlaneRaw as { kind?: string; body?: string; faceName?: string }]
+            : [];
+        const isPluginCutFace =
+          pluginToolActive &&
+          Boolean(cutPlaneInpForFace) &&
+          cutPlaneItems.some(
+            (p) =>
+              p?.kind === 'face' &&
+              p.body === solid.bodyId &&
+              Boolean(p.faceName) &&
+              p.faceName === face.faceName,
+          );
+        const isSplitPreviewCap = hasSplitPreview && face.faceName.includes(PLUGIN_PREVIEW_ID);
         const hasMirrorPreview =
           (mirrorActive || patRectActive || patCircActive || patPathActive) && !!(previewSolids && previewSolids.length > 0);
         const isMirrorBody =
@@ -5051,7 +5058,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
           sectionActive ||
           printOrientActive ||
           mirrorActive ||
-          splitBodyActive ||
           combineActive ||
           patRectActive ||
           patCircActive ||
@@ -5089,7 +5095,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
               isRevolveSelectedFace ||
               isCombineTarget ||
               isCombineClearanceFace ||
-              isSplitTarget ||
+              pluginPickedBody ||
               isMirrorBody ||
               isMirrorFace) &&
             !isMirrorHoveredFace;
@@ -5103,7 +5109,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
             isAppearanceGroupHighlight ||
             isCombineHover ||
             isCombineClearanceHover ||
-            isSplitBodyHover ||
             isMirrorHover;
         const baseStyle = solidFaceStyle({
           selected: faceSelected,
@@ -5136,7 +5141,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
                   ...baseStyle,
                   color: '#2dd4bf',
                 }
-              : isSplitHoveredFace || isSectionHoveredFace || isPrintOrientHoveredFace || isMeasureHoveredFace
+              : isSectionHoveredFace || isPrintOrientHoveredFace || isMeasureHoveredFace
             ? {
                 ...baseStyle,
                 color: '#7dd3fc',
@@ -5151,7 +5156,17 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
                     ...baseStyle,
                     color: '#fdba74',
                   }
-              : isSplitToolFace || isSplitPreviewCap || (isMirrorPlaneFace && !isMirrorHoveredFace)
+              : isPluginCutFace
+                ? {
+                    ...baseStyle,
+                    color: isHovered ? '#fecaca' : '#a83c3c',
+                  }
+              : pluginPickedBody && isHovered
+                ? {
+                    ...baseStyle,
+                    color: '#93c5fd',
+                  }
+              : isSplitPreviewCap || (isMirrorPlaneFace && !isMirrorHoveredFace)
               ? {
                   ...baseStyle,
                   color: '#8ec5eb',
@@ -5305,7 +5320,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       });
     }
     applyPullHideRef.current();
-  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, extrudeActive, extrudeFace, extrudeDistance, document.bodies, document.printProfiles, document.faceAppearances, document.faceAppearanceAnchors, resolvedFaceAppsBySolid, document.appearanceAssignments, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAngleMaxHops, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, pluginToolActive, pluginToolId, pluginToolValues, pluginHoverBodyId, scaleActive, scaleBodies, scaleHoveredBodyId, scalePickStep, scaleRefFace, scaleHoveredFace, draftActive, draftFaces, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, splitBodyActive, splitBodyPick, splitBodyTargets, splitBodyTool, splitBodyHoveredBodyId, splitBodyHoveredFace, mirrorActive, mirrorPick, mirrorType, mirrorBodyIds, mirrorFaces, mirrorFeatureIds, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, mirrorHoveredFeatureId, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, patPathActive, patPathType, patPathBodyIds, patPathFaces, patPathHoveredBodyId, patPathHoveredFace, sectionActive, sectionHoveredFace, printOrientActive, printOrientHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, threadActive, threadCutIntoBodies, threadPickingCutBody, threadHoveredCutBodyId, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
+  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, extrudeActive, extrudeFace, extrudeDistance, document.bodies, document.printProfiles, document.faceAppearances, document.faceAppearanceAnchors, resolvedFaceAppsBySolid, document.appearanceAssignments, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAngleMaxHops, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, pluginToolActive, pluginToolId, pluginToolValues, pluginToolPickMode, pluginHoverBodyId, scaleActive, scaleBodies, scaleHoveredBodyId, scalePickStep, scaleRefFace, scaleHoveredFace, draftActive, draftFaces, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, mirrorActive, mirrorPick, mirrorType, mirrorBodyIds, mirrorFaces, mirrorFeatureIds, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, mirrorHoveredFeatureId, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, patPathActive, patPathType, patPathBodyIds, patPathFaces, patPathHoveredBodyId, patPathHoveredFace, sectionActive, sectionHoveredFace, printOrientActive, printOrientHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, threadActive, threadCutIntoBodies, threadPickingCutBody, threadHoveredCutBodyId, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
 
   /**
    * Faces picked on a solid, kept on screen through the body.
@@ -5807,10 +5822,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
   useEffect(() => {
     const origin = originRef.current;
     if (!origin) return;
-    if (splitBodyActive) {
-      origin.visible = false;
-      return;
-    }
     if (sectionActive && !sectionOrigin) {
       origin.visible = true;
       hoverOriginPlane(origin, sectionHoveredDatum);
@@ -5847,7 +5858,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     }
     const sk = useSketchStore.getState();
     origin.visible = sk.mode === 'pick-plane' && sk.showOrigin;
-  }, [splitBodyActive, sectionActive, sectionOrigin, sectionHoveredDatum, constructionActive, constructionTool, constructionAngleRefPicking, constructionHoveredDatum, constructionShowOriginPicker, patCircActive, patCircShowOriginAxes, assetPlaceActive, assetPlaceStep, assetPlaceShowOrigin, pluginToolActive, pluginShowOriginPicker, pluginHoverPlane, printOrientActive, printOrientShowOrigin, printOrientHoveredOriginPlane]);
+  }, [sectionActive, sectionOrigin, sectionHoveredDatum, constructionActive, constructionTool, constructionAngleRefPicking, constructionHoveredDatum, constructionShowOriginPicker, patCircActive, patCircShowOriginAxes, assetPlaceActive, assetPlaceStep, assetPlaceShowOrigin, pluginToolActive, pluginShowOriginPicker, pluginHoverPlane, printOrientActive, printOrientShowOrigin, printOrientHoveredOriginPlane]);
 
   useEffect(() => {
     if (!cameraController) return;
@@ -6178,13 +6189,20 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         !isCornerActive &&
         !isCornerHoverRemove &&
         Boolean(cornerHoverLineSet?.has(stroke.lineId) && inActiveSketch);
+      const rawPluginPlanes = pluginToolActive ? pluginToolValues.plane : null;
+      const pluginPlaneList = Array.isArray(rawPluginPlanes)
+        ? (rawPluginPlanes as Array<{ kind?: string; sketchId?: string; lineIds?: string[] }>)
+        : rawPluginPlanes && typeof rawPluginPlanes === 'object'
+          ? [rawPluginPlanes as { kind?: string; sketchId?: string; lineIds?: string[] }]
+          : [];
       const isSplitSketchCurve =
-        splitBodyActive &&
-        ((splitBodyHoveredSketchCurve?.sketchId === stroke.featureId &&
-          splitBodyHoveredSketchCurve?.lineId === stroke.lineId) ||
-          (splitBodyTool?.kind === 'sketchCurve' &&
-            splitBodyTool.sketchId === stroke.featureId &&
-            splitBodyTool.lineIds.includes(stroke.lineId)));
+        pluginToolActive &&
+        pluginPlaneList.some(
+          (p) =>
+            p?.kind === 'sketchCurve' &&
+            p.sketchId === stroke.featureId &&
+            Boolean(p.lineIds?.includes(stroke.lineId)),
+        );
       const matchesMeasureSketch = (ent: typeof measureHovered): boolean =>
         Boolean(
           ent &&
@@ -6459,7 +6477,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       }
     }
     committedVerticesRef.current = uniquePoints(vertices);
-  }, [inkLines, hoveredId, selectedId, litLines, curveHover, curveSelected, constraintRelatedCurves, coverSolid, sketchMode, drawTool, circleMode, circleTangentPicks, circleTangentHoverCurveId, sketchPlane, sketchPlacement, activeSketchId, mirrorObjectIds, mirrorAxisLineId, offsetTarget, offsetHovered, hoveredOffsetId, sketchMoveIds, patternActive, patternObjectIds, patternPick, patternCircActive, patternCircObjectIds, patternCircPick, cornerToolActive, cornerPreview, cornerPicks, cornerActiveLineId, cornerHover, extrudeActive, revolveActive, revolveAxis, revolveHoveredSketchLine, pluginToolActive, pluginToolValues, pluginHoverPath, patPathActive, patPathPath, patPathHoveredPath, skPatPathActive, skPatPathSketchId, skPatPathObjectIds, skPatPathHoveredObjectId, skPatPathPath, skPatPathHoveredPath, filletPreviewUp, chamferPreviewUp, loops, loopHover, loopSelected, document, splitBodyActive, splitBodyHoveredSketchCurve, splitBodyTool, measureActive, measureSelections, measureHovered]);
+  }, [inkLines, hoveredId, selectedId, litLines, curveHover, curveSelected, constraintRelatedCurves, coverSolid, sketchMode, drawTool, circleMode, circleTangentPicks, circleTangentHoverCurveId, sketchPlane, sketchPlacement, activeSketchId, mirrorObjectIds, mirrorAxisLineId, offsetTarget, offsetHovered, hoveredOffsetId, sketchMoveIds, patternActive, patternObjectIds, patternPick, patternCircActive, patternCircObjectIds, patternCircPick, cornerToolActive, cornerPreview, cornerPicks, cornerActiveLineId, cornerHover, extrudeActive, revolveActive, revolveAxis, revolveHoveredSketchLine, pluginToolActive, pluginToolValues, pluginHoverPath, patPathActive, patPathPath, patPathHoveredPath, skPatPathActive, skPatPathSketchId, skPatPathObjectIds, skPatPathHoveredObjectId, skPatPathPath, skPatPathHoveredPath, filletPreviewUp, chamferPreviewUp, loops, loopHover, loopSelected, document, measureActive, measureSelections, measureHovered]);
 
   useEffect(() => {
     const ink = inkOverlayRef.current;
@@ -7907,13 +7925,16 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
           (combineTargetBodies.includes(solid.bodyId) ||
             combineToolBodies.includes(solid.bodyId) ||
             combineHoveredBodyId === solid.bodyId);
-        const hasSplitPreview = splitBodyActive && !!(previewSolids && previewSolids.length > 0);
+        const hasSplitPreview =
+          pluginToolActive && pluginToolId === 'split-body' && !!(previewSolids && previewSolids.length > 0);
         const isSplitBodyEdge =
-          splitBodyActive &&
+          pluginToolActive &&
           !hasSplitPreview &&
-          (splitBodyTargets.includes(solid.bodyId) || splitBodyHoveredBodyId === solid.bodyId);
+          (pluginHoverBodyId === solid.bodyId ||
+            (Array.isArray(pluginToolValues.bodies) &&
+              (pluginToolValues.bodies as Array<{ bodyId?: string }>).some((b) => b?.bodyId === solid.bodyId)));
         const isSplitPreviewSeamEdge =
-          hasSplitPreview && edge.edgeName.includes(SPLIT_BODY_PREVIEW_ID);
+          hasSplitPreview && edge.edgeName.includes(PLUGIN_PREVIEW_ID);
         const hasMirrorPreview =
           (mirrorActive || patRectActive || patCircActive) && !!(previewSolids && previewSolids.length > 0);
         const isMirrorEdge =
@@ -8361,7 +8382,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     applyClippingToObject(group, clipPlanesRef.current);
     applyMoveTransformRef.current();
     applyPullHideRef.current();
-  }, [displaySolids, solids, document.bodies, hoveredFace, curveHover, curveSelected, extrudeActive, filletActive, filletEdges, filletDragging, chamferActive, chamferEdges, chamferDragging, featureLit, bodyLit, combineActive, combineTargetBodies, combineToolBodies, combineHoveredBodyId, splitBodyActive, splitBodyTargets, splitBodyHoveredBodyId, mirrorActive, mirrorType, mirrorBodyIds, mirrorHoveredBodyId, patRectActive, patRectType, patRectBodyIds, patRectHoveredBodyId, patRectHoveredEdge, patCircActive, patCircType, patCircBodyIds, patCircAxis, patCircHoveredBodyId, patCircHoveredEdge, patPathActive, patPathType, patPathBodyIds, patPathPath, patPathHoveredPath, patPathHoveredBodyId, skPatPathActive, skPatPathPath, skPatPathHoveredPath, skPatPathSolidEdges, sketchMode, drawTool, mirrorSolidEdges, mirrorSolidAxis, patternActive, patternSolidEdges, patternCircActive, patternCircSolidEdges, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceSelectedBodyIds, appearanceSelectedFaces, revolveActive, revolveAxis, revolveHoveredEdge, pluginToolActive, pluginToolValues, pluginHoverPath, threadActive, threadFace, threadFaces, threadMateFace, threadSide, previewSolids, previewError, themeMode, themeOverrides, measureActive, measureSelections, measureHovered]);
+  }, [displaySolids, solids, document.bodies, hoveredFace, curveHover, curveSelected, extrudeActive, filletActive, filletEdges, filletDragging, chamferActive, chamferEdges, chamferDragging, featureLit, bodyLit, combineActive, combineTargetBodies, combineToolBodies, combineHoveredBodyId, mirrorActive, mirrorType, mirrorBodyIds, mirrorHoveredBodyId, patRectActive, patRectType, patRectBodyIds, patRectHoveredBodyId, patRectHoveredEdge, patCircActive, patCircType, patCircBodyIds, patCircAxis, patCircHoveredBodyId, patCircHoveredEdge, patPathActive, patPathType, patPathBodyIds, patPathPath, patPathHoveredPath, patPathHoveredBodyId, skPatPathActive, skPatPathPath, skPatPathHoveredPath, skPatPathSolidEdges, sketchMode, drawTool, mirrorSolidEdges, mirrorSolidAxis, patternActive, patternSolidEdges, patternCircActive, patternCircSolidEdges, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceSelectedBodyIds, appearanceSelectedFaces, revolveActive, revolveAxis, revolveHoveredEdge, pluginToolActive, pluginToolValues, pluginHoverPath, threadActive, threadFace, threadFaces, threadMateFace, threadSide, previewSolids, previewError, themeMode, themeOverrides, measureActive, measureSelections, measureHovered]);
 
   const profileFaces = solids.flatMap((solid) => solid.faces);
   const profilesCuts = (regions: SketchLoop[], reach: number) => {
@@ -10699,49 +10720,10 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
   }, [combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, previewSolids, solids, document.bodies]);
 
   useEffect(() => {
-    const group = splitBodyPickGroupRef.current;
-    const clear = () => {
-      while (group.children.length > 0) {
-        const obj = group.children[0] as THREE.Mesh;
-        group.remove(obj);
-        if (obj.geometry) obj.geometry.dispose();
-        const mat = obj.material as THREE.Material | THREE.Material[] | undefined;
-        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-        else if (mat) mat.dispose();
-      }
-    };
-    clear();
-    if (!splitBodyActive) return clear;
-    const pickMat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
-    for (const solid of solids) {
-      if (document.bodies[solid.bodyId]?.visible === false) continue;
-      for (const face of solid.faces) {
-        const geom = new THREE.BufferGeometry();
-        geom.setAttribute('position', new THREE.BufferAttribute(face.positions, 3));
-        geom.setAttribute('normal', new THREE.BufferAttribute(face.normals, 3));
-        geom.setIndex(new THREE.BufferAttribute(face.indices, 1));
-        const mesh = new THREE.Mesh(geom, pickMat);
-        mesh.userData = {
-          bodyId: solid.bodyId,
-          faceName: face.faceName,
-          pickToken: face.pickToken,
-          geomType: face.geomType,
-          ...(face.signature ? { signature: face.signature } : {}),
-        };
-        group.add(mesh);
-      }
-    }
-    return () => {
-      clear();
-      pickMat.dispose();
-    };
-  }, [splitBodyActive, solids, document.bodies]);
-
-  useEffect(() => {
     const group = splitBodyOverlayGroupRef.current;
     const clear = () => {
       while (group.children.length > 0) {
-        const obj = group.children[0] as THREE.Mesh | THREE.LineSegments | Line2;
+        const obj = group.children[0] as THREE.Mesh | THREE.LineSegments | THREE.LineLoop | Line2;
         group.remove(obj);
         if ('geometry' in obj && obj.geometry) obj.geometry.dispose();
         if ('material' in obj && obj.material) {
@@ -10752,168 +10734,259 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       }
     };
     clear();
-    if (!splitBodyActive) return clear;
+    if (!pluginToolActive) return clear;
+    const activeCutPluginDef = getActivePluginDef({ active: pluginToolActive, pluginId: pluginToolId });
+    const cutPlaneInput = activeCutPluginDef?.inputs.find(
+      (i) => i.type === 'plane' && i.overlay === 'cut',
+    );
+    if (!cutPlaneInput) return clear;
 
-    let planeSpec: { origin: [number, number, number]; normal: [number, number, number] } | null = null;
-    if (splitBodyTool) {
-      if (splitBodyTool.kind === 'datum' || splitBodyTool.kind === 'constructionPlane') {
-        const datum = document.datums[splitBodyTool.id] ?? BUILTIN_DATUMS[splitBodyTool.id];
-        if (datum && datum.kind === 'plane') {
-          planeSpec = { origin: datum.origin, normal: datum.direction };
-        } else if (
-          splitBodyTool.kind === 'constructionPlane' &&
-          splitBodyTool.origin &&
-          splitBodyTool.normal
-        ) {
-          planeSpec = { origin: splitBodyTool.origin, normal: splitBodyTool.normal };
+    type SplitOverlayPlane = {
+      kind?: string;
+      datum?: 'xy' | 'xz' | 'yz';
+      constructionId?: string;
+      body?: string;
+      faceName?: string;
+      origin?: [number, number, number];
+      normal?: [number, number, number];
+      sketchId?: string;
+      lineIds?: string[];
+      sketchPlane?: 'xy' | 'xz' | 'yz';
+      sketchPlacement?: SketchPlacement | null;
+    };
+    const rawPlaneVal = pluginToolValues[cutPlaneInput.id];
+    const planeList: SplitOverlayPlane[] = Array.isArray(rawPlaneVal)
+      ? (rawPlaneVal.filter((p) => p && typeof p === 'object') as SplitOverlayPlane[])
+      : rawPlaneVal && typeof rawPlaneVal === 'object'
+        ? [rawPlaneVal as SplitOverlayPlane]
+        : [];
+    if (planeList.length === 0) return clear;
+
+    const box = new THREE.Box3();
+    const targetIds = Array.isArray(pluginToolValues.bodies)
+      ? (pluginToolValues.bodies as Array<{ bodyId?: string }>).map((b) => b?.bodyId).filter(Boolean)
+      : [];
+    const targetPool =
+      targetIds.length > 0 ? solids.filter((s) => targetIds.includes(s.bodyId)) : solids;
+    for (const s of targetPool) {
+      if (document.bodies[s.bodyId]?.visible === false) continue;
+      for (const face of s.faces) {
+        for (let i = 0; i + 2 < face.positions.length; i += 3) {
+          box.expandByPoint(
+            new THREE.Vector3(face.positions[i], face.positions[i + 1], face.positions[i + 2]),
+          );
         }
-      } else if (splitBodyTool.kind === 'face') {
-        planeSpec = { origin: splitBodyTool.origin, normal: splitBodyTool.normal };
-      } else if (splitBodyTool.kind === 'sketchCurve' && splitBodyExtendTool) {
-        const found = document.features.find((f) => f.id === splitBodyTool.sketchId);
+      }
+    }
+    const diag = box.isEmpty() ? 40 : box.getSize(new THREE.Vector3()).length();
+
+    const makeCurvedMat = () =>
+      new THREE.MeshStandardMaterial({
+        color: '#dc2626',
+        roughness: 0.48,
+        metalness: 0.04,
+        opacity: 0.34,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: 2,
+        polygonOffsetUnits: 2,
+      });
+
+    for (const planeVal of planeList) {
+      // Check if the selected face is a curved analytic surface (cylinder, torus/fillet, or sphere)
+      // and render a smooth extended curved cutting tool surface (just like Fusion 360!).
+      let isNonPlanarFace = false;
+      if (planeVal.kind === 'face' && planeVal.body && planeVal.faceName) {
+        const hostSolid = solids.find((s) => s.bodyId === planeVal.body);
+        const hitFace = hostSolid?.faces.find((f) => f.faceName === planeVal.faceName);
+        if (hitFace && hitFace.geomType !== 'plane') isNonPlanarFace = true;
+        if (hitFace?.cylinder) {
+          const cyl = hitFace.cylinder;
+          const axis = new THREE.Vector3(...cyl.axis).normalize();
+          const origin = new THREE.Vector3(...cyl.origin);
+          const center = box.isEmpty() ? origin.clone() : box.getCenter(new THREE.Vector3());
+          const projCenter = center.clone().sub(origin).dot(axis);
+          const totalHeight = Math.max(40, diag * 1.45);
+          const fullMinT = projCenter - totalHeight * 0.5;
+          const fullMaxT = projCenter + totalHeight * 0.5;
+
+          // Measure the exact axial span [faceMinT, faceMaxT] of the clicked cylinder face.
+          // The cylinder face itself is tinted cutting-red directly on the live solid mesh
+          // (so Zoom-In LOD never causes z-fighting stripes!), and here we draw only the
+          // smooth 72-segment extended sleeves above and below the face.
+          let faceMinT = Infinity;
+          let faceMaxT = -Infinity;
+          const fPos = hitFace.positions;
+          for (let i = 0; i + 2 < fPos.length; i += 3) {
+            const t =
+              (fPos[i]! - origin.x) * axis.x +
+              (fPos[i + 1]! - origin.y) * axis.y +
+              (fPos[i + 2]! - origin.z) * axis.z;
+            if (t < faceMinT) faceMinT = t;
+            if (t > faceMaxT) faceMaxT = t;
+          }
+
+          const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis);
+          const segs = 72;
+          const addExtCylinder = (t0: number, t1: number, radius: number, capAt: 'top' | 'bottom' | 'both') => {
+            const h = t1 - t0;
+            if (h <= 0.05) return;
+            const midT = (t0 + t1) * 0.5;
+            const cylCenter = origin.clone().addScaledVector(axis, midT);
+            const geom = new THREE.CylinderGeometry(radius, radius, h, segs, 1, true);
+            const mesh = new THREE.Mesh(geom, makeCurvedMat());
+            mesh.position.copy(cylCenter);
+            mesh.quaternion.copy(quat);
+            mesh.renderOrder = 12;
+            mesh.raycast = () => null;
+            group.add(mesh);
+
+            const capYs = capAt === 'both' ? [-h * 0.5, h * 0.5] : capAt === 'top' ? [h * 0.5] : [-h * 0.5];
+            for (const capY of capYs) {
+              const ringPts: THREE.Vector3[] = [];
+              for (let i = 0; i < segs; i++) {
+                const a = (i / segs) * Math.PI * 2;
+                ringPts.push(new THREE.Vector3(Math.cos(a) * radius, capY, Math.sin(a) * radius));
+              }
+              const ringGeom = new THREE.BufferGeometry().setFromPoints(ringPts);
+              const ringMat = new THREE.LineBasicMaterial({
+                color: '#ef4444',
+                transparent: true,
+                opacity: 0.9,
+                depthWrite: false,
+              });
+              const ring = new THREE.LineLoop(ringGeom, ringMat);
+              ring.position.copy(cylCenter);
+              ring.quaternion.copy(quat);
+              ring.renderOrder = 13;
+              ring.raycast = () => null;
+              group.add(ring);
+            }
+          };
+
+          if (Number.isFinite(faceMinT) && Number.isFinite(faceMaxT) && faceMaxT > faceMinT + 0.05) {
+            // Exact radius above the boss (cleanly flush with the top edge), slight 1.2% inset
+            // below faceMinT so the sleeve passing through a concave fillet never pokes out.
+            addExtCylinder(faceMaxT, fullMaxT, cyl.radius, 'top');
+            addExtCylinder(fullMinT, faceMinT, cyl.radius * 0.988, 'bottom');
+          } else {
+            addExtCylinder(fullMinT, fullMaxT, cyl.radius, 'both');
+          }
+          continue;
+        }
+        if (hitFace?.torus) {
+          const tor = hitFace.torus;
+          const axis = new THREE.Vector3(...tor.axis).normalize();
+          const origin = new THREE.Vector3(...tor.origin);
+          const geom = new THREE.TorusGeometry(tor.majorRadius, tor.minorRadius, 32, 72);
+          const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), axis);
+          const mesh = new THREE.Mesh(geom, makeCurvedMat());
+          mesh.position.copy(origin);
+          mesh.quaternion.copy(quat);
+          mesh.renderOrder = 12;
+          mesh.raycast = () => null;
+          group.add(mesh);
+          continue;
+        }
+        if (hitFace?.sphere) {
+          const sph = hitFace.sphere;
+          const geom = new THREE.SphereGeometry(sph.radius, 48, 32);
+          const mesh = new THREE.Mesh(geom, makeCurvedMat());
+          mesh.position.set(...sph.origin);
+          mesh.renderOrder = 12;
+          mesh.raycast = () => null;
+          group.add(mesh);
+          continue;
+        }
+      }
+
+      let planeSpec: { origin: [number, number, number]; normal: [number, number, number] } | null = null;
+      // Skip drawing a duplicate plane on top of an existing construction plane (which turns cutting-red directly),
+      // and never draw a bogus flat angled plane for a non-planar curved face.
+      if (planeVal.kind === 'datum' || (planeVal.kind === 'face' && !isNonPlanarFace)) {
+        if (planeVal.origin && planeVal.normal) {
+          planeSpec = { origin: planeVal.origin, normal: planeVal.normal };
+        }
+      } else if (planeVal.kind === 'sketchCurve' && pluginToolValues.extendTool !== false && planeVal.sketchId && planeVal.lineIds?.length === 1) {
+        const found = document.features.find((f) => f.id === planeVal.sketchId);
         const sp = found?.params as { lines?: { id: string; start: [number, number]; length: string; angle: string }[] } | undefined;
-        const firstId = splitBodyTool.lineIds[0];
-        const line = sp?.lines?.find((l) => l.id === firstId);
-        if (line && splitBodyTool.lineIds.length === 1) {
+        const line = sp?.lines?.find((l) => l.id === planeVal.lineIds![0]);
+        if (line) {
           try {
             const ctx = parameterContext(document);
             const len = lengthMm(line.length, ctx);
             const ang = (angleDeg(line.angle, ctx) * Math.PI) / 180;
             const u0 = line.start[0];
             const v0 = line.start[1];
-            const a = fromPlaneUv([u0, v0], splitBodyTool.plane, splitBodyTool.placement);
-            const b = fromPlaneUv(
-              [u0 + Math.cos(ang) * len, v0 + Math.sin(ang) * len],
-              splitBodyTool.plane,
-              splitBodyTool.placement,
-            );
+            const skPlane = planeVal.sketchPlane ?? 'xy';
+            const a = fromPlaneUv([u0, v0], skPlane, planeVal.sketchPlacement ?? null);
+            const b = fromPlaneUv([u0 + Math.cos(ang) * len, v0 + Math.sin(ang) * len], skPlane, planeVal.sketchPlacement ?? null);
             const dir = b.clone().sub(a);
             if (dir.lengthSq() > 1e-8) {
-              const skNormal = frameVectors(splitBodyTool.plane, splitBodyTool.placement).normal;
+              const skNormal = frameVectors(skPlane, planeVal.sketchPlacement ?? null).normal;
               const cutN = new THREE.Vector3().crossVectors(dir.normalize(), skNormal).normalize();
               if (cutN.lengthSq() > 0.5) {
                 planeSpec = { origin: [a.x, a.y, a.z], normal: [cutN.x, cutN.y, cutN.z] };
               }
             }
           } catch {
-            // Ignore preview plane errors for incomplete expressions
+            // ignore
           }
         }
       }
-    } else if (splitBodyPick === 'tool' && splitBodyHoveredFace) {
-      planeSpec = { origin: splitBodyHoveredFace.origin, normal: splitBodyHoveredFace.normal };
-    } else if (splitBodyPick === 'tool' && splitBodyHoveredDatum) {
-      const datum = BUILTIN_DATUMS[datumIdForPlane(splitBodyHoveredDatum)];
-      if (datum) {
-        planeSpec = { origin: datum.origin, normal: datum.direction };
-      }
-    }
 
-    if (splitBodyPick === 'tool' && splitBodyHoveredFace) {
-      const hoveredSolid = solids.find((s) => s.bodyId === splitBodyHoveredFace.bodyId);
-      const hoveredFaceMesh = hoveredSolid?.faces.find((face) =>
-        splitBodyHoveredFace.pickToken && face.pickToken
-          ? face.pickToken === splitBodyHoveredFace.pickToken
-          : face.faceName === splitBodyHoveredFace.faceName,
-      );
-      if (hoveredFaceMesh) {
-        const faceGeom = new THREE.BufferGeometry();
-        faceGeom.setAttribute('position', new THREE.BufferAttribute(hoveredFaceMesh.positions, 3));
-        faceGeom.setAttribute('normal', new THREE.BufferAttribute(hoveredFaceMesh.normals, 3));
-        faceGeom.setIndex(new THREE.BufferAttribute(hoveredFaceMesh.indices, 1));
-        const faceMat = new THREE.MeshBasicMaterial({
-          color: '#7dd3fc',
-          opacity: 0.36,
+      if (planeSpec) {
+        const center = box.isEmpty() ? new THREE.Vector3(...planeSpec.origin) : box.getCenter(new THREE.Vector3());
+        const nVec = new THREE.Vector3(...planeSpec.normal).normalize();
+        const origVec = new THREE.Vector3(...planeSpec.origin);
+        const dist = center.clone().sub(origVec).dot(nVec);
+        const planeCenter = center.clone().addScaledVector(nVec, -dist);
+        const span = Math.max(36, diag * 1.25);
+
+        const geom = new THREE.PlaneGeometry(span, span);
+        const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), nVec);
+        const mat = new THREE.MeshBasicMaterial({
+          color: '#dc2626',
+          opacity: 0.24,
           transparent: true,
           depthWrite: false,
-          polygonOffset: true,
-          polygonOffsetFactor: -2,
-          polygonOffsetUnits: -2,
           side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
         });
-        const faceOverlay = new THREE.Mesh(faceGeom, faceMat);
-        faceOverlay.renderOrder = 14;
-        faceOverlay.raycast = () => null;
-        group.add(faceOverlay);
+        const planeMesh = new THREE.Mesh(geom, mat);
+        planeMesh.position.copy(planeCenter);
+        planeMesh.quaternion.copy(quat);
+        planeMesh.renderOrder = 12;
+        planeMesh.raycast = () => null;
+        group.add(planeMesh);
 
-        const outlineGeom = new THREE.EdgesGeometry(faceGeom, 15);
-        const outlineMat = new THREE.LineBasicMaterial({
-          color: '#38bdf8',
+        const borderGeom = new THREE.EdgesGeometry(geom);
+        const borderMat = new THREE.LineBasicMaterial({
+          color: '#ef4444',
           transparent: true,
-          opacity: 0.95,
+          opacity: 0.85,
           depthWrite: false,
         });
-        const outline = new THREE.LineSegments(outlineGeom, outlineMat);
-        outline.renderOrder = 15;
-        outline.raycast = () => null;
-        group.add(outline);
+        const border = new THREE.LineSegments(borderGeom, borderMat);
+        border.position.copy(planeCenter);
+        border.quaternion.copy(quat);
+        border.renderOrder = 13;
+        border.raycast = () => null;
+        group.add(border);
       }
-    }
-
-    if (planeSpec) {
-      const box = new THREE.Box3();
-      const targetPool =
-        splitBodyTargets.length > 0
-          ? solids.filter((s) => splitBodyTargets.includes(s.bodyId))
-          : solids;
-      for (const s of targetPool) {
-        if (document.bodies[s.bodyId]?.visible === false) continue;
-        for (const face of s.faces) {
-          for (let i = 0; i + 2 < face.positions.length; i += 3) {
-            box.expandByPoint(
-              new THREE.Vector3(face.positions[i], face.positions[i + 1], face.positions[i + 2]),
-            );
-          }
-        }
-      }
-      const center = box.isEmpty() ? new THREE.Vector3(...planeSpec.origin) : box.getCenter(new THREE.Vector3());
-      const diag = box.isEmpty() ? 40 : box.getSize(new THREE.Vector3()).length();
-      const nVec = new THREE.Vector3(...planeSpec.normal).normalize();
-      const origVec = new THREE.Vector3(...planeSpec.origin);
-      const dist = center.clone().sub(origVec).dot(nVec);
-      const planeCenter = center.clone().addScaledVector(nVec, -dist);
-      const span = Math.max(36, diag * 1.25);
-
-      const geom = new THREE.PlaneGeometry(span, span);
-      const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), nVec);
-      const mat = new THREE.MeshBasicMaterial({
-        color: '#38bdf8',
-        opacity: 0.16,
-        transparent: true,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      });
-      const planeMesh = new THREE.Mesh(geom, mat);
-      planeMesh.position.copy(planeCenter);
-      planeMesh.quaternion.copy(quat);
-      planeMesh.renderOrder = 12;
-      planeMesh.raycast = () => null;
-      group.add(planeMesh);
-
-      const borderGeom = new THREE.EdgesGeometry(geom);
-      const borderMat = new THREE.LineBasicMaterial({
-        color: '#38bdf8',
-        transparent: true,
-        opacity: 0.78,
-        depthWrite: false,
-      });
-      const border = new THREE.LineSegments(borderGeom, borderMat);
-      border.position.copy(planeCenter);
-      border.quaternion.copy(quat);
-      border.renderOrder = 13;
-      border.raycast = () => null;
-      group.add(border);
     }
 
     return clear;
   }, [
-    splitBodyActive,
-    splitBodyPick,
-    splitBodyTargets,
-    splitBodyTool,
-    splitBodyExtendTool,
-    splitBodyHoveredFace,
-    splitBodyHoveredDatum,
+    pluginToolActive,
+    pluginToolId,
+    pluginToolValues,
+    pluginToolPickMode,
+    pluginHoverPlane,
     solids,
     document,
   ]);
@@ -13817,7 +13890,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     const disablePick = sketchMode === 'draw' || sketchMode === 'sketch';
     const planePickHighlight =
       mirrorActive ||
-      splitBodyActive ||
+      (pluginToolActive && pluginToolPickMode?.kind === 'plane') ||
       sectionActive ||
       sketchMode === 'pick-plane';
 
@@ -13870,16 +13943,42 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         constructionHoveredId === cp.id ||
         (pluginHoverPlane?.kind === 'construction' && pluginHoverPlane.id === cp.id) ||
           mirrorHoveredConstructionId === cp.id ||
-        splitBodyHoveredConstructionId === cp.id ||
         sectionHoveredConstructionId === cp.id ||
         hoveredId === cp.id;
       const isToolSelected =
-        (mirrorActive && mirrorPlane?.kind === 'construction' && mirrorPlane.planeId === cp.id) ||
-        (splitBodyActive && splitBodyTool?.kind === 'constructionPlane' && splitBodyTool.id === cp.id);
-      const isHot = isHovered || selectedFeatureId === cp.id || isToolSelected;
-      const useSkyHighlight = isToolSelected || (isHovered && planePickHighlight);
-      const fillColor = useSkyHighlight ? pickHex : isHot ? hotFillHex : baseHex;
-      const borderColor = useSkyHighlight ? pickHex : isHot ? hotBorderHex : baseHex;
+        mirrorActive && mirrorPlane?.kind === 'construction' && mirrorPlane.planeId === cp.id;
+      const activePlaneDef = pluginToolActive
+        ? getActivePluginDef({ active: pluginToolActive, pluginId: pluginToolId })
+        : null;
+      const cutPlaneInp = activePlaneDef?.inputs.find(
+        (i) => i.type === 'plane' && i.overlay === 'cut',
+      );
+      const activePlaneField = cutPlaneInp ? pluginToolValues[cutPlaneInp.id] : pluginToolValues.plane;
+      const pluginPlaneArr = Array.isArray(activePlaneField)
+        ? (activePlaneField as Array<{ kind?: string; constructionId?: string }>)
+        : activePlaneField && typeof activePlaneField === 'object'
+          ? [activePlaneField as { kind?: string; constructionId?: string }]
+          : [];
+      const isPluginSelectedPlane =
+        pluginToolActive &&
+        pluginPlaneArr.some((p) => p?.kind === 'construction' && p.constructionId === cp.id);
+      const isSplitToolPlane = isPluginSelectedPlane && Boolean(cutPlaneInp);
+      const isHot = isHovered || selectedFeatureId === cp.id || isToolSelected || isPluginSelectedPlane;
+      const useSkyHighlight = isToolSelected || (isHovered && planePickHighlight && !isPluginSelectedPlane);
+      const fillColor = isSplitToolPlane
+        ? '#dc2626'
+        : useSkyHighlight
+          ? pickHex
+          : isHot
+            ? hotFillHex
+            : baseHex;
+      const borderColor = isSplitToolPlane
+        ? '#ef4444'
+        : useSkyHighlight
+          ? pickHex
+          : isHot
+            ? hotBorderHex
+            : baseHex;
 
       const quadGeo = new THREE.PlaneGeometry(width, height);
       const quadMat = new THREE.MeshBasicMaterial({
@@ -13955,9 +14054,10 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     mirrorActive,
     mirrorPlane,
     mirrorHoveredConstructionId,
-    splitBodyActive,
-    splitBodyTool,
-    splitBodyHoveredConstructionId,
+    pluginToolActive,
+    pluginToolId,
+    pluginToolValues,
+    pluginToolPickMode,
     sectionActive,
     sectionHoveredConstructionId,
     selectedFeatureId,
@@ -15841,7 +15941,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       solidPatternRectArrows: solidPatternRectArrowsRef.current,
       solidPatternCircAngleGizmo: solidPatternCircAngleGizmoRef.current,
       combinePickGroup: combinePickGroupRef.current,
-      splitBodyPickGroup: splitBodyPickGroupRef.current,
       mirrorPickGroup: mirrorPickGroupRef.current,
       dom: rendererRef.current?.domElement ?? null,
       pointerTarget: element,
@@ -16193,7 +16292,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     useFilletStore.getState().active ||
     useChamferStore.getState().active ||
     useCombineStore.getState().active ||
-    useSplitBodyStore.getState().active ||
     useMirrorStore.getState().active ||
     usePatternRectStore.getState().active ||
     usePatternCircStore.getState().active ||
@@ -16567,7 +16665,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       useFilletStore.getState().active ||
       useChamferStore.getState().active ||
       useCombineStore.getState().active ||
-      useSplitBodyStore.getState().active ||
       useMirrorStore.getState().active ||
       usePatternRectStore.getState().active ||
       usePatternCircStore.getState().active ||
@@ -17020,7 +17117,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       }, FACE_STACK_HOLD_MS);
     }
 
-    if (!useExtrudeStore.getState().active && !useRevolveStore.getState().active && !useFilletStore.getState().active && !useCombineStore.getState().active && !useSplitBodyStore.getState().active && !useMirrorStore.getState().active && !usePatternRectStore.getState().active && !usePatternCircStore.getState().active && !usePatternPathStore.getState().active && !useSketchPatternPathStore.getState().active && !useMoveStore.getState().active && !useMeasureStore.getState().active && !useTextSession.getState().active) {
+    if (!useExtrudeStore.getState().active && !useRevolveStore.getState().active && !useFilletStore.getState().active && !useCombineStore.getState().active && !useMirrorStore.getState().active && !usePatternRectStore.getState().active && !usePatternCircStore.getState().active && !usePatternPathStore.getState().active && !useSketchPatternPathStore.getState().active && !useMoveStore.getState().active && !useMeasureStore.getState().active && !useTextSession.getState().active) {
       if (
         sketchNow.mode !== 'draw' &&
         sketchNow.mode !== 'pick-plane' &&
@@ -17610,7 +17707,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       !useRevolveStore.getState().active &&
       !useFilletStore.getState().active &&
       !useCombineStore.getState().active &&
-      !useSplitBodyStore.getState().active &&
       !useMirrorStore.getState().active &&
       !usePatternRectStore.getState().active &&
       !usePatternCircStore.getState().active &&
@@ -19373,7 +19469,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       !useRevolveStore.getState().active &&
       !useFilletStore.getState().active &&
       !useCombineStore.getState().active &&
-      !useSplitBodyStore.getState().active &&
       !useMirrorStore.getState().active &&
       !usePatternRectStore.getState().active &&
       !usePatternCircStore.getState().active &&

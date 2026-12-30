@@ -143,7 +143,10 @@ function pickOriginPlane(host: ToolGestureHost): { plane: PlaneId; distance: num
   return null;
 }
 
-export function pickBestPlaneUnderPointer(host: ToolGestureHost): {
+export function pickBestPlaneUnderPointer(
+  host: ToolGestureHost,
+  options?: { allowCurvedFaces?: boolean },
+): {
   plane: PrimitivePlane;
   faceRef: TopoRef | null;
   hover: SphereHoverPlane;
@@ -152,7 +155,10 @@ export function pickBestPlaneUnderPointer(host: ToolGestureHost): {
   const cplaneHit = pickConstructionPlane(host);
 
   const solidHits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
-  const planarHit = solidHits.find((h) => solidFaceUserData(h.object.userData) && isHitPlanarFace(h, host)) ?? null;
+  const planarHit =
+    solidHits.find(
+      (h) => solidFaceUserData(h.object.userData) && (options?.allowCurvedFaces || isHitPlanarFace(h, host)),
+    ) ?? null;
 
   const originDist = originHit ? originHit.distance : Infinity;
   const cplaneDist = cplaneHit ? cplaneHit.distance : Infinity;

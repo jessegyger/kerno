@@ -50,7 +50,7 @@ import { bodyIdsOf, curvesOf, featureIdOf, featureIdsOf, pickedFaceOf, useSelect
 import { useCombineStore } from '../solid/combineSession';
 import '../solid/move';
 import { useMoveStore } from '../solid/moveSession';
-import { useSplitBodyStore } from '../solid/splitBodySession';
+import { bodyValueForSolidId, getActivePluginDef, usePluginToolStore } from '../plugins/session';
 import { useMirrorStore } from '../solid/mirrorSession';
 import { useScaleStore } from '../solid/scaleSession';
 import { usePatternCircStore } from '../solid/patternCircSession';
@@ -398,13 +398,13 @@ export function Browser() {
   const combineHoveredBodyId = useCombineStore((s) => s.hoveredBodyId);
   const combineToggleBodyPick = useCombineStore((s) => s.toggleBodyPick);
   const combineSetHoveredBody = useCombineStore((s) => s.setHoveredBody);
-  const splitBodyActive = useSplitBodyStore((s) => s.active);
-  const splitBodyPick = useSplitBodyStore((s) => s.pick);
-  const splitBodyTargets = useSplitBodyStore((s) => s.targetBodies);
-  const splitBodyHoveredBodyId = useSplitBodyStore((s) => s.hoveredBodyId);
-  const splitBodyHoveredFace = useSplitBodyStore((s) => s.hoveredFace);
-  const splitBodyToggleBodyPick = useSplitBodyStore((s) => s.toggleBodyPick);
-  const splitBodySetHoveredBody = useSplitBodyStore((s) => s.setHoveredBody);
+  const pluginToolActive = usePluginToolStore((s) => s.active);
+  const pluginToolPickMode = usePluginToolStore((s) => s.pickMode);
+  const pluginToolValues = usePluginToolStore((s) => s.values);
+  const pluginHoverBodyId = usePluginToolStore((s) => s.hoverBodyId);
+  const pluginToggleBody = usePluginToolStore((s) => s.toggleBody);
+  const pluginPickBody = usePluginToolStore((s) => s.pickBody);
+  const pluginSetHoverBodyId = usePluginToolStore((s) => s.setHoverBodyId);
   const mirrorActive = useMirrorStore((s) => s.active);
   const scaleActive = useScaleStore((s) => s.active);
   const scaleBodies = useScaleStore((s) => s.bodies);
@@ -2201,7 +2201,27 @@ export function Browser() {
               ) => {
                 const isCombineTarget = combineActive && combineTargets.includes(body.id);
               const isCombineTool = combineActive && combineTools.includes(body.id);
-              const isSplitTarget = splitBodyActive && splitBodyTargets.includes(body.id);
+              const isPluginBodyPick =
+                pluginToolActive &&
+                (pluginToolPickMode?.kind === 'bodies' || pluginToolPickMode?.kind === 'body');
+              const isPluginBodyTarget =
+                pluginToolActive &&
+                Object.values(pluginToolValues).some((v) => {
+                  if (Array.isArray(v)) {
+                    return v.some(
+                      (item) =>
+                        item &&
+                        typeof item === 'object' &&
+                        'bodyId' in item &&
+                        !('faceName' in item) &&
+                        (item as { bodyId: string }).bodyId === body.id,
+                    );
+                  }
+                  if (v && typeof v === 'object' && 'bodyId' in v && !('faceName' in v)) {
+                    return (v as { bodyId: string }).bodyId === body.id;
+                  }
+                  return false;
+                });
               const isMirrorBody = mirrorActive && mirrorType === 'bodies' && mirrorBodyIds.includes(body.id);
               const isScaleBody = scaleActive && scaleBodies.includes(body.id);
               const isPatternBody =
@@ -2210,8 +2230,8 @@ export function Browser() {
                 (patPathActive && patPathType === 'bodies' && patPathBodyIds.includes(body.id));
               const isPicked = combineActive
                 ? (isCombineTarget || isCombineTool)
-                : splitBodyActive
-                  ? isSplitTarget
+                : isPluginBodyPick || isPluginBodyTarget
+                  ? isPluginBodyTarget
                   : scaleActive
                     ? isScaleBody
                     : mirrorActive && mirrorType === 'bodies'
@@ -2228,8 +2248,7 @@ export function Browser() {
                 (hoveredFaceBodyId === body.id ||
                   (combineActive && combineHoveredBodyId === body.id) ||
                   (scaleActive && scaleHoveredBodyId === body.id) ||
-                  (splitBodyActive &&
-                    (splitBodyHoveredBodyId === body.id || splitBodyHoveredFace?.bodyId === body.id)) ||
+                  (pluginToolActive && pluginHoverBodyId === body.id) ||
                   (mirrorActive &&
                     (mirrorHoveredBodyId === body.id || mirrorHoveredFace?.bodyId === body.id)) ||
                   (patRectActive &&
@@ -2408,7 +2427,7 @@ export function Browser() {
                     type="button"
                     aria-label={tDefaultName(body.name)}
                     title={
-                      combineActive || splitBodyActive || (mirrorActive && mirrorType === 'bodies')
+                      combineActive || isPluginBodyPick || (mirrorActive && mirrorType === 'bodies')
                         ? tDefaultName(body.name)
                         : t('chrA.browser.doubleClickRename', { name: tDefaultName(body.name) })
                     }
@@ -2416,8 +2435,10 @@ export function Browser() {
                       const additive = event.shiftKey || event.ctrlKey || event.metaKey;
                       if (combineActive) combineToggleBodyPick(body.id);
                       else if (scaleActive) scaleToggleBody(body.id);
-                      else if (splitBodyActive) {
-                        if (splitBodyPick === 'bodies') splitBodyToggleBodyPick(body.id);
+                      else if (pluginToolActive && pluginToolPickMode?.kind === 'bodies') {
+                        pluginToggleBody(pluginToolPickMode.inputId, bodyValueForSolidId(body.id));
+                      } else if (pluginToolActive && pluginToolPickMode?.kind === 'body') {
+                        pluginPickBody(pluginToolPickMode.inputId, bodyValueForSolidId(body.id));
                       } else if (mirrorActive && mirrorType === 'bodies') mirrorToggleBodyPick(body.id);
                       else if (patRectActive && patRectType === 'bodies') patRectToggleBodyPick(body.id);
                       else if (patCircActive && patCircType === 'bodies') patCircToggleBodyPick(body.id);
@@ -2441,7 +2462,7 @@ export function Browser() {
                     onDoubleClick={() => {
                       if (
                         combineActive ||
-                        splitBodyActive ||
+                        isPluginBodyPick ||
                         (mirrorActive && mirrorType === 'bodies') ||
                         (patRectActive && patRectType === 'bodies') ||
                         (patCircActive && patCircType === 'bodies') ||
@@ -2454,9 +2475,8 @@ export function Browser() {
                     onMouseEnter={() => {
                       if (combineActive) combineSetHoveredBody(body.id);
                       else if (scaleActive) scaleSetHoveredBody(body.id);
-                      else if (splitBodyActive) {
-                        if (splitBodyPick === 'bodies') splitBodySetHoveredBody(body.id);
-                      } else if (mirrorActive && mirrorType === 'bodies') mirrorSetHoveredBody(body.id);
+                      else if (isPluginBodyPick) pluginSetHoverBodyId(body.id);
+                      else if (mirrorActive && mirrorType === 'bodies') mirrorSetHoveredBody(body.id);
                       else if (patRectActive && patRectType === 'bodies') patRectSetHoveredBody(body.id);
                       else if (patCircActive && patCircType === 'bodies') patCircSetHoveredBody(body.id);
                       else if (patPathActive && patPathType === 'bodies') patPathSetHoveredBody(body.id);
@@ -2465,7 +2485,7 @@ export function Browser() {
                     onMouseLeave={() => {
                       if (combineActive) combineSetHoveredBody(null);
                       else if (scaleActive) scaleSetHoveredBody(null);
-                      else if (splitBodyActive) splitBodySetHoveredBody(null);
+                      else if (isPluginBodyPick) pluginSetHoverBodyId(null);
                       else if (mirrorActive && mirrorType === 'bodies') mirrorSetHoveredBody(null);
                       else if (patRectActive && patRectType === 'bodies') patRectSetHoveredBody(null);
                       else if (patCircActive && patCircType === 'bodies') patCircSetHoveredBody(null);
@@ -2489,7 +2509,7 @@ export function Browser() {
                       <span style={roleBadgeStyle}>{t('chrA.browser.badgeTarget')}</span>
                     ) : isCombineTool ? (
                       <span style={roleBadgeStyle}>{t('chrA.browser.badgeTool')}</span>
-                    ) : isSplitTarget ? (
+                    ) : isPluginBodyTarget ? (
                       <span style={roleBadgeStyle}>{t('chrA.browser.badgeSplit')}</span>
                     ) : isMirrorBody ? (
                       <span style={roleBadgeStyle}>{t('chrA.browser.badgeMirror')}</span>
@@ -2912,13 +2932,47 @@ export function Browser() {
                     aria-label={tDefaultName(plane.name)}
                     title={t('chrA.browser.doubleOrRightClickEdit', { name: tDefaultName(plane.name) })}
                     onClick={(event) => {
-                      if (splitBodyActive && splitBodyPick === 'tool') {
+                      const pluginState = usePluginToolStore.getState();
+                      const activePluginDef = pluginToolActive
+                        ? getActivePluginDef(pluginState)
+                        : null;
+                      const multiPlaneInput = activePluginDef?.inputs.find(
+                        (i) => i.type === 'plane' && i.multiple,
+                      );
+                      const pluginCanPickPlane =
+                        pluginToolActive &&
+                        (pluginToolPickMode?.kind === 'plane' ||
+                          (pluginToolPickMode === null && Boolean(multiPlaneInput)));
+                      if (pluginCanPickPlane) {
                         const datum = useDocumentStore.getState().document.datums[plane.id];
-                        useSplitBodyStore.getState().setTool({
-                          kind: 'constructionPlane',
-                          id: plane.id,
-                          ...(datum ? { origin: datum.origin, normal: datum.direction } : {}),
-                        });
+                        if (datum) {
+                          const n = datum.direction;
+                          const refUp: [number, number, number] = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+                          const x0 = refUp[1] * n[2] - refUp[2] * n[1];
+                          const x1 = refUp[2] * n[0] - refUp[0] * n[2];
+                          const x2 = refUp[0] * n[1] - refUp[1] * n[0];
+                          const xL = Math.hypot(x0, x1, x2) || 1;
+                          const x: [number, number, number] = [x0 / xL, x1 / xL, x2 / xL];
+                          const y: [number, number, number] = [
+                            n[1] * x[2] - n[2] * x[1],
+                            n[2] * x[0] - n[0] * x[2],
+                            n[0] * x[1] - n[1] * x[0],
+                          ];
+                          pluginState.pickPlane(
+                            {
+                              kind: 'construction',
+                              constructionId: plane.id,
+                              origin: datum.origin,
+                              x,
+                              y,
+                              normal: n,
+                            },
+                            null,
+                            pluginToolPickMode?.kind === 'plane'
+                              ? pluginToolPickMode.inputId
+                              : multiPlaneInput?.id,
+                          );
+                        }
                       } else if (mirrorActive && mirrorPick === 'plane') {
                         useMirrorStore.getState().setPlane({ kind: 'construction', planeId: plane.id });
                       } else if (sectionActive) {

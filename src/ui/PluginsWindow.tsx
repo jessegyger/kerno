@@ -22,7 +22,8 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { isBuiltInModified, usePluginStore } from '../plugins/registry';
+import { defaultIconSvgForPlugin, iconForPlugin, isBuiltInModified, usePluginStore } from '../plugins/registry';
+import { compilePluginSource } from '../plugins/loader';
 import { usePluginToolStore } from '../plugins/session';
 import {
   KERNO_PLUGIN_AI_SPEC,
@@ -64,6 +65,91 @@ registerPaletteAction({
   run: () => useSettingsStore.getState().openSettings(),
 });
 
+function resolveCategoryHex(category: string): string {
+  const token =
+    category === 'Solid'
+      ? '--gcad-palette-solid'
+      : category === 'Primitives'
+        ? '--gcad-palette-primitives'
+        : category === 'Construction'
+          ? '--gcad-palette-construction'
+          : category === 'Sketch'
+            ? '--gcad-palette-sketch'
+            : '--gcad-palette-plugins';
+  if (typeof document !== 'undefined') {
+    const val = getComputedStyle(document.documentElement).getPropertyValue(token).trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(val)) return val;
+  }
+  switch (category) {
+    case 'Solid':
+      return '#f3dca2';
+    case 'Primitives':
+      return '#34d399';
+    case 'Construction':
+      return '#fb923c';
+    case 'Sketch':
+      return '#7dd3fc';
+    default:
+      return '#818cf8';
+  }
+}
+
+function categoryAccentColor(category: string, customColor?: string): string {
+  if (customColor && /^#[0-9a-fA-F]{3,8}$/.test(customColor)) return customColor;
+  switch (category) {
+    case 'Solid':
+      return cssVar('palette-solid');
+    case 'Primitives':
+      return cssVar('palette-primitives');
+    case 'Construction':
+      return cssVar('palette-construction');
+    case 'Sketch':
+      return cssVar('palette-sketch');
+    default:
+      return cssVar('palette-plugins');
+  }
+}
+
+function patchJsStringProp(source: string, prop: string, value: string | null): string {
+  const escaped = value === null ? '' : JSON.stringify(value);
+  const propRe = new RegExp(`(^|\\n)([ \\t]*${prop}\\s*:\\s*)(?:'(?:\\\\.|[^'\\\\])*'|"(?:\\\\.|[^"\\\\])*"|\`(?:\\\\.|[^\`\\\\])*\`)\\s*,?`);
+  if (propRe.test(source)) {
+    if (value === null) {
+      return source.replace(propRe, '$1');
+    }
+    return source.replace(propRe, `$1$2${escaped},`);
+  }
+  if (value === null) return source;
+  // Insert right after `name:` (or after `id:` or opening `{`).
+  const anchorRe = /(name\s*:\s*(?:'[^']*'|"[^"]*")\s*,?)/;
+  if (anchorRe.test(source)) {
+    return source.replace(anchorRe, `$1\n  ${prop}: ${escaped},`);
+  }
+  return source.replace(/export\s+default\s*\{/, `export default {\n  ${prop}: ${escaped},`);
+}
+
+function normalizeDroppedSvg(raw: string): string | null {
+  const cleaned = raw
+    .replace(/<\?xml[\s\S]*?\?>/gi, '')
+    .replace(/<!DOCTYPE[\s\S]*?>/gi, '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .trim();
+  if (!cleaned.startsWith('<svg')) return null;
+  // Ensure clean 18x18 scaling inside Kerno toolbars & lists.
+  return cleaned.replace(
+    /<svg\b([^>]*)>/i,
+    (_m, attrs: string) => {
+      const stripped = attrs
+        .replace(/\bwidth\s*=\s*["'][^"']*["']/gi, '')
+        .replace(/\bheight\s*=\s*["'][^"']*["']/gi, '')
+        .trim();
+      return `<svg width="18" height="18"${stripped ? ` ${stripped}` : ''}>`;
+    },
+  );
+}
+
+const PLUGIN_CATEGORY_OPTIONS = ['Primitives', 'Solid', 'Construction', 'Sketch', 'Custom'] as const;
+
 export function PluginsWindow() {
   const open = usePluginsWindow((s) => s.open);
   const close = usePluginsWindow((s) => s.close);
@@ -78,7 +164,11 @@ export function PluginsWindow() {
   const resetSamplePlugin = usePluginStore((s) => s.resetSamplePlugin);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [activeTab, setActiveTab] = useState<'list' | 'editor' | 'docs'>('list');
+  const svgInputRef = useRef<HTMLInputElement>(null);
+  const [svgDragOver, setSvgDragOver] = useState(false);
+  const [svgZoomOpen, setSvgZoomOpen] = useState(false);
+  const [svgZoomScale, setSvgZoomScale] = useState(14);
+  const [activeTab, setActiveTab] = useState<'list' | 'editor' | 'icon' | 'docs'>('list');
   const [search, setSearch] = useState('');
   const [docsSearch, setDocsSearch] = useState('');
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
@@ -144,12 +234,58 @@ export function PluginsWindow() {
     return groups;
   }, [filteredDocs]);
 
+  const draftMeta = useMemo(() => {
+    try {
+      const def = compilePluginSource(draftCode);
+      return {
+        id: def.id,
+        category: def.category ?? 'Primitives',
+        color: def.color,
+        iconSvg: def.iconSvg,
+      };
+    } catch {
+      return {
+        id: editorRecordId ?? 'custom',
+        category: 'Primitives',
+        color: undefined as string | undefined,
+        iconSvg: undefined as string | undefined,
+      };
+    }
+  }, [draftCode, editorRecordId]);
+
   if (!open) return null;
 
   const handleLoadFile = async (file: File) => {
     setError(null);
     try {
       const text = await file.text();
+      if (file.name.toLowerCase().endsWith('.svg')) {
+        if (activeTab === 'editor' || activeTab === 'icon') {
+          await applySvgFile(file);
+        } else {
+          setError('Open a plugin in the Editor or Icon SVG tab first, then drop an .svg icon.');
+        }
+        return;
+      }
+      if (file.name.toLowerCase().endsWith('.json')) {
+        const parsed = JSON.parse(text) as {
+          kind?: string;
+          plugins?: Array<{ source?: string; fileName?: string; enabled?: boolean }>;
+        };
+        if (parsed?.kind !== 'kerno-plugins-backup' || !Array.isArray(parsed.plugins)) {
+          throw new Error('Not a valid Kerno plugins backup (.json) file.');
+        }
+        let count = 0;
+        for (const entry of parsed.plugins) {
+          if (typeof entry.source === 'string' && entry.source.trim()) {
+            const rec = installFromSource(entry.source, entry.fileName);
+            if (entry.enabled === false) togglePlugin(rec.id, false);
+            count += 1;
+          }
+        }
+        toast(`Restored ${count} plugins from backup`);
+        return;
+      }
       const installed = installFromSource(text, file.name);
       toast(`Loaded plugin "${installed.name}" (${installed.id})`);
     } catch (err) {
@@ -248,29 +384,113 @@ export function PluginsWindow() {
     }
   };
 
+  const applySvgFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      const svg = normalizeDroppedSvg(text);
+      if (!svg) {
+        setError('Dropped file is not a valid <svg> icon.');
+        return;
+      }
+      setDraftCode((prev) => patchJsStringProp(prev, 'iconSvg', svg));
+      setError(null);
+      toast(`Applied SVG icon "${file.name}" — click Save to update toolbar`);
+    } catch {
+      setError('Could not read SVG file.');
+    }
+  };
+
+  const handleBackupAll = () => {
+    const payload = {
+      kind: 'kerno-plugins-backup',
+      exportedAt: new Date().toISOString(),
+      plugins: records.map((r) => ({
+        id: r.id,
+        fileName: r.fileName ?? `${r.id}.plugin.js`,
+        enabled: r.enabled,
+        builtIn: Boolean(r.builtIn),
+        source: r.source,
+      })),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'kerno-plugins-backup.json';
+    a.click();
+    URL.revokeObjectURL(url);
+    toast(`Exported backup of ${records.length} plugins`);
+  };
+
   const editingRecord = editorRecordId ? records.find((r) => r.id === editorRecordId) ?? null : null;
 
   const renderCard = (rec: StoredPluginRecord) => {
     const modified = isBuiltInModified(rec);
+    const accent = categoryAccentColor(rec.category, rec.color);
+    let liveIconSvg = rec.iconSvg;
+    if (!liveIconSvg) {
+      try {
+        liveIconSvg = compilePluginSource(rec.source).iconSvg;
+      } catch {
+        // ignore
+      }
+    }
     return (
-      <div key={rec.id} style={cardStyle}>
+      <div
+        key={rec.id}
+        onDoubleClick={() => handleEditRecord(rec)}
+        title="Double-click to edit plugin"
+        style={{ ...cardStyle, cursor: 'pointer' }}
+      >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
             <input
               type="checkbox"
               checked={rec.enabled}
+              onClick={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
               onChange={(e) => togglePlugin(rec.id, e.target.checked)}
               title={rec.enabled ? 'Disable plugin' : 'Enable plugin'}
-              style={{ cursor: 'pointer', accentColor: cssVar('palette-plugins'), flexShrink: 0 }}
+              style={{ cursor: 'pointer', accentColor: accent, flexShrink: 0 }}
             />
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 22,
+                height: 22,
+                borderRadius: 5,
+                background: `color-mix(in srgb, ${accent} 14%, transparent)`,
+                border: `1px solid color-mix(in srgb, ${accent} 32%, transparent)`,
+                color: accent,
+                flexShrink: 0,
+              }}
+            >
+              {iconForPlugin(rec.id, liveIconSvg)}
+            </span>
             <span style={{ fontSize: 12.5, fontWeight: 600, color: cssVar('text'), whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {rec.name}
             </span>
+            <span
+              style={{
+                ...pillStyle,
+                background: `color-mix(in srgb, ${accent} 15%, transparent)`,
+                border: `1px solid color-mix(in srgb, ${accent} 35%, transparent)`,
+                color: accent,
+                fontWeight: 600,
+              }}
+            >
+              {rec.category}
+            </span>
             <span style={pillStyle}>v{rec.version}</span>
-            {rec.builtIn ? <span style={builtInPillStyle}>Built-in</span> : null}
             {modified ? <span style={modifiedPillStyle}>Modified</span> : null}
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            style={{ display: 'flex', alignItems: 'center', gap: 3, flexShrink: 0 }}
+          >
             <button
               type="button"
               onClick={() => handleRunPlugin(rec)}
@@ -345,10 +565,10 @@ export function PluginsWindow() {
       title="Plugins"
       icon={<PluginsGlyph />}
       as="div"
-      verticalWidth={640}
-      defaultHeight={520}
-      minWidth={400}
-      minHeight={300}
+      verticalWidth={600}
+      defaultHeight={540}
+      minWidth={440}
+      minHeight={360}
       variant="panel"
       onClose={close}
       closeLabel="Close Plugins"
@@ -394,7 +614,7 @@ export function PluginsWindow() {
         <input
           ref={fileInputRef}
           type="file"
-          accept=".js,.mjs"
+          accept=".js,.mjs,.json"
           multiple
           style={{ display: 'none' }}
           onChange={(e) => {
@@ -429,7 +649,22 @@ export function PluginsWindow() {
               }}
               style={tabBtnStyle(activeTab === 'editor')}
             >
-              <Code2 size={12} /> Editor
+              <Code2 size={12} /> Code
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'icon'}
+              onClick={() => {
+                setTemplateMenuOpen(false);
+                setActiveTab('icon');
+              }}
+              style={tabBtnStyle(activeTab === 'icon')}
+            >
+              <span style={{ display: 'inline-flex', width: 12, height: 12, alignItems: 'center', justifyContent: 'center', transform: 'scale(0.75)' }}>
+                {iconForPlugin(draftMeta.id, draftMeta.iconSvg)}
+              </span>
+              Icon SVG
             </button>
             <button
               type="button"
@@ -478,6 +713,15 @@ export function PluginsWindow() {
               title="Load a single-file .js plugin (or drag & drop anywhere on this window)"
             >
               <Upload size={12} /> Load .js
+            </button>
+
+            <button
+              type="button"
+              onClick={handleBackupAll}
+              style={secondaryBtnStyle}
+              title="Export all plugins to a single .json backup file"
+            >
+              <Download size={12} /> Backup
             </button>
 
             <button
@@ -568,6 +812,140 @@ export function PluginsWindow() {
               </div>
             </div>
 
+            {/* Icon (drag & drop .svg) + Toolbar Category + Custom Color */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                flexWrap: 'wrap',
+                padding: '6px 8px',
+                borderRadius: 7,
+                background: cssVar('surface-subtle'),
+                border: `1px solid ${cssVar('border')}`,
+              }}
+            >
+              <input
+                ref={svgInputRef}
+                type="file"
+                accept=".svg,image/svg+xml"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void applySvgFile(file);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => setActiveTab('icon')}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSvgDragOver(true);
+                }}
+                onDragLeave={(e) => {
+                  e.stopPropagation();
+                  setSvgDragOver(false);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSvgDragOver(false);
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) {
+                    setActiveTab('icon');
+                    void applySvgFile(file);
+                  }
+                }}
+                title="Open Icon SVG editor tab (or drop an .svg file here)"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  height: 28,
+                  padding: '0 8px',
+                  borderRadius: 6,
+                  cursor: 'pointer',
+                  border: svgDragOver
+                    ? `1px solid ${categoryAccentColor(draftMeta.category, draftMeta.color)}`
+                    : `1px solid ${cssVar('border-strong')}`,
+                  background: svgDragOver
+                    ? `color-mix(in srgb, ${categoryAccentColor(draftMeta.category, draftMeta.color)} 16%, transparent)`
+                    : cssVar('chrome-inset'),
+                  color: categoryAccentColor(draftMeta.category, draftMeta.color),
+                  fontSize: 11,
+                  fontWeight: 500,
+                }}
+              >
+                {iconForPlugin(draftMeta.id, draftMeta.iconSvg)}
+                <span style={{ color: cssVar('text') }}>Edit Icon</span>
+              </button>
+
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: cssVar('text-muted') }}>
+                <span>Toolbar</span>
+                <select
+                  value={
+                    PLUGIN_CATEGORY_OPTIONS.includes(draftMeta.category as (typeof PLUGIN_CATEGORY_OPTIONS)[number])
+                      ? draftMeta.category
+                      : 'Custom'
+                  }
+                  onChange={(e) => {
+                    const nextCat = e.target.value;
+                    setDraftCode((prev) => patchJsStringProp(prev, 'category', nextCat));
+                  }}
+                  style={{
+                    height: 26,
+                    padding: '0 6px',
+                    borderRadius: 6,
+                    border: `1px solid ${cssVar('border-strong')}`,
+                    background: cssVar('chrome-inset'),
+                    color: cssVar('text'),
+                    fontSize: 11.5,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {PLUGIN_CATEGORY_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: cssVar('text-muted') }}>
+                <span>Color</span>
+                <input
+                  type="color"
+                  value={draftMeta.color ?? resolveCategoryHex(draftMeta.category)}
+                  onChange={(e) => {
+                    const hex = e.target.value;
+                    setDraftCode((prev) => patchJsStringProp(prev, 'color', hex));
+                  }}
+                  title="Pick a custom accent color (saved as `color` in the .js plugin)"
+                  style={{
+                    width: 24,
+                    height: 24,
+                    padding: 1,
+                    borderRadius: 5,
+                    border: `1px solid ${cssVar('border-strong')}`,
+                    background: 'transparent',
+                    cursor: 'pointer',
+                  }}
+                />
+              </label>
+              {draftMeta.color ? (
+                <button
+                  type="button"
+                  onClick={() => setDraftCode((prev) => patchJsStringProp(prev, 'color', null))}
+                  title="Reset to toolbar category default color"
+                  style={{ ...secondaryBtnStyle, height: 24, padding: '0 6px', fontSize: 10.5 }}
+                >
+                  Auto
+                </button>
+              ) : null}
+            </div>
+
             <textarea
               className="kerno-plugins-scroll"
               value={draftCode}
@@ -604,6 +982,318 @@ export function PluginsWindow() {
                 outline: 'none',
               }}
             />
+          </div>
+        ) : activeTab === 'icon' ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, flex: 1, minHeight: 0 }}>
+            <input
+              ref={svgInputRef}
+              type="file"
+              accept=".svg,image/svg+xml"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void applySvgFile(file);
+                e.target.value = '';
+              }}
+            />
+            <div
+              style={{
+                display: 'flex',
+                gap: 14,
+                padding: 12,
+                borderRadius: 8,
+                background: cssVar('surface-subtle'),
+                border: `1px solid ${cssVar('border')}`,
+                alignItems: 'center',
+              }}
+            >
+              {/* Large 180x180 Live SVG Canvas (click to open zoomed inspector) */}
+              <div
+                onClick={() => setSvgZoomOpen(true)}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSvgDragOver(true);
+                }}
+                onDragLeave={(e) => {
+                  e.stopPropagation();
+                  setSvgDragOver(false);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSvgDragOver(false);
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) void applySvgFile(file);
+                }}
+                title="Click to zoom in · Drop any .svg file to replace"
+                style={{
+                  width: 180,
+                  height: 180,
+                  borderRadius: 10,
+                  flexShrink: 0,
+                  cursor: 'zoom-in',
+                  position: 'relative',
+                  border: svgDragOver
+                    ? `2px dashed ${cssVar('palette-plugins')}`
+                    : `1px solid ${cssVar('border-strong')}`,
+                  background:
+                    'radial-gradient(circle, rgba(255,255,255,0.07) 1px, transparent 1px) 0 0 / 12px 12px, rgba(10, 12, 16, 0.58)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: categoryAccentColor(draftMeta.category, draftMeta.color),
+                }}
+              >
+                <span style={{ display: 'inline-flex', transform: 'scale(7.5)' }}>
+                  {iconForPlugin(draftMeta.id, draftMeta.iconSvg)}
+                </span>
+                <span
+                  style={{
+                    position: 'absolute',
+                    right: 6,
+                    bottom: 5,
+                    fontSize: 9.5,
+                    padding: '1px 5px',
+                    borderRadius: 4,
+                    background: 'rgba(0,0,0,0.55)',
+                    color: cssVar('text-muted'),
+                    pointerEvents: 'none',
+                  }}
+                >
+                  Click to zoom
+                </span>
+              </div>
+
+              {/* Right Column: Size Previews + Controls */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, flex: 1, minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 13, fontWeight: 600, color: cssVar('text') }}>
+                    {editingRecord?.name ?? draftMeta.id}
+                  </span>
+                  <span
+                    style={{
+                      ...pillStyle,
+                      background: `color-mix(in srgb, ${categoryAccentColor(draftMeta.category, draftMeta.color)} 15%, transparent)`,
+                      border: `1px solid color-mix(in srgb, ${categoryAccentColor(draftMeta.category, draftMeta.color)} 35%, transparent)`,
+                      color: categoryAccentColor(draftMeta.category, draftMeta.color),
+                      fontWeight: 600,
+                    }}
+                  >
+                    {draftMeta.category}
+                  </span>
+                </div>
+
+                {/* Real Toolbar & Medium Previews */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3 }}>
+                    <div
+                      style={{
+                        width: 34,
+                        height: 34,
+                        borderRadius: 7,
+                        border: `1px solid ${cssVar('border-strong')}`,
+                        background: cssVar('chrome-inset'),
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        color: categoryAccentColor(draftMeta.category, draftMeta.color),
+                      }}
+                    >
+                      {iconForPlugin(draftMeta.id, draftMeta.iconSvg)}
+                    </div>
+                    <span style={{ fontSize: 9.5, color: cssVar('text-muted') }}>Toolbar</span>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3 }}>
+                    <div
+                      style={{
+                        width: 46,
+                        height: 46,
+                        borderRadius: 8,
+                        border: `1px solid ${cssVar('border-strong')}`,
+                        background: cssVar('chrome-inset'),
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        color: categoryAccentColor(draftMeta.category, draftMeta.color),
+                      }}
+                    >
+                      <span style={{ display: 'inline-flex', transform: 'scale(1.6)' }}>
+                        {iconForPlugin(draftMeta.id, draftMeta.iconSvg)}
+                      </span>
+                    </div>
+                    <span style={{ fontSize: 9.5, color: cssVar('text-muted') }}>2×</span>
+                  </div>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, color: cssVar('text-muted'), marginLeft: 4 }}>
+                    <span>Color</span>
+                    <input
+                      type="color"
+                      value={draftMeta.color ?? resolveCategoryHex(draftMeta.category)}
+                      onChange={(e) => {
+                        const hex = e.target.value;
+                        setDraftCode((prev) => patchJsStringProp(prev, 'color', hex));
+                      }}
+                      style={{
+                        width: 28,
+                        height: 28,
+                        padding: 1,
+                        borderRadius: 6,
+                        border: `1px solid ${cssVar('border-strong')}`,
+                        background: 'transparent',
+                        cursor: 'pointer',
+                      }}
+                    />
+                  </label>
+                  {draftMeta.color ? (
+                    <button
+                      type="button"
+                      onClick={() => setDraftCode((prev) => patchJsStringProp(prev, 'color', null))}
+                      style={{ ...secondaryBtnStyle, height: 26, padding: '0 8px' }}
+                    >
+                      Auto
+                    </button>
+                  ) : null}
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => svgInputRef.current?.click()}
+                    style={secondaryBtnStyle}
+                  >
+                    <Upload size={12} /> Load .svg
+                  </button>
+                  {draftMeta.iconSvg ? (
+                    <button
+                      type="button"
+                      onClick={() => setDraftCode((prev) => patchJsStringProp(prev, 'iconSvg', null))}
+                      style={secondaryBtnStyle}
+                    >
+                      <RotateCcw size={12} /> Default Icon
+                    </button>
+                  ) : null}
+                  <button type="button" onClick={() => handleSaveEditor(false)} style={primaryBtnStyle}>
+                    Save Icon
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Full-Width Live SVG Code Editor Underneath */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5, flex: 1, minHeight: 0 }}>
+              <div style={{ fontSize: 11, color: cssVar('text-muted') }}>
+                SVG Source (uses <code>currentColor</code> to inherit the tool color — stored in <code>iconSvg</code> inside the <code>.js</code> file):
+              </div>
+              <textarea
+                className="kerno-plugins-scroll"
+                value={draftMeta.iconSvg ?? defaultIconSvgForPlugin(draftMeta.id)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  const normalized = val.trim();
+                  setDraftCode((prev) => patchJsStringProp(prev, 'iconSvg', normalized ? normalized : null));
+                }}
+                spellCheck={false}
+                style={{
+                  flex: 1,
+                  minHeight: 170,
+                  padding: 10,
+                  borderRadius: 6,
+                  border: `1px solid ${cssVar('border-strong')}`,
+                  background: 'rgba(10, 12, 16, 0.78)',
+                  color: '#e5e7eb',
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                  fontSize: 12,
+                  lineHeight: 1.5,
+                  resize: 'none',
+                  outline: 'none',
+                }}
+              />
+            </div>
+            {/* Full-panel Zoomed SVG Inspector Overlay */}
+            {svgZoomOpen ? (
+              <div
+                onClick={() => setSvgZoomOpen(false)}
+                onWheel={(e) => {
+                  e.preventDefault();
+                  setSvgZoomScale((s) => Math.max(4, Math.min(26, Math.round((s + (e.deltaY < 0 ? 2 : -2)) * 10) / 10)));
+                }}
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  zIndex: 30,
+                  borderRadius: 8,
+                  background: 'rgba(10, 12, 16, 0.92)',
+                  backdropFilter: 'blur(4px)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  padding: 12,
+                  gap: 10,
+                }}
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
+                >
+                  <span style={{ fontSize: 12, fontWeight: 600, color: cssVar('text') }}>
+                    Icon Inspector · {editingRecord?.name ?? draftMeta.id}
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <button
+                      type="button"
+                      onClick={() => setSvgZoomScale((s) => Math.max(4, s - 2))}
+                      style={{ ...secondaryBtnStyle, height: 24, padding: '0 8px' }}
+                    >
+                      −
+                    </button>
+                    <input
+                      type="range"
+                      min={4}
+                      max={26}
+                      step={1}
+                      value={svgZoomScale}
+                      onChange={(e) => setSvgZoomScale(Number(e.target.value))}
+                      style={{ width: 96, accentColor: cssVar('palette-plugins'), cursor: 'pointer' }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setSvgZoomScale((s) => Math.min(26, s + 2))}
+                      style={{ ...secondaryBtnStyle, height: 24, padding: '0 8px' }}
+                    >
+                      +
+                    </button>
+                    <span style={{ fontSize: 11, color: cssVar('text-muted'), minWidth: 34, textAlign: 'right' }}>
+                      {svgZoomScale}×
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSvgZoomOpen(false)}
+                      style={primaryBtnStyle}
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  style={{
+                    flex: 1,
+                    borderRadius: 10,
+                    overflow: 'hidden',
+                    border: `1px solid ${cssVar('border-strong')}`,
+                    background:
+                      'linear-gradient(rgba(255,255,255,0.04) 1px, transparent 1px) 0 0 / 20px 20px, linear-gradient(90deg, rgba(255,255,255,0.04) 1px, transparent 1px) 0 0 / 20px 20px, rgba(8, 10, 14, 0.9)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: categoryAccentColor(draftMeta.category, draftMeta.color),
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', transform: `scale(${svgZoomScale})`, transition: 'transform 0.08s ease-out' }}>
+                    {iconForPlugin(draftMeta.id, draftMeta.iconSvg)}
+                  </span>
+                </div>
+              </div>
+            ) : null}
           </div>
         ) : activeTab === 'docs' ? (
           <div
@@ -737,7 +1427,7 @@ export function PluginsWindow() {
 
             {builtInRecords.length > 0 ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div style={sectionHeaderStyle}>BUILT-IN PRIMITIVE PLUGINS ({builtInRecords.length})</div>
+                <div style={sectionHeaderStyle}>BUILT-IN PLUGINS ({builtInRecords.length})</div>
                 {builtInRecords.map(renderCard)}
               </div>
             ) : null}

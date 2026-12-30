@@ -431,7 +431,12 @@ export const pluginGesture: ToolGesture = {
     }
 
     if (state.pickMode?.kind === 'plane') {
-      const hit = pickBestPlaneUnderPointer(host);
+      const planeInputId = state.pickMode.inputId;
+      const planeDef = def.inputs.find(
+        (i) => i.id === planeInputId && i.type === 'plane',
+      );
+      const allowCurved = Boolean(planeDef && planeDef.type === 'plane' && planeDef.allowCurvedFaces);
+      const hit = pickBestPlaneUnderPointer(host, { allowCurvedFaces: allowCurved });
       if (hit) {
         state.setHoverPlane(hit.hover);
         host.hoverFace?.(hit.hover.kind === 'face' ? hit.hover.key : null);
@@ -552,7 +557,7 @@ export const pluginGesture: ToolGesture = {
       return true;
     }
 
-    if (state.pickMode?.kind === 'body') {
+    if (state.pickMode?.kind === 'body' || state.pickMode?.kind === 'bodies') {
       const hit = pickAnySolidFaceUnderPointer(host);
       state.setHoverBodyId(hit?.bodyId ?? null);
       host.hoverFace?.(null);
@@ -568,6 +573,27 @@ export const pluginGesture: ToolGesture = {
       } else {
         host.hoverFace?.(null);
         host.setCursor('crosshair');
+      }
+      return true;
+    }
+
+    // For plugins with a visible multi-plane input (like Split Body), hovering another plane/face
+    // in ready mode highlights it so users can click to add/remove additional cutting tools!
+    const multiPlaneInput = def.inputs.find(
+      (i) => i.type === 'plane' && i.multiple && isPluginInputVisible(i, state.values),
+    );
+    if (state.pickMode === null && multiPlaneInput && multiPlaneInput.type === 'plane') {
+      const hit = pickBestPlaneUnderPointer(host, {
+        allowCurvedFaces: Boolean(multiPlaneInput.allowCurvedFaces),
+      });
+      if (hit) {
+        state.setHoverPlane(hit.hover);
+        host.hoverFace?.(hit.hover.kind === 'face' ? hit.hover.key : null);
+        host.setCursor('pointer');
+      } else {
+        state.setHoverPlane(null);
+        host.hoverFace?.(null);
+        host.setCursor('default');
       }
       return true;
     }
@@ -617,11 +643,18 @@ export const pluginGesture: ToolGesture = {
     const def = getActivePluginDef(state);
     if (!def) return false;
 
-    // Picking a solid body (`type: 'body'`).
+    // Picking a solid body (`type: 'body'`) or multiple solid bodies (`type: 'bodies'`).
     if (state.pickMode?.kind === 'body') {
       const hit = pickAnySolidFaceUnderPointer(host);
       if (hit) {
         state.pickBody(state.pickMode.inputId, bodyValueForSolidId(hit.bodyId));
+      }
+      return true;
+    }
+    if (state.pickMode?.kind === 'bodies') {
+      const hit = pickAnySolidFaceUnderPointer(host);
+      if (hit) {
+        state.toggleBody(state.pickMode.inputId, bodyValueForSolidId(hit.bodyId));
       }
       return true;
     }
@@ -666,6 +699,22 @@ export const pluginGesture: ToolGesture = {
       if (state.pickMode?.kind === 'faces') return true;
     }
 
+    // For plugins with a visible multi-plane input (like Split Body), clicking another plane/face
+    // while ready (pickMode === null) toggles it in/out of the cutting tools list.
+    const multiPlaneInput = def.inputs.find(
+      (i) => i.type === 'plane' && i.multiple && isPluginInputVisible(i, state.values),
+    );
+    if (state.pickMode === null && multiPlaneInput && multiPlaneInput.type === 'plane') {
+      const hit = pickBestPlaneUnderPointer(host, {
+        allowCurvedFaces: Boolean(multiPlaneInput.allowCurvedFaces),
+      });
+      if (hit) {
+        host.hoverFace?.(null);
+        state.pickPlane(hit.plane, hit.faceRef, multiPlaneInput.id);
+        return true;
+      }
+    }
+
     // Click a solid face in size mode to snap the active arrow's distance flush to that face!
     if (state.pickMode === null && state.activeGizmoInputId) {
       const arrowInput = getPluginGizmoArrowInputs(def).find(
@@ -707,7 +756,12 @@ export const pluginGesture: ToolGesture = {
     if (!state.pickMode) return false;
 
     if (state.pickMode.kind === 'plane') {
-      const hit = pickBestPlaneUnderPointer(host);
+      const planeInputId = state.pickMode.inputId;
+      const planeDef = def.inputs.find(
+        (i) => i.id === planeInputId && i.type === 'plane',
+      );
+      const allowCurved = Boolean(planeDef && planeDef.type === 'plane' && planeDef.allowCurvedFaces);
+      const hit = pickBestPlaneUnderPointer(host, { allowCurvedFaces: allowCurved });
       if (hit) {
         host.hoverFace?.(null);
         state.pickPlane(hit.plane, hit.faceRef);

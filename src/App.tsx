@@ -38,7 +38,6 @@ import { SweepHud } from './ui/SweepHud';
 import { HoleHud } from './ui/HoleHud';
 import { ThreadHud } from './ui/ThreadHud';
 import { CombineHud } from './ui/CombineHud';
-import { SplitBodyHud } from './ui/SplitBodyHud';
 import { MirrorHud } from './ui/MirrorHud';
 import { PatternRectHud } from './ui/PatternRectHud';
 import { PatternCircHud } from './ui/PatternCircHud';
@@ -122,7 +121,6 @@ import './solid/draftTool';
 import './solid/holeTool';
 import './solid/combineTool';
 import './solid/combineKeys';
-import './solid/splitBodyTool';
 import './solid/mirrorTool';
 import './solid/patternRectTool';
 import './solid/patternCircTool';
@@ -784,7 +782,6 @@ export const App: React.FC = () => {
       <HoleHud />
       <ThreadHud />
       <CombineHud />
-      <SplitBodyHud />
       <MirrorHud />
       <PatternRectHud />
       <PatternCircHud />

@@ -9,7 +9,8 @@
 import { create } from 'zustand';
 import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { useDocumentStore } from '../core/commands/store';
-import type { DocumentModel, FeatureNode } from '../core/document/types';
+import { BUILTIN_DATUMS, type DocumentModel, type FeatureNode } from '../core/document/types';
+import { datumIdForPlane, planeForDatumId, splitToolRefs, type SplitBodyToolRef } from '../solid/splitBody';
 import {
   parameterContext,
   toExpression,
@@ -74,6 +75,7 @@ export type PluginPickMode =
   | { kind: 'face'; inputId: string }
   | { kind: 'faces'; inputId: string; sameBody?: boolean }
   | { kind: 'body'; inputId: string }
+  | { kind: 'bodies'; inputId: string }
   | { kind: 'path'; inputId: string }
   | { kind: 'helper-line'; returnPickMode: PluginPickMode; planeInputId?: string; startPoint: PluginVec3 | null }
   | null;
@@ -82,7 +84,7 @@ export interface PluginToolState {
   active: boolean;
   pluginId: string | null;
   editingId: string | null;
-  editingLegacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | null;
+  editingLegacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | null;
   values: Record<string, unknown>;
   pickMode: PluginPickMode;
   circleMode: PluginCircleDrawMode;
@@ -112,8 +114,16 @@ export interface PluginToolState {
   pickPath: (path: PluginPathValue) => void;
   clearPath: (inputId: string) => void;
   startPickingPlane: (inputId: string) => void;
-  pickPlane: (plane: PrimitivePlane, faceRef?: TopoRef | null) => void;
+  pickPlane: (plane: PrimitivePlane, faceRef?: TopoRef | null, inputIdOverride?: string) => void;
   clearPlane: (inputId: string) => void;
+  toggleOriginPicker: () => void;
+  cyclePickStep: () => boolean;
+  restoreWithPlane: (
+    pluginId: string,
+    prevValues: Record<string, unknown>,
+    planeInputId: string,
+    plane: PrimitivePlane,
+  ) => void;
   startPickingPoint: (inputId: string, planeInputId?: string) => void;
   pickPoint: (uv: [number, number], point: PluginVec3) => void;
   previewFootprint: (xMm: number, yMm: number) => void;
@@ -133,6 +143,16 @@ export interface PluginToolState {
   startPickingBody: (inputId: string) => void;
   pickBody: (inputId: string, body: PluginBodyValue) => void;
   clearBody: (inputId: string) => void;
+  startPickingBodies: (inputId: string) => void;
+  toggleBody: (inputId: string, body: PluginBodyValue) => void;
+  clearBodies: (inputId: string) => void;
+  pickSketchCurvePlane: (
+    sketchId: string,
+    lineId: string,
+    plane: 'xy' | 'xz' | 'yz',
+    placement: { origin: PluginVec3; x: PluginVec3; y: PluginVec3; normal: PluginVec3 } | null | undefined,
+    additive: boolean,
+  ) => void;
   startHelperLine: (planeInputId?: string) => void;
   placeHelperLinePoint: (point: PluginVec3) => void;
   cancelHelperLine: () => boolean;
@@ -192,19 +212,37 @@ export function parsePluginLengthMm(raw: unknown): number | null {
   }
 }
 
+function samePluginPlane(a: PluginPlaneValue, b: PluginPlaneValue): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'datum') return a.datum === b.datum;
+  if (a.kind === 'construction') return a.constructionId === b.constructionId;
+  if (a.kind === 'face') return a.body === b.body && a.faceName === b.faceName;
+  if (a.kind === 'sketchCurve') {
+    return a.sketchId === b.sketchId && JSON.stringify(a.lineIds ?? []) === JSON.stringify(b.lineIds ?? []);
+  }
+  return false;
+}
+
+function planeInputHasValue(v: unknown): boolean {
+  if (Array.isArray(v)) return v.length > 0;
+  return Boolean(v);
+}
+
 export function activePluginPlane(
   def: KernoPluginDef,
   values: Record<string, unknown>,
   planeInputId?: string,
-): PluginPlaneValue | null {
+): PrimitivePlane | null {
+  const unwrap = (raw: unknown): PluginPlaneValue | null =>
+    Array.isArray(raw) ? ((raw[0] as PluginPlaneValue | undefined) ?? null) : ((raw as PluginPlaneValue | null | undefined) ?? null);
   if (planeInputId) {
-    const p = values[planeInputId] as PluginPlaneValue | null | undefined;
-    if (p && Array.isArray(p.origin) && Array.isArray(p.normal)) return p;
+    const p = unwrap(values[planeInputId]);
+    if (p && p.kind !== 'sketchCurve' && Array.isArray(p.origin) && Array.isArray(p.normal)) return p as PrimitivePlane;
   }
   for (const inp of def.inputs) {
     if (inp.type === 'plane') {
-      const p = values[inp.id] as PluginPlaneValue | null | undefined;
-      if (p && Array.isArray(p.origin) && Array.isArray(p.normal)) return p;
+      const p = unwrap(values[inp.id]);
+      if (p && p.kind !== 'sketchCurve' && Array.isArray(p.origin) && Array.isArray(p.normal)) return p as PrimitivePlane;
     }
   }
   return null;
@@ -307,7 +345,7 @@ function nextRequiredPickMode(
 ): PluginPickMode {
   for (const inp of def.inputs) {
     if (!isPluginInputVisible(inp, values)) continue;
-    if (inp.type === 'plane' && !inp.optional && !values[inp.id]) {
+    if (inp.type === 'plane' && !inp.optional && !planeInputHasValue(values[inp.id])) {
       return { kind: 'plane', inputId: inp.id };
     }
     if (inp.type === 'point' && !inp.optional && !values[inp.id]) {
@@ -324,6 +362,12 @@ function nextRequiredPickMode(
     }
     if (inp.type === 'body' && !inp.optional && !values[inp.id]) {
       return { kind: 'body', inputId: inp.id };
+    }
+    if (inp.type === 'bodies' && !inp.optional) {
+      const list = values[inp.id];
+      if (!Array.isArray(list) || list.length === 0) {
+        return { kind: 'bodies', inputId: inp.id };
+      }
     }
     if (inp.type === 'path' && !inp.optional && !values[inp.id]) {
       return { kind: 'path', inputId: inp.id };
@@ -377,22 +421,39 @@ function serializePluginValues(
       const refsList = list.map((f) => f.faceRef).filter((r): r is TopoRef => Boolean(r));
       if (refsList.length > 0) facesRefs[inp.id] = refsList;
     } else if (inp.type === 'plane') {
-      const p = raw as PluginPlaneValue | null | undefined;
-      if (p) {
-        stored[inp.id] = {
-          kind: p.kind,
-          ...(p.datum ? { datum: p.datum } : {}),
-          ...(p.constructionId ? { constructionId: p.constructionId } : {}),
-          ...(p.body ? { body: p.body } : {}),
-          ...(p.faceName ? { faceName: p.faceName } : {}),
-          origin: p.origin,
-          x: p.x,
-          y: p.y,
-          normal: p.normal,
-        };
-        if (p.faceRef) faceRefs[inp.id] = p.faceRef;
+      const packPlane = (p: PluginPlaneValue) => ({
+        kind: p.kind,
+        ...(p.datum ? { datum: p.datum } : {}),
+        ...(p.constructionId ? { constructionId: p.constructionId } : {}),
+        ...(p.body ? { body: p.body } : {}),
+        ...(p.faceName ? { faceName: p.faceName } : {}),
+        origin: p.origin,
+        x: p.x,
+        y: p.y,
+        normal: p.normal,
+        ...(p.kind === 'sketchCurve'
+          ? {
+              sketchId: p.sketchId,
+              lineIds: p.lineIds ?? [],
+              sketchPlane: p.sketchPlane,
+              sketchPlacement: p.sketchPlacement ?? null,
+            }
+          : {}),
+      });
+      if (Array.isArray(raw)) {
+        const list = raw as PluginPlaneValue[];
+        stored[inp.id] = list.map(packPlane);
+        list.forEach((p, idx) => {
+          if (p.faceRef) faceRefs[`${inp.id}:${idx}`] = p.faceRef;
+        });
       } else {
-        stored[inp.id] = null;
+        const p = raw as PluginPlaneValue | null | undefined;
+        if (p) {
+          stored[inp.id] = packPlane(p);
+          if (p.faceRef) faceRefs[inp.id] = p.faceRef;
+        } else {
+          stored[inp.id] = null;
+        }
       }
     } else if (inp.type === 'point') {
       const pt = raw as PluginPointValue | null | undefined;
@@ -424,13 +485,24 @@ function hydrateValuesFromFeature(
         out[inp.id] = String(raw);
       }
     } else if (inp.type === 'face' || inp.type === 'plane') {
-      const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
-      const refEntry = feature.refs[`face:${inp.id}`];
-      const faceRef =
-        refEntry && !Array.isArray(refEntry) && refEntry.kind === 'topo'
-          ? (refEntry as TopoRef)
-          : undefined;
-      out[inp.id] = obj ? { ...obj, ...(faceRef ? { faceRef } : {}) } : null;
+      if (inp.type === 'plane' && Array.isArray(raw)) {
+        out[inp.id] = (raw as Record<string, unknown>[]).map((obj, idx) => {
+          const refEntry = feature.refs[`face:${inp.id}:${idx}`];
+          const faceRef =
+            refEntry && !Array.isArray(refEntry) && refEntry.kind === 'topo'
+              ? (refEntry as TopoRef)
+              : undefined;
+          return { ...obj, ...(faceRef ? { faceRef } : {}) };
+        });
+      } else {
+        const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+        const refEntry = feature.refs[`face:${inp.id}`];
+        const faceRef =
+          refEntry && !Array.isArray(refEntry) && refEntry.kind === 'topo'
+            ? (refEntry as TopoRef)
+            : undefined;
+        out[inp.id] = obj ? { ...obj, ...(faceRef ? { faceRef } : {}) } : null;
+      }
     } else if (inp.type === 'faces') {
       const list = Array.isArray(raw) ? (raw as Record<string, unknown>[]) : [];
       const refEntry = feature.refs[`faces:${inp.id}`];
@@ -455,10 +527,17 @@ function buildPreviewDoc(
 ): DocumentModel | null {
   for (const inp of def.inputs) {
     if (!isPluginInputVisible(inp, values)) continue;
-    if ((inp.type === 'face' || inp.type === 'body' || inp.type === 'plane' || inp.type === 'point' || inp.type === 'path') && !inp.optional && !values[inp.id]) {
+    if ((inp.type === 'face' || inp.type === 'body' || inp.type === 'point' || inp.type === 'path') && !inp.optional && !values[inp.id]) {
+      return null;
+    }
+    if (inp.type === 'plane' && !inp.optional && !planeInputHasValue(values[inp.id])) {
       return null;
     }
     if (inp.type === 'faces' && !inp.optional) {
+      const list = values[inp.id];
+      if (!Array.isArray(list) || list.length === 0) return null;
+    }
+    if (inp.type === 'bodies' && !inp.optional) {
       const list = values[inp.id];
       if (!Array.isArray(list) || list.length === 0) return null;
     }
@@ -505,7 +584,7 @@ function schedulePluginPreview(): void {
   if (previewTimer) clearTimeout(previewTimer);
   const stateNow = usePluginToolStore.getState();
   const defNow = getActivePluginDef(stateNow);
-  if (!defNow || stateNow.pickMode !== null) {
+  if (!defNow || defNow.livePreview === false || stateNow.pickMode !== null) {
     useKernelStore.getState().clearPreview();
     return;
   }
@@ -624,7 +703,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
 
   edit: (feature) => {
     let pluginId = typeof feature.params.pluginId === 'string' ? feature.params.pluginId : '';
-    let legacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | null = null;
+    let legacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | null = null;
     if (!pluginId && feature.type === 'solid.box') {
       pluginId = 'box';
       legacyType = 'solid.box';
@@ -646,6 +725,9 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     } else if (!pluginId && feature.type === 'solid.shell') {
       pluginId = 'shell';
       legacyType = 'solid.shell';
+    } else if (!pluginId && feature.type === 'solid.splitBody') {
+      pluginId = 'split-body';
+      legacyType = 'solid.splitBody';
     }
     if (pluginId === 'sample-box') pluginId = 'box';
     const def = pluginDefLookup(pluginId);
@@ -766,6 +848,64 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
                           thickness: exprStr(feature.params.thickness, '2'),
                         };
                       })()
+                    : legacyType === 'solid.splitBody'
+                      ? (() => {
+                          const rawTargets = Array.isArray(feature.params.targetBodies)
+                            ? (feature.params.targetBodies as string[]).filter((s) => typeof s === 'string' && s)
+                            : [];
+                          const rawTool = feature.params.tool as SplitBodyToolRef | undefined;
+                          let planeVal: PluginPlaneValue | null = null;
+                          if (rawTool?.kind === 'datum') {
+                            const d = planeForDatumId(rawTool.id) ?? 'xy';
+                            const dat = BUILTIN_DATUMS[rawTool.id];
+                            const n: PluginVec3 = dat ? dat.direction : d === 'xz' ? [0, -1, 0] : d === 'yz' ? [1, 0, 0] : [0, 0, 1];
+                            planeVal = {
+                              kind: 'datum',
+                              datum: d,
+                              origin: dat ? dat.origin : [0, 0, 0],
+                              x: d === 'yz' ? [0, 1, 0] : [1, 0, 0],
+                              y: d === 'xy' ? [0, 1, 0] : [0, 0, 1],
+                              normal: n,
+                            };
+                          } else if (rawTool?.kind === 'constructionPlane') {
+                            planeVal = {
+                              kind: 'construction',
+                              constructionId: rawTool.id,
+                              origin: rawTool.origin ?? [0, 0, 0],
+                              x: [1, 0, 0],
+                              y: [0, 1, 0],
+                              normal: rawTool.normal ?? [0, 0, 1],
+                            };
+                          } else if (rawTool?.kind === 'face') {
+                            planeVal = {
+                              kind: 'face',
+                              body: rawTool.body,
+                              faceName: rawTool.faceName,
+                              origin: rawTool.origin,
+                              x: [1, 0, 0],
+                              y: [0, 1, 0],
+                              normal: rawTool.normal,
+                              ...(rawTool.faceRef ? { faceRef: rawTool.faceRef } : {}),
+                            };
+                          } else if (rawTool?.kind === 'sketchCurve') {
+                            planeVal = {
+                              kind: 'sketchCurve',
+                              sketchId: rawTool.sketchId,
+                              lineIds: rawTool.lineIds,
+                              sketchPlane: rawTool.plane,
+                              sketchPlacement: rawTool.placement ?? null,
+                              origin: rawTool.placement?.origin ?? [0, 0, 0],
+                              x: rawTool.placement?.x ?? [1, 0, 0],
+                              y: rawTool.placement?.y ?? [0, 1, 0],
+                              normal: rawTool.placement?.normal ?? [0, 0, 1],
+                            };
+                          }
+                          return {
+                            bodies: rawTargets.map((bid) => bodyValueForSolidId(bid)),
+                            plane: planeVal ? [planeVal] : [],
+                            extendTool: feature.params.extendTool !== false,
+                          };
+                        })()
                     : hydrateValuesFromFeature(def, feature);
     const defaultGizmo = getPluginGizmoArrowInputs(def).find((i) => i.gizmo === 'normal' || i.gizmo === 'arrow') ?? getPluginGizmoArrowInputs(def)[0] ?? null;
     set({
@@ -866,6 +1006,117 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
   setHoverBodyId: (hoverBodyId) => set({ hoverBodyId }),
   setHoveredTangentCurve: (hoveredTangentCurve) => set({ hoveredTangentCurve }),
 
+  toggleOriginPicker: () => {
+    set((s) => ({ showOriginPicker: !s.showOriginPicker }));
+  },
+
+  cyclePickStep: () => {
+    const state = get();
+    if (!state.active) return false;
+    const def = getActivePluginDef(state);
+    if (!def) return false;
+    const steps: PluginPickMode[] = [];
+    for (const inp of def.inputs) {
+      if (!isPluginInputVisible(inp, state.values)) continue;
+      if (inp.type === 'bodies') steps.push({ kind: 'bodies', inputId: inp.id });
+      else if (inp.type === 'body') steps.push({ kind: 'body', inputId: inp.id });
+      else if (inp.type === 'faces') steps.push({ kind: 'faces', inputId: inp.id, sameBody: inp.sameBody });
+      else if (inp.type === 'face') steps.push({ kind: 'face', inputId: inp.id });
+      else if (inp.type === 'plane') steps.push({ kind: 'plane', inputId: inp.id });
+      else if (inp.type === 'point') steps.push({ kind: 'point', inputId: inp.id, planeInputId: inp.on });
+      else if (inp.type === 'path') steps.push({ kind: 'path', inputId: inp.id });
+    }
+    if (steps.length < 2) return false;
+    const curIdx = state.pickMode
+      ? steps.findIndex(
+          (st) =>
+            st &&
+            state.pickMode &&
+            st.kind === state.pickMode.kind &&
+            'inputId' in st &&
+            'inputId' in state.pickMode &&
+            st.inputId === state.pickMode.inputId,
+        )
+      : -1;
+    const nextStep = steps[(curIdx + 1) % steps.length]!;
+    set({
+      pickMode: nextStep,
+      hoverPlane: null,
+      hoverPoint: null,
+      hoverPath: null,
+      hoverBodyId: null,
+      showOriginPicker: nextStep?.kind === 'plane' && def.inputs[0]?.type === 'plane',
+      error: null,
+    });
+    return true;
+  },
+
+  restoreWithPlane: (pluginId, prevValues, planeInputId, plane) => {
+    const def = pluginDefLookup(pluginId);
+    if (!def) return;
+    if (get().active) get().close();
+    clearHeldPrimitivePreview('plugin');
+    clearPrimitiveHelperLines();
+    activateTool('pluginTool', def.category || 'Primitives');
+    const planeVal: PluginPlaneValue = {
+      kind: plane.kind,
+      datum: plane.datum,
+      constructionId: plane.constructionId,
+      body: plane.body,
+      faceName: plane.faceName,
+      origin: plane.origin,
+      x: plane.x,
+      y: plane.y,
+      normal: plane.normal,
+    };
+    const planeDef = def.inputs.find((i) => i.id === planeInputId && i.type === 'plane');
+    let nextPlaneField: unknown = planeVal;
+    if (planeDef && planeDef.type === 'plane' && planeDef.multiple) {
+      const prevRaw = prevValues[planeInputId];
+      const prevList = Array.isArray(prevRaw)
+        ? (prevRaw as PluginPlaneValue[])
+        : prevRaw
+          ? [prevRaw as PluginPlaneValue]
+          : [];
+      nextPlaneField = prevList.some((p) => samePluginPlane(p, planeVal))
+        ? prevList
+        : [...prevList, planeVal];
+    }
+    const nextValues: Record<string, unknown> = {
+      ...defaultPluginInputValues(def),
+      ...prevValues,
+      [planeInputId]: nextPlaneField,
+    };
+    const nextPick = nextRequiredPickMode(def, nextValues);
+    const resolvedValues =
+      nextPick === null ? maybeAutoOperation(def, nextValues, get().operationChosen) : nextValues;
+    const defaultGizmo =
+      getPluginGizmoArrowInputs(def).find((i) => i.gizmo === 'normal' || i.gizmo === 'arrow') ??
+      getPluginGizmoArrowInputs(def)[0] ??
+      null;
+    set({
+      active: true,
+      pluginId: def.id,
+      editingId: null,
+      editingLegacyType: null,
+      values: resolvedValues,
+      pickMode: nextPick,
+      hoverPlane: null,
+      hoverPoint: null,
+      hoverPath: null,
+      hoverBodyId: null,
+      hoveredTangentCurve: null,
+      helperLines: [],
+      showOriginPicker: nextPick?.kind === 'plane' && def.inputs[0]?.type === 'plane',
+      operationChosen: false,
+      activeGizmoInputId: defaultGizmo?.id ?? null,
+      error: null,
+    });
+    if (nextPick === null) {
+      schedulePluginPreview();
+    }
+  },
+
   startPickingPath: (inputId) => {
     set({
       pickMode: { kind: 'path', inputId },
@@ -889,7 +1140,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       values: nextValues,
       pickMode: nextPick,
       hoverPath: null,
-      showOriginPicker: nextPick?.kind === 'plane',
+      showOriginPicker: nextPick?.kind === 'plane' && def.inputs[0]?.type === 'plane',
       error: null,
     });
     schedulePluginPreview();
@@ -908,20 +1159,22 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
   },
 
   startPickingPlane: (inputId) => {
+    const def = getActivePluginDef(get());
     set({
       pickMode: { kind: 'plane', inputId },
       hoverPlane: null,
       hoverPoint: null,
-      showOriginPicker: true,
+      showOriginPicker: def?.inputs[0]?.type === 'plane',
       error: null,
     });
   },
 
-  pickPlane: (plane, faceRef) => {
+  pickPlane: (plane, faceRef, inputIdOverride) => {
     const state = get();
     const def = getActivePluginDef(state);
-    if (!def || state.pickMode?.kind !== 'plane') return;
-    const planeInputId = state.pickMode.inputId;
+    const planeInputId =
+      inputIdOverride ?? (state.pickMode?.kind === 'plane' ? state.pickMode.inputId : null);
+    if (!def || !planeInputId) return;
     const val: PluginPlaneValue = {
       kind: plane.kind,
       ...(plane.datum ? { datum: plane.datum } : {}),
@@ -934,8 +1187,23 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       normal: plane.normal,
       ...(faceRef ? { faceRef } : {}),
     };
+    const planeDef = def.inputs.find((i) => i.id === planeInputId && i.type === 'plane');
+    const isMulti = Boolean(planeDef && planeDef.type === 'plane' && planeDef.multiple);
+    let nextPlaneField: unknown = val;
+    if (isMulti) {
+      const prevRaw = state.values[planeInputId];
+      const prevList = Array.isArray(prevRaw)
+        ? (prevRaw as PluginPlaneValue[])
+        : prevRaw
+          ? [prevRaw as PluginPlaneValue]
+          : [];
+      const exists = prevList.some((p) => samePluginPlane(p, val));
+      nextPlaneField = exists
+        ? prevList.filter((p) => !samePluginPlane(p, val))
+        : [...prevList, val];
+    }
     // Clear any point inputs that depend on this plane so the user places a fresh point on the new plane
-    const nextValues: Record<string, unknown> = { ...state.values, [planeInputId]: val };
+    const nextValues: Record<string, unknown> = { ...state.values, [planeInputId]: nextPlaneField };
     for (const inp of def.inputs) {
       if (inp.type === 'point' && (!inp.on || inp.on === planeInputId)) {
         nextValues[inp.id] = null;
@@ -951,7 +1219,9 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       hoverPath: null,
       hoveredTangentCurve: null,
       helperLines: [],
-      showOriginPicker: nextPick?.kind === 'plane',
+      showOriginPicker: isMulti
+        ? state.showOriginPicker
+        : nextPick?.kind === 'plane' && def.inputs[0]?.type === 'plane',
       error: null,
     });
     schedulePluginPreview();
@@ -960,7 +1230,9 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
   clearPlane: (inputId) => {
     const state = get();
     const def = getActivePluginDef(state);
-    const nextValues: Record<string, unknown> = { ...state.values, [inputId]: null };
+    const planeDef = def?.inputs.find((i) => i.id === inputId && i.type === 'plane');
+    const isMulti = Boolean(planeDef && planeDef.type === 'plane' && planeDef.multiple);
+    const nextValues: Record<string, unknown> = { ...state.values, [inputId]: isMulti ? [] : null };
     if (def) {
       for (const inp of def.inputs) {
         if (inp.type === 'point' && (!inp.on || inp.on === inputId)) {
@@ -977,7 +1249,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       hoverPath: null,
       hoveredTangentCurve: null,
       helperLines: [],
-      showOriginPicker: true,
+      showOriginPicker: def?.inputs[0]?.type === 'plane' ? true : state.showOriginPicker,
       error: null,
     });
     schedulePluginPreview();
@@ -1050,7 +1322,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       values: resolvedValues,
       pickMode: nextPick,
       hoverPoint: null,
-      showOriginPicker: nextPick?.kind === 'plane',
+      showOriginPicker: nextPick?.kind === 'plane' && def.inputs[0]?.type === 'plane',
       error: null,
     });
     schedulePluginPreview();
@@ -1097,7 +1369,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       values: resolvedValues,
       pickMode: nextPick,
       hoverPoint: null,
-      showOriginPicker: nextPick?.kind === 'plane',
+      showOriginPicker: nextPick?.kind === 'plane' && def.inputs[0]?.type === 'plane',
       error: null,
     });
     schedulePluginPreview();
@@ -1187,7 +1459,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       values: resolvedValues,
       pickMode: nextPick,
       hoverPoint: null,
-      showOriginPicker: nextPick?.kind === 'plane',
+      showOriginPicker: nextPick?.kind === 'plane' && def.inputs[0]?.type === 'plane',
       error: null,
     });
     schedulePluginPreview();
@@ -1247,7 +1519,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     set({
       values: nextValues,
       pickMode: nextPick,
-      showOriginPicker: nextPick?.kind === 'plane',
+      showOriginPicker: nextPick?.kind === 'plane' && def.inputs[0]?.type === 'plane',
       error: null,
     });
     schedulePluginPreview();
@@ -1290,7 +1562,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     set({
       values: nextValues,
       pickMode: nextPick,
-      showOriginPicker: nextPick?.kind === 'plane',
+      showOriginPicker: nextPick?.kind === 'plane' && def.inputs[0]?.type === 'plane',
       error: null,
     });
     schedulePluginPreview();
@@ -1327,7 +1599,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       values: nextValues,
       pickMode: nextPick,
       hoverBodyId: null,
-      showOriginPicker: nextPick?.kind === 'plane',
+      showOriginPicker: nextPick?.kind === 'plane' && def.inputs[0]?.type === 'plane',
       error: null,
     });
     schedulePluginPreview();
@@ -1342,6 +1614,96 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       error: null,
     });
     useKernelStore.getState().clearPreview();
+  },
+
+  startPickingBodies: (inputId) => {
+    set({
+      pickMode: { kind: 'bodies', inputId },
+      hoverBodyId: null,
+      showOriginPicker: false,
+      error: null,
+    });
+  },
+
+  toggleBody: (inputId, body) => {
+    const state = get();
+    const def = getActivePluginDef(state);
+    if (!def) return;
+    const prev = Array.isArray(state.values[inputId])
+      ? (state.values[inputId] as PluginBodyValue[])
+      : [];
+    const exists = prev.some((b) => b.bodyId === body.bodyId);
+    const nextList = exists
+      ? prev.filter((b) => b.bodyId !== body.bodyId)
+      : [...prev, body];
+    const nextValues = { ...state.values, [inputId]: nextList };
+    // Auto-advance to the next required step (e.g. Splitting Tool) when picking the sole body in the scene,
+    // or stay in multi-body picking when multiple bodies exist so users can keep toggling bodies.
+    const soleBody = useKernelStore.getState().solids.length <= 1;
+    const nextPick =
+      nextList.length === 0
+        ? { kind: 'bodies' as const, inputId }
+        : soleBody
+          ? nextRequiredPickMode(def, nextValues)
+          : state.pickMode?.kind === 'bodies' && !nextRequiredPickMode(def, nextValues)
+            ? null
+            : state.pickMode;
+    set({
+      values: nextValues,
+      pickMode: nextPick,
+      hoverBodyId: null,
+      showOriginPicker: nextPick?.kind === 'plane' && def.inputs[0]?.type === 'plane',
+      error: null,
+    });
+    schedulePluginPreview();
+  },
+
+  clearBodies: (inputId) => {
+    const state = get();
+    set({
+      values: { ...state.values, [inputId]: [] },
+      pickMode: { kind: 'bodies', inputId },
+      hoverBodyId: null,
+      error: null,
+    });
+    useKernelStore.getState().clearPreview();
+  },
+
+  pickSketchCurvePlane: (sketchId, lineId, plane, placement, additive) => {
+    const state = get();
+    const def = getActivePluginDef(state);
+    if (!def || state.pickMode?.kind !== 'plane') return;
+    const inputId = state.pickMode.inputId;
+    const current = state.values[inputId] as PluginPlaneValue | null | undefined;
+    let lineIds: string[] = [lineId];
+    if (additive && current?.kind === 'sketchCurve' && current.sketchId === sketchId && Array.isArray(current.lineIds)) {
+      const exists = current.lineIds.includes(lineId);
+      lineIds = exists ? current.lineIds.filter((id) => id !== lineId) : [...current.lineIds, lineId];
+    }
+    const nextPlane: PluginPlaneValue | null =
+      lineIds.length === 0
+        ? null
+        : {
+            kind: 'sketchCurve',
+            sketchId,
+            lineIds,
+            sketchPlane: plane,
+            sketchPlacement: placement ?? null,
+            origin: placement?.origin ?? [0, 0, 0],
+            x: placement?.x ?? [1, 0, 0],
+            y: placement?.y ?? [0, 1, 0],
+            normal: placement?.normal ?? [0, 0, 1],
+          };
+    const nextValues = { ...state.values, [inputId]: nextPlane };
+    const nextPick = nextRequiredPickMode(def, nextValues);
+    set({
+      values: nextValues,
+      pickMode: nextPick,
+      hoverPlane: null,
+      showOriginPicker: nextPick?.kind === 'plane' && def.inputs[0]?.type === 'plane',
+      error: null,
+    });
+    schedulePluginPreview();
   },
 
   startHelperLine: (planeInputId) => {
@@ -1430,12 +1792,20 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     for (const inp of def.inputs) {
       if (!isPluginInputVisible(inp, state.values)) continue;
       const raw = state.values[inp.id];
-      if ((inp.type === 'face' || inp.type === 'body' || inp.type === 'plane' || inp.type === 'point' || inp.type === 'path') && !inp.optional && !raw) {
+      if ((inp.type === 'face' || inp.type === 'body' || inp.type === 'point' || inp.type === 'path') && !inp.optional && !raw) {
+        set({ error: `Pick ${inp.label} first.` });
+        return false;
+      }
+      if (inp.type === 'plane' && !inp.optional && !planeInputHasValue(raw)) {
         set({ error: `Pick ${inp.label} first.` });
         return false;
       }
       if (inp.type === 'faces' && !inp.optional && (!Array.isArray(raw) || raw.length === 0)) {
         set({ error: `Pick at least one face for ${inp.label}.` });
+        return false;
+      }
+      if (inp.type === 'bodies' && !inp.optional && (!Array.isArray(raw) || raw.length === 0)) {
+        set({ error: `Pick at least one body for ${inp.label}.` });
         return false;
       }
       if (inp.type === 'length') {
@@ -1598,6 +1968,59 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
             refs: { openings },
           },
         });
+      } else if (state.editingLegacyType === 'solid.splitBody') {
+        const targetIds = Array.isArray(state.values.bodies)
+          ? (state.values.bodies as PluginBodyValue[]).map((b) => b.bodyId).filter(Boolean)
+          : [];
+        const pVal = Array.isArray(state.values.plane)
+          ? ((state.values.plane[0] as PluginPlaneValue | undefined) ?? null)
+          : (state.values.plane as PluginPlaneValue | null | undefined);
+        let legacyTool: SplitBodyToolRef | null = null;
+        if (pVal?.kind === 'datum') {
+          legacyTool = { kind: 'datum', id: datumIdForPlane(pVal.datum ?? 'xy') };
+        } else if (pVal?.kind === 'construction' && pVal.constructionId) {
+          legacyTool = {
+            kind: 'constructionPlane',
+            id: pVal.constructionId,
+            origin: pVal.origin,
+            normal: pVal.normal,
+          };
+        } else if (pVal?.kind === 'face' && pVal.body) {
+          legacyTool = {
+            kind: 'face',
+            body: pVal.body,
+            faceName: pVal.faceName ?? '',
+            origin: pVal.origin,
+            normal: pVal.normal,
+            ...(pVal.faceRef ? { faceRef: pVal.faceRef } : {}),
+          };
+        } else if (pVal?.kind === 'sketchCurve' && pVal.sketchId && pVal.lineIds?.length) {
+          legacyTool = {
+            kind: 'sketchCurve',
+            sketchId: pVal.sketchId,
+            lineIds: pVal.lineIds,
+            plane: pVal.sketchPlane ?? 'xy',
+            ...(pVal.sketchPlacement ? { placement: pVal.sketchPlacement } : {}),
+          };
+        }
+        if (legacyTool && targetIds.length > 0) {
+          useDocumentStore.getState().dispatch({
+            type: 'feature.update',
+            version: 1,
+            params: {
+              id: editingId,
+              params: {
+                targetBodies: targetIds,
+                tool: legacyTool,
+                extendTool: state.values.extendTool !== false,
+              },
+              refs: {
+                targetBodies: targetIds.map((id) => ({ kind: 'body' as const, id })),
+                tool: splitToolRefs(legacyTool),
+              },
+            },
+          });
+        }
       } else if (state.editingLegacyType === 'solid.box') {
         const planeVal = state.values.plane as PluginPlaneValue | null;
         const cornerVal = state.values.corner as PluginPointValue | null;

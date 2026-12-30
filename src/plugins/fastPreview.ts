@@ -601,6 +601,9 @@ export function tryBuildFastPluginPreview(
     shell() {
       throw new NeedsKernelPreviewError();
     },
+    splitBody() {
+      throw new NeedsKernelPreviewError();
+    },
     printProfile: null,
   };
 

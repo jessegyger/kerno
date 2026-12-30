@@ -3,7 +3,6 @@ import path from 'node:path';
 import ts from 'typescript';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { useSplitBodyStore } from '../solid/splitBodySession';
 import { useMirrorStore } from '../solid/mirrorSession';
 import { useRevolveStore } from '../solid/revolveSession';
 import { useMoveStore } from '../solid/moveSession';
@@ -32,7 +31,6 @@ import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
 import { useMeasureStore } from '../measure/measureSession';
 import { useAlignStore } from '../solid/alignSession';
 import { useOverhangStore } from '../print/overhangAnalysis';
-import { SplitBodyHud } from './SplitBodyHud';
 import { MirrorHud } from './MirrorHud';
 import { RevolveHud } from './RevolveHud';
 import { MoveHud } from './MoveHud';
@@ -183,21 +181,29 @@ describe('HUD React rules-of-hooks guard', () => {
 });
 
 describe('HUD smoke renders', () => {
-  it('renders SplitBodyHud cleanly when active with numbered steps, hideNumpad, and QuickPlaneButton', () => {
+  it('renders Split Body plugin HUD cleanly with numbered Bodies & Splitting Tool steps and QuickPlaneButton', () => {
     const html = renderWithStoreState(
-      useSplitBodyStore,
-      { active: true, editingId: null, pick: 'tool', targetBodies: ['body_1'], tool: null, error: null },
-      () => renderToStaticMarkup(<SplitBodyHud />),
+      usePluginToolStore,
+      {
+        active: true,
+        pluginId: 'split-body',
+        editingId: null,
+        values: {
+          bodies: [{ bodyId: 'body_1', origin: [0, 0, 0], normal: [0, 0, 1], x: [1, 0, 0], y: [0, 1, 0] }],
+          plane: null,
+          extendTool: true,
+        },
+        pickMode: { kind: 'plane', inputId: 'plane' },
+        error: null,
+      },
+      () => renderToStaticMarkup(<PluginHud />),
     );
     expect(html).toContain('Split Body');
     expect(html).toContain('aria-label="New construction plane"');
-    expect(html).toContain('aria-label="Split Body selection step"');
-    expect(html).toContain('Bodies (1)');
-    expect(html).toContain('Pick plane');
+    expect(html).toContain('1 body');
+    expect(html).toContain('Plane');
     expect(html).toContain('data-step-state="done"');
     expect(html).toContain('data-step-state="active"');
-    expect(html).toContain('aria-required="true"');
-    expect(html).not.toContain('Show numpad');
   });
 
   it('renders MoveHud with folder tabs, selection step badge, and connected Mode toggle', () => {

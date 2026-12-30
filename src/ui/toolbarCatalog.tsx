@@ -264,7 +264,7 @@ export function buildAllToolbarToolsById(): Map<string, ToolbarCatalogEntry> {
       map.set(tool.id, {
         tool,
         section: sec.section,
-        color: toolColorFor(tool.id, sec.section),
+        color: tool.customColor ?? toolColorFor(tool.id, sec.section),
       });
     }
   }

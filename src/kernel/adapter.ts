@@ -29,7 +29,7 @@ import {
   intersectParts,
   joinPartsGroup,
 } from './combine';
-import { type KernelSplitTool, splitParts } from './splitBody';
+import { detectAnalyticTorusFromFace, type KernelSplitTool, splitParts } from './splitBody';
 import { type LoftKernelOptions, type LoftKernelSection, loftParts } from './loft';
 import {
   applyVertexChamfer,
@@ -383,10 +383,22 @@ export interface TessellatedFaceMesh {
   isFillet?: boolean;
   /** True when this face came from a Mesh-mode feature (not backed by a B-Rep face in SMLib). */
   isMeshFeature?: boolean;
-  /** Analytic cylinder geometry for accurate curved-face preview fillets. */
+  /** Analytic cylinder geometry for accurate curved-face preview fillets and split overlays. */
   cylinder?: {
     origin: [number, number, number];
     axis: [number, number, number];
+    radius: number;
+  };
+  /** Analytic torus geometry (e.g. circular fillet around a boss) for curved split overlays. */
+  torus?: {
+    origin: [number, number, number];
+    axis: [number, number, number];
+    majorRadius: number;
+    minorRadius: number;
+  };
+  /** Analytic sphere geometry for curved split overlays. */
+  sphere?: {
+    origin: [number, number, number];
     radius: number;
   };
 }
@@ -11754,6 +11766,45 @@ export class SMLibKernelAdapter {
             cylinder = undefined;
           }
         }
+        let torus: TessellatedFaceMesh['torus'];
+        let sphere: TessellatedFaceMesh['sphere'];
+        if (fObj && fObj.geomType === 'torus') {
+          try {
+            const minorR = fObj.radius;
+            const majorR = fObj.majorRadius;
+            const ax = fObj.axis;
+            const alen = Math.hypot(ax.direction.x, ax.direction.y, ax.direction.z);
+            if (
+              Number.isFinite(minorR) &&
+              minorR > 1e-6 &&
+              Number.isFinite(majorR) &&
+              majorR > 1e-6 &&
+              alen > 1e-9
+            ) {
+              torus = {
+                origin: [ax.origin.x, ax.origin.y, ax.origin.z],
+                axis: [ax.direction.x / alen, ax.direction.y / alen, ax.direction.z / alen],
+                majorRadius: majorR,
+                minorRadius: minorR,
+              };
+            }
+          } catch {
+            torus = undefined;
+          }
+        } else if (fObj && fObj.geomType === 'sphere') {
+          try {
+            const r = fObj.radius;
+            const ax = fObj.axis;
+            if (Number.isFinite(r) && r > 1e-6 && ax) {
+              sphere = { origin: [ax.origin.x, ax.origin.y, ax.origin.z], radius: r };
+            }
+          } catch {
+            sphere = undefined;
+          }
+        } else if (fObj && !fObj.isPlanar && fObj.geomType !== 'cylinder' && fObj.geomType !== 'cone') {
+          const detected = detectAnalyticTorusFromFace(fObj, fg.positions);
+          if (detected) torus = detected;
+        }
         const rawFaceName = fObj?.name || '';
         const signature =
           signatureFromNameTable(rawFaceName) ??
@@ -11772,6 +11823,8 @@ export class SMLibKernelAdapter {
           ...(filletRadius != null ? { filletRadius } : {}),
           ...(isFillet ? { isFillet: true } : {}),
           ...(cylinder ? { cylinder } : {}),
+          ...(torus ? { torus } : {}),
+          ...(sphere ? { sphere } : {}),
         });
       }
 

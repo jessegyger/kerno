@@ -9,7 +9,7 @@ import { signatureFromOrigin, topoFaceRef } from '../../core/naming/topoRef';
 import { outlineProfileRef, outlineSketchFeature } from '../../sketch/loops';
 import { SMLibKernelAdapter, type TessellatedSolid } from '../adapter';
 import { regenerateDocument } from '../regen';
-import { SPLIT_BODY_PREVIEW_ID, splitBodyPreviewDocument } from '../../solid/splitBodyPreview';
+import { PLUGIN_PREVIEW_ID } from '../../solid/filletPreview';
 import type { SplitBodyToolRef } from '../../solid/splitBody';
 
 function boxFeatures(
@@ -407,19 +407,31 @@ describe('SMLib solid.splitBody kernel evaluation', () => {
     expect(missRes.solids.map((s) => s.bodyId)).toEqual(['body_3']);
 
     // Preview document regenerates cleanly
-    const previewDoc = splitBodyPreviewDocument(
-      {
-        ...createNewDocument('PreviewSplit'),
-        features: [...boxFeatures('sk_1', 'ex_1', 'body_1', -10, 0, 20, 10, 10)],
-      },
-      {
-        targetBodies: ['body_1'],
-        tool: { kind: 'datum', id: 'dat_plane_yz' },
-        extendTool: true,
-      },
-    );
+    const previewDoc: DocumentModel = {
+      ...createNewDocument('PreviewSplit'),
+      features: [
+        ...boxFeatures('sk_1', 'ex_1', 'body_1', -10, 0, 20, 10, 10),
+        {
+          id: PLUGIN_PREVIEW_ID,
+          type: 'solid.splitBody',
+          typeVersion: 1,
+          name: 'Split Body Preview',
+          suppressed: false,
+          params: {
+            targetBodies: ['body_1'],
+            tool: { kind: 'datum', id: 'dat_plane_yz' },
+            extendTool: true,
+          },
+          refs: {
+            targetBodies: [{ kind: 'body', id: 'body_1' }],
+            tool: { kind: 'datum', id: 'dat_plane_yz' },
+          },
+          status: 'ok',
+        },
+      ],
+    };
     const previewRes = regenerateDocument(previewDoc, adapter);
-    expect(previewRes.features.at(-1)?.id).toBe(SPLIT_BODY_PREVIEW_ID);
+    expect(previewRes.features.at(-1)?.id).toBe(PLUGIN_PREVIEW_ID);
     expect(previewRes.features.at(-1)?.status).toBe('ok');
     expect(previewRes.solids.map((s) => s.bodyId)).toEqual(['body_1', 'body_1#2']);
   });

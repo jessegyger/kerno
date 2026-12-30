@@ -53,7 +53,6 @@ import '../solid/sweepTool';
 import '../solid/holeTool';
 import '../solid/threadTool';
 import '../solid/combineTool';
-import '../solid/splitBodyTool';
 import '../solid/mirrorTool';
 import '../solid/patternRectTool';
 import '../solid/patternCircTool';
@@ -401,7 +400,7 @@ export function SketchToolbar() {
     const byId = new Map<string, { tool: SketchToolDef; section: string; color: string }>();
     const registerGroup = (grp: { section: string; tools: SketchToolDef[] }) => {
       for (const tool of grp.tools) {
-        byId.set(tool.id, { tool, section: grp.section, color: toolColorFor(tool.id, grp.section) });
+        byId.set(tool.id, { tool, section: grp.section, color: tool.customColor ?? toolColorFor(tool.id, grp.section) });
       }
     };
     registerGroup(sketchGroup);

@@ -185,8 +185,6 @@ export interface ToolGestureHost {
   solidPatternCircAngleGizmo?: AngleGizmoHandle | null;
   /** Pre-combine solids pick group, when Combine is active. */
   combinePickGroup?: THREE.Group | null;
-  /** Pre-split solids pick group, when Split Body is active. */
-  splitBodyPickGroup?: THREE.Group | null;
   /** Pre-mirror solids pick group, when Mirror is active. */
   mirrorPickGroup?: THREE.Group | null;
   /** Viewport canvas element for screen-space hit testing. */

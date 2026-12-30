@@ -16,6 +16,7 @@ import { SAMPLE_COIL_PLUGIN_ID, SAMPLE_COIL_PLUGIN_SOURCE } from './sampleCoilPl
 import { SAMPLE_CYLINDER_PLUGIN_ID, SAMPLE_CYLINDER_PLUGIN_SOURCE } from './sampleCylinderPlugin';
 import { SAMPLE_PIPE_PLUGIN_ID, SAMPLE_PIPE_PLUGIN_SOURCE } from './samplePipePlugin';
 import { SAMPLE_SHELL_PLUGIN_ID, SAMPLE_SHELL_PLUGIN_SOURCE } from './sampleShellPlugin';
+import { SAMPLE_SPLIT_BODY_PLUGIN_ID, SAMPLE_SPLIT_BODY_PLUGIN_SOURCE } from './sampleSplitBodyPlugin';
 import { SAMPLE_SPHERE_PLUGIN_ID, SAMPLE_SPHERE_PLUGIN_SOURCE } from './sampleSpherePlugin';
 import { SAMPLE_TORUS_PLUGIN_ID, SAMPLE_TORUS_PLUGIN_SOURCE } from './sampleTorusPlugin';
 import { setPluginDefLookup, usePluginToolStore } from './session';
@@ -197,12 +198,55 @@ function ShellPluginIcon() {
   );
 }
 
+function SplitBodyPluginIcon() {
+  return React.createElement(
+    'svg',
+    { width: 18, height: 18, viewBox: '0 0 16 16', 'aria-hidden': 'true' },
+    React.createElement('path', {
+      d: 'M3.2 5.2 8 2.6 12.8 5.2 8 7.8Z',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.25,
+      strokeLinejoin: 'round',
+    }),
+    React.createElement('path', {
+      d: 'M3.2 5.2v2.1L8 9.9l4.8-2.6V5.2',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.25,
+      strokeLinejoin: 'round',
+    }),
+    React.createElement('path', {
+      d: 'M1.8 9.2 8 12.5 14.2 9.2',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.2,
+      strokeDasharray: '1.8 1.4',
+      strokeLinecap: 'round',
+    }),
+    React.createElement('path', {
+      d: 'M3.2 10.6v1.6L8 14.8l4.8-2.6v-1.6',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.25,
+      strokeLinejoin: 'round',
+    }),
+    React.createElement('path', {
+      d: 'M8 7.8v2.1M8 12.3v2.5',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.25,
+    }),
+  );
+}
+
 const BUILTIN_PRIMITIVE_IDS = new Set([
   SAMPLE_BOX_PLUGIN_ID,
   SAMPLE_COIL_PLUGIN_ID,
   SAMPLE_CYLINDER_PLUGIN_ID,
   SAMPLE_PIPE_PLUGIN_ID,
   SAMPLE_SHELL_PLUGIN_ID,
+  SAMPLE_SPLIT_BODY_PLUGIN_ID,
   SAMPLE_SPHERE_PLUGIN_ID,
   SAMPLE_TORUS_PLUGIN_ID,
 ]);
@@ -211,25 +255,80 @@ const compiledById = new Map<string, KernoPluginDef>();
 const registeredToolIds = new Set<string>();
 
 function toolIdForPlugin(pluginId: string): string {
-  // Built-in core primitive plugins keep their canonical tool IDs so toolbars, shortcuts,
+  // Built-in core plugins keep their canonical tool IDs so toolbars, shortcuts,
   // and `S`-menu entries work seamlessly with zero duplication.
+  if (pluginId === SAMPLE_SPLIT_BODY_PLUGIN_ID) return 'splitBody';
   if (BUILTIN_PRIMITIVE_IDS.has(pluginId)) return pluginId;
   return `plugin:${pluginId}`;
 }
 
-function iconForPlugin(pluginId: string, iconSvg?: string): React.ReactElement {
-  if (pluginId === SAMPLE_SPHERE_PLUGIN_ID) return React.createElement(SpherePluginIcon);
-  if (pluginId === SAMPLE_CYLINDER_PLUGIN_ID) return React.createElement(CylinderPluginIcon);
-  if (pluginId === SAMPLE_TORUS_PLUGIN_ID) return React.createElement(TorusPluginIcon);
-  if (pluginId === SAMPLE_COIL_PLUGIN_ID) return React.createElement(CoilPluginIcon);
-  if (pluginId === SAMPLE_PIPE_PLUGIN_ID) return React.createElement(PipePluginIcon);
-  if (pluginId === SAMPLE_SHELL_PLUGIN_ID) return React.createElement(ShellPluginIcon);
+export function defaultIconSvgForPlugin(pluginId: string): string {
+  if (pluginId === SAMPLE_SPHERE_PLUGIN_ID) {
+    return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+  <circle cx="8" cy="8" r="5.6" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.25"/>
+  <ellipse cx="8" cy="8" rx="5.6" ry="2.1" stroke="currentColor" stroke-width="1.05" stroke-opacity="0.85"/>
+  <ellipse cx="8" cy="8" rx="2.3" ry="5.6" stroke="currentColor" stroke-width="0.95" stroke-opacity="0.55"/>
+</svg>`;
+  }
+  if (pluginId === SAMPLE_CYLINDER_PLUGIN_ID) {
+    return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+  <ellipse cx="8" cy="4.2" rx="4.8" ry="2.1" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.25"/>
+  <path d="M3.2 4.2 V11.8 A4.8 2.1 0 0 0 12.8 11.8 V4.2" fill="currentColor" fill-opacity="0.1" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
+</svg>`;
+  }
+  if (pluginId === SAMPLE_TORUS_PLUGIN_ID) {
+    return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+  <ellipse cx="8" cy="8.2" rx="6" ry="3.6" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.25"/>
+  <ellipse cx="8" cy="8.2" rx="2.3" ry="1.2" stroke="currentColor" stroke-width="1.15"/>
+</svg>`;
+  }
+  if (pluginId === SAMPLE_COIL_PLUGIN_ID) {
+    return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+  <path d="M3.2 4.2 C3.2 2.9 12.8 2.9 12.8 4.2 C12.8 5.6 3.2 5.9 3.2 7.3 C3.2 8.7 12.8 9.0 12.8 10.4 C12.8 11.8 3.2 12.1 3.2 13.3" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+</svg>`;
+  }
+  if (pluginId === SAMPLE_PIPE_PLUGIN_ID) {
+    return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+  <path d="M3 13V7a4 4 0 0 1 4-4h6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+  <circle cx="13" cy="3" r="1.7" stroke="currentColor" stroke-width="1.35"/>
+  <circle cx="3" cy="13" r="1.7" stroke="currentColor" stroke-width="1.35"/>
+</svg>`;
+  }
+  if (pluginId === SAMPLE_SHELL_PLUGIN_ID) {
+    return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+  <path d="M3 6.2 8 3.6 13 6.2 13 12.2 8 14.6 3 12.2 Z" fill="currentColor" fill-opacity="0.12" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
+  <path d="M5.2 7.2 8 5.8 10.8 7.2 10.8 11.2 8 12.6 5.2 11.2 Z" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round"/>
+</svg>`;
+  }
+  if (pluginId === SAMPLE_SPLIT_BODY_PLUGIN_ID) {
+    return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+  <path d="M3.2 5.2 8 2.6 12.8 5.2 8 7.8Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
+  <path d="M3.2 5.2v2.1L8 9.9l4.8-2.6V5.2" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
+  <path d="M1.8 9.2 8 12.5 14.2 9.2" stroke="currentColor" stroke-width="1.2" stroke-dasharray="1.8 1.4" stroke-linecap="round"/>
+  <path d="M3.2 10.6v1.6L8 14.8l4.8-2.6v-1.6" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
+  <path d="M8 7.8v2.1M8 12.3v2.5" stroke="currentColor" stroke-width="1.25"/>
+</svg>`;
+  }
+  return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+  <path d="M8 2 13.5 5.1v5.8L8 14 2.5 10.9V5.1L8 2Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
+  <path d="M2.5 5.1 8 8.2l5.5-3.1M8 8.2V14" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"/>
+</svg>`;
+}
+
+export function iconForPlugin(pluginId: string, iconSvg?: string): React.ReactElement {
   if (iconSvg && iconSvg.trim().startsWith('<svg') && !/<script/i.test(iconSvg)) {
     return React.createElement('span', {
       style: { display: 'inline-flex', width: 18, height: 18, alignItems: 'center', justifyContent: 'center' },
       dangerouslySetInnerHTML: { __html: iconSvg },
     });
   }
+  if (pluginId === SAMPLE_SPHERE_PLUGIN_ID) return React.createElement(SpherePluginIcon);
+  if (pluginId === SAMPLE_CYLINDER_PLUGIN_ID) return React.createElement(CylinderPluginIcon);
+  if (pluginId === SAMPLE_TORUS_PLUGIN_ID) return React.createElement(TorusPluginIcon);
+  if (pluginId === SAMPLE_COIL_PLUGIN_ID) return React.createElement(CoilPluginIcon);
+  if (pluginId === SAMPLE_PIPE_PLUGIN_ID) return React.createElement(PipePluginIcon);
+  if (pluginId === SAMPLE_SHELL_PLUGIN_ID) return React.createElement(ShellPluginIcon);
+  if (pluginId === SAMPLE_SPLIT_BODY_PLUGIN_ID) return React.createElement(SplitBodyPluginIcon);
   return React.createElement(DefaultPluginIcon);
 }
 
@@ -239,6 +338,7 @@ const DEFAULT_BUILTIN_SOURCES: Record<string, string> = {
   [SAMPLE_CYLINDER_PLUGIN_ID]: SAMPLE_CYLINDER_PLUGIN_SOURCE,
   [SAMPLE_PIPE_PLUGIN_ID]: SAMPLE_PIPE_PLUGIN_SOURCE,
   [SAMPLE_SHELL_PLUGIN_ID]: SAMPLE_SHELL_PLUGIN_SOURCE,
+  [SAMPLE_SPLIT_BODY_PLUGIN_ID]: SAMPLE_SPLIT_BODY_PLUGIN_SOURCE,
   [SAMPLE_SPHERE_PLUGIN_ID]: SAMPLE_SPHERE_PLUGIN_SOURCE,
   [SAMPLE_TORUS_PLUGIN_ID]: SAMPLE_TORUS_PLUGIN_SOURCE,
 };
@@ -254,6 +354,7 @@ function featureTypeForPlugin(pluginId: string): string {
   if (pluginId === SAMPLE_CYLINDER_PLUGIN_ID) return 'solid.cylinder';
   if (pluginId === SAMPLE_PIPE_PLUGIN_ID) return 'solid.pipe';
   if (pluginId === SAMPLE_SHELL_PLUGIN_ID) return 'solid.shell';
+  if (pluginId === SAMPLE_SPLIT_BODY_PLUGIN_ID) return 'solid.splitBody';
   if (pluginId === SAMPLE_SPHERE_PLUGIN_ID) return 'solid.sphere';
   if (pluginId === SAMPLE_TORUS_PLUGIN_ID) return 'solid.torus';
   return 'plugin.feature';
@@ -266,6 +367,7 @@ function buildDefaultRecords(): StoredPluginRecord[] {
     { source: SAMPLE_CYLINDER_PLUGIN_SOURCE, fileName: 'cylinder.plugin.js' },
     { source: SAMPLE_PIPE_PLUGIN_SOURCE, fileName: 'pipe.plugin.js' },
     { source: SAMPLE_SHELL_PLUGIN_SOURCE, fileName: 'shell.plugin.js' },
+    { source: SAMPLE_SPLIT_BODY_PLUGIN_SOURCE, fileName: 'split-body.plugin.js' },
     { source: SAMPLE_SPHERE_PLUGIN_SOURCE, fileName: 'sphere.plugin.js' },
     { source: SAMPLE_TORUS_PLUGIN_SOURCE, fileName: 'torus.plugin.js' },
   ];
@@ -277,6 +379,8 @@ function buildDefaultRecords(): StoredPluginRecord[] {
       name: def.name,
       version: def.version ?? '1.0.0',
       category: def.category ?? 'Plugins',
+      color: def.color,
+      iconSvg: def.iconSvg,
       description: def.description ?? '',
       enabled: true,
       builtIn: true,
@@ -302,12 +406,25 @@ function syncRegisteredToolsAndWorker(records: readonly StoredPluginRecord[]): v
 
       const tid = toolIdForPlugin(def.id);
       registeredToolIds.add(tid);
+      const section =
+        def.category === 'Solid' ||
+        def.category === 'Primitives' ||
+        def.category === 'Construction' ||
+        def.category === 'Sketch'
+          ? def.category
+          : 'Primitives';
       registerSketchTool({
         id: tid,
         label: def.name,
-        section: def.category || 'Plugins',
-        family: def.category === 'Solid' ? 'solid' : 'primitives',
+        section,
+        family:
+          def.category === 'Solid'
+            ? 'solid'
+            : def.category === 'Sketch'
+              ? 'sketch'
+              : 'primitives',
         pluginId: def.id,
+        ...(def.color ? { customColor: def.color } : {}),
         icon: iconForPlugin(def.id, def.iconSvg),
         start: () => usePluginToolStore.getState().open(def.id),
         featureType: featureTypeForPlugin(def.id),
@@ -324,6 +441,8 @@ function syncRegisteredToolsAndWorker(records: readonly StoredPluginRecord[]): v
                 : def.id === SAMPLE_SPHERE_PLUGIN_ID
                   ? 145
                   : 160,
+        tabOrder: 30,
+        tab: () => usePluginToolStore.getState().cyclePickStep(),
         dismissOrder:
           def.id === SAMPLE_BOX_PLUGIN_ID
             ? 88
@@ -354,7 +473,12 @@ function syncRegisteredToolsAndWorker(records: readonly StoredPluginRecord[]): v
   }
 
   for (const tid of [...registeredToolIds]) {
-    const pid = BUILTIN_PRIMITIVE_IDS.has(tid) ? tid : tid.replace(/^plugin:/, '');
+    const pid =
+      tid === 'splitBody'
+        ? SAMPLE_SPLIT_BODY_PLUGIN_ID
+        : BUILTIN_PRIMITIVE_IDS.has(tid)
+          ? tid
+          : tid.replace(/^plugin:/, '');
     if (!nextEnabledIds.has(pid)) {
       unregisterSketchTool(tid);
       registeredToolIds.delete(tid);
@@ -415,6 +539,8 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
       name: def.name,
       version: def.version ?? '1.0.0',
       category: def.category ?? 'Plugins',
+      color: def.color,
+      iconSvg: def.iconSvg,
       description: def.description ?? '',
       enabled: true,
       builtIn: existing?.builtIn ?? false,
