@@ -30,7 +30,7 @@ import {
   useSurfaceZIndex,
 } from './windowFocus';
 import { usePrintStore } from '../print/printStore';
-import { useT } from '../i18n';
+import { tDefaultName, useT } from '../i18n';
 import {
   COMMON_NOZZLE_SIZES_MM,
   NO_PRINT_PROFILE_ID,
@@ -1670,8 +1670,8 @@ export function Browser() {
                     ) : (
                       <button
                         type="button"
-                        aria-label={fullyConstrained ? t('chrA.browser.fullyConstrainedAria', { name: sketch.name }) : sketch.name}
-                        title={fullyConstrained ? t('chrA.browser.fullyConstrainedTitle', { name: sketch.name }) : sketch.name}
+                        aria-label={fullyConstrained ? t('chrA.browser.fullyConstrainedAria', { name: tDefaultName(sketch.name) }) : tDefaultName(sketch.name)}
+                        title={fullyConstrained ? t('chrA.browser.fullyConstrainedTitle', { name: tDefaultName(sketch.name) }) : tDefaultName(sketch.name)}
                         data-fully-constrained={fullyConstrained ? 'true' : 'false'}
                         onClick={(event) => {
                           if (event.shiftKey) {
@@ -1700,7 +1700,7 @@ export function Browser() {
                         style={nameBtn(isSketchSelected)}
                       >
                         <SketchMark size={13} />
-                        <span style={label}>{sketch.name}</span>
+                        <span style={label}>{tDefaultName(sketch.name)}</span>
                         {fullyConstrained ? (
                           <span
                             style={{
@@ -2406,11 +2406,11 @@ export function Browser() {
                 ) : (
                   <button
                     type="button"
-                    aria-label={body.name}
+                    aria-label={tDefaultName(body.name)}
                     title={
                       combineActive || splitBodyActive || (mirrorActive && mirrorType === 'bodies')
-                        ? body.name
-                        : t('chrA.browser.doubleClickRename', { name: body.name })
+                        ? tDefaultName(body.name)
+                        : t('chrA.browser.doubleClickRename', { name: tDefaultName(body.name) })
                     }
                     onClick={(event) => {
                       const additive = event.shiftKey || event.ctrlKey || event.metaKey;
@@ -2478,7 +2478,7 @@ export function Browser() {
                     }}
                   >
                     <Box size={13} />
-                    <span style={label}>{body.name}</span>
+                    <span style={label}>{tDefaultName(body.name)}</span>
                     {(() => {
                       const s = solids.find((item) => item.bodyId === body.id);
                       return s && s.faces.length > 0 && s.faces.every((f) => f.isMeshFeature) ? (
@@ -2909,8 +2909,8 @@ export function Browser() {
                   </button>
                   <button
                     type="button"
-                    aria-label={plane.name}
-                    title={t('chrA.browser.doubleOrRightClickEdit', { name: plane.name })}
+                    aria-label={tDefaultName(plane.name)}
+                    title={t('chrA.browser.doubleOrRightClickEdit', { name: tDefaultName(plane.name) })}
                     onClick={(event) => {
                       if (splitBodyActive && splitBodyPick === 'tool') {
                         const datum = useDocumentStore.getState().document.datums[plane.id];
@@ -2949,7 +2949,7 @@ export function Browser() {
                     style={nameBtn(isSelected)}
                   >
                     <ConstructionPlaneMark size={13} />
-                    <span style={label}>{plane.name}</span>
+                    <span style={label}>{tDefaultName(plane.name)}</span>
                   </button>
                 </div>
               );
@@ -2993,8 +2993,8 @@ export function Browser() {
                   </button>
                   <button
                     type="button"
-                    aria-label={item.name}
-                    title={t('chrA.browser.doubleOrRightClickEdit', { name: item.name })}
+                    aria-label={tDefaultName(item.name)}
+                    title={t('chrA.browser.doubleOrRightClickEdit', { name: tDefaultName(item.name) })}
                     onDoubleClick={() => {
                       if (!kernelAcceptsModelEdits()) return;
                       useSectionAnalysisStore.getState().edit(item);
@@ -3002,7 +3002,7 @@ export function Browser() {
                     style={nameBtn(isEditing)}
                   >
                     <SectionBadgeMark size={13} />
-                    <span style={label}>{item.name}</span>
+                    <span style={label}>{tDefaultName(item.name)}</span>
                   </button>
                 </div>
               );
@@ -3019,9 +3019,9 @@ export function Browser() {
             menu.kind === 'appearance' || menu.kind === 'solidText' || menu.kind === 'printProfile' || menu.kind === 'bodyPrintProfile'
               ? menu.label
               : menu.kind === 'analysis'
-                ? menu.item.name
+                ? tDefaultName(menu.item.name)
                 : menu.kind === 'construction'
-                  ? menu.feature.name
+                  ? tDefaultName(menu.feature.name)
                   : menu.kind === 'sketchText'
                     ? menu.text.content || t('chrA.browser.textFallback')
                   : menu.kind === 'svgGroup'
@@ -3036,7 +3036,7 @@ export function Browser() {
                             : menu.section === 'sketches'
                               ? t('browser.sketches')
                               : t('browser.bodies')
-                          : menu.name
+                          : tDefaultName(menu.name)
           }
           onPointerDown={(e) => e.stopPropagation()}
           onPointerUp={(e) => e.stopPropagation()}

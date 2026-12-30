@@ -24,6 +24,20 @@ interface LocaleBundle {
  */
 const LOCALE_LOADERS: Partial<Record<LocaleCode, () => Promise<LocaleBundle>>> = {
   fr: () => import('./fr').then((m) => m.default),
+  es: () => import('./es').then((m) => m.default),
+  de: () => import('./de').then((m) => m.default),
+  pt: () => import('./pt').then((m) => m.default),
+  it: () => import('./it').then((m) => m.default),
+  nl: () => import('./nl').then((m) => m.default),
+  pl: () => import('./pl').then((m) => m.default),
+  cs: () => import('./cs').then((m) => m.default),
+  sv: () => import('./sv').then((m) => m.default),
+  ru: () => import('./ru').then((m) => m.default),
+  tr: () => import('./tr').then((m) => m.default),
+  ja: () => import('./ja').then((m) => m.default),
+  ko: () => import('./ko').then((m) => m.default),
+  zh: () => import('./zh').then((m) => m.default),
+  'zh-TW': () => import('./zhTW').then((m) => m.default),
 };
 
 const loadedBundles = new Map<LocaleCode, LocaleBundle>([
@@ -47,7 +61,11 @@ export function detectBrowserLocale(
       : []);
   for (const raw of candidates) {
     if (!raw) continue;
-    const base = raw.trim().toLowerCase().split(/[-_]/)[0] ?? '';
+    const norm = raw.trim().toLowerCase().replace(/_/g, '-');
+    if (norm === 'zh-tw' || norm === 'zh-hk' || norm === 'zh-mo' || norm.startsWith('zh-hant')) {
+      return 'zh-TW';
+    }
+    const base = norm.split('-')[0] ?? '';
     if (SUPPORTED_CODES.has(base)) return base as LocaleCode;
   }
   return 'en';
@@ -210,4 +228,59 @@ export function localizedToolSearchTerms(
     for (const a of aliases) out.push(a.toLowerCase());
   }
   return out;
+}
+
+const DEFAULT_NAME_PREFIXES: readonly (readonly [string, I18nKey])[] = [
+  ['Offset Plane', 'tool.offsetPlane'],
+  ['Plane at Angle', 'tool.planeAtAngle'],
+  ['Tangent Plane', 'tool.planeTangent'],
+  ['Offset Face', 'tool.pushPull'],
+  ['Split Body', 'tool.splitBody'],
+  ['Midplane', 'tool.midplane'],
+  ['Cylinder', 'tool.cylinder'],
+  ['Extrude', 'tool.extrude'],
+  ['Revolve', 'tool.revolve'],
+  ['Chamfer', 'tool.chamfer3d'],
+  ['Combine', 'tool.combine'],
+  ['Pattern', 'chrA.browser.badgePattern'],
+  ['Section', 'hud.common.section'],
+  ['Sketch', 'palette.family.sketch'],
+  ['Fillet', 'tool.fillet'],
+  ['Thread', 'tool.thread'],
+  ['Mirror', 'tool.mirror3d'],
+  ['Sphere', 'tool.sphere'],
+  ['Sweep', 'tool.sweep'],
+  ['Shell', 'tool.shell'],
+  ['Draft', 'tool.draft'],
+  ['Scale', 'tool.scale'],
+  ['Align', 'tool.align'],
+  ['Torus', 'tool.torus'],
+  ['Plane', 'hudB.prim.plane'],
+  ['Body', 'hud.common.body'],
+  ['Loft', 'tool.loft'],
+  ['Pipe', 'tool.pipe'],
+  ['Coil', 'tool.coil'],
+  ['Hole', 'tool.hole'],
+  ['Move', 'tool.move'],
+  ['Text', 'tool.solidText'],
+  ['Box', 'tool.box'],
+];
+
+/**
+ * Display-only localization for generic default document names (`Body1`, `Sketch2`,
+ * `Extrude1`, `Offset Plane1`, `Untitled`, etc.). Custom user-renamed names (e.g.
+ * `Lid`, `Base Flange`) are returned verbatim, and stored `.krno` data is never mutated.
+ */
+export function tDefaultName(name: string, localeOverride?: LocaleCode): string {
+  const code = localeOverride ?? useI18nStore.getState().locale;
+  if (code === 'en' || !name) return name;
+  if (name === 'Untitled') return t('chrA.designBar.untitled', undefined, code);
+  for (const [prefix, key] of DEFAULT_NAME_PREFIXES) {
+    if (!name.startsWith(prefix)) continue;
+    const rest = name.slice(prefix.length);
+    if (/^\s*\d+(?:\s*\(\d+\))?$/.test(rest)) {
+      return `${t(key, undefined, code)}${rest}`;
+    }
+  }
+  return name;
 }

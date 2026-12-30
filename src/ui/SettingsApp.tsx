@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { ArrowLeftRight, Cable, Cloud, Compass, Info, Keyboard, LayoutGrid, Monitor, Palette, RotateCcw, Search, Settings2, Sparkles, Wifi, X } from 'lucide-react';
+import { ArrowLeftRight, Cable, ChevronDown, Cloud, Compass, Globe, Info, Keyboard, LayoutGrid, Monitor, Palette, RotateCcw, Search, Settings2, Sparkles, Wifi, X } from 'lucide-react';
 import { CLOUD_SYNC_BUILD_ENABLED, formatBytes } from '../cloud/plans';
 import { useCloudStore } from '../cloud/cloudStore';
 import { ExportDialog, ImportDialog, InsertIntoDesignDialog } from './FileDialogs';
@@ -10,6 +10,7 @@ import {
   useI18nStore,
   useT,
   type I18nKey,
+  type LocalePreference,
 } from '../i18n';
 import { useSketchStore } from '../sketch/store';
 import {
@@ -759,7 +760,10 @@ function GeneralSection() {
   const localePref = useI18nStore((s) => s.preference);
   const setLocalePref = useI18nStore((s) => s.setPreference);
   const detectedCode = detectBrowserLocale();
-  const detectedMeta = SUPPORTED_LOCALES.find((l) => l.code === detectedCode) ?? SUPPORTED_LOCALES[0]!;
+  const detectedMeta =
+    SUPPORTED_LOCALES.find((l) => l.code === detectedCode) ??
+    SUPPORTED_LOCALES.find((l) => l.code === 'en') ??
+    SUPPORTED_LOCALES[0]!;
   const autoLookAtSketch = useSettingsStore((s) => s.autoLookAtSketch);
   const setAutoLookAtSketch = useSettingsStore((s) => s.setAutoLookAtSketch);
   const showGroundGrid = useSettingsStore((s) => s.showGroundGrid);
@@ -774,20 +778,57 @@ function GeneralSection() {
         body={t('settings.language.body')}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-            <ModeChip
-              label={t('settings.language.auto', { detected: detectedMeta.nativeName })}
-              active={localePref === 'auto'}
-              onClick={() => setLocalePref('auto')}
+          <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', width: 'fit-content', minWidth: 230, maxWidth: '100%' }}>
+            <Globe
+              size={15}
+              style={{
+                position: 'absolute',
+                left: 11,
+                pointerEvents: 'none',
+                color: cssVar('accent'),
+              }}
             />
-            {SUPPORTED_LOCALES.map((loc) => (
-              <ModeChip
-                key={loc.code}
-                label={loc.nativeName}
-                active={localePref === loc.code}
-                onClick={() => setLocalePref(loc.code)}
-              />
-            ))}
+            <select
+              aria-label={t('settings.language.title')}
+              value={localePref}
+              onChange={(e) => setLocalePref(e.target.value as LocalePreference)}
+              style={{
+                appearance: 'none',
+                WebkitAppearance: 'none',
+                width: '100%',
+                padding: '7px 34px 7px 34px',
+                borderRadius: 8,
+                border: `1px solid ${cssVar('border-strong')}`,
+                background: cssVar('surface-strong'),
+                color: cssVar('text'),
+                fontSize: 13,
+                fontWeight: 500,
+                cursor: 'pointer',
+                outline: 'none',
+              }}
+            >
+              <option value="auto" style={{ background: cssVar('surface-strong'), color: cssVar('text') }}>
+                {t('settings.language.auto', { detected: detectedMeta.nativeName })}
+              </option>
+              {SUPPORTED_LOCALES.map((loc) => (
+                <option
+                  key={loc.code}
+                  value={loc.code}
+                  style={{ background: cssVar('surface-strong'), color: cssVar('text') }}
+                >
+                  {loc.nativeName}{loc.nativeName !== loc.englishName ? ` — ${loc.englishName}` : ''}
+                </option>
+              ))}
+            </select>
+            <ChevronDown
+              size={14}
+              style={{
+                position: 'absolute',
+                right: 11,
+                pointerEvents: 'none',
+                color: cssVar('text-muted'),
+              }}
+            />
           </div>
           <div style={{ fontSize: 11.5, color: cssVar('text-muted'), lineHeight: 1.4 }}>
             {t('settings.language.note')}

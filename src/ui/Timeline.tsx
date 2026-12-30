@@ -46,7 +46,7 @@ import { cssVar } from './theme';
 import { TIMELINE_BOTTOM, TIMELINE_HEIGHT_PX } from './chromeLayout';
 import { RebuildButton } from './RebuildButton';
 import { useDeviceKind } from './deviceLayout';
-import { useT } from '../i18n';
+import { tDefaultName, useT } from '../i18n';
 
 /** Painted thumb. Thinner than the rejected 12px rail, thicker than the native 4px edge bar. */
 export const TIMELINE_THUMB_PX = 6;
@@ -787,22 +787,23 @@ export const Timeline: React.FC = () => {
             ? mirrorFeatureIds.includes(feature.id)
             : selectedId === feature.id;
           const report = reports.find((item) => item.id === feature.id);
+          const displayName = tDefaultName(feature.name);
           return (
             <button
               key={feature.id}
               type="button"
               data-feature-id={feature.id}
               data-highlighted={selected ? 'true' : undefined}
-              aria-label={feature.name}
+              aria-label={displayName}
               aria-pressed={selected}
               title={
                 feature.type !== 'sketch' && hidden
-                  ? t('chrA.timeline.featureHidden', { name: feature.name })
+                  ? t('chrA.timeline.featureHidden', { name: displayName })
                   : report?.statusMessage
-                    ? `${feature.name}: ${report.statusMessage}`
+                    ? `${displayName}: ${report.statusMessage}`
                     : eligibleForMirror
-                      ? t('chrA.timeline.featureMirrorToggle', { name: feature.name })
-                      : feature.name
+                      ? t('chrA.timeline.featureMirrorToggle', { name: displayName })
+                      : displayName
               }
               onMouseEnter={() => {
                 if (eligibleForMirror) {
