@@ -208,6 +208,14 @@ export function buildExtraToolbarTools(): ToolbarCatalogEntry[] {
       start: () => usePluginsWindow.getState().show(),
     },
     {
+      id: 'menu:plugins',
+      label: 'Plugins Menu',
+      section: 'File',
+      color: cssVar('palette-plugins'),
+      icon: <Puzzle size={15} color={cssVar('palette-plugins')} />,
+      start: () => usePluginsWindow.getState().show(),
+    },
+    {
       id: 'file:print-profiles',
       label: 'Print Profiles…',
       section: 'File',

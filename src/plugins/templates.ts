@@ -362,7 +362,7 @@ export const PLUGIN_API_DOCS: readonly PluginApiDocEntry[] = [
     section: 'Geometry API',
     name: 'api.box',
     signature: `api.box(length, width, height, { center, x, y, normal, operation, targetBodyId })`,
-    summary: 'Creates an oriented solid box centered at center (120 FPS preview + GPU cutaway).',
+    summary: 'Creates an oriented solid box centered at center (smooth live preview + GPU cutaway).',
     snippet: `api.box(20, 20, 10, { center: inputs.center.point, x: p.x, y: p.y, normal: p.normal, operation: inputs.operation, targetBodyId: p.body })`,
     keywords: ['box', 'cube', 'primitive', 'block'],
   },
@@ -371,7 +371,7 @@ export const PLUGIN_API_DOCS: readonly PluginApiDocEntry[] = [
     section: 'Geometry API',
     name: 'api.cylinder',
     signature: `api.cylinder(diameter, height, { center, axis, operation, targetBodyId })`,
-    summary: 'Creates a solid cylinder centered at center along axis (120 FPS preview + GPU cutaway).',
+    summary: 'Creates a solid cylinder centered at center along axis (smooth live preview + GPU cutaway).',
     snippet: `api.cylinder(20, 30, { center: inputs.center.point, axis: p.normal, operation: inputs.operation, targetBodyId: p.body })`,
     keywords: ['cylinder', 'hole', 'pin', 'rod', 'bore'],
   },
@@ -380,7 +380,7 @@ export const PLUGIN_API_DOCS: readonly PluginApiDocEntry[] = [
     section: 'Geometry API',
     name: 'api.sphere',
     signature: `api.sphere(diameter, { center, operation, targetBodyId })`,
-    summary: 'Creates a solid sphere centered at center (120 FPS preview + GPU cutaway).',
+    summary: 'Creates a solid sphere centered at center (smooth live preview + GPU cutaway).',
     snippet: `api.sphere(20, { center: inputs.center.point, operation: inputs.operation, targetBodyId: p.body })`,
     keywords: ['sphere', 'ball', 'dome'],
   },
@@ -389,7 +389,7 @@ export const PLUGIN_API_DOCS: readonly PluginApiDocEntry[] = [
     section: 'Geometry API',
     name: 'api.torus',
     signature: `api.torus(diameter, thickness, { center, axis, operation, targetBodyId })`,
-    summary: 'Creates a solid torus with major diameter and tube thickness (120 FPS preview + GPU cutaway).',
+    summary: 'Creates a solid torus with major diameter and tube thickness (smooth live preview + GPU cutaway).',
     snippet: `api.torus(40, 8, { center: inputs.center.point, axis: p.normal, operation: inputs.operation, targetBodyId: p.body })`,
     keywords: ['torus', 'ring', 'donut', 'o-ring'],
   },
@@ -458,6 +458,33 @@ export const PLUGIN_API_DOCS: readonly PluginApiDocEntry[] = [
     snippet: `const rounded = api.fillet(outer, 2);`,
     keywords: ['fillet', 'chamfer', 'round', 'bevel', 'edge'],
   },
+  {
+    id: 'api-shell',
+    section: 'Geometry API',
+    name: 'api.shell',
+    signature: `api.shell(facesOrBody, thickness, { bodyId, straight, angle })`,
+    summary: 'Hollows a solid body by wall thickness mm, opening the selected faces (or creating a closed hollow shell for a body).',
+    snippet: `return api.shell(inputs.faces, inputs.thickness, { straight: inputs.limitCorners, angle: inputs.maxTurn });`,
+    keywords: ['shell', 'hollow', 'wall', 'thickness', 'faces', 'body'],
+  },
+  {
+    id: 'api-splitBody',
+    section: 'Geometry API',
+    name: 'api.splitBody',
+    signature: `api.splitBody(bodies, planesOrFaces, { extendTool })`,
+    summary: 'Splits one or more solid bodies across one or more datum/construction planes, flat or curved faces (cylinders, tori, fillets), or sketch curves.',
+    snippet: `return api.splitBody(inputs.bodies, inputs.plane, { extendTool: inputs.extendTool !== false });`,
+    keywords: ['split', 'slice', 'body', 'plane', 'torus', 'cylinder', 'cut'],
+  },
+  {
+    id: 'fast-mesh-preview',
+    section: 'Booleans & Transforms',
+    name: 'Automatic Fast Mesh Preview',
+    signature: `// Automatic for all plugins using box, cylinder, sphere, torus, coil, pipe, extrude, fuse, cut, intersect, translate, rotate, scale, mirror`,
+    summary: 'During live dragging/typing, Kerno automatically runs build() against a fast main-thread Three.js mesh backend, then swaps in the exact NURBS B-Rep solid on OK/Enter.',
+    snippet: `// Tip: api.extrude(outerPts, h, { holes: [borePts], ... }) previews smoothly AND commits as a single NURBS extrude!`,
+    keywords: ['preview', 'mesh', 'fast', 'performance', 'smooth', 'gear', 'extrude'],
+  },
 ];
 
 export const KERNO_PLUGIN_AI_SPEC = `# Kerno Single-File .js Plugin Spec
@@ -469,39 +496,58 @@ export default {
   id: 'my-plugin',            // lowercase 2-64 chars: a-z, 0-9, ., _, -
   name: 'My Plugin',          // display name in toolbar, S-menu, HUD
   version: '1.0.0',
-  category: 'Plugins',        // e.g. 'Plugins' | 'Primitives'
+  category: 'Primitives',     // chooses toolbar dropdown & HUD color:
+                              //   'Primitives'   -> create-shape generators (gears, bolts, brackets, springs) -> Primitives menu
+                              //   'Solid'        -> modify existing solids (shell, split, cut-outs, ribs)     -> Solid menu
+                              //   'Sketch'       -> 2D sketch tools                                           -> Sketch menu
+                              //   'Construction' -> reference planes/axes                                     -> Construction menu
+                              //   'Plugins'      -> general custom tools (indigo theme; also listed in Primitives & S-menu)
+  color: '#38bdf8',           // optional custom hex accent color for HUD & icon
+  livePreview: true,          // optional: set false for tools whose overlays preview on unsplit bodies (e.g. Split Body)
+  meshMode: 'optional',       // optional: 'optional' or 'default' — lets heavy plugins (gears, knurling, lattices) stay a fast 0 ms mesh in the viewport until switched to B-Rep
   description: 'What it builds.',
-  iconSvg: '<svg width="18" height="18" viewBox="0 0 16 16">...</svg>', // optional
+  iconSvg: '<svg width="18" height="18" viewBox="0 0 18 18">...</svg>', // optional
   inputs: [
-    // Placement pickers:
+    // Placement & selection pickers:
     { id: 'plane', label: 'Plane', type: 'plane' },
+    // plane options: multiple: true, allowCurvedFaces: true, allowSketchCurve: true, overlay: 'cut'
     { id: 'center', label: 'Center', type: 'point', on: 'plane', footprint: { diameter: 'dia' } },
     // or rect footprint: footprint: { x: 'length', y: 'width' }
     // or 3D curve/edge picker: { id: 'path', label: 'Path', type: 'path' }
     // or face picker: { id: 'face', label: 'Face', type: 'face' }
+    // or multi-face picker: { id: 'faces', label: 'Faces', type: 'faces', sameBody: true }
+    // or body / multi-body picker: { id: 'body', label: 'Body', type: 'body' } / { id: 'bodies', label: 'Bodies', type: 'bodies' }
 
     // Parameters (optional visibleWhen: { inputId: 'flag', equals: true }):
     { id: 'dia', label: 'Diameter', type: 'length', default: '20', min: 1, gizmo: 'radius' },
     { id: 'height', label: 'Height', type: 'length', default: '10', gizmo: 'normal' },
-    { id: 'angle', label: 'Angle', type: 'angle', default: '0', min: -60, max: 60, gizmo: 'angle' },
+    { id: 'angle', label: 'Angle', type: 'angle', default: '0', min: -60, max: 60, step: 5, gizmo: 'angle' },
     { id: 'count', label: 'Count', type: 'number', default: 6, min: 3, max: 64, step: 1, integer: true },
     { id: 'hollow', label: 'Hollow', type: 'boolean', default: false },
+    // boolean presentation: 'checkbox' (default) | 'button' (full-width toggle button)
     { id: 'operation', label: 'Operation', type: 'select', default: 'new_body', options: [
       { value: 'join', label: 'Join' },
       { value: 'cut', label: 'Cut' },
       { value: 'new_body', label: 'New Body' },
       { value: 'intersect', label: 'Intersect' },
     ]},
+    // select presentation: 'segmented' (default) | 'tabs' (top-level folder tabs at top of HUD)
   ],
   build(inputs, api) {
-    // inputs.plane -> { origin:[x,y,z], x:[x,y,z], y:[x,y,z], normal:[x,y,z], body? }
+    // inputs.plane -> { origin:[x,y,z], x:[x,y,z], y:[x,y,z], normal:[x,y,z], body? } (or array when multiple:true)
     // inputs.center -> { point:[x,y,z], uv:[u,v] }
     // inputs.path -> { kind, points, segments, closed, bodyId? }
+    // inputs.body / inputs.bodies -> { bodyId, origin, normal, x, y } (or array)
     // length/angle inputs are already evaluated numbers in mm / degrees!
     return api.box(20, 20, 10, { center: inputs.center.point, x: inputs.plane.x, y: inputs.plane.y, normal: inputs.plane.normal, operation: inputs.operation, targetBodyId: inputs.plane.body });
   },
 };
 \`\`\`
+
+## Fast Mesh Preview (Automatic!)
+- During live dragging/typing, Kerno automatically runs your \`build(inputs, api)\` against a fast main-thread Three.js mesh preview backend for \`box\`, \`cylinder\`, \`sphere\`, \`torus\`, \`coil\`, \`pipe\`, \`extrude\`, \`fuse\`, \`cut\`, \`intersect\`, \`translate\`, \`rotate\`, \`scale\`, \`mirror\`, \`fillet\`, and \`chamfer\`.
+- When the user presses **OK / Enter**, Kerno holds the mesh preview and builds the exact NURBS B-Rep solid in the kernel.
+- **Performance tip for gears / sprockets / brackets:** Prefer \`api.extrude(outerPoints2D, height, { holes: [borePoints2D], origin, x, y, normal })\` over looping dozens of \`api.fuse()\` calls — it previews smoothly AND commits as a single fast NURBS extrusion!
 
 ## Available 3D Gizmos (\`gizmo\`)
 - \`'x'\`, \`'y'\`, \`'normal'\`, \`'radius'\`, \`'tube'\` (length inputs)
@@ -519,5 +565,7 @@ export default {
 - \`api.fuse(a, b)\`, \`api.cut(a, b)\`, \`api.intersect(a, b)\`
 - \`api.translate(shape, [dx, dy, dz])\`, \`api.rotate(shape, [rxDeg, ryDeg, rzDeg], pivot)\`, \`api.scale(shape, factor, center)\`, \`api.mirror(shape, { origin, normal })\`
 - \`api.fillet(shape, radius)\`, \`api.chamfer(shape, distance)\`
+- \`api.shell(facesOrBody, thickness, { bodyId, straight, angle })\`
+- \`api.splitBody(bodies, planesOrFaces, { extendTool })\`
 - \`api.printProfile\` -> \`{ printerName, nozzleMm, layerHeightMm, maxOverhangDeg, bedX, bedY, bedZ, clearanceSnugMm, clearanceStandardMm, clearanceLooseMm } | null\`
 `;

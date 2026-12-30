@@ -4,16 +4,16 @@
  * Uses Kerno's unified declarative plugin engine:
  *   1. Pick Plane (Origin XY/XZ/YZ 3D cards, construction plane, or solid face)
  *   2. Pick Center point on that plane (with native vertex/edge/midpoint/origin snapping)
- *   3. Size (120 FPS Three.js preview + GPU cutaway + radius drag arrow + Join / Cut / New Body / Intersect)
+ *   3. Size (smooth live Three.js preview + GPU cutaway + radius drag arrow + Join / Cut / New Body / Intersect)
  */
-export const SAMPLE_SPHERE_PLUGIN_ID = 'sphere';
+export const BUILTIN_SPHERE_PLUGIN_ID = 'sphere';
 
-export const SAMPLE_SPHERE_PLUGIN_SOURCE = `export default {
+export const BUILTIN_SPHERE_PLUGIN_SOURCE = `export default {
   id: 'sphere',
   name: 'Sphere',
   version: '2.1.0',
   category: 'Primitives',
-  description: 'Parametric sphere primitive with plane picker, Center or Tangent placement, snapping, 120 FPS preview, and diameter arrow.',
+  description: 'Parametric sphere primitive with plane picker, Center or Tangent placement, snapping, smooth live preview, and diameter arrow.',
   inputs: [
     { id: 'plane', label: 'Plane', type: 'plane' },
     { id: 'center', label: 'Point', type: 'point', on: 'plane' },

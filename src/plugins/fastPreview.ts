@@ -1,10 +1,10 @@
 /**
- * 120 FPS Main-Thread Three.js Preview Renderer for Declarative Plugins (`src/plugins/fastPreview.ts`).
+ * Fast Main-Thread Three.js Preview Renderer for Declarative Plugins (`src/plugins/fastPreview.ts`).
  *
  * Runs `plugin.build(inputs, fastApi)` synchronously in < 0.1 ms:
  *   - If the plugin only emits primitives/transforms (`box`, `cylinder`, `sphere`, `torus`,
  *     `translate`, `scale`), renders them directly as crisp Three.js preview meshes with
- *     zero Web Worker round-trips (buttery-smooth 120 FPS dragging).
+ *     zero Web Worker round-trips (smooth, responsive live dragging).
  *   - If the plugin calls a B-Rep boolean (`fuse`, `cut`, `intersect`), returns `null` so
  *     the session falls back to the Geometry Worker's `regeneratePreview`.
  *
@@ -100,6 +100,12 @@ type FastPrimitive =
       polygonMode: 'inscribed' | 'circumscribed';
       hollow: boolean;
       wallThickness: number;
+    }
+  | {
+      kind: 'mesh';
+      solids: THREE.BufferGeometry[];
+      cutters: THREE.BufferGeometry[];
+      bbox: { min: PluginVec3; max: PluginVec3 };
     };
 
 export interface FastPluginPreviewScene {
@@ -176,6 +182,13 @@ export function fastPreviewOverlapsAnySolid(
     hz = p.flatEnds
       ? Math.max(0.01, absH * 0.5 - 0.1)
       : Math.max(0.01, absH * 0.5 + secR - 0.1);
+  } else if (p.kind === 'mesh') {
+    cx = (p.bbox.min[0] + p.bbox.max[0]) * 0.5;
+    cy = (p.bbox.min[1] + p.bbox.max[1]) * 0.5;
+    cz = (p.bbox.min[2] + p.bbox.max[2]) * 0.5;
+    hx = Math.max(0.01, (p.bbox.max[0] - p.bbox.min[0]) * 0.5 - 0.1);
+    hy = Math.max(0.01, (p.bbox.max[1] - p.bbox.min[1]) * 0.5 - 0.1);
+    hz = Math.max(0.01, (p.bbox.max[2] - p.bbox.min[2]) * 0.5 - 0.1);
   } else {
     if (p.path.kind === 'edge') return true;
     const pts = p.path.points;
@@ -327,7 +340,15 @@ export function fastPreviewTouchesAnySolid(
           ? { ...p, diameter: p.diameter + pad }
           : p.kind === 'torus'
             ? { ...p, thickness: p.thickness + pad }
-            : { ...p, sectionSize: p.sectionSize + pad };
+            : p.kind === 'mesh'
+              ? {
+                  ...p,
+                  bbox: {
+                    min: [p.bbox.min[0] - touchTol, p.bbox.min[1] - touchTol, p.bbox.min[2] - touchTol],
+                    max: [p.bbox.max[0] + touchTol, p.bbox.max[1] + touchTol, p.bbox.max[2] + touchTol],
+                  },
+                }
+              : { ...p, sectionSize: p.sectionSize + pad };
   return fastPreviewOverlapsAnySolid({ primitive: expanded, operation: scene.operation }, solids);
 }
 
@@ -358,9 +379,132 @@ function orthonormalBasis(n: PluginVec3): { x: PluginVec3; y: PluginVec3; normal
   return { x, y, normal: nz };
 }
 
+function computeMeshBbox(geoms: readonly THREE.BufferGeometry[]): { min: PluginVec3; max: PluginVec3 } {
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (const g of geoms) {
+    const pos = g.getAttribute('position');
+    if (!pos) continue;
+    for (let i = 0; i < pos.count; i += 1) {
+      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (z < minZ) minZ = z;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+      if (z > maxZ) maxZ = z;
+    }
+  }
+  if (!Number.isFinite(minX)) return { min: [0, 0, 0], max: [0, 0, 0] };
+  return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
+}
+
+function flipGeometryWinding(geo: THREE.BufferGeometry): void {
+  const idx = geo.getIndex();
+  if (idx) {
+    const arr = idx.array as Uint16Array | Uint32Array;
+    for (let i = 0; i + 2 < arr.length; i += 3) {
+      const tmp = arr[i + 1]!;
+      arr[i + 1] = arr[i + 2]!;
+      arr[i + 2] = tmp;
+    }
+    idx.needsUpdate = true;
+  } else {
+    const pos = geo.getAttribute('position');
+    if (pos) {
+      for (let i = 0; i + 2 < pos.count; i += 3) {
+        const x1 = pos.getX(i + 1), y1 = pos.getY(i + 1), z1 = pos.getZ(i + 1);
+        pos.setXYZ(i + 1, pos.getX(i + 2), pos.getY(i + 2), pos.getZ(i + 2));
+        pos.setXYZ(i + 2, x1, y1, z1);
+      }
+      pos.needsUpdate = true;
+    }
+  }
+  geo.computeVertexNormals();
+}
+
+function bakePrimitiveToMesh(p: FastPrimitive): { solids: THREE.BufferGeometry[]; cutters: THREE.BufferGeometry[] } {
+  if (p.kind === 'mesh') {
+    return {
+      solids: p.solids.map((g) => g.clone()),
+      cutters: p.cutters.map((g) => g.clone()),
+    };
+  }
+  let geo: THREE.BufferGeometry;
+  const mat4 = new THREE.Matrix4();
+  if (p.kind === 'box') {
+    geo = new THREE.BoxGeometry(p.length, p.width, p.height);
+    const xv = new THREE.Vector3(...p.x).normalize();
+    const yv = new THREE.Vector3(...p.y).normalize();
+    const nv = new THREE.Vector3(...p.normal).normalize();
+    mat4.makeBasis(xv, yv, nv);
+    mat4.setPosition(p.center[0], p.center[1], p.center[2]);
+  } else if (p.kind === 'cylinder') {
+    geo = new THREE.CylinderGeometry(Math.abs(p.diameter) * 0.5, Math.abs(p.diameter) * 0.5, Math.abs(p.height), 28);
+    const axis = new THREE.Vector3(...p.axis).normalize();
+    const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis);
+    mat4.compose(new THREE.Vector3(...p.center), quat, new THREE.Vector3(1, 1, 1));
+  } else if (p.kind === 'sphere') {
+    geo = new THREE.SphereGeometry(p.diameter * 0.5, 24, 18);
+    mat4.makeTranslation(p.center[0], p.center[1], p.center[2]);
+  } else if (p.kind === 'torus') {
+    geo = new THREE.TorusGeometry(p.diameter * 0.5, p.thickness * 0.5, 16, 36);
+    const axis = new THREE.Vector3(...p.axis).normalize();
+    const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), axis);
+    mat4.compose(new THREE.Vector3(...p.center), quat, new THREE.Vector3(1, 1, 1));
+  } else if (p.kind === 'coil') {
+    geo = buildCoilPreviewGeometry(
+      new THREE.Vector3(...p.center),
+      new THREE.Vector3(...p.x).normalize(),
+      new THREE.Vector3(...p.y).normalize(),
+      new THREE.Vector3(...p.normal).normalize(),
+      p.diameter * 0.5,
+      p.height,
+      p.revolutions,
+      p.sectionSize,
+      p.section,
+      p.angleDeg,
+      p.sides,
+      p.polygonMode,
+      p.flatEnds,
+    );
+  } else {
+    const rawPts = p.flip ? p.path.points.slice().reverse() : p.path.points;
+    const trimmed = trimPipePointsRange(rawPts, Boolean(p.path.closed), p.startDistance, p.distance);
+    geo = buildPipePreviewGeometry(
+      trimmed.points,
+      trimmed.closed,
+      p.sectionSize,
+      p.section,
+      p.sides,
+      p.polygonMode,
+      p.hollow,
+      p.wallThickness,
+    );
+  }
+  geo.applyMatrix4(mat4);
+  return { solids: [geo], cutters: [] };
+}
+
+function makeMeshPrim(solids: THREE.BufferGeometry[], cutters: THREE.BufferGeometry[]): FastPrimitive {
+  return {
+    kind: 'mesh',
+    solids,
+    cutters,
+    bbox: computeMeshBbox(solids),
+  };
+}
+
+function disposeMeshPrim(p: FastPrimitive): void {
+  if (p.kind !== 'mesh') return;
+  for (const g of p.solids) g.dispose();
+  for (const g of p.cutters) g.dispose();
+}
+
 /**
- * Attempt to evaluate `plugin.build()` into a fast 120 FPS Three.js preview descriptor.
- * Returns `null` if the plugin needs the WASM kernel (e.g. uses boolean ops) or inputs are incomplete.
+ * Attempt to evaluate `plugin.build()` into a fast main-thread Three.js preview descriptor.
+ * Supports single primitives, `api.extrude`, transforms (`translate`/`rotate`/`scale`/`mirror`),
+ * and multi-part `fuse`/`cut`/`intersect` compositions automatically on the main thread!
  */
 export function tryBuildFastPluginPreview(
   def: KernoPluginDef,
@@ -561,42 +705,161 @@ export function tryBuildFastPluginPreview(
         targetBodyId: options?.targetBodyId ?? path.bodyId,
       };
     },
-    fuse() {
-      throw new NeedsKernelPreviewError();
+    fuse(a, b) {
+      const ma = bakePrimitiveToMesh(unwrap(a));
+      const mb = bakePrimitiveToMesh(unwrap(b));
+      return reg(makeMeshPrim([...ma.solids, ...mb.solids], [...ma.cutters, ...mb.cutters]));
     },
-    cut() {
-      throw new NeedsKernelPreviewError();
+    cut(target, tool) {
+      const ma = bakePrimitiveToMesh(unwrap(target));
+      const mb = bakePrimitiveToMesh(unwrap(tool));
+      return reg(makeMeshPrim(ma.solids, [...ma.cutters, ...mb.solids]));
     },
-    intersect() {
-      throw new NeedsKernelPreviewError();
+    intersect(a, b) {
+      const ma = bakePrimitiveToMesh(unwrap(a));
+      const mb = bakePrimitiveToMesh(unwrap(b));
+      return reg(makeMeshPrim([...ma.solids, ...mb.solids], [...ma.cutters, ...mb.cutters]));
     },
     translate(shape, delta) {
       const s = unwrap(shape);
-      if (s.kind === 'pipe') throw new NeedsKernelPreviewError();
       const d = asVec3(delta, [0, 0, 0]);
+      if (s.kind === 'mesh') {
+        const m = bakePrimitiveToMesh(s);
+        for (const g of m.solids) g.translate(d[0], d[1], d[2]);
+        for (const g of m.cutters) g.translate(d[0], d[1], d[2]);
+        return reg(makeMeshPrim(m.solids, m.cutters));
+      }
+      if (s.kind === 'pipe') {
+        const m = bakePrimitiveToMesh(s);
+        for (const g of m.solids) g.translate(d[0], d[1], d[2]);
+        return reg(makeMeshPrim(m.solids, m.cutters));
+      }
       const next: FastPrimitive = {
         ...s,
         center: [s.center[0] + d[0], s.center[1] + d[1], s.center[2] + d[2]],
       };
       return reg(next);
     },
-    scale() {
-      throw new NeedsKernelPreviewError();
+    scale(shape, factor, center) {
+      const f = Number(factor);
+      if (!Number.isFinite(f) || !(Math.abs(f) > 1e-4)) throw new Error('Invalid scale factor');
+      const c = asVec3(center, [0, 0, 0]);
+      const m = bakePrimitiveToMesh(unwrap(shape));
+      const mat = new THREE.Matrix4()
+        .makeTranslation(c[0], c[1], c[2])
+        .multiply(new THREE.Matrix4().makeScale(f, f, f))
+        .multiply(new THREE.Matrix4().makeTranslation(-c[0], -c[1], -c[2]));
+      for (const g of m.solids) {
+        g.applyMatrix4(mat);
+        if (f < 0) flipGeometryWinding(g);
+      }
+      for (const g of m.cutters) {
+        g.applyMatrix4(mat);
+        if (f < 0) flipGeometryWinding(g);
+      }
+      return reg(makeMeshPrim(m.solids, m.cutters));
     },
-    extrude() {
-      throw new NeedsKernelPreviewError();
+    extrude(points2D, height, options) {
+      if (!Array.isArray(points2D) || points2D.length < 3 || !(Math.abs(height) > 1e-4)) {
+        throw new Error('Invalid extrude input');
+      }
+      const shape = new THREE.Shape();
+      shape.moveTo(points2D[0]![0], points2D[0]![1]);
+      for (let i = 1; i < points2D.length; i += 1) {
+        shape.lineTo(points2D[i]![0], points2D[i]![1]);
+      }
+      shape.closePath();
+      if (Array.isArray(options?.holes)) {
+        for (const hole of options.holes) {
+          if (!Array.isArray(hole) || hole.length < 3) continue;
+          const path = new THREE.Path();
+          path.moveTo(hole[0]![0], hole[0]![1]);
+          for (let i = 1; i < hole.length; i += 1) {
+            path.lineTo(hole[i]![0], hole[i]![1]);
+          }
+          path.closePath();
+          shape.holes.push(path);
+        }
+      }
+      const geo = new THREE.ExtrudeGeometry(shape, {
+        depth: Math.abs(height),
+        bevelEnabled: false,
+        curveSegments: 8,
+      });
+      if (height < 0) geo.translate(0, 0, height);
+      const origin = asVec3(options?.origin, [0, 0, 0]);
+      const normal = asVec3(options?.normal, [0, 0, 1]);
+      const basis =
+        options?.x && options?.y
+          ? { x: asVec3(options.x, [1, 0, 0]), y: asVec3(options.y, [0, 1, 0]), normal }
+          : orthonormalBasis(normal);
+      const mat4 = new THREE.Matrix4()
+        .makeBasis(
+          new THREE.Vector3(...basis.x).normalize(),
+          new THREE.Vector3(...basis.y).normalize(),
+          new THREE.Vector3(...basis.normal).normalize(),
+        )
+        .setPosition(origin[0], origin[1], origin[2]);
+      geo.applyMatrix4(mat4);
+      return {
+        shape: reg(makeMeshPrim([geo], [])),
+        operation: options?.operation,
+        targetBodyId: options?.targetBodyId,
+      };
     },
-    rotate() {
-      throw new NeedsKernelPreviewError();
+    rotate(shape, anglesDeg, pivot) {
+      const a = asVec3(anglesDeg, [0, 0, 0]);
+      const p = asVec3(pivot, [0, 0, 0]);
+      const m = bakePrimitiveToMesh(unwrap(shape));
+      const rot = new THREE.Matrix4().makeRotationFromEuler(
+        new THREE.Euler(
+          (a[0] * Math.PI) / 180,
+          (a[1] * Math.PI) / 180,
+          (a[2] * Math.PI) / 180,
+          'XYZ',
+        ),
+      );
+      const mat = new THREE.Matrix4()
+        .makeTranslation(p[0], p[1], p[2])
+        .multiply(rot)
+        .multiply(new THREE.Matrix4().makeTranslation(-p[0], -p[1], -p[2]));
+      for (const g of m.solids) g.applyMatrix4(mat);
+      for (const g of m.cutters) g.applyMatrix4(mat);
+      return reg(makeMeshPrim(m.solids, m.cutters));
     },
-    mirror() {
-      throw new NeedsKernelPreviewError();
+    mirror(shape, plane) {
+      const orig = asVec3(plane?.origin, [0, 0, 0]);
+      const nVec = new THREE.Vector3(...asVec3(plane?.normal, [0, 0, 1])).normalize();
+      const nx = nVec.x, ny = nVec.y, nz = nVec.z;
+      const refl = new THREE.Matrix4().set(
+        1 - 2 * nx * nx, -2 * nx * ny, -2 * nx * nz, 0,
+        -2 * ny * nx, 1 - 2 * ny * ny, -2 * ny * nz, 0,
+        -2 * nz * nx, -2 * nz * ny, 1 - 2 * nz * nz, 0,
+        0, 0, 0, 1,
+      );
+      const mat = new THREE.Matrix4()
+        .makeTranslation(orig[0], orig[1], orig[2])
+        .multiply(refl)
+        .multiply(new THREE.Matrix4().makeTranslation(-orig[0], -orig[1], -orig[2]));
+      const m = bakePrimitiveToMesh(unwrap(shape));
+      for (const g of m.solids) {
+        g.applyMatrix4(mat);
+        flipGeometryWinding(g);
+      }
+      for (const g of m.cutters) {
+        g.applyMatrix4(mat);
+        flipGeometryWinding(g);
+      }
+      return reg(makeMeshPrim(m.solids, m.cutters));
     },
-    fillet() {
-      throw new NeedsKernelPreviewError();
+    fillet(shape) {
+      // Pass baked mesh through smoothly during preview; exact NURBS fillet runs on commit.
+      const m = bakePrimitiveToMesh(unwrap(shape));
+      return reg(makeMeshPrim(m.solids, m.cutters));
     },
-    chamfer() {
-      throw new NeedsKernelPreviewError();
+    chamfer(shape) {
+      const m = bakePrimitiveToMesh(unwrap(shape));
+      return reg(makeMeshPrim(m.solids, m.cutters));
     },
     shell() {
       throw new NeedsKernelPreviewError();
@@ -604,17 +867,32 @@ export function tryBuildFastPluginPreview(
     splitBody() {
       throw new NeedsKernelPreviewError();
     },
+    mirrorSolid() {
+      throw new NeedsKernelPreviewError();
+    },
     printProfile: null,
   };
 
   try {
     const out = def.build(evalInputs, api);
-    if (!out || typeof out !== 'object') return null;
-    const primitive = unwrap(out);
+    if (!out || typeof out !== 'object') {
+      for (const p of shapes.values()) disposeMeshPrim(p);
+      return null;
+    }
+    const outHandle = '__pluginShape' in out ? out : out.shape;
+    const primitive = outHandle ? shapes.get(outHandle.id) : undefined;
+    if (!primitive) {
+      for (const p of shapes.values()) disposeMeshPrim(p);
+      return null;
+    }
+    for (const [id, p] of shapes.entries()) {
+      if (id !== outHandle!.id) disposeMeshPrim(p);
+    }
     const operation: PluginBooleanOp =
       !('__pluginShape' in out) && out.operation ? out.operation : 'new_body';
     return { primitive, operation };
   } catch {
+    for (const p of shapes.values()) disposeMeshPrim(p);
     return null;
   }
 }
@@ -1478,6 +1756,28 @@ export function syncPluginFastPreview(
   const { primitive, operation } = state.scene;
   const isCut = operation === 'cut';
   const isIntersect = operation === 'intersect';
+
+  if (primitive.kind === 'mesh') {
+    for (const g of primitive.solids) {
+      if (isCut) {
+        const cutShell = buildUnifiedCutPreviewGroup(g, 25);
+        group.add(cutShell);
+      } else {
+        const { material, renderOrder } = createPrimitivePreviewMaterial({ isIntersect });
+        const mesh = new THREE.Mesh(g, material);
+        mesh.renderOrder = renderOrder;
+        mesh.raycast = () => null;
+        if (!isIntersect) attachPrimitivePreviewEdges(mesh, g, 25);
+        group.add(mesh);
+      }
+    }
+    for (const cg of primitive.cutters) {
+      const cutShell = buildUnifiedCutPreviewGroup(cg, 25);
+      group.add(cutShell);
+    }
+    return;
+  }
+
   let geo: THREE.BufferGeometry;
   const mat4 = new THREE.Matrix4();
 
@@ -1553,7 +1853,7 @@ export function syncPluginFastPreview(
   if (isCut) {
     const solidMeshes = state.solidMeshes ?? [];
     if (solidMeshes.length > 0) {
-      // Exact 120 FPS GPU Parity-Stencil CSG for Solid - Primitive (identical to native Box/Cylinder):
+      // Fast GPU Parity-Stencil CSG for Solid - Primitive (identical to native Box/Cylinder):
       // Pass 1 (130): Write primitive BackSide depth where not occluded by a solid face in front.
       const depthMat = new THREE.MeshBasicMaterial({
         side: THREE.BackSide,
@@ -1624,4 +1924,44 @@ export function syncPluginFastPreview(
   mesh.raycast = () => null;
   if (!isIntersect) attachPrimitivePreviewEdges(mesh, geo, 25);
   group.add(mesh);
+}
+
+/**
+ * Renders committed Mesh-Mode (`renderMode: 'mesh'`) plugin features directly into a
+ * Three.js scene group using solid-body shading + crisp edges (0 ms WASM rebuild cost!).
+ */
+export function syncCommittedPluginMeshes(
+  group: THREE.Group,
+  scenes: readonly { featureId: string; scene: FastPluginPreviewScene }[],
+): void {
+  disposeGroup(group);
+  if (scenes.length === 0) return;
+  const solidHex = themeColor('solid-face') || '#968e82';
+  const edgeHex = themeColor('solid-edge') || '#e2e8f0';
+  for (const { featureId, scene } of scenes) {
+    const baked = bakePrimitiveToMesh(scene.primitive);
+    for (const g of baked.solids) {
+      const mat = new THREE.MeshStandardMaterial({
+        color: solidHex,
+        roughness: 0.62,
+        metalness: 0.04,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(g, mat);
+      mesh.userData = { pluginMeshFeatureId: featureId };
+      mesh.raycast = () => null;
+      group.add(mesh);
+
+      const edgesGeo = new THREE.EdgesGeometry(g, 25);
+      const edgesMat = new THREE.LineBasicMaterial({
+        color: edgeHex,
+        transparent: true,
+        opacity: 0.65,
+      });
+      const edges = new THREE.LineSegments(edgesGeo, edgesMat);
+      edges.raycast = () => null;
+      group.add(edges);
+    }
+    for (const cg of baked.cutters) cg.dispose();
+  }
 }

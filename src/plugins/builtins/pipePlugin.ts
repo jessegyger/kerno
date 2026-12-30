@@ -3,11 +3,11 @@
  *
  * Uses Kerno's unified declarative plugin engine:
  *   1. Pick Path (Sketch curve chain or 3D solid edge chain with live highlight)
- *   2. Size (120 FPS swept-tube preview + GPU Cutaway + 3D arrows for Section Size, Start, End, and Hollow Wall + Round / N-gon Polygon Inscribed/Circumscribed + Join / Cut / New Body / Intersect)
+ *   2. Size (smooth swept-tube preview + GPU Cutaway + 3D arrows for Section Size, Start, End, and Hollow Wall + Round / N-gon Polygon Inscribed/Circumscribed + Join / Cut / New Body / Intersect)
  */
-export const SAMPLE_PIPE_PLUGIN_ID = 'pipe';
+export const BUILTIN_PIPE_PLUGIN_ID = 'pipe';
 
-export const SAMPLE_PIPE_PLUGIN_SOURCE = `export default {
+export const BUILTIN_PIPE_PLUGIN_SOURCE = `export default {
   id: 'pipe',
   name: 'Pipe',
   version: '2.1.0',

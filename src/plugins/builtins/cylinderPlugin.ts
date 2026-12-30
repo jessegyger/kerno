@@ -4,16 +4,16 @@
  * Uses Kerno's unified declarative plugin engine:
  *   1. Pick Plane (Origin XY/XZ/YZ 3D cards, construction plane, or solid face)
  *   2. Pick Center + click-and-drag circular diameter footprint (with native snapping + Quick Line)
- *   3. Size (120 FPS Three.js preview + GPU cutaway + Diameter & Height arrows + Join / Cut / New Body / Intersect)
+ *   3. Size (smooth live Three.js preview + GPU cutaway + Diameter & Height arrows + Join / Cut / New Body / Intersect)
  */
-export const SAMPLE_CYLINDER_PLUGIN_ID = 'cylinder';
+export const BUILTIN_CYLINDER_PLUGIN_ID = 'cylinder';
 
-export const SAMPLE_CYLINDER_PLUGIN_SOURCE = `export default {
+export const BUILTIN_CYLINDER_PLUGIN_SOURCE = `export default {
   id: 'cylinder',
   name: 'Cylinder',
   version: '2.0.0',
   category: 'Primitives',
-  description: 'Parametric cylinder primitive with plane picker, circular footprint drag, 120 FPS preview, and diameter/height arrows.',
+  description: 'Parametric cylinder primitive with plane picker, circular footprint drag, smooth live preview, and diameter/height arrows.',
   inputs: [
     { id: 'plane', label: 'Plane', type: 'plane' },
     { id: 'center', label: 'Center', type: 'point', on: 'plane', footprint: { diameter: 'diameter' } },

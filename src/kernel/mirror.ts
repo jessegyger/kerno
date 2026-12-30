@@ -65,18 +65,37 @@ export function resolveFaceOnPart(
   if (pool.length === 0) return null;
 
   if (ref.at) {
-    let best: Face | null = null;
-    let bestDist = Infinity;
+    // Prefer exact point-to-surface distance so clicking anywhere on a large unnamed face
+    // resolves to that exact face even when the click is far from its centroid.
+    let bestSurf: Face | null = null;
+    let bestSurfDist = Infinity;
+    let bestSurfCenterDist = Infinity;
+    let bestCenter: Face | null = null;
+    let bestCenterDist = Infinity;
     for (const candidate of pool) {
       const c = candidate.center();
-      const d = Math.hypot(c.x - ref.at[0], c.y - ref.at[1], c.z - ref.at[2]);
-      if (d < bestDist) {
-        bestDist = d;
-        best = candidate;
+      const cd = Math.hypot(c.x - ref.at[0], c.y - ref.at[1], c.z - ref.at[2]);
+      if (cd < bestCenterDist) {
+        bestCenterDist = cd;
+        bestCenter = candidate;
+      }
+      try {
+        const sd = candidate.distanceTo(ref.at);
+        if (
+          Number.isFinite(sd) &&
+          (sd < bestSurfDist - 1e-4 || (Math.abs(sd - bestSurfDist) <= 1e-4 && cd < bestSurfCenterDist))
+        ) {
+          bestSurfDist = sd;
+          bestSurfCenterDist = cd;
+          bestSurf = candidate;
+        }
+      } catch {
+        // Fallback to center distance below
       }
     }
-    if (namedPool.length === 0 && bestDist > 5.0) return null;
-    return best;
+    if (bestSurf && bestSurfDist < 0.5) return bestSurf;
+    if (namedPool.length === 0 && bestCenterDist > 5.0) return null;
+    return bestCenter;
   }
 
   return pool[0] ?? null;

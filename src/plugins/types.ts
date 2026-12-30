@@ -20,6 +20,8 @@ export type PluginBooleanOp = 'new_body' | 'join' | 'cut' | 'intersect' | 'repla
 export interface PluginFaceValue {
   bodyId: string;
   faceName: string;
+  /** Unique per-tessellated-face token so split/shared faceNames never collide on highlight/toggle. */
+  pickToken?: string;
   origin: PluginVec3;
   normal: PluginVec3;
   x: PluginVec3;
@@ -126,6 +128,8 @@ export interface PluginBooleanInputDef {
   label: string;
   type: 'boolean';
   default: boolean;
+  /** Optional HUD presentation (`'checkbox'` default, or `'button'` for a full-width toggle button like Mirror Half). */
+  presentation?: 'checkbox' | 'button';
   visibleWhen?: PluginVisibleWhen;
   description?: string;
 }
@@ -136,6 +140,8 @@ export interface PluginSelectInputDef {
   type: 'select';
   default: string;
   options: readonly { value: string; label: string }[];
+  /** Optional HUD presentation (`'tabs'` renders top-level folder tabs via `HudTabs`; default `'segmented'`). */
+  presentation?: 'tabs' | 'segmented';
   visibleWhen?: PluginVisibleWhen;
   description?: string;
 }
@@ -181,6 +187,15 @@ export interface PluginBodiesInputDef {
   id: string;
   label: string;
   type: 'bodies';
+  optional?: boolean;
+  visibleWhen?: PluginVisibleWhen;
+  description?: string;
+}
+
+export interface PluginFeaturesInputDef {
+  id: string;
+  label: string;
+  type: 'features';
   optional?: boolean;
   visibleWhen?: PluginVisibleWhen;
   description?: string;
@@ -233,6 +248,7 @@ export type PluginInputDef =
   | PluginFacesInputDef
   | PluginBodyInputDef
   | PluginBodiesInputDef
+  | PluginFeaturesInputDef
   | PluginPlaneInputDef
   | PluginPointInputDef
   | PluginPathInputDef;
@@ -435,6 +451,17 @@ export interface PluginBuildApi {
     tool: PluginPlaneValue | readonly PluginPlaneValue[] | null | undefined,
     options?: { extendTool?: boolean },
   ): PluginBuildOutput;
+  /** Mirror bodies, faces, or timeline features across a datum, construction plane, or planar face. */
+  mirrorSolid(
+    targets: {
+      type: 'bodies' | 'faces' | 'features';
+      bodies?: readonly PluginBodyValue[] | null;
+      faces?: readonly PluginFaceValue[] | null;
+      features?: readonly string[] | null;
+    },
+    plane: PluginPlaneValue | null | undefined,
+    options?: { operation?: 'join' | 'newBody'; halfMode?: boolean; halfSide?: 1 | -1 },
+  ): PluginBuildOutput;
   /** Active design Print Profile info (or `null` if none assigned). */
   readonly printProfile: PluginPrintProfileInfo | null;
 }
@@ -451,6 +478,8 @@ export interface KernoPluginDef {
   color?: string;
   /** Set to `false` to skip live WASM B-Rep preview while picking inputs (e.g. Split Body, where overlays show cutting tools on the unsplit body). Defaults to `true`. */
   livePreview?: boolean;
+  /** Optional Mesh Mode (`'optional'` shows a B-Rep/Mesh toggle defaulting to B-Rep; `'default'` defaults to zero-lag Mesh mode until switched to B-Rep or exported). */
+  meshMode?: 'optional' | 'default';
   inputs: readonly PluginInputDef[];
   build: (
     inputs: Record<string, unknown>,

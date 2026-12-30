@@ -161,7 +161,7 @@ export function PluginsWindow() {
   const removePlugin = usePluginStore((s) => s.removePlugin);
   const resetBuiltInPlugin = usePluginStore((s) => s.resetBuiltInPlugin);
   const duplicatePlugin = usePluginStore((s) => s.duplicatePlugin);
-  const resetSamplePlugin = usePluginStore((s) => s.resetSamplePlugin);
+  const resetBuiltInPlugins = usePluginStore((s) => s.resetBuiltInPlugins);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const svgInputRef = useRef<HTMLInputElement>(null);
@@ -690,7 +690,7 @@ export function PluginsWindow() {
                 <Plus size={13} /> New
               </button>
               {templateMenuOpen ? (
-                <div style={{ ...templateMenuStyle, left: 'auto', right: 0 }}>
+                <div style={{ ...templateMenuStyle, left: 0, right: 'auto' }}>
                   {PLUGIN_STARTER_TEMPLATES.map((tpl) => (
                     <button
                       key={tpl.id}
@@ -738,7 +738,7 @@ export function PluginsWindow() {
               <button
                 type="button"
                 onClick={() => {
-                  resetSamplePlugin();
+                  resetBuiltInPlugins();
                   toast('Reset all built-in plugins to defaults');
                 }}
                 style={{ ...secondaryBtnStyle, color: '#f59e0b' }}

@@ -20,6 +20,7 @@ const PluginFeatureSchema = z.object({
   faceRefs: z.record(z.string(), TopoRefSchema).optional(),
   facesRefs: z.record(z.string(), z.array(TopoRefSchema)).optional(),
   body: z.string().optional(),
+  renderMode: z.enum(['brep', 'mesh']).optional(),
 });
 
 export type PluginFeatureCommandParams = z.infer<typeof PluginFeatureSchema>;
@@ -55,6 +56,7 @@ globalCommandRegistry.register({
         pluginName: params.pluginName ?? params.pluginId,
         values: params.values,
         ...(params.body ? { body: params.body } : {}),
+        ...(params.renderMode === 'mesh' ? { renderMode: 'mesh' } : {}),
       },
       refs,
       status: 'ok',

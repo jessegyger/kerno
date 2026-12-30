@@ -4,11 +4,11 @@
  * Uses Kerno's unified declarative plugin engine:
  *   1. Pick Plane (Origin XY/XZ/YZ 3D cards, construction plane, or solid face)
  *   2. Pick Center + 5-mode circular footprint drag (Center / 2-Point / 3-Point / 2-Tangent / 3-Tangent)
- *   3. Size (120 FPS watertight helix preview + GPU Cutaway + Diameter / Height / Section arrows + Round / N-gon Polygon + Flat Ends + Join / Cut / New Body / Intersect)
+ *   3. Size (smooth watertight helix preview + GPU Cutaway + Diameter / Height / Section arrows + Round / N-gon Polygon + Flat Ends + Join / Cut / New Body / Intersect)
  */
-export const SAMPLE_COIL_PLUGIN_ID = 'coil';
+export const BUILTIN_COIL_PLUGIN_ID = 'coil';
 
-export const SAMPLE_COIL_PLUGIN_SOURCE = `export default {
+export const BUILTIN_COIL_PLUGIN_SOURCE = `export default {
   id: 'coil',
   name: 'Coil',
   version: '2.1.1',

@@ -23,6 +23,7 @@ import {
   HudSegmented,
   HudStepBadge,
   HudSteps,
+  HudTabs,
   ToolHudShell,
   adaptiveFieldBoxStyle,
   adaptiveInputStyle,
@@ -238,6 +239,8 @@ function PluginHudBody({
   clearBody,
   startPickingBodies,
   clearBodies,
+  startPickingFeatures,
+  clearFeatures,
   startPickingPath,
   clearPath,
   startHelperLine,
@@ -261,6 +264,8 @@ function PluginHudBody({
   clearBody: (id: string) => void;
   startPickingBodies: (id: string) => void;
   clearBodies: (id: string) => void;
+  startPickingFeatures: (id: string) => void;
+  clearFeatures: (id: string) => void;
   startPickingPath: (id: string) => void;
   clearPath: (id: string) => void;
   startHelperLine: (planeInputId?: string) => void;
@@ -269,6 +274,12 @@ function PluginHudBody({
   const isVertical = layout === 'vertical';
   const doc = useDocumentStore((s) => s.document);
   const showOriginPicker = usePluginToolStore((s) => s.showOriginPicker);
+  const renderMode = usePluginToolStore((s) => s.renderMode);
+  const setRenderMode = usePluginToolStore((s) => s.setRenderMode);
+  const showMeshModeToggle =
+    def.meshMode === 'optional' ||
+    def.meshMode === 'default' ||
+    (def.category === 'Plugins' && def.livePreview !== false);
   const hudCategory: HudCategory = pluginHudCategory(def);
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [hotField, setHotField] = useState<string | null>(null);
@@ -291,6 +302,10 @@ function PluginHudBody({
       dx = p.diameter + p.thickness; dy = dx; dz = p.thickness;
     } else if (p.kind === 'coil') {
       dx = p.diameter + p.sectionSize; dy = dx; dz = Math.abs(p.height) + p.sectionSize;
+    } else if (p.kind === 'mesh') {
+      dx = Math.max(0, p.bbox.max[0] - p.bbox.min[0]);
+      dy = Math.max(0, p.bbox.max[1] - p.bbox.min[1]);
+      dz = Math.max(0, p.bbox.max[2] - p.bbox.min[2]);
     } else {
       let minX = Infinity, minY = Infinity, minZ = Infinity;
       let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
@@ -350,18 +365,21 @@ function PluginHudBody({
     }
     return true;
   };
+  const tabSelectInputs = def.inputs.filter(
+    (i) => i.type === 'select' && i.presentation === 'tabs' && isInputVisible(i),
+  );
   const placementInputs = def.inputs.filter(
     (i) =>
-      (i.type === 'plane' || i.type === 'point' || i.type === 'path' || i.type === 'faces' || i.type === 'body' || i.type === 'bodies') &&
+      (i.type === 'plane' || i.type === 'point' || i.type === 'path' || i.type === 'faces' || i.type === 'body' || i.type === 'bodies' || i.type === 'features') &&
       isInputVisible(i),
   );
   const isWideSelect = (i: PluginInputDef): boolean => {
-    if (i.type !== 'select' || i.options.length > 4) return false;
+    if (i.type !== 'select' || i.presentation === 'tabs' || i.options.length > 4) return false;
     const totalChars = i.options.reduce((sum, o) => sum + o.label.length, 0);
     return i.options.length >= 3 || totalChars > 14;
   };
   const isPrePlacementOption = (i: PluginInputDef): boolean =>
-    (i.type === 'select' || i.type === 'boolean') && i.id !== 'operation';
+    (i.type === 'select' || i.type === 'boolean') && i.presentation !== 'tabs';
   const inlineParamInputs = def.inputs.filter(
     (i) =>
       i.type !== 'plane' &&
@@ -370,6 +388,8 @@ function PluginHudBody({
       i.type !== 'faces' &&
       i.type !== 'body' &&
       i.type !== 'bodies' &&
+      i.type !== 'features' &&
+      !(i.type === 'select' && i.presentation === 'tabs') &&
       !isWideSelect(i) &&
       isInputVisible(i),
   );
@@ -389,7 +409,7 @@ function PluginHudBody({
   const placementComplete = placementInputs.every((i) => {
     if ('optional' in i && i.optional) return true;
     const v = values[i.id];
-    if (i.type === 'faces' || i.type === 'bodies') return Array.isArray(v) && v.length > 0;
+    if (i.type === 'faces' || i.type === 'bodies' || i.type === 'features') return Array.isArray(v) && v.length > 0;
     if (i.type === 'plane' && Array.isArray(v)) return v.length > 0;
     return Boolean(v);
   });
@@ -545,6 +565,24 @@ function PluginHudBody({
 
       case 'boolean': {
         const checked = Boolean(values[inp.id] ?? inp.default);
+        if (inp.presentation === 'button') {
+          return (
+            <button
+              key={inp.id}
+              type="button"
+              aria-pressed={checked}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setValue(inp.id, !checked)}
+              title={inp.description}
+              style={adaptiveModeBtnStyle(hudCategory, checked, layout, {
+                height: 26,
+                width: '100%',
+              })}
+            >
+              {inp.label}
+            </button>
+          );
+        }
         return (
           <HudCheckbox
             key={inp.id}
@@ -675,6 +713,20 @@ function PluginHudBody({
 
   return (
     <>
+      {tabSelectInputs.map((inp) => {
+        if (inp.type !== 'select') return null;
+        const val = String(values[inp.id] ?? inp.default ?? inp.options[0]?.value ?? '');
+        return (
+          <HudTabs
+            key={inp.id}
+            ariaLabel={inp.label}
+            activeId={val}
+            onChange={(id) => setValue(inp.id, id)}
+            tabs={inp.options.map((o) => ({ id: o.value, label: o.label }))}
+          />
+        );
+      })}
+
       {placementInputs.length > 0 ? (
         <HudPair gap={5} fullWidthInVertical>
           <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
@@ -735,7 +787,7 @@ function PluginHudBody({
                     ? list.length === 1
                       ? (doc.bodies[list[0]!.bodyId]?.name ?? '1 body')
                       : `${list.length} bodies`
-                    : `Pick ${inp.label}`;
+                    : inp.label;
                   return (
                     <span
                       key={inp.id}
@@ -764,6 +816,51 @@ function PluginHudBody({
                           aria-label={`Clear ${inp.label}`}
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={() => clearBodies(inp.id)}
+                          style={clearStepBtnStyle}
+                        >
+                          ×
+                        </button>
+                      ) : null}
+                    </span>
+                  );
+                }
+                if (inp.type === 'features') {
+                  const list = Array.isArray(values[inp.id]) ? (values[inp.id] as string[]) : [];
+                  const has = list.length > 0;
+                  const isActive = pickMode?.kind === 'features' && pickMode.inputId === inp.id;
+                  const featText = has
+                    ? list.length === 1
+                      ? (doc.features.find((f) => f.id === list[0])?.name ?? '1 feature')
+                      : `${list.length} features`
+                    : inp.label;
+                  return (
+                    <span
+                      key={inp.id}
+                      data-step-state={has ? 'done' : 'active'}
+                      style={hudStepSegmentStateStyle(
+                        hudCategory,
+                        isActive,
+                        has,
+                        idx > 0,
+                        isVertical,
+                      )}
+                    >
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => startPickingFeatures(inp.id)}
+                        aria-pressed={isActive}
+                        style={hudStepHitStateBtnStyle(hudCategory, isActive, has)}
+                      >
+                        <HudStepBadge step={idx + 1} active={isActive} done={has} />
+                        <span style={hudStepTextStyle}>{featText}</span>
+                      </button>
+                      {has ? (
+                        <button
+                          type="button"
+                          aria-label={`Clear ${inp.label}`}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => clearFeatures(inp.id)}
                           style={clearStepBtnStyle}
                         >
                           ×
@@ -1018,7 +1115,7 @@ function PluginHudBody({
 
       {(placementComplete ? inlineParamInputs : prePlacementInlineInputs).length > 0 || (firstPlaneInput && def.inputs[0]?.type !== 'plane') ? (
         <HudSection title={placementComplete ? 'Parameters' : 'Options'}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, width: '100%' }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 6, width: '100%' }}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minWidth: 0 }}>
               {(placementComplete ? inlineParamInputs : prePlacementInlineInputs).map(renderParamField)}
             </div>
@@ -1083,21 +1180,78 @@ function PluginHudBody({
         );
       })}
 
+      {placementComplete && showMeshModeToggle ? (
+        <HudSection title="Output">
+          <HudSegmented ariaLabel="Output mode" connected>
+            {(['brep', 'mesh'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                aria-pressed={renderMode === m}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setRenderMode(m)}
+                title={
+                  m === 'mesh'
+                    ? 'Fast Mesh Mode — stays a zero-lag 3D mesh in the viewport (like Mesh Threads)'
+                    : 'Exact NURBS B-Rep solid (supports Fillet, Shell, Combine, STEP)'
+                }
+                style={{
+                  ...adaptiveModeBtnStyle(hudCategory, renderMode === m, layout),
+                  height: isVertical ? 28 : 26,
+                  padding: isVertical ? '0 8px' : '0 10px',
+                  fontSize: isVertical ? 11 : 11.5,
+                }}
+              >
+                {m === 'brep' ? 'B-Rep' : 'Mesh (Fast)'}
+              </button>
+            ))}
+          </HudSegmented>
+        </HudSection>
+      ) : null}
+
       <BedOverflowBanner check={bedCheck} onSetMax={handleSetBedMax} />
 
-      <HudActions>
-        <button
-          type="submit"
-          disabled={!placementComplete || pickMode !== null}
-          style={{
-            ...hudCommitBtnStyle(hudCategory, !placementComplete || pickMode !== null),
-            ...(placementComplete && pickMode === null ? {} : { opacity: 0.45, cursor: 'not-allowed' }),
-          }}
-          title={placementComplete && pickMode === null ? 'Apply (Enter)' : 'Complete placement steps first'}
-        >
-          OK
-        </button>
-      </HudActions>
+      {(() => {
+        const canOk =
+          placementComplete &&
+          pickMode?.kind !== 'footprint' &&
+          pickMode?.kind !== 'circle-footprint';
+        return (
+          <HudActions>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => usePluginToolStore.getState().close()}
+              style={{
+                marginRight: 'auto',
+                height: isVertical ? 28 : 26,
+                padding: '0 10px',
+                borderRadius: 6,
+                border: `1px solid ${cssVar('border')}`,
+                background: cssVar('section-bg'),
+                color: cssVar('text-muted'),
+                fontSize: 11.5,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+              title="Cancel (Esc)"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={!canOk}
+              style={{
+                ...hudCommitBtnStyle(hudCategory, !canOk),
+                ...(canOk ? {} : { opacity: 0.45, cursor: 'not-allowed' }),
+              }}
+              title={canOk ? 'Apply (Enter)' : 'Complete placement steps first'}
+            >
+              OK
+            </button>
+          </HudActions>
+        );
+      })()}
     </>
   );
 }
@@ -1125,6 +1279,8 @@ export function PluginHud() {
   const clearBody = usePluginToolStore((s) => s.clearBody);
   const startPickingBodies = usePluginToolStore((s) => s.startPickingBodies);
   const clearBodies = usePluginToolStore((s) => s.clearBodies);
+  const startPickingFeatures = usePluginToolStore((s) => s.startPickingFeatures);
+  const clearFeatures = usePluginToolStore((s) => s.clearFeatures);
   const startPickingPath = usePluginToolStore((s) => s.startPickingPath);
   const clearPath = usePluginToolStore((s) => s.clearPath);
   const startHelperLine = usePluginToolStore((s) => s.startHelperLine);
@@ -1147,6 +1303,7 @@ export function PluginHud() {
       verticalWidth={needsWiderHud ? 256 : undefined}
       onSubmit={commit}
       onClose={close}
+      onReset={!editingId ? () => usePluginToolStore.getState().open(def.id) : undefined}
       closeLabel="Cancel"
       error={error}
     >
@@ -1170,6 +1327,8 @@ export function PluginHud() {
         clearBody={clearBody}
         startPickingBodies={startPickingBodies}
         clearBodies={clearBodies}
+        startPickingFeatures={startPickingFeatures}
+        clearFeatures={clearFeatures}
         startPickingPath={startPickingPath}
         clearPath={clearPath}
         startHelperLine={startHelperLine}

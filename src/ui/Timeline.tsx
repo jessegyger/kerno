@@ -39,6 +39,7 @@ import '../sketch/textTool';
 import '../construction/constructionPlaneTools';
 import { ConstructionMark, SketchMark } from './marks';
 import { isEligibleMirrorFeature, useMirrorStore } from '../solid/mirrorSession';
+import { usePluginToolStore } from '../plugins/session';
 import { FeatureMenu, featureForFace } from './featureMenu';
 import { cssVar } from './theme';
 import { TIMELINE_BOTTOM, TIMELINE_HEIGHT_PX } from './chromeLayout';
@@ -162,6 +163,12 @@ export const Timeline: React.FC = () => {
   );
   const mirrorFeatureIds = useMirrorStore((s) => s.featureIds);
   const mirrorEditingId = useMirrorStore((s) => s.editingId);
+  const pluginPickingFeatures = usePluginToolStore(
+    (s) => s.active && s.pickMode?.kind === 'features',
+  );
+  const pluginPickInputId = usePluginToolStore((s) =>
+    s.active && s.pickMode?.kind === 'features' ? s.pickMode.inputId : null,
+  );
   const rowRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
@@ -811,6 +818,10 @@ export const Timeline: React.FC = () => {
                 }
               }}
               onMouseLeave={() => {
+                if (pluginPickingFeatures && pluginPickInputId) {
+                  usePluginToolStore.getState().toggleFeature(pluginPickInputId, feature.id);
+                  return;
+                }
                 if (mirrorPickingFeatures) {
                   useMirrorStore.getState().setHoveredFeature(null);
                 } else {
@@ -824,6 +835,10 @@ export const Timeline: React.FC = () => {
               onClick={() => {
                 if (suppressClickRef.current) return;
                 if (waiting) return;
+                if (pluginPickingFeatures && pluginPickInputId) {
+                  usePluginToolStore.getState().toggleFeature(pluginPickInputId, feature.id);
+                  return;
+                }
                 if (mirrorPickingFeatures) {
                   if (eligibleForMirror) {
                     useMirrorStore.getState().toggleFeaturePick(feature.id);

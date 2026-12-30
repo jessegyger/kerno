@@ -53,7 +53,6 @@ import '../solid/sweepTool';
 import '../solid/holeTool';
 import '../solid/threadTool';
 import '../solid/combineTool';
-import '../solid/mirrorTool';
 import '../solid/patternRectTool';
 import '../solid/patternCircTool';
 import '../solid/patternPathTool';
@@ -68,6 +67,7 @@ import { useSketchStore } from '../sketch/store';
 import { useToolCoordinator } from '../session/toolCoordinator';
 import { useVariablesWindow } from './variablesStore';
 import { usePluginsWindow } from './pluginsWindowStore';
+import { usePluginStore } from '../plugins/registry';
 import { ConstraintsMark, FxMark, PrimitivesMark, SketchMark, SolidMark, ToolsMark } from './marks';
 import { MenuItem, menuDividerStyle, menuItemStyle, menuPanelStyle } from './Menu';
 import { useSettingsStore } from './settingsStore';
@@ -228,6 +228,8 @@ export function SketchToolbar() {
   const settingsOpen = useSettingsStore((s) => s.open);
   const settingsSection = useSettingsStore((s) => s.section);
   const variablesOpen = useVariablesWindow((s) => s.open);
+  const pluginsOpen = usePluginsWindow((s) => s.open);
+  const pluginRecords = usePluginStore((s) => s.records);
   const mode = useSketchStore((s) => s.mode);
   const drawTool = useSketchStore((s) => s.tool);
   const constraintTool = useSketchStore((s) => s.constraintTool);
@@ -397,6 +399,18 @@ export function SketchToolbar() {
       ],
     };
 
+    const allSectionTools = [
+      ...sketchGroup.tools,
+      ...constraintsGroup.tools,
+      ...solidGroup.tools,
+      ...primitivesGroup.tools,
+      ...constructionGroup.tools,
+    ];
+    const pluginsGroup = {
+      section: 'Plugins',
+      tools: allSectionTools.filter((t) => Boolean(t.pluginId)),
+    };
+
     const byId = new Map<string, { tool: SketchToolDef; section: string; color: string }>();
     const registerGroup = (grp: { section: string; tools: SketchToolDef[] }) => {
       for (const tool of grp.tools) {
@@ -421,10 +435,11 @@ export function SketchToolbar() {
         solid: solidGroup,
         primitives: primitivesGroup,
         construction: constructionGroup,
+        plugins: pluginsGroup,
       },
       toolsById: byId,
     };
-  }, []);
+  }, [pluginRecords]);
 
   const iconScale = buttonSize / 38;
   const iconSize = Math.max(14, Math.round(18 * iconScale));
@@ -929,6 +944,8 @@ export function SketchToolbar() {
         return <PrimitivesMark size={size} />;
       case 'construction':
         return <ToolsMark size={size} />;
+      case 'plugins':
+        return <Puzzle size={size} strokeWidth={1.8} />;
       case 'file':
         return <FileIcon size={size} />;
     }
@@ -971,6 +988,13 @@ export function SketchToolbar() {
           title: t('toolbar.menu.constructionTitle'),
           active: activeSection === 'Construction' || variablesOpen || isOpen,
           tint: cssVar('palette-construction'),
+        };
+      case 'plugins':
+        return {
+          label: 'Plugins',
+          title: 'Plugins',
+          active: activeSection === 'Plugins' || pluginsOpen || isOpen,
+          tint: cssVar('palette-plugins'),
         };
       case 'file':
         return {
@@ -1859,7 +1883,11 @@ export function SketchToolbar() {
           <ToolbarAddPicker
             anchor={addPicker.anchor}
             hasKey={(keyId) => targetBar.items.some((it) => it.kind === 'key' && it.keyId === keyId)}
-            hasTool={(toolId) => targetBar.items.some((it) => it.kind === 'tool' && it.toolId === toolId)}
+            hasTool={(toolId) =>
+              toolId === 'menu:plugins'
+                ? targetBar.items.some((it) => it.kind === 'menu' && it.menuId === 'plugins')
+                : targetBar.items.some((it) => it.kind === 'tool' && it.toolId === toolId)
+            }
             onToggleKey={(keyId) => {
               const idx = targetBar.items.findIndex((it) => it.kind === 'key' && it.keyId === keyId);
               if (idx >= 0) {
@@ -1869,6 +1897,15 @@ export function SketchToolbar() {
               }
             }}
             onToggleTool={(toolId) => {
+              if (toolId === 'menu:plugins') {
+                const idx = targetBar.items.findIndex((it) => it.kind === 'menu' && it.menuId === 'plugins');
+                if (idx >= 0) {
+                  removeItem(targetBar.id, idx);
+                } else {
+                  insertItem(targetBar.id, { kind: 'menu', menuId: 'plugins' }, targetBar.items.length);
+                }
+                return;
+              }
               const idx = targetBar.items.findIndex((it) => it.kind === 'tool' && it.toolId === toolId);
               if (idx >= 0) {
                 removeItem(targetBar.id, idx);

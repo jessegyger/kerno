@@ -4,16 +4,16 @@
  * Uses Kerno's unified declarative plugin engine:
  *   1. Pick Plane (Origin XY/XZ/YZ 3D cards, construction plane, or solid face)
  *   2. Pick Center + 5-mode circular footprint drag (Center / 2-Point / 3-Point / 2-Tangent / 3-Tangent)
- *   3. Size (120 FPS Three.js preview + GPU torus cutaway + Ring Diameter & Tube Thickness arrows + Join / Cut / New Body / Intersect)
+ *   3. Size (smooth live Three.js preview + GPU torus cutaway + Ring Diameter & Tube Thickness arrows + Join / Cut / New Body / Intersect)
  */
-export const SAMPLE_TORUS_PLUGIN_ID = 'torus';
+export const BUILTIN_TORUS_PLUGIN_ID = 'torus';
 
-export const SAMPLE_TORUS_PLUGIN_SOURCE = `export default {
+export const BUILTIN_TORUS_PLUGIN_SOURCE = `export default {
   id: 'torus',
   name: 'Torus',
   version: '2.0.0',
   category: 'Primitives',
-  description: 'Parametric torus primitive with plane picker, 5-mode circle placement, 120 FPS preview, and ring/tube arrows.',
+  description: 'Parametric torus primitive with plane picker, 5-mode circle placement, smooth live preview, and ring/tube arrows.',
   inputs: [
     { id: 'plane', label: 'Plane', type: 'plane' },
     { id: 'center', label: 'Center', type: 'point', on: 'plane', footprint: { diameter: 'diameter' } },

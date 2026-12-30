@@ -12,7 +12,7 @@ import { SMLibKernelAdapter } from '../kernel/adapter';
 import { useKernelStore } from '../kernel/client';
 import { regenerateDocument } from '../kernel/regen';
 import { usePluginStore } from '../plugins/registry';
-import { SAMPLE_SPLIT_BODY_PLUGIN_ID } from '../plugins/sampleSplitBodyPlugin';
+import { BUILTIN_SPLIT_BODY_PLUGIN_ID } from '../plugins/builtins/splitBodyPlugin';
 import { bodyValueForSolidId, usePluginToolStore } from '../plugins/session';
 import { toolForFeature } from '../sketch/registry';
 import { highlightBody } from '../ui/bodyHighlight';
@@ -122,7 +122,7 @@ describe('solid.splitBody command, plugin session, edit, kernel eval, and timeli
     useKernelStore.setState({ solids: probed.solids });
 
     const store = usePluginToolStore.getState();
-    store.open(SAMPLE_SPLIT_BODY_PLUGIN_ID);
+    store.open(BUILTIN_SPLIT_BODY_PLUGIN_ID);
     expect(usePluginToolStore.getState().active).toBe(true);
     expect(usePluginToolStore.getState().pickMode?.kind).toBe('bodies');
 
@@ -180,7 +180,7 @@ describe('solid.splitBody command, plugin session, edit, kernel eval, and timeli
     useKernelStore.setState({ solids: probed.solids });
 
     const store = usePluginToolStore.getState();
-    store.open(SAMPLE_SPLIT_BODY_PLUGIN_ID);
+    store.open(BUILTIN_SPLIT_BODY_PLUGIN_ID);
     store.toggleBody('bodies', bodyValueForSolidId('body_main'));
 
     // Pick XZ plane first, then YZ plane second (multi-plane toggle)

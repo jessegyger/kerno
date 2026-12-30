@@ -113,18 +113,25 @@ function pickConstructionPlane(host: ToolGestureHost): {
       x?: Vec3;
       y?: Vec3;
       normal?: Vec3;
+      planeOrigin?: Vec3;
+      planeNormal?: Vec3;
     };
-    if (ud?.constructionPlaneId && ud.origin && ud.x && ud.y && ud.normal) {
+    const origin = ud?.origin ?? ud?.planeOrigin;
+    const normal = ud?.normal ?? ud?.planeNormal;
+    if (ud?.constructionPlaneId && origin && normal) {
+      const basis = ud.x && ud.y ? null : orthonormalAxes(new THREE.Vector3(...normal));
+      const x: Vec3 = ud.x ?? [basis!.x.x, basis!.x.y, basis!.x.z];
+      const y: Vec3 = ud.y ?? [basis!.y.x, basis!.y.y, basis!.y.z];
       return {
         id: ud.constructionPlaneId,
         distance: hit.distance,
         plane: {
           kind: 'construction',
           constructionId: ud.constructionPlaneId,
-          origin: ud.origin,
-          x: ud.x,
-          y: ud.y,
-          normal: ud.normal,
+          origin,
+          x,
+          y,
+          normal,
         },
       };
     }

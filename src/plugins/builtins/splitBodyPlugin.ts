@@ -6,9 +6,9 @@
  *   2. Splitting Tool (datum plane, construction plane, planar face, or sketch curve)
  *   3. Extend Splitting Tool (toggle)
  */
-export const SAMPLE_SPLIT_BODY_PLUGIN_ID = 'split-body';
+export const BUILTIN_SPLIT_BODY_PLUGIN_ID = 'split-body';
 
-export const SAMPLE_SPLIT_BODY_PLUGIN_SOURCE = `export default {
+export const BUILTIN_SPLIT_BODY_PLUGIN_SOURCE = `export default {
   id: 'split-body',
   name: 'Split Body',
   version: '1.3.1',

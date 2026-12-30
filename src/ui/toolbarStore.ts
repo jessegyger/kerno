@@ -27,7 +27,7 @@ import {
   type KeybindingMap,
 } from './keybindings';
 
-export type ToolbarMenuId = 'sketch' | 'constraints' | 'solid' | 'primitives' | 'construction' | 'file';
+export type ToolbarMenuId = 'sketch' | 'constraints' | 'solid' | 'primitives' | 'construction' | 'plugins' | 'file';
 export type TouchKeyId = 'esc' | 'x' | 'del' | 'numpad' | 'enter' | 's' | 'shift';
 
 export type ToolbarItem =
@@ -178,7 +178,7 @@ const CENTER_SNAP_PX = 16;
 const MAGNET_SNAP_PX = 16;
 const VIEWPORT_PAD = 6;
 
-const VALID_MENU_IDS = new Set<ToolbarMenuId>(['sketch', 'solid', 'primitives', 'constraints', 'construction', 'file']);
+const VALID_MENU_IDS = new Set<ToolbarMenuId>(['sketch', 'solid', 'primitives', 'constraints', 'construction', 'plugins', 'file']);
 const VALID_TOUCH_KEY_IDS = new Set<TouchKeyId>(['esc', 'x', 'del', 'numpad', 'enter', 's', 'shift']);
 const VALID_DOCKS = new Set<ToolbarDockEdge>(['top', 'bottom', 'left', 'right', 'float']);
 

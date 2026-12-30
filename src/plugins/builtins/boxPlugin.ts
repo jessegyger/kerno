@@ -1,20 +1,20 @@
 /**
- * Built-in starter `.js` plugin (`Plugin Box`).
+ * Built-in Box `.js` plugin (`Box`).
  *
- * Uses Kerno's full native multi-step placement workflow:
+ * Uses Kerno's native multi-step placement workflow:
  *   1. Pick Plane (Origin XY/XZ/YZ 3D cards, construction plane, or solid face)
  *   2. Pick Corner 1 + click-and-drag 2D marquee footprint (Length × Width)
- *   3. Size (120 FPS Three.js preview + 3 flush 3D drag arrows for Length, Width, Height
+ *   3. Size (smooth live Three.js preview + 3 flush 3D drag arrows for Length, Width, Height
  *      + New Body / Join / Cut / Intersect)
  */
-export const SAMPLE_BOX_PLUGIN_ID = 'box';
+export const BUILTIN_BOX_PLUGIN_ID = 'box';
 
-export const SAMPLE_BOX_PLUGIN_SOURCE = `export default {
+export const BUILTIN_BOX_PLUGIN_SOURCE = `export default {
   id: 'box',
   name: 'Box',
   version: '2.0.0',
   category: 'Primitives',
-  description: 'Parametric box primitive with native plane picker, 2D marquee footprint drag, 120 FPS preview, and 3-axis arrows.',
+  description: 'Parametric box primitive with native plane picker, 2D marquee footprint drag, smooth live preview, and 3-axis arrows.',
   inputs: [
     { id: 'plane', label: 'Plane', type: 'plane' },
     { id: 'corner', label: 'Corner', type: 'point', on: 'plane', footprint: { x: 'length', y: 'width' } },

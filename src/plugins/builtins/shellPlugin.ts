@@ -5,9 +5,9 @@
  *   1. Pick Faces (click one or more faces on a solid body to leave open)
  *   2. Thickness (live B-Rep shell preview + inward 3D thickness arrow)
  */
-export const SAMPLE_SHELL_PLUGIN_ID = 'shell';
+export const BUILTIN_SHELL_PLUGIN_ID = 'shell';
 
-export const SAMPLE_SHELL_PLUGIN_SOURCE = `export default {
+export const BUILTIN_SHELL_PLUGIN_SOURCE = `export default {
   id: 'shell',
   name: 'Shell',
   version: '2.4.0',

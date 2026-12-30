@@ -16,14 +16,16 @@ import { reversePipeSegments, totalPathLength } from '../solid/pathPick';
 import { applyPrimitiveBoolean } from '../solid/primitiveBoolean';
 import type { PrimitiveOperation } from '../solid/sphere';
 import { compilePluginSource } from './loader';
-import { SAMPLE_BOX_PLUGIN_ID, SAMPLE_BOX_PLUGIN_SOURCE } from './sampleBoxPlugin';
-import { SAMPLE_COIL_PLUGIN_ID, SAMPLE_COIL_PLUGIN_SOURCE } from './sampleCoilPlugin';
-import { SAMPLE_CYLINDER_PLUGIN_ID, SAMPLE_CYLINDER_PLUGIN_SOURCE } from './sampleCylinderPlugin';
-import { SAMPLE_PIPE_PLUGIN_ID, SAMPLE_PIPE_PLUGIN_SOURCE } from './samplePipePlugin';
-import { SAMPLE_SHELL_PLUGIN_ID, SAMPLE_SHELL_PLUGIN_SOURCE } from './sampleShellPlugin';
-import { SAMPLE_SPLIT_BODY_PLUGIN_ID, SAMPLE_SPLIT_BODY_PLUGIN_SOURCE } from './sampleSplitBodyPlugin';
-import { SAMPLE_SPHERE_PLUGIN_ID, SAMPLE_SPHERE_PLUGIN_SOURCE } from './sampleSpherePlugin';
-import { SAMPLE_TORUS_PLUGIN_ID, SAMPLE_TORUS_PLUGIN_SOURCE } from './sampleTorusPlugin';
+import { BUILTIN_BOX_PLUGIN_ID, BUILTIN_BOX_PLUGIN_SOURCE } from './builtins/boxPlugin';
+import { BUILTIN_COIL_PLUGIN_ID, BUILTIN_COIL_PLUGIN_SOURCE } from './builtins/coilPlugin';
+import { BUILTIN_CYLINDER_PLUGIN_ID, BUILTIN_CYLINDER_PLUGIN_SOURCE } from './builtins/cylinderPlugin';
+import { BUILTIN_MIRROR_PLUGIN_ID, BUILTIN_MIRROR_PLUGIN_SOURCE } from './builtins/mirrorPlugin';
+import { BUILTIN_PIPE_PLUGIN_ID, BUILTIN_PIPE_PLUGIN_SOURCE } from './builtins/pipePlugin';
+import { BUILTIN_SHELL_PLUGIN_ID, BUILTIN_SHELL_PLUGIN_SOURCE } from './builtins/shellPlugin';
+import { BUILTIN_SPLIT_BODY_PLUGIN_ID, BUILTIN_SPLIT_BODY_PLUGIN_SOURCE } from './builtins/splitBodyPlugin';
+import { BUILTIN_SPHERE_PLUGIN_ID, BUILTIN_SPHERE_PLUGIN_SOURCE } from './builtins/spherePlugin';
+import { BUILTIN_TORUS_PLUGIN_ID, BUILTIN_TORUS_PLUGIN_SOURCE } from './builtins/torusPlugin';
+import type { MirrorFaceRefSpec, MirrorPlaneSpec } from '../kernel/mirror';
 import { resolveSketchChains3d } from '../solid/splitBodyEval';
 import type {
   KernoPluginDef,
@@ -45,14 +47,15 @@ const workerPlugins = new Map<string, KernoPluginDef>();
 
 function ensureBuiltInWorkerPlugins(): void {
   const builtIns = [
-    { id: SAMPLE_BOX_PLUGIN_ID, source: SAMPLE_BOX_PLUGIN_SOURCE },
-    { id: SAMPLE_COIL_PLUGIN_ID, source: SAMPLE_COIL_PLUGIN_SOURCE },
-    { id: SAMPLE_CYLINDER_PLUGIN_ID, source: SAMPLE_CYLINDER_PLUGIN_SOURCE },
-    { id: SAMPLE_PIPE_PLUGIN_ID, source: SAMPLE_PIPE_PLUGIN_SOURCE },
-    { id: SAMPLE_SHELL_PLUGIN_ID, source: SAMPLE_SHELL_PLUGIN_SOURCE },
-    { id: SAMPLE_SPLIT_BODY_PLUGIN_ID, source: SAMPLE_SPLIT_BODY_PLUGIN_SOURCE },
-    { id: SAMPLE_SPHERE_PLUGIN_ID, source: SAMPLE_SPHERE_PLUGIN_SOURCE },
-    { id: SAMPLE_TORUS_PLUGIN_ID, source: SAMPLE_TORUS_PLUGIN_SOURCE },
+    { id: BUILTIN_BOX_PLUGIN_ID, source: BUILTIN_BOX_PLUGIN_SOURCE },
+    { id: BUILTIN_COIL_PLUGIN_ID, source: BUILTIN_COIL_PLUGIN_SOURCE },
+    { id: BUILTIN_CYLINDER_PLUGIN_ID, source: BUILTIN_CYLINDER_PLUGIN_SOURCE },
+    { id: BUILTIN_MIRROR_PLUGIN_ID, source: BUILTIN_MIRROR_PLUGIN_SOURCE },
+    { id: BUILTIN_PIPE_PLUGIN_ID, source: BUILTIN_PIPE_PLUGIN_SOURCE },
+    { id: BUILTIN_SHELL_PLUGIN_ID, source: BUILTIN_SHELL_PLUGIN_SOURCE },
+    { id: BUILTIN_SPLIT_BODY_PLUGIN_ID, source: BUILTIN_SPLIT_BODY_PLUGIN_SOURCE },
+    { id: BUILTIN_SPHERE_PLUGIN_ID, source: BUILTIN_SPHERE_PLUGIN_SOURCE },
+    { id: BUILTIN_TORUS_PLUGIN_ID, source: BUILTIN_TORUS_PLUGIN_SOURCE },
   ];
   for (const item of builtIns) {
     if (!workerPlugins.has(item.id)) {
@@ -149,7 +152,7 @@ function resolveFaceInputValue(
       : null;
 
   const stored = rawVal && typeof rawVal === 'object' ? (rawVal as Partial<PluginFaceValue>) : null;
-  if (faceRef) {
+  if (faceRef && faceRef.name) {
     const host = bodies.find((b) => b.bodyId === faceRef.body);
     if (host) {
       const resolved = resolveTopoRef(faceRef.name, faceRef.signature, faceRef.policy, host.nameTable);
@@ -181,13 +184,13 @@ function resolveFaceInputValue(
     }
   }
 
-  if (stored && stored.bodyId && stored.faceName) {
+  if (stored && stored.bodyId && (stored.faceName || Array.isArray(stored.origin))) {
     const normal = asVec3(stored.normal, [0, 0, 1]);
     const basis = orthonormalBasisFromNormal(normal);
     return {
       face: {
         bodyId: stored.bodyId,
-        faceName: stored.faceName,
+        faceName: stored.faceName ?? '',
         origin: asVec3(stored.origin, [0, 0, 0]),
         normal: basis.normal,
         x: asVec3(stored.x, basis.x),
@@ -198,7 +201,7 @@ function resolveFaceInputValue(
   return { face: null };
 }
 
-registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) => {
+registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, featureHistory) => {
   const pluginId = typeof feature.params.pluginId === 'string' ? feature.params.pluginId : '';
   const pluginName =
     typeof feature.params.pluginName === 'string' && feature.params.pluginName
@@ -207,7 +210,7 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) 
 
   const def =
     workerPlugins.get(pluginId) ??
-    (pluginId === 'sample-box' ? workerPlugins.get(SAMPLE_BOX_PLUGIN_ID) : undefined);
+    (pluginId === 'sample-box' ? workerPlugins.get(BUILTIN_BOX_PLUGIN_ID) : undefined);
   if (!def) {
     // Graceful missing-plugin fallback: keep existing geometry intact and surface a clear warning.
     return {
@@ -215,6 +218,12 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) 
       status: 'warning',
       statusMessage: `Plugin "${pluginName}" (${pluginId}) is not installed. Load it in Settings → Plugins to rebuild or edit.`,
     };
+  }
+
+  // Deferred Mesh Mode (like Mesh-mode Threads): stays a zero-lag Three.js mesh in the viewport
+  // without running heavy NURBS booleans during design edits.
+  if (feature.params.renderMode === 'mesh') {
+    return { kind: 'pass', status: 'ok' };
   }
 
   const rawValues =
@@ -300,6 +309,19 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) 
             y: typeof item === 'object' ? asVec3(item?.y, [0, 1, 0]) : [0, 1, 0],
           });
           if (!firstHostBodyId) firstHostBodyId = bid;
+        }
+        evaluatedInputs[inp.id] = out;
+        break;
+      }
+      case 'features': {
+        const rawList = Array.isArray(raw) ? raw : [];
+        const out: string[] = [];
+        const seen = new Set<string>();
+        for (const item of rawList) {
+          const fid = typeof item === 'string' ? item : '';
+          if (!fid || seen.has(fid)) continue;
+          seen.add(fid);
+          out.push(fid);
         }
         evaluatedInputs[inp.id] = out;
         break;
@@ -452,7 +474,7 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) 
           const rEntry = refList[fi];
           const fRef = rEntry && rEntry.kind === 'topo' ? (rEntry as TopoRef) : null;
           const stored = rawList[fi] ?? null;
-          if (fRef) {
+          if (fRef && fRef.name) {
             const host = bodies.find((b) => b.bodyId === fRef.body);
             if (host) {
               const res = resolveTopoRef(fRef.name, fRef.signature, fRef.policy, host.nameTable);
@@ -476,12 +498,12 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) 
               }
             }
           }
-          if (stored && stored.bodyId && stored.faceName) {
+          if (stored && stored.bodyId && (stored.faceName || Array.isArray(stored.origin))) {
             const normal = asVec3(stored.normal, [0, 0, 1]);
             const basis = orthonormalBasisFromNormal(normal);
             resolvedFaces.push({
               bodyId: stored.bodyId,
-              faceName: stored.faceName,
+              faceName: stored.faceName ?? '',
               origin: asVec3(stored.origin, [0, 0, 0]),
               normal: basis.normal,
               x: basis.x,
@@ -1010,6 +1032,135 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) 
           bodyId: piece.id,
           shape: registerShape({ shape: piece.shape, nameTable: piece.nameTable }),
           wasSplit: piece.wasSplit,
+        })),
+      };
+    },
+
+    mirrorSolid(targets, planeVal, options) {
+      if (!planeVal || typeof planeVal !== 'object') {
+        throw new Error('Select a mirror plane.');
+      }
+      let planeSpec: MirrorPlaneSpec;
+      if (planeVal.kind === 'datum') {
+        planeSpec = { kind: 'datum', datum: planeVal.datum ?? 'xy' };
+      } else if (planeVal.kind === 'construction' && planeVal.constructionId) {
+        planeSpec = {
+          kind: 'construction',
+          id: planeVal.constructionId,
+          origin: asVec3(planeVal.origin, [0, 0, 0]),
+          normal: asVec3(planeVal.normal, [0, 0, 1]),
+          xDir: asVec3(planeVal.x, [1, 0, 0]),
+        };
+      } else if (planeVal.kind === 'face' && planeVal.body) {
+        planeSpec = {
+          kind: 'face',
+          body: planeVal.body,
+          faceName: planeVal.faceName ?? '',
+          at: asVec3(planeVal.origin, [0, 0, 0]),
+          normal: asVec3(planeVal.normal, [0, 0, 1]),
+        };
+      } else {
+        planeSpec = {
+          kind: 'construction',
+          id: 'plugin_mirror_plane',
+          origin: asVec3(planeVal.origin, [0, 0, 0]),
+          normal: asVec3(planeVal.normal, [0, 0, 1]),
+        };
+      }
+
+      const operation = options?.operation === 'newBody' ? 'newBody' : 'join';
+      const allBodies = bodies.map((b) => ({ id: b.bodyId, shape: b.shape }));
+      const allBodyIds = bodies.map((b) => b.bodyId);
+
+      if (targets.type === 'faces') {
+        const faceList = Array.isArray(targets.faces) ? targets.faces : [];
+        if (faceList.length === 0) throw new Error('Select at least one face to mirror.');
+        const byBody = new Map<string, MirrorFaceRefSpec[]>();
+        for (const f of faceList) {
+          if (!f.bodyId) continue;
+          const list = byBody.get(f.bodyId) ?? [];
+          list.push({ faceName: f.faceName || '', at: asVec3(f.origin, [0, 0, 0]) });
+          byBody.set(f.bodyId, list);
+        }
+        const faceGroups = [...byBody.entries()].map(([bodyId, faces]) => ({ bodyId, faces }));
+        const res = adapter.mirrorFaces({
+          featureId: feature.id,
+          operation,
+          faceGroups,
+          allBodies,
+          plane: planeSpec,
+        });
+        const touchedSet = new Set(res.touched);
+        return {
+          operation: 'replaceBodies',
+          replacedTargetIds: allBodyIds,
+          outputBodies: res.bodies.map((b) => ({
+            bodyId: b.id,
+            shape: registerShape({ shape: b.shape, nameTable: b.nameTable }),
+            wasSplit: touchedSet.has(b.id),
+          })),
+        };
+      }
+
+      if (targets.type === 'features') {
+        const featIds = Array.isArray(targets.features) ? targets.features.filter(Boolean) : [];
+        if (featIds.length === 0) throw new Error('Select at least one feature to mirror.');
+        const featureDeltas = featIds.map((featId) => {
+          const snap = featureHistory?.get(featId);
+          if (!snap) {
+            throw new Error(`Feature '${featId}' history snapshot is not available to mirror.`);
+          }
+          return {
+            featureId: featId,
+            before: snap.before.map((b) => ({ id: b.bodyId, shape: b.shape })),
+            after: snap.after.map((b) => ({ id: b.bodyId, shape: b.shape })),
+            ...(snap.toolDeltas?.length ? { toolDeltas: snap.toolDeltas } : {}),
+          };
+        });
+        const res = adapter.mirrorFeatures({
+          featureId: feature.id,
+          operation,
+          featureDeltas,
+          allBodies,
+          plane: planeSpec,
+        });
+        const touchedSet = new Set(res.touched);
+        return {
+          operation: 'replaceBodies',
+          replacedTargetIds: allBodyIds,
+          outputBodies: res.bodies.map((b) => ({
+            bodyId: b.id,
+            shape: registerShape({ shape: b.shape, nameTable: b.nameTable }),
+            wasSplit: touchedSet.has(b.id),
+          })),
+        };
+      }
+
+      // Default: bodies mode (supports Join, New Body, and Split & Mirror Half!)
+      const bodyVals = Array.isArray(targets.bodies) ? targets.bodies : [];
+      const sourceIds = bodyVals.map((b) => b.bodyId).filter(Boolean);
+      const sources = sourceIds
+        .map((id) => bodies.find((b) => b.bodyId === id))
+        .filter((b): b is BuiltBody => Boolean(b))
+        .map((b) => ({ id: b.bodyId, shape: b.shape }));
+      if (sources.length === 0) throw new Error('Select at least one body to mirror.');
+
+      const res = adapter.mirrorBodies({
+        featureId: feature.id,
+        operation,
+        sources,
+        allBodies,
+        plane: planeSpec,
+        ...(options?.halfMode ? { halfMode: true, halfSide: options.halfSide === -1 ? -1 : 1 } : {}),
+      });
+      const touchedSet = new Set(res.touched);
+      return {
+        operation: 'replaceBodies',
+        replacedTargetIds: allBodyIds,
+        outputBodies: res.bodies.map((item) => ({
+          bodyId: item.id,
+          shape: registerShape({ shape: item.shape, nameTable: item.nameTable }),
+          wasSplit: touchedSet.has(item.id),
         })),
       };
     },

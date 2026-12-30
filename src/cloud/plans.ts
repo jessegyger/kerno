@@ -234,6 +234,10 @@ export interface PrintProfilesPreferenceSync {
   materials: Record<string, unknown>[];
 }
 
+export interface PluginsPreferenceSync {
+  records: Record<string, unknown>[];
+}
+
 export interface CloudPreferencesPayload {
   updatedAt: string;
   theme?: { mode: string; overrides: Record<string, string> };
@@ -247,6 +251,7 @@ export interface CloudPreferencesPayload {
   viewCube?: ViewCubePreferenceSync;
   designFolders?: DesignFoldersPreferenceSync;
   printProfiles?: PrintProfilesPreferenceSync;
+  plugins?: PluginsPreferenceSync;
   autoSyncAll?: boolean;
 }
 
@@ -264,6 +269,7 @@ export function preferenceSyncBody(prefs: CloudPreferencesPayload): {
   viewCube?: ViewCubePreferenceSync;
   designFolders?: DesignFoldersPreferenceSync;
   printProfiles?: PrintProfilesPreferenceSync;
+  plugins?: PluginsPreferenceSync;
   autoSyncAll?: boolean;
 } {
   const body: {
@@ -278,6 +284,7 @@ export function preferenceSyncBody(prefs: CloudPreferencesPayload): {
     viewCube?: ViewCubePreferenceSync;
     designFolders?: DesignFoldersPreferenceSync;
     printProfiles?: PrintProfilesPreferenceSync;
+    plugins?: PluginsPreferenceSync;
     autoSyncAll?: boolean;
   } = {
     theme: prefs.theme,
@@ -298,8 +305,43 @@ export function preferenceSyncBody(prefs: CloudPreferencesPayload): {
   if (df) body.designFolders = df;
   const pp = sanitizePrintProfilesPreference(prefs.printProfiles);
   if (pp) body.printProfiles = pp;
+  const pl = sanitizePluginsPreference(prefs.plugins);
+  if (pl) body.plugins = pl;
   if (typeof prefs.autoSyncAll === 'boolean') body.autoSyncAll = prefs.autoSyncAll;
   return body;
+}
+
+export function sanitizePluginsPreference(
+  incoming: PluginsPreferenceSync | undefined,
+): PluginsPreferenceSync | undefined {
+  if (!incoming || typeof incoming !== 'object' || !Array.isArray(incoming.records)) {
+    return undefined;
+  }
+  const out: Record<string, unknown>[] = [];
+  const seen = new Set<string>();
+  for (const raw of incoming.records.slice(0, 100)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const rec = raw as Record<string, unknown>;
+    if (typeof rec.id !== 'string' || !rec.id.trim() || seen.has(rec.id)) continue;
+    if (typeof rec.source !== 'string' || rec.source.length === 0 || rec.source.length > 200_000) continue;
+    seen.add(rec.id);
+    out.push({
+      id: rec.id.trim().slice(0, 80),
+      name: typeof rec.name === 'string' ? rec.name.slice(0, 120) : rec.id.trim().slice(0, 80),
+      version: typeof rec.version === 'string' ? rec.version.slice(0, 32) : '1.0.0',
+      category: typeof rec.category === 'string' ? rec.category.slice(0, 40) : 'Plugins',
+      ...(typeof rec.color === 'string' ? { color: rec.color.slice(0, 24) } : {}),
+      ...(typeof rec.iconSvg === 'string' && rec.iconSvg.length <= 32_000 ? { iconSvg: rec.iconSvg } : {}),
+      description: typeof rec.description === 'string' ? rec.description.slice(0, 400) : '',
+      enabled: rec.enabled !== false,
+      builtIn: Boolean(rec.builtIn),
+      fileName: typeof rec.fileName === 'string' ? rec.fileName.slice(0, 120) : `${rec.id.trim()}.plugin.js`,
+      source: rec.source,
+      updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : new Date().toISOString(),
+    });
+  }
+  if (out.length === 0) return undefined;
+  return { records: out };
 }
 
 export function sanitizePrintProfilesPreference(

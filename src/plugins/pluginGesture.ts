@@ -17,7 +17,7 @@ import { closestRatioOnPipePath, pickPipePathUnderPointer } from '../solid/pathP
 import { pickBestPlaneUnderPointer, rayPointOnPlane, screenAlong } from '../solid/primitivePick';
 import { getPrimitiveSnapIndicator, pickPrimitiveTangentCurveOnPlane } from '../solid/primitiveSnap';
 import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
-import { arrowUnderPointer, dragDistance } from '../viewport/pointerMath';
+import { arrowUnderPointer, dragDistance, faceFromHit } from '../viewport/pointerMath';
 import {
   activePluginGizmoFrame,
   activePluginPlane,
@@ -193,31 +193,33 @@ function pickAnySolidFaceUnderPointer(host: ToolGestureHost): {
   normal: [number, number, number];
   x: [number, number, number];
   y: [number, number, number];
+  faceRef?: import('../core/naming/topoRef').TopoRef;
 } | null {
   if (!host.solidGroup) return null;
   const hits = host.raycaster.intersectObjects(host.solidGroup.children, true);
   const clipPlanes = host.clipPlanes ?? [];
   for (const hit of hits) {
     if (!(hit.object instanceof THREE.Mesh)) continue;
-    const bodyId = hit.object.userData?.bodyId as string | undefined;
-    const faceName = hit.object.userData?.faceName as string | undefined;
-    if (!bodyId || !faceName) continue;
     if (clipPlanes.some((p) => p.distanceToPoint(hit.point) < -1e-4)) continue;
-    const nVec = hit.face
-      ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize()
-      : new THREE.Vector3(0, 0, 1);
+    // Use `faceFromHit` so unnamed faces (empty `faceName` with a valid `pickToken`)
+    // and batched large solids (>250 faces) are always pickable and never skipped.
+    const picked = faceFromHit(hit);
+    if (!picked) continue;
+    const nVec = new THREE.Vector3(...picked.normal).normalize();
     const refUp = Math.abs(nVec.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
     const xVec = new THREE.Vector3().crossVectors(refUp, nVec).normalize();
     const yVec = new THREE.Vector3().crossVectors(nVec, xVec).normalize();
-    const pickKey = (hit.object.userData?.pickToken as string | undefined) || faceName;
+    const pickKey = picked.pickToken || picked.faceName;
+    if (!pickKey) continue;
     return {
       pickKey,
-      bodyId,
-      faceName,
-      origin: [hit.point.x, hit.point.y, hit.point.z],
+      bodyId: picked.bodyId,
+      faceName: picked.faceName,
+      origin: picked.origin,
       normal: [nVec.x, nVec.y, nVec.z],
       x: [xVec.x, xVec.y, xVec.z],
       y: [yVec.x, yVec.y, yVec.z],
+      faceRef: picked.ref,
     };
   }
   return null;
@@ -565,6 +567,15 @@ export const pluginGesture: ToolGesture = {
       return true;
     }
 
+    if (state.pickMode?.kind === 'features') {
+      const hit = pickAnySolidFaceUnderPointer(host);
+      const ownerFeat = hit?.faceName && hit.faceName.includes('/') ? hit.faceName.split('/')[0]! : null;
+      state.setHoverFeatureId(ownerFeat);
+      host.hoverFace?.(null);
+      host.setCursor(ownerFeat ? 'pointer' : 'crosshair');
+      return true;
+    }
+
     if (state.pickMode?.kind === 'face' || state.pickMode?.kind === 'faces') {
       const hit = pickAnySolidFaceUnderPointer(host);
       if (hit) {
@@ -598,6 +609,34 @@ export const pluginGesture: ToolGesture = {
       return true;
     }
 
+    // For plugins with a visible `faces` input (like Shell / Mirror in Faces mode), hovering any solid face
+    // in ready mode highlights it to toggle (even when the plugin has no 3D arrows!).
+    const hasFacesInput = def.inputs.some((i) => i.type === 'faces' && isPluginInputVisible(i, state.values));
+    if (state.pickMode === null && hasFacesInput) {
+      const faceHit = pickAnySolidFaceUnderPointer(host);
+      if (faceHit) {
+        host.hoverFace?.(faceHit.pickKey);
+        host.setCursor('pointer');
+        return true;
+      }
+      host.hoverFace?.(null);
+      host.setCursor('default');
+      return true;
+    }
+
+    // For plugins with a visible `features` input (like Mirror in Features mode), hovering any solid face
+    // in ready mode highlights its owning feature!
+    const hasFeaturesInput = def.inputs.some((i) => i.type === 'features' && isPluginInputVisible(i, state.values));
+    if (state.pickMode === null && hasFeaturesInput) {
+      const faceHit = pickAnySolidFaceUnderPointer(host);
+      const ownerFeat =
+        faceHit?.faceName && faceHit.faceName.includes('/') ? faceHit.faceName.split('/')[0]! : null;
+      state.setHoverFeatureId(ownerFeat);
+      host.hoverFace?.(null);
+      host.setCursor(ownerFeat ? 'pointer' : 'default');
+      return true;
+    }
+
     const arrows = host.pluginArrows ?? [];
     if (arrows.length > 0) {
       const hit = arrowUnderPointer(host.raycaster, arrows, host.camera, host.pickHeight);
@@ -607,17 +646,7 @@ export const pluginGesture: ToolGesture = {
         host.setCursor('grab');
         return true;
       }
-      // For plugins with a visible `faces` input (like Shell in Faces mode), hovering any solid face in size mode highlights it to toggle.
-      const hasFacesInput = def.inputs.some((i) => i.type === 'faces' && isPluginInputVisible(i, state.values));
-      if (state.pickMode === null && hasFacesInput) {
-        const faceHit = pickAnySolidFaceUnderPointer(host);
-        if (faceHit) {
-          host.hoverFace?.(faceHit.pickKey);
-          host.setCursor('pointer');
-          return true;
-        }
-        host.hoverFace?.(null);
-      } else if (state.pickMode === null && state.activeGizmoInputId) {
+      if (state.pickMode === null && state.activeGizmoInputId) {
         // In size mode, hovering a solid face highlights it for click-to-snap distance!
         const faceHit = pickBestPlaneUnderPointer(host);
         if (faceHit && faceHit.hover.kind === 'face') {
@@ -658,6 +687,21 @@ export const pluginGesture: ToolGesture = {
       }
       return true;
     }
+    const featuresInput = def.inputs.find((i) => i.type === 'features' && isPluginInputVisible(i, state.values));
+    if (
+      (state.pickMode === null && featuresInput) ||
+      state.pickMode?.kind === 'features'
+    ) {
+      const targetInputId =
+        state.pickMode?.kind === 'features' ? state.pickMode.inputId : featuresInput!.id;
+      const hit = pickAnySolidFaceUnderPointer(host);
+      const ownerFeat = hit?.faceName && hit.faceName.includes('/') ? hit.faceName.split('/')[0]! : null;
+      if (ownerFeat) {
+        state.toggleFeature(targetInputId, ownerFeat);
+        return true;
+      }
+      if (state.pickMode?.kind === 'features') return true;
+    }
 
     // For plugins with a visible `faces` input (like Shell in Faces mode), clicking a solid face in size mode
     // toggles that face in/out of the selection (so you can keep clicking faces to open/close!).
@@ -678,14 +722,15 @@ export const pluginGesture: ToolGesture = {
       if (hit) {
         const { bodyId, faceName, origin, normal, x, y } = hit;
         const solid = (host.solids ?? []).find((s) => s.bodyId === bodyId);
-        const sig = solid?.nameTable?.faces.get(faceName)?.signature;
+        const sig = faceName ? solid?.nameTable?.faces.get(faceName)?.signature : undefined;
         const faceRef =
           bodyId && faceName
             ? completeTopoRef({ kind: 'topo', body: bodyId, name: faceName, signature: sig, policy: 'best' })
-            : undefined;
+            : hit.faceRef;
         const picked: PluginFaceValue = {
           bodyId,
           faceName,
+          pickToken: hit.pickKey,
           origin,
           normal,
           x,
@@ -914,14 +959,15 @@ export const pluginGesture: ToolGesture = {
       const bodyId = plane.body ?? '';
       const faceName = plane.faceName ?? '';
       const solid = host.solids.find((s) => s.bodyId === bodyId);
-      const sig = solid?.nameTable?.faces.get(faceName)?.signature;
+      const sig = faceName ? solid?.nameTable?.faces.get(faceName)?.signature : undefined;
       const faceRef =
         bodyId && faceName
           ? completeTopoRef({ kind: 'topo', body: bodyId, name: faceName, signature: sig, policy: 'best' })
-          : undefined;
+          : hit.faceRef ?? undefined;
       const picked: PluginFaceValue = {
         bodyId,
         faceName,
+        pickToken: hit.hover.key,
         origin: plane.origin,
         normal: plane.normal,
         x: plane.x,

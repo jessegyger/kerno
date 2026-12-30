@@ -6,12 +6,15 @@ import { regenerateDocument } from '../kernel/regen';
 import '../kernel/features';
 import './command';
 import { compilePluginSource } from './loader';
+import { tryBuildFastPluginPreview } from './fastPreview';
 import { registerWorkerPluginDef, unregisterWorkerPluginDef } from './pluginEval';
+import './registry';
+import { usePluginToolStore } from './session';
 import {
   NEW_PLUGIN_TEMPLATE_SOURCE,
-  SAMPLE_BOX_PLUGIN_ID,
-  SAMPLE_BOX_PLUGIN_SOURCE,
-} from './sampleBoxPlugin';
+  BUILTIN_BOX_PLUGIN_ID,
+  BUILTIN_BOX_PLUGIN_SOURCE,
+} from './builtins/boxPlugin';
 
 let adapter: SMLibKernelAdapter;
 
@@ -22,8 +25,8 @@ beforeAll(async () => {
 
 describe('Plugin loader & sandbox', () => {
   it('compiles export default, module.exports, and definePlugin styles', () => {
-    const def1 = compilePluginSource(SAMPLE_BOX_PLUGIN_SOURCE);
-    expect(def1.id).toBe(SAMPLE_BOX_PLUGIN_ID);
+    const def1 = compilePluginSource(BUILTIN_BOX_PLUGIN_SOURCE);
+    expect(def1.id).toBe(BUILTIN_BOX_PLUGIN_ID);
     expect(def1.name).toBe('Box');
     expect(def1.inputs.length).toBeGreaterThan(0);
 
@@ -93,7 +96,7 @@ describe('Declarative plugin kernel evaluation', () => {
       type: 'plugin.feature',
       version: 1,
       params: {
-        pluginId: SAMPLE_BOX_PLUGIN_ID,
+        pluginId: BUILTIN_BOX_PLUGIN_ID,
         pluginName: 'Plugin Box',
         values: {
           plane: {
@@ -163,7 +166,7 @@ describe('Declarative plugin kernel evaluation', () => {
       type: 'plugin.feature',
       version: 1,
       params: {
-        pluginId: SAMPLE_BOX_PLUGIN_ID,
+        pluginId: BUILTIN_BOX_PLUGIN_ID,
         pluginName: 'Plugin Box',
         values: {
           plane: {
@@ -216,7 +219,7 @@ describe('Declarative plugin kernel evaluation', () => {
       type: 'plugin.feature',
       version: 1,
       params: {
-        pluginId: SAMPLE_BOX_PLUGIN_ID,
+        pluginId: BUILTIN_BOX_PLUGIN_ID,
         pluginName: 'Plugin Box',
         values: {
           plane: xyPlane,
@@ -233,7 +236,7 @@ describe('Declarative plugin kernel evaluation', () => {
       type: 'plugin.feature',
       version: 1,
       params: {
-        pluginId: SAMPLE_BOX_PLUGIN_ID,
+        pluginId: BUILTIN_BOX_PLUGIN_ID,
         pluginName: 'Plugin Box',
         values: {
           plane: xyPlane,
@@ -290,7 +293,7 @@ describe('Declarative plugin kernel evaluation', () => {
       type: 'plugin.feature',
       version: 1,
       params: {
-        pluginId: SAMPLE_BOX_PLUGIN_ID,
+        pluginId: BUILTIN_BOX_PLUGIN_ID,
         pluginName: 'Plugin Box',
         values: {
           plane: xyPlane,
@@ -318,7 +321,7 @@ describe('Declarative plugin kernel evaluation', () => {
       type: 'plugin.feature',
       version: 1,
       params: {
-        pluginId: SAMPLE_BOX_PLUGIN_ID,
+        pluginId: BUILTIN_BOX_PLUGIN_ID,
         pluginName: 'Plugin Box',
         values: {
           plane: {
@@ -390,7 +393,7 @@ describe('Declarative plugin kernel evaluation', () => {
       type: 'plugin.feature',
       version: 1,
       params: {
-        pluginId: SAMPLE_BOX_PLUGIN_ID,
+        pluginId: BUILTIN_BOX_PLUGIN_ID,
         pluginName: 'Plugin Box',
         values: {
           plane: xyPlane,
@@ -407,7 +410,7 @@ describe('Declarative plugin kernel evaluation', () => {
       type: 'plugin.feature',
       version: 1,
       params: {
-        pluginId: SAMPLE_BOX_PLUGIN_ID,
+        pluginId: BUILTIN_BOX_PLUGIN_ID,
         pluginName: 'Plugin Box',
         values: {
           plane: { ...xyPlane, origin: [0, 0, cutZ] },
@@ -427,7 +430,7 @@ describe('Declarative plugin kernel evaluation', () => {
       type: 'plugin.feature',
       version: 1,
       params: {
-        pluginId: SAMPLE_BOX_PLUGIN_ID,
+        pluginId: BUILTIN_BOX_PLUGIN_ID,
         pluginName: 'Plugin Box',
         values: {
           plane: { ...xyPlane, kind: 'face', body: hostBodyId, origin: [0, 0, cutZ] },
@@ -473,7 +476,7 @@ describe('Declarative plugin kernel evaluation', () => {
       type: 'plugin.feature',
       version: 1,
       params: {
-        pluginId: SAMPLE_BOX_PLUGIN_ID,
+        pluginId: BUILTIN_BOX_PLUGIN_ID,
         pluginName: 'Box',
         values: {
           plane: xyPlane,
@@ -490,7 +493,7 @@ describe('Declarative plugin kernel evaluation', () => {
       type: 'plugin.feature',
       version: 1,
       params: {
-        pluginId: SAMPLE_BOX_PLUGIN_ID,
+        pluginId: BUILTIN_BOX_PLUGIN_ID,
         pluginName: 'Box',
         values: {
           plane: { ...xyPlane, origin: [x1, y1, totalH], x: [0, -1, 0], y: [1, 0, 0] },
@@ -514,7 +517,7 @@ describe('Declarative plugin kernel evaluation', () => {
       type: 'plugin.feature',
       version: 1,
       params: {
-        pluginId: SAMPLE_BOX_PLUGIN_ID,
+        pluginId: BUILTIN_BOX_PLUGIN_ID,
         pluginName: 'Box',
         values: {
           plane: {
@@ -539,5 +542,238 @@ describe('Declarative plugin kernel evaluation', () => {
     expect(res.features[2]?.status).toBe('ok');
     expect(res.solids).toHaveLength(1);
     expect(res.solids[0]!.faces.length).toBe(6);
+  });
+
+  it('builds smooth main-thread mesh previews for api.extrude gears and multi-part fuse/cut/rotate plugins', () => {
+    const extrudeGear = compilePluginSource(`export default {
+      id: 'test-extrude-gear',
+      name: 'Extrude Gear',
+      inputs: [
+        { id: 'plane', label: 'Plane', type: 'plane' },
+        { id: 'center', label: 'Center', type: 'point', on: 'plane' },
+        { id: 'teeth', label: 'Teeth', type: 'number', default: 24, integer: true },
+        { id: 'thickness', label: 'Thickness', type: 'length', default: '8' },
+      ],
+      build(inputs, api) {
+        const pts = [];
+        const n = inputs.teeth * 4;
+        for (let i = 0; i < n; i++) {
+          const a = (i / n) * Math.PI * 2;
+          const r = (i % 4 === 1 || i % 4 === 2) ? 24 : 20;
+          pts.push([Math.cos(a) * r, Math.sin(a) * r]);
+        }
+        const bore = [];
+        for (let i = 0; i < 24; i++) {
+          const a = (i / 24) * Math.PI * 2;
+          bore.push([Math.cos(a) * 5, Math.sin(a) * 5]);
+        }
+        return api.extrude(pts, inputs.thickness, {
+          origin: inputs.center.point,
+          x: inputs.plane.x,
+          y: inputs.plane.y,
+          normal: inputs.plane.normal,
+          holes: [bore],
+        });
+      },
+    };`);
+
+    const fuseCutGear = compilePluginSource(`export default {
+      id: 'test-fuse-gear',
+      name: 'Fuse Gear',
+      inputs: [
+        { id: 'plane', label: 'Plane', type: 'plane' },
+        { id: 'center', label: 'Center', type: 'point', on: 'plane' },
+        { id: 'teeth', label: 'Teeth', type: 'number', default: 24, integer: true },
+      ],
+      build(inputs, api) {
+        let body = api.cylinder(40, 8, { center: [0, 0, 4] });
+        const baseTooth = api.box(6, 4, 8, { center: [21, 0, 4] });
+        for (let i = 0; i < inputs.teeth; i++) {
+          const t = api.rotate(baseTooth, [0, 0, (360 / inputs.teeth) * i], [0, 0, 4]);
+          body = api.fuse(body, t);
+        }
+        const bore = api.cylinder(10, 12, { center: [0, 0, 4] });
+        return api.cut(body, bore);
+      },
+    };`);
+
+    const doc = createNewDocument('FastMeshPreviewTest');
+    const values = {
+      plane: { kind: 'datum', datum: 'xy', origin: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], normal: [0, 0, 1] },
+      center: { point: [0, 0, 0], uv: [0, 0] },
+      teeth: 24,
+      thickness: '8',
+    };
+
+    const t0 = performance.now();
+    const extScene = tryBuildFastPluginPreview(extrudeGear, values, doc);
+    const extMs = performance.now() - t0;
+    expect(extScene).not.toBeNull();
+    expect(extScene!.primitive.kind).toBe('mesh');
+    if (extScene!.primitive.kind === 'mesh') {
+      expect(extScene!.primitive.solids.length).toBe(1);
+      expect(extScene!.primitive.bbox.max[2] - extScene!.primitive.bbox.min[2]).toBeCloseTo(8, 1);
+      for (const g of extScene!.primitive.solids) g.dispose();
+    }
+    expect(extMs).toBeLessThan(150);
+
+    const t1 = performance.now();
+    const fuseScene = tryBuildFastPluginPreview(fuseCutGear, values, doc);
+    const fuseMs = performance.now() - t1;
+    expect(fuseScene).not.toBeNull();
+    expect(fuseScene!.primitive.kind).toBe('mesh');
+    if (fuseScene!.primitive.kind === 'mesh') {
+      expect(fuseScene!.primitive.solids.length).toBe(25); // 1 hub + 24 teeth
+      expect(fuseScene!.primitive.cutters.length).toBe(1); // 1 bore cutter
+      for (const g of fuseScene!.primitive.solids) g.dispose();
+      for (const g of fuseScene!.primitive.cutters) g.dispose();
+    }
+    expect(fuseMs).toBeLessThan(150);
+  });
+
+  it('supports picking and mirroring unnamed faces (empty faceName with pickToken) in Mirror Faces mode without premature auto-advance', () => {
+    // 1. Verify session stays in multi-face picking mode after selecting face #1 when Plane is not picked yet
+    usePluginToolStore.getState().open('mirror');
+    usePluginToolStore.getState().setValue('type', 'faces');
+    expect(usePluginToolStore.getState().pickMode).toEqual({
+      kind: 'faces',
+      inputId: 'faces',
+      sameBody: undefined,
+    });
+
+    const unnamedFaceA = {
+      bodyId: 'body_main',
+      faceName: '',
+      pickToken: 'session:body_main:0',
+      origin: [-20, 0, 15] as [number, number, number],
+      normal: [-1, 0, 0] as [number, number, number],
+      x: [0, 1, 0] as [number, number, number],
+      y: [0, 0, 1] as [number, number, number],
+    };
+    const unnamedFaceB = {
+      bodyId: 'body_main',
+      faceName: '',
+      pickToken: 'session:body_main:1',
+      origin: [-15, -5, 15] as [number, number, number],
+      normal: [0, -1, 0] as [number, number, number],
+      x: [1, 0, 0] as [number, number, number],
+      y: [0, 0, 1] as [number, number, number],
+    };
+
+    usePluginToolStore.getState().toggleFace('faces', unnamedFaceA);
+    // Must stay in 'faces' pickMode so user can click face #2, #3, ... before picking Plane!
+    expect(usePluginToolStore.getState().pickMode?.kind).toBe('faces');
+    usePluginToolStore.getState().toggleFace('faces', unnamedFaceB);
+    expect((usePluginToolStore.getState().values.faces as unknown[]).length).toBe(2);
+    usePluginToolStore.getState().close();
+
+    // 2. Verify kernel evaluator mirrors unnamed faces (faceName: '') resolved by `origin` / `at`
+    let doc = createNewDocument('MirrorUnnamedFaces');
+    doc = {
+      ...doc,
+      features: [
+        {
+          id: 'feat_base',
+          type: 'plugin.feature',
+          typeVersion: 1,
+          name: 'Base',
+          suppressed: false,
+          params: {
+            pluginId: BUILTIN_BOX_PLUGIN_ID,
+            pluginVersion: '2.0.0',
+            pluginName: 'Box',
+            values: {
+              plane: { kind: 'datum', datum: 'xy', origin: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], normal: [0, 0, 1] },
+              corner: { point: [-30, -15, 0], uv: [-30, -15] },
+              length: { expr: '60', unit: 'length' },
+              width: { expr: '30', unit: 'length' },
+              height: { expr: '10', unit: 'length' },
+              operation: 'new_body',
+            },
+          },
+          refs: {},
+          status: 'ok',
+        },
+        {
+          id: 'feat_boss',
+          type: 'plugin.feature',
+          typeVersion: 1,
+          name: 'Boss',
+          suppressed: false,
+          params: {
+            pluginId: BUILTIN_BOX_PLUGIN_ID,
+            pluginVersion: '2.0.0',
+            pluginName: 'Box',
+            values: {
+              plane: { kind: 'datum', datum: 'xy', origin: [0, 0, 9], x: [1, 0, 0], y: [0, 1, 0], normal: [0, 0, 1] },
+              corner: { point: [-25, -5, 9], uv: [-25, -5] },
+              length: { expr: '10', unit: 'length' },
+              width: { expr: '10', unit: 'length' },
+              height: { expr: '11', unit: 'length' },
+              operation: 'join',
+            },
+          },
+          refs: {},
+          status: 'ok',
+        },
+      ],
+    };
+    const before = regenerateDocument(doc, adapter);
+    expect(before.solids).toHaveLength(1);
+    const bodyId = before.solids[0]!.bodyId;
+    const beforeVol = before.solids[0]!.volume ?? 0;
+
+    // Reference all 5 exposed faces of the boss with EMPTY faceName ('') to simulate unnamed faces
+    const bossFaces = [
+      [-25, 0, 15],
+      [-15, 0, 15],
+      [-20, -5, 15],
+      [-20, 5, 15],
+      [-20, 0, 20],
+    ].map((pt, i) => ({
+      bodyId,
+      faceName: '',
+      pickToken: `session:${bodyId}:unnamed_${i}`,
+      origin: pt as [number, number, number],
+      normal: [0, 0, 1] as [number, number, number],
+      x: [1, 0, 0] as [number, number, number],
+      y: [0, 1, 0] as [number, number, number],
+    }));
+
+    const docWithMirror = {
+      ...doc,
+      features: [
+        ...doc.features,
+        {
+          id: 'feat_mirror_unnamed',
+          type: 'plugin.feature',
+          typeVersion: 1,
+          name: 'Mirror Unnamed',
+          suppressed: false,
+          params: {
+            pluginId: 'mirror',
+            pluginVersion: '1.1.0',
+            pluginName: 'Mirror',
+            values: {
+              type: 'faces',
+              bodies: [],
+              faces: bossFaces,
+              features: [],
+              plane: { kind: 'datum', datum: 'yz', origin: [0, 0, 0], x: [0, 1, 0], y: [0, 0, 1], normal: [1, 0, 0] },
+              halfMode: false,
+              halfSide: '1',
+              operation: 'join',
+            },
+          },
+          refs: {},
+          status: 'ok' as const,
+        },
+      ],
+    };
+    const after = regenerateDocument(docWithMirror, adapter);
+    const mf = after.features.find((f) => f.id === 'feat_mirror_unnamed');
+    expect(mf?.status).toBe('ok');
+    expect(after.solids).toHaveLength(1);
+    expect(after.solids[0]!.volume ?? 0).toBeGreaterThan(beforeVol + 900);
   });
 });

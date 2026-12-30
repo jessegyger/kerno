@@ -21,6 +21,7 @@ const VALID_INPUT_TYPES = new Set([
   'faces',
   'body',
   'bodies',
+  'features',
   'plane',
   'point',
   'path',
@@ -128,6 +129,8 @@ export function validatePluginDef(raw: unknown): KernoPluginDef {
         ? obj.color.trim()
         : undefined,
     livePreview: typeof obj.livePreview === 'boolean' ? obj.livePreview : undefined,
+    meshMode:
+      obj.meshMode === 'optional' || obj.meshMode === 'default' ? obj.meshMode : undefined,
     inputs,
     build: obj.build as KernoPluginDef['build'],
   };
@@ -199,6 +202,7 @@ export function defaultPluginInputValues(def: KernoPluginDef): Record<string, un
         break;
       case 'faces':
       case 'bodies':
+      case 'features':
         out[inp.id] = [];
         break;
     }

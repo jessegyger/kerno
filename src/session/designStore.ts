@@ -88,6 +88,7 @@ import { registerSidecarsPersistedHandler, useKernelStore } from '../kernel/clie
 import { computeDocumentRecipeHash } from './meshCache';
 import { loadDisplayPicture } from './displayPicture';
 import { registerCloudHostBridge, useCloudStore } from '../cloud/cloudStore';
+import { usePluginStore } from '../plugins/registry';
 import type { CloudPreferencesPayload } from '../cloud/plans';
 import { localCopyDocumentJson } from '../cloud/localCopy';
 import { toast } from '../ui/Toast';
@@ -1980,6 +1981,9 @@ function registerDesignCloudBridge(): void {
           printers: usePrintProfileStore.getState().printers as unknown as Record<string, unknown>[],
           materials: usePrintProfileStore.getState().materials as unknown as Record<string, unknown>[],
         },
+        plugins: {
+          records: usePluginStore.getState().exportCloudPlugins(),
+        },
         autoSyncAll: useCloudStore.getState().autoSyncAll,
       };
     },
@@ -2024,6 +2028,9 @@ function registerDesignCloudBridge(): void {
       }
       if (prefs.printProfiles && typeof prefs.printProfiles === 'object') {
         usePrintProfileStore.getState().applyCloudLibrary(prefs.printProfiles);
+      }
+      if (prefs.plugins && typeof prefs.plugins === 'object') {
+        usePluginStore.getState().applyCloudPlugins(prefs.plugins);
       }
       if (typeof prefs.autoSyncAll === 'boolean') {
         useCloudStore.setState({ autoSyncAll: prefs.autoSyncAll });
@@ -2224,6 +2231,9 @@ export function readBackupPreferences(): Record<string, unknown> {
     workspace: useToolbarStore.getState().exportWorkspaceProfile(),
     savedAppearanceColors: useAppearanceStore.getState().savedColors,
     viewCube: settings.viewCube,
+    plugins: {
+      records: usePluginStore.getState().exportCloudPlugins(),
+    },
   };
 }
 
@@ -2271,5 +2281,8 @@ export function applyBackupPreferences(raw: Record<string, unknown>): void {
   }
   if (prefs.viewCube) {
     useSettingsStore.getState().applyViewCube(prefs.viewCube);
+  }
+  if (prefs.plugins && typeof prefs.plugins === 'object') {
+    usePluginStore.getState().applyCloudPlugins(prefs.plugins);
   }
 }

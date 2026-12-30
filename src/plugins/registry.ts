@@ -7,18 +7,20 @@
  */
 import React from 'react';
 import { create } from 'zustand';
+import { useCloudStore } from '../cloud/cloudStore';
 import { useKernelStore } from '../kernel/client';
 import { geometryOwnedBy, registerSketchTool, unregisterSketchTool } from '../sketch/registry';
 import { compilePluginSource } from './loader';
 import { pluginGesture } from './pluginGesture';
-import { SAMPLE_BOX_PLUGIN_ID, SAMPLE_BOX_PLUGIN_SOURCE } from './sampleBoxPlugin';
-import { SAMPLE_COIL_PLUGIN_ID, SAMPLE_COIL_PLUGIN_SOURCE } from './sampleCoilPlugin';
-import { SAMPLE_CYLINDER_PLUGIN_ID, SAMPLE_CYLINDER_PLUGIN_SOURCE } from './sampleCylinderPlugin';
-import { SAMPLE_PIPE_PLUGIN_ID, SAMPLE_PIPE_PLUGIN_SOURCE } from './samplePipePlugin';
-import { SAMPLE_SHELL_PLUGIN_ID, SAMPLE_SHELL_PLUGIN_SOURCE } from './sampleShellPlugin';
-import { SAMPLE_SPLIT_BODY_PLUGIN_ID, SAMPLE_SPLIT_BODY_PLUGIN_SOURCE } from './sampleSplitBodyPlugin';
-import { SAMPLE_SPHERE_PLUGIN_ID, SAMPLE_SPHERE_PLUGIN_SOURCE } from './sampleSpherePlugin';
-import { SAMPLE_TORUS_PLUGIN_ID, SAMPLE_TORUS_PLUGIN_SOURCE } from './sampleTorusPlugin';
+import { BUILTIN_BOX_PLUGIN_ID, BUILTIN_BOX_PLUGIN_SOURCE } from './builtins/boxPlugin';
+import { BUILTIN_COIL_PLUGIN_ID, BUILTIN_COIL_PLUGIN_SOURCE } from './builtins/coilPlugin';
+import { BUILTIN_CYLINDER_PLUGIN_ID, BUILTIN_CYLINDER_PLUGIN_SOURCE } from './builtins/cylinderPlugin';
+import { BUILTIN_MIRROR_PLUGIN_ID, BUILTIN_MIRROR_PLUGIN_SOURCE } from './builtins/mirrorPlugin';
+import { BUILTIN_PIPE_PLUGIN_ID, BUILTIN_PIPE_PLUGIN_SOURCE } from './builtins/pipePlugin';
+import { BUILTIN_SHELL_PLUGIN_ID, BUILTIN_SHELL_PLUGIN_SOURCE } from './builtins/shellPlugin';
+import { BUILTIN_SPLIT_BODY_PLUGIN_ID, BUILTIN_SPLIT_BODY_PLUGIN_SOURCE } from './builtins/splitBodyPlugin';
+import { BUILTIN_SPHERE_PLUGIN_ID, BUILTIN_SPHERE_PLUGIN_SOURCE } from './builtins/spherePlugin';
+import { BUILTIN_TORUS_PLUGIN_ID, BUILTIN_TORUS_PLUGIN_SOURCE } from './builtins/torusPlugin';
 import { setPluginDefLookup, usePluginToolStore } from './session';
 import { loadStoredPlugins, saveStoredPlugins } from './storage';
 import type { KernoPluginDef, StoredPluginRecord } from './types';
@@ -241,14 +243,15 @@ function SplitBodyPluginIcon() {
 }
 
 const BUILTIN_PRIMITIVE_IDS = new Set([
-  SAMPLE_BOX_PLUGIN_ID,
-  SAMPLE_COIL_PLUGIN_ID,
-  SAMPLE_CYLINDER_PLUGIN_ID,
-  SAMPLE_PIPE_PLUGIN_ID,
-  SAMPLE_SHELL_PLUGIN_ID,
-  SAMPLE_SPLIT_BODY_PLUGIN_ID,
-  SAMPLE_SPHERE_PLUGIN_ID,
-  SAMPLE_TORUS_PLUGIN_ID,
+  BUILTIN_BOX_PLUGIN_ID,
+  BUILTIN_COIL_PLUGIN_ID,
+  BUILTIN_CYLINDER_PLUGIN_ID,
+  BUILTIN_MIRROR_PLUGIN_ID,
+  BUILTIN_PIPE_PLUGIN_ID,
+  BUILTIN_SHELL_PLUGIN_ID,
+  BUILTIN_SPLIT_BODY_PLUGIN_ID,
+  BUILTIN_SPHERE_PLUGIN_ID,
+  BUILTIN_TORUS_PLUGIN_ID,
 ]);
 
 const compiledById = new Map<string, KernoPluginDef>();
@@ -257,56 +260,64 @@ const registeredToolIds = new Set<string>();
 function toolIdForPlugin(pluginId: string): string {
   // Built-in core plugins keep their canonical tool IDs so toolbars, shortcuts,
   // and `S`-menu entries work seamlessly with zero duplication.
-  if (pluginId === SAMPLE_SPLIT_BODY_PLUGIN_ID) return 'splitBody';
+  if (pluginId === BUILTIN_SPLIT_BODY_PLUGIN_ID) return 'splitBody';
+  if (pluginId === BUILTIN_MIRROR_PLUGIN_ID) return 'mirror3d';
   if (BUILTIN_PRIMITIVE_IDS.has(pluginId)) return pluginId;
   return `plugin:${pluginId}`;
 }
 
 export function defaultIconSvgForPlugin(pluginId: string): string {
-  if (pluginId === SAMPLE_SPHERE_PLUGIN_ID) {
+  if (pluginId === BUILTIN_SPHERE_PLUGIN_ID) {
     return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
   <circle cx="8" cy="8" r="5.6" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.25"/>
   <ellipse cx="8" cy="8" rx="5.6" ry="2.1" stroke="currentColor" stroke-width="1.05" stroke-opacity="0.85"/>
   <ellipse cx="8" cy="8" rx="2.3" ry="5.6" stroke="currentColor" stroke-width="0.95" stroke-opacity="0.55"/>
 </svg>`;
   }
-  if (pluginId === SAMPLE_CYLINDER_PLUGIN_ID) {
+  if (pluginId === BUILTIN_CYLINDER_PLUGIN_ID) {
     return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
   <ellipse cx="8" cy="4.2" rx="4.8" ry="2.1" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.25"/>
   <path d="M3.2 4.2 V11.8 A4.8 2.1 0 0 0 12.8 11.8 V4.2" fill="currentColor" fill-opacity="0.1" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
 </svg>`;
   }
-  if (pluginId === SAMPLE_TORUS_PLUGIN_ID) {
+  if (pluginId === BUILTIN_TORUS_PLUGIN_ID) {
     return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
   <ellipse cx="8" cy="8.2" rx="6" ry="3.6" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.25"/>
   <ellipse cx="8" cy="8.2" rx="2.3" ry="1.2" stroke="currentColor" stroke-width="1.15"/>
 </svg>`;
   }
-  if (pluginId === SAMPLE_COIL_PLUGIN_ID) {
+  if (pluginId === BUILTIN_COIL_PLUGIN_ID) {
     return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
   <path d="M3.2 4.2 C3.2 2.9 12.8 2.9 12.8 4.2 C12.8 5.6 3.2 5.9 3.2 7.3 C3.2 8.7 12.8 9.0 12.8 10.4 C12.8 11.8 3.2 12.1 3.2 13.3" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
 </svg>`;
   }
-  if (pluginId === SAMPLE_PIPE_PLUGIN_ID) {
+  if (pluginId === BUILTIN_PIPE_PLUGIN_ID) {
     return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
   <path d="M3 13V7a4 4 0 0 1 4-4h6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
   <circle cx="13" cy="3" r="1.7" stroke="currentColor" stroke-width="1.35"/>
   <circle cx="3" cy="13" r="1.7" stroke="currentColor" stroke-width="1.35"/>
 </svg>`;
   }
-  if (pluginId === SAMPLE_SHELL_PLUGIN_ID) {
+  if (pluginId === BUILTIN_SHELL_PLUGIN_ID) {
     return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
   <path d="M3 6.2 8 3.6 13 6.2 13 12.2 8 14.6 3 12.2 Z" fill="currentColor" fill-opacity="0.12" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
   <path d="M5.2 7.2 8 5.8 10.8 7.2 10.8 11.2 8 12.6 5.2 11.2 Z" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round"/>
 </svg>`;
   }
-  if (pluginId === SAMPLE_SPLIT_BODY_PLUGIN_ID) {
+  if (pluginId === BUILTIN_SPLIT_BODY_PLUGIN_ID) {
     return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
   <path d="M3.2 5.2 8 2.6 12.8 5.2 8 7.8Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
   <path d="M3.2 5.2v2.1L8 9.9l4.8-2.6V5.2" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
   <path d="M1.8 9.2 8 12.5 14.2 9.2" stroke="currentColor" stroke-width="1.2" stroke-dasharray="1.8 1.4" stroke-linecap="round"/>
   <path d="M3.2 10.6v1.6L8 14.8l4.8-2.6v-1.6" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
   <path d="M8 7.8v2.1M8 12.3v2.5" stroke="currentColor" stroke-width="1.25"/>
+</svg>`;
+  }
+  if (pluginId === BUILTIN_MIRROR_PLUGIN_ID) {
+    return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+  <line x1="8" y1="1.8" x2="8" y2="14.2" stroke="currentColor" stroke-width="1.25" stroke-dasharray="1.8 1.6"/>
+  <path d="M2 5.4 L5.6 3.7 L6.4 5.2 L6.4 10.6 L2.8 12.3 L2 10.8 Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
+  <path d="M14 5.4 L10.4 3.7 L9.6 5.2 L9.6 10.6 L13.2 12.3 L14 10.8 Z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
 </svg>`;
   }
   return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
@@ -322,25 +333,32 @@ export function iconForPlugin(pluginId: string, iconSvg?: string): React.ReactEl
       dangerouslySetInnerHTML: { __html: iconSvg },
     });
   }
-  if (pluginId === SAMPLE_SPHERE_PLUGIN_ID) return React.createElement(SpherePluginIcon);
-  if (pluginId === SAMPLE_CYLINDER_PLUGIN_ID) return React.createElement(CylinderPluginIcon);
-  if (pluginId === SAMPLE_TORUS_PLUGIN_ID) return React.createElement(TorusPluginIcon);
-  if (pluginId === SAMPLE_COIL_PLUGIN_ID) return React.createElement(CoilPluginIcon);
-  if (pluginId === SAMPLE_PIPE_PLUGIN_ID) return React.createElement(PipePluginIcon);
-  if (pluginId === SAMPLE_SHELL_PLUGIN_ID) return React.createElement(ShellPluginIcon);
-  if (pluginId === SAMPLE_SPLIT_BODY_PLUGIN_ID) return React.createElement(SplitBodyPluginIcon);
+  if (pluginId === BUILTIN_SPHERE_PLUGIN_ID) return React.createElement(SpherePluginIcon);
+  if (pluginId === BUILTIN_CYLINDER_PLUGIN_ID) return React.createElement(CylinderPluginIcon);
+  if (pluginId === BUILTIN_TORUS_PLUGIN_ID) return React.createElement(TorusPluginIcon);
+  if (pluginId === BUILTIN_COIL_PLUGIN_ID) return React.createElement(CoilPluginIcon);
+  if (pluginId === BUILTIN_PIPE_PLUGIN_ID) return React.createElement(PipePluginIcon);
+  if (pluginId === BUILTIN_SHELL_PLUGIN_ID) return React.createElement(ShellPluginIcon);
+  if (pluginId === BUILTIN_SPLIT_BODY_PLUGIN_ID) return React.createElement(SplitBodyPluginIcon);
+  if (pluginId === BUILTIN_MIRROR_PLUGIN_ID) {
+    return React.createElement('span', {
+      style: { display: 'inline-flex', width: 18, height: 18, alignItems: 'center', justifyContent: 'center' },
+      dangerouslySetInnerHTML: { __html: defaultIconSvgForPlugin(BUILTIN_MIRROR_PLUGIN_ID) },
+    });
+  }
   return React.createElement(DefaultPluginIcon);
 }
 
 const DEFAULT_BUILTIN_SOURCES: Record<string, string> = {
-  [SAMPLE_BOX_PLUGIN_ID]: SAMPLE_BOX_PLUGIN_SOURCE,
-  [SAMPLE_COIL_PLUGIN_ID]: SAMPLE_COIL_PLUGIN_SOURCE,
-  [SAMPLE_CYLINDER_PLUGIN_ID]: SAMPLE_CYLINDER_PLUGIN_SOURCE,
-  [SAMPLE_PIPE_PLUGIN_ID]: SAMPLE_PIPE_PLUGIN_SOURCE,
-  [SAMPLE_SHELL_PLUGIN_ID]: SAMPLE_SHELL_PLUGIN_SOURCE,
-  [SAMPLE_SPLIT_BODY_PLUGIN_ID]: SAMPLE_SPLIT_BODY_PLUGIN_SOURCE,
-  [SAMPLE_SPHERE_PLUGIN_ID]: SAMPLE_SPHERE_PLUGIN_SOURCE,
-  [SAMPLE_TORUS_PLUGIN_ID]: SAMPLE_TORUS_PLUGIN_SOURCE,
+  [BUILTIN_BOX_PLUGIN_ID]: BUILTIN_BOX_PLUGIN_SOURCE,
+  [BUILTIN_COIL_PLUGIN_ID]: BUILTIN_COIL_PLUGIN_SOURCE,
+  [BUILTIN_CYLINDER_PLUGIN_ID]: BUILTIN_CYLINDER_PLUGIN_SOURCE,
+  [BUILTIN_MIRROR_PLUGIN_ID]: BUILTIN_MIRROR_PLUGIN_SOURCE,
+  [BUILTIN_PIPE_PLUGIN_ID]: BUILTIN_PIPE_PLUGIN_SOURCE,
+  [BUILTIN_SHELL_PLUGIN_ID]: BUILTIN_SHELL_PLUGIN_SOURCE,
+  [BUILTIN_SPLIT_BODY_PLUGIN_ID]: BUILTIN_SPLIT_BODY_PLUGIN_SOURCE,
+  [BUILTIN_SPHERE_PLUGIN_ID]: BUILTIN_SPHERE_PLUGIN_SOURCE,
+  [BUILTIN_TORUS_PLUGIN_ID]: BUILTIN_TORUS_PLUGIN_SOURCE,
 };
 
 export function isBuiltInModified(rec: StoredPluginRecord): boolean {
@@ -349,27 +367,29 @@ export function isBuiltInModified(rec: StoredPluginRecord): boolean {
 }
 
 function featureTypeForPlugin(pluginId: string): string {
-  if (pluginId === SAMPLE_BOX_PLUGIN_ID) return 'solid.box';
-  if (pluginId === SAMPLE_COIL_PLUGIN_ID) return 'solid.coil';
-  if (pluginId === SAMPLE_CYLINDER_PLUGIN_ID) return 'solid.cylinder';
-  if (pluginId === SAMPLE_PIPE_PLUGIN_ID) return 'solid.pipe';
-  if (pluginId === SAMPLE_SHELL_PLUGIN_ID) return 'solid.shell';
-  if (pluginId === SAMPLE_SPLIT_BODY_PLUGIN_ID) return 'solid.splitBody';
-  if (pluginId === SAMPLE_SPHERE_PLUGIN_ID) return 'solid.sphere';
-  if (pluginId === SAMPLE_TORUS_PLUGIN_ID) return 'solid.torus';
+  if (pluginId === BUILTIN_BOX_PLUGIN_ID) return 'solid.box';
+  if (pluginId === BUILTIN_COIL_PLUGIN_ID) return 'solid.coil';
+  if (pluginId === BUILTIN_CYLINDER_PLUGIN_ID) return 'solid.cylinder';
+  if (pluginId === BUILTIN_MIRROR_PLUGIN_ID) return 'solid.mirror';
+  if (pluginId === BUILTIN_PIPE_PLUGIN_ID) return 'solid.pipe';
+  if (pluginId === BUILTIN_SHELL_PLUGIN_ID) return 'solid.shell';
+  if (pluginId === BUILTIN_SPLIT_BODY_PLUGIN_ID) return 'solid.splitBody';
+  if (pluginId === BUILTIN_SPHERE_PLUGIN_ID) return 'solid.sphere';
+  if (pluginId === BUILTIN_TORUS_PLUGIN_ID) return 'solid.torus';
   return 'plugin.feature';
 }
 
 function buildDefaultRecords(): StoredPluginRecord[] {
   const specs = [
-    { source: SAMPLE_BOX_PLUGIN_SOURCE, fileName: 'box.plugin.js' },
-    { source: SAMPLE_COIL_PLUGIN_SOURCE, fileName: 'coil.plugin.js' },
-    { source: SAMPLE_CYLINDER_PLUGIN_SOURCE, fileName: 'cylinder.plugin.js' },
-    { source: SAMPLE_PIPE_PLUGIN_SOURCE, fileName: 'pipe.plugin.js' },
-    { source: SAMPLE_SHELL_PLUGIN_SOURCE, fileName: 'shell.plugin.js' },
-    { source: SAMPLE_SPLIT_BODY_PLUGIN_SOURCE, fileName: 'split-body.plugin.js' },
-    { source: SAMPLE_SPHERE_PLUGIN_SOURCE, fileName: 'sphere.plugin.js' },
-    { source: SAMPLE_TORUS_PLUGIN_SOURCE, fileName: 'torus.plugin.js' },
+    { source: BUILTIN_BOX_PLUGIN_SOURCE, fileName: 'box.plugin.js' },
+    { source: BUILTIN_COIL_PLUGIN_SOURCE, fileName: 'coil.plugin.js' },
+    { source: BUILTIN_CYLINDER_PLUGIN_SOURCE, fileName: 'cylinder.plugin.js' },
+    { source: BUILTIN_MIRROR_PLUGIN_SOURCE, fileName: 'mirror.plugin.js' },
+    { source: BUILTIN_PIPE_PLUGIN_SOURCE, fileName: 'pipe.plugin.js' },
+    { source: BUILTIN_SHELL_PLUGIN_SOURCE, fileName: 'shell.plugin.js' },
+    { source: BUILTIN_SPLIT_BODY_PLUGIN_SOURCE, fileName: 'split-body.plugin.js' },
+    { source: BUILTIN_SPHERE_PLUGIN_SOURCE, fileName: 'sphere.plugin.js' },
+    { source: BUILTIN_TORUS_PLUGIN_SOURCE, fileName: 'torus.plugin.js' },
   ];
   const now = new Date().toISOString();
   return specs.map(({ source, fileName }) => {
@@ -432,25 +452,25 @@ function syncRegisteredToolsAndWorker(records: readonly StoredPluginRecord[]): v
         highlight: (feature, solids) => geometryOwnedBy(feature.id, solids),
         gesture: pluginGesture,
         enterOrder:
-          def.id === SAMPLE_BOX_PLUGIN_ID
+          def.id === BUILTIN_BOX_PLUGIN_ID
             ? 148
-            : def.id === SAMPLE_TORUS_PLUGIN_ID
+            : def.id === BUILTIN_TORUS_PLUGIN_ID
               ? 147
-              : def.id === SAMPLE_CYLINDER_PLUGIN_ID
+              : def.id === BUILTIN_CYLINDER_PLUGIN_ID
                 ? 146
-                : def.id === SAMPLE_SPHERE_PLUGIN_ID
+                : def.id === BUILTIN_SPHERE_PLUGIN_ID
                   ? 145
                   : 160,
         tabOrder: 30,
         tab: () => usePluginToolStore.getState().cyclePickStep(),
         dismissOrder:
-          def.id === SAMPLE_BOX_PLUGIN_ID
+          def.id === BUILTIN_BOX_PLUGIN_ID
             ? 88
-            : def.id === SAMPLE_TORUS_PLUGIN_ID
+            : def.id === BUILTIN_TORUS_PLUGIN_ID
               ? 87
-              : def.id === SAMPLE_CYLINDER_PLUGIN_ID
+              : def.id === BUILTIN_CYLINDER_PLUGIN_ID
                 ? 86
-                : def.id === SAMPLE_SPHERE_PLUGIN_ID
+                : def.id === BUILTIN_SPHERE_PLUGIN_ID
                   ? 85
                   : 95,
         enter: () => {
@@ -475,10 +495,12 @@ function syncRegisteredToolsAndWorker(records: readonly StoredPluginRecord[]): v
   for (const tid of [...registeredToolIds]) {
     const pid =
       tid === 'splitBody'
-        ? SAMPLE_SPLIT_BODY_PLUGIN_ID
-        : BUILTIN_PRIMITIVE_IDS.has(tid)
-          ? tid
-          : tid.replace(/^plugin:/, '');
+        ? BUILTIN_SPLIT_BODY_PLUGIN_ID
+        : tid === 'mirror3d'
+          ? BUILTIN_MIRROR_PLUGIN_ID
+          : BUILTIN_PRIMITIVE_IDS.has(tid)
+            ? tid
+            : tid.replace(/^plugin:/, '');
     if (!nextEnabledIds.has(pid)) {
       unregisterSketchTool(tid);
       registeredToolIds.delete(tid);
@@ -500,7 +522,9 @@ export interface PluginStoreState {
   removePlugin: (id: string) => void;
   resetBuiltInPlugin: (id: string) => StoredPluginRecord | null;
   duplicatePlugin: (id: string) => StoredPluginRecord | null;
-  resetSamplePlugin: () => void;
+  resetBuiltInPlugins: () => void;
+  exportCloudPlugins: () => Record<string, unknown>[];
+  applyCloudPlugins: (incoming: { records?: Record<string, unknown>[] } | undefined) => void;
 }
 
 export const usePluginStore = create<PluginStoreState>((set, get) => ({
@@ -554,6 +578,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     syncRegisteredToolsAndWorker(next);
     set({ records: next });
     void saveStoredPlugins(next);
+    useCloudStore.getState().schedulePrefsSync();
     return record;
   },
 
@@ -562,6 +587,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     syncRegisteredToolsAndWorker(next);
     set({ records: next });
     void saveStoredPlugins(next);
+    useCloudStore.getState().schedulePrefsSync();
   },
 
   removePlugin: (id) => {
@@ -575,6 +601,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     syncRegisteredToolsAndWorker(next);
     set({ records: next });
     void saveStoredPlugins(next);
+    useCloudStore.getState().schedulePrefsSync();
   },
 
   resetBuiltInPlugin: (id) => {
@@ -602,6 +629,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     syncRegisteredToolsAndWorker(next);
     set({ records: next });
     void saveStoredPlugins(next);
+    useCloudStore.getState().schedulePrefsSync();
     return restored;
   },
 
@@ -622,13 +650,64 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     return get().installFromSource(forkedSource, `${newId}.plugin.js`);
   },
 
-  resetSamplePlugin: () => {
+  resetBuiltInPlugins: () => {
     const defaults = buildDefaultRecords();
     const defaultIds = new Set(defaults.map((d) => d.id));
     const userOnly = get().records.filter((r) => !defaultIds.has(r.id));
     const next = [...defaults, ...userOnly];
     syncRegisteredToolsAndWorker(next);
     set({ records: next });
+    void saveStoredPlugins(next);
+    useCloudStore.getState().schedulePrefsSync();
+  },
+
+  exportCloudPlugins: () => {
+    return get()
+      .records.filter((r) => {
+        if (!r.builtIn) return true;
+        const defSrc = DEFAULT_BUILTIN_SOURCES[r.id];
+        return r.enabled === false || (defSrc !== undefined && r.source !== defSrc);
+      })
+      .map((r) => ({ ...r })) as unknown as Record<string, unknown>[];
+  },
+
+  applyCloudPlugins: (incoming) => {
+    if (!incoming || !Array.isArray(incoming.records)) return;
+    const defaults = buildDefaultRecords();
+    const byId = new Map<string, StoredPluginRecord>();
+    for (const defRec of defaults) {
+      byId.set(defRec.id, defRec);
+    }
+    for (const raw of incoming.records) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rec = raw as Partial<StoredPluginRecord>;
+      if (typeof rec.id !== 'string' || !rec.id.trim() || typeof rec.source !== 'string' || !rec.source.trim()) {
+        continue;
+      }
+      try {
+        const compiled = compilePluginSource(rec.source);
+        const isBuiltIn = Boolean(DEFAULT_BUILTIN_SOURCES[compiled.id]);
+        byId.set(compiled.id, {
+          id: compiled.id,
+          name: compiled.name,
+          version: compiled.version ?? '1.0.0',
+          category: compiled.category ?? 'Plugins',
+          color: compiled.color,
+          iconSvg: compiled.iconSvg,
+          description: compiled.description ?? '',
+          enabled: rec.enabled !== false,
+          builtIn: isBuiltIn,
+          fileName: typeof rec.fileName === 'string' ? rec.fileName : `${compiled.id}.plugin.js`,
+          source: rec.source,
+          updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : new Date().toISOString(),
+        });
+      } catch {
+        // Ignore corrupted remote plugin record
+      }
+    }
+    const next = [...byId.values()];
+    syncRegisteredToolsAndWorker(next);
+    set({ initialized: true, records: next });
     void saveStoredPlugins(next);
   },
 }));
@@ -650,3 +729,8 @@ registerSketchTool({
 
 // Register the built-in starter plugin immediately on module load so it's available right away.
 syncRegisteredToolsAndWorker(usePluginStore.getState().records);
+
+// Auto-hydrate saved user plugins from OPFS / localStorage on module load and after Vite HMR reloads.
+if (typeof window !== 'undefined') {
+  void usePluginStore.getState().initPlugins();
+}

@@ -12,7 +12,7 @@ import type { ToolGestureHost, ToolPointer } from '../sketch/gesture';
 import '../plugins/command';
 import { pluginGesture } from '../plugins/pluginGesture';
 import { usePluginStore } from '../plugins/registry';
-import { SAMPLE_SHELL_PLUGIN_ID } from '../plugins/sampleShellPlugin';
+import { BUILTIN_SHELL_PLUGIN_ID } from '../plugins/builtins/shellPlugin';
 import { getActivePluginDef, activePluginGizmoFrame, usePluginToolStore } from '../plugins/session';
 import './shell';
 
@@ -102,7 +102,7 @@ describe('shell', () => {
     const top = probed.solids[0].nameTable.faces.get('box/cap.end');
     expect(top).toBeTruthy();
     useDocumentStore.getState().reset(boxDoc());
-    usePluginToolStore.getState().open(SAMPLE_SHELL_PLUGIN_ID);
+    usePluginToolStore.getState().open(BUILTIN_SHELL_PLUGIN_ID);
     usePluginToolStore.getState().setValue('thickness', '2');
     usePluginToolStore.getState().toggleFace('faces', {
       bodyId: 'body_main',
@@ -115,7 +115,7 @@ describe('shell', () => {
     usePluginToolStore.getState().commit();
     expect(usePluginToolStore.getState().active).toBe(false);
     const doc = useDocumentStore.getState().document;
-    const feature = doc.features.find((item) => item.type === 'plugin.feature' && item.params.pluginId === SAMPLE_SHELL_PLUGIN_ID);
+    const feature = doc.features.find((item) => item.type === 'plugin.feature' && item.params.pluginId === BUILTIN_SHELL_PLUGIN_ID);
     expect(feature).toBeTruthy();
     const built = regenerateDocument(doc, adapter);
     const shell = built.features.find((item) => item.id === feature!.id);
@@ -223,7 +223,7 @@ describe('shell', () => {
   it('hovers solid faces while picking shell openings', async () => {
     await usePluginStore.getState().initPlugins();
     useDocumentStore.getState().reset(boxDoc());
-    usePluginToolStore.getState().open(SAMPLE_SHELL_PLUGIN_ID);
+    usePluginToolStore.getState().open(BUILTIN_SHELL_PLUGIN_ID);
     const group = new THREE.Group();
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(20, 20));
     mesh.userData = { bodyId: 'body_main', faceName: 'box/cap.end', pickToken: 'top' };
@@ -337,7 +337,7 @@ describe('shell', () => {
     useDocumentStore.getState().reset(boxDoc());
     useKernelStore.setState({ solids: probed.solids });
 
-    usePluginToolStore.getState().open(SAMPLE_SHELL_PLUGIN_ID);
+    usePluginToolStore.getState().open(BUILTIN_SHELL_PLUGIN_ID);
     const def = getActivePluginDef(usePluginToolStore.getState())!;
     expect(usePluginToolStore.getState().pickMode?.kind).toBe('faces');
 
@@ -443,7 +443,7 @@ describe('shell', () => {
     useDocumentStore.getState().reset(boxDoc());
     useKernelStore.setState({ solids: probed.solids });
 
-    usePluginToolStore.getState().open(SAMPLE_SHELL_PLUGIN_ID);
+    usePluginToolStore.getState().open(BUILTIN_SHELL_PLUGIN_ID);
     usePluginToolStore.getState().setValue('mode', 'body');
     usePluginToolStore.getState().setValue('thickness', '2');
     expect(usePluginToolStore.getState().pickMode).toBeNull();

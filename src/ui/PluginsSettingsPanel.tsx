@@ -7,7 +7,7 @@
 import { useRef, useState, type CSSProperties } from 'react';
 import { Code2, Download, ExternalLink, Play, Plus, Puzzle, RotateCcw, Trash2, Upload } from 'lucide-react';
 import { usePluginStore } from '../plugins/registry';
-import { NEW_PLUGIN_TEMPLATE_SOURCE, SAMPLE_BOX_PLUGIN_ID } from '../plugins/sampleBoxPlugin';
+import { NEW_PLUGIN_TEMPLATE_SOURCE, BUILTIN_BOX_PLUGIN_ID } from '../plugins/builtins/boxPlugin';
 import { usePluginToolStore } from '../plugins/session';
 import type { StoredPluginRecord } from '../plugins/types';
 import { usePluginsWindow } from './pluginsWindowStore';
@@ -20,7 +20,7 @@ export function PluginsSettingsPanel() {
   const installFromSource = usePluginStore((s) => s.installFromSource);
   const togglePlugin = usePluginStore((s) => s.togglePlugin);
   const removePlugin = usePluginStore((s) => s.removePlugin);
-  const resetSamplePlugin = usePluginStore((s) => s.resetSamplePlugin);
+  const resetBuiltInPlugins = usePluginStore((s) => s.resetBuiltInPlugins);
   const closeSettings = useSettingsStore((s) => s.closeSettings);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -318,11 +318,11 @@ export function PluginsSettingsPanel() {
               >
                 <Download size={12} />
               </button>
-              {rec.id === SAMPLE_BOX_PLUGIN_ID ? (
+              {rec.id === BUILTIN_BOX_PLUGIN_ID ? (
                 <button
                   type="button"
                   onClick={() => {
-                    resetSamplePlugin();
+                    resetBuiltInPlugins();
                     toast('Reset starter Plugin Box to default');
                   }}
                   title="Reset starter plugin"
