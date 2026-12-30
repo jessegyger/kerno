@@ -114,6 +114,25 @@ type FastPrimitive =
       sy: number;
       sz: number;
       anchor: 'center' | 'origin' | PluginVec3;
+    }
+  | {
+      kind: 'draft-preview';
+      bodyId: string;
+      draftType: 'fixedPlane' | 'partingLine';
+      faceNames: string[];
+      faceTargets: { faceName: string; origin: PluginVec3; normal: PluginVec3 }[];
+      leadFaceOrigin: PluginVec3;
+      leadFaceNormal: PluginVec3;
+      pullOrigin: PluginVec3;
+      pullNormal: PluginVec3;
+      partingOrigin: PluginVec3 | null;
+      fixedEdgeNames: string[];
+      flipPullDirection: boolean;
+      angleDeg: number;
+      angle2Deg: number;
+      direction: 'oneSide' | 'twoSides' | 'symmetric';
+      angleMode: 'relative' | 'absolute';
+      tangentChain: boolean;
     };
 
 export interface FastPluginPreviewScene {
@@ -131,7 +150,7 @@ export function fastPreviewOverlapsAnySolid(
 ): boolean {
   if (!scene || solids.length === 0) return false;
   const p = scene.primitive;
-  if (p.kind === 'scale-transform') return false;
+  if (p.kind === 'scale-transform' || p.kind === 'draft-preview') return false;
 
   // Compute oriented box / bounding extents of the primitive
   let cx: number, cy: number, cz: number;
@@ -339,7 +358,7 @@ export function fastPreviewTouchesAnySolid(
 ): boolean {
   if (!scene || solids.length === 0) return false;
   const p = scene.primitive;
-  if (p.kind === 'scale-transform') return false;
+  if (p.kind === 'scale-transform' || p.kind === 'draft-preview') return false;
   const pad = touchTol * 2;
   const expanded: FastPrimitive =
     p.kind === 'box'
@@ -442,7 +461,7 @@ function bakePrimitiveToMesh(p: FastPrimitive): { solids: THREE.BufferGeometry[]
   }
   let geo: THREE.BufferGeometry;
   const mat4 = new THREE.Matrix4();
-  if (p.kind === 'scale-transform') throw new NeedsKernelPreviewError();
+  if (p.kind === 'scale-transform' || p.kind === 'draft-preview') throw new NeedsKernelPreviewError();
   if (p.kind === 'box') {
     geo = new THREE.BoxGeometry(p.length, p.width, p.height);
     const xv = new THREE.Vector3(...p.x).normalize();
@@ -733,7 +752,7 @@ export function tryBuildFastPluginPreview(
     },
     translate(shape, delta) {
       const s = unwrap(shape);
-      if (s.kind === 'scale-transform') throw new NeedsKernelPreviewError();
+      if (s.kind === 'scale-transform' || s.kind === 'draft-preview') throw new NeedsKernelPreviewError();
       const d = asVec3(delta, [0, 0, 0]);
       if (s.kind === 'mesh') {
         const m = bakePrimitiveToMesh(s);
@@ -906,6 +925,63 @@ export function tryBuildFastPluginPreview(
           anchor,
         }),
         operation: 'replaceBodies',
+      };
+    },
+    draftSolid(pullPlane, facesInput, angleDegVal, options) {
+      if (!pullPlane || typeof pullPlane !== 'object') throw new NeedsKernelPreviewError();
+      const faceList = Array.isArray(facesInput) ? facesInput : [];
+      if (faceList.length === 0) throw new NeedsKernelPreviewError();
+      const bodyId = faceList[0]?.bodyId ?? '';
+      if (!bodyId) throw new NeedsKernelPreviewError();
+      const draftType = options?.draftType === 'partingLine' ? 'partingLine' : 'fixedPlane';
+      const partingTool = options?.partingTool && typeof options.partingTool === 'object' ? options.partingTool : null;
+      const fixedEdges = Array.isArray(options?.fixedEdges) ? options.fixedEdges : [];
+      if (draftType === 'partingLine' && !partingTool && fixedEdges.length === 0) {
+        throw new NeedsKernelPreviewError();
+      }
+      const bodyFaces = faceList.filter((f) => f && f.bodyId === bodyId);
+      if (bodyFaces.length === 0) throw new NeedsKernelPreviewError();
+      const faceNames = bodyFaces.map((f) => f.faceName ?? '').filter(Boolean);
+      const faceTargets = bodyFaces.map((f) => ({
+        faceName: f.faceName ?? '',
+        origin: asVec3(f.origin, [0, 0, 0]),
+        normal: asVec3(f.normal, [1, 0, 0]),
+      }));
+      const lead = bodyFaces[0]!;
+      const angle1 = Number.isFinite(angleDegVal) ? angleDegVal : 0;
+      const angle2 =
+        options?.direction === 'twoSides' && Number.isFinite(options?.angle2Deg)
+          ? (options.angle2Deg as number)
+          : angle1;
+      return {
+        shape: reg({
+          kind: 'draft-preview',
+          bodyId,
+          draftType,
+          faceNames,
+          faceTargets,
+          leadFaceOrigin: asVec3(lead.origin, [0, 0, 0]),
+          leadFaceNormal: asVec3(lead.normal, [1, 0, 0]),
+          pullOrigin: asVec3(pullPlane.origin, [0, 0, 0]),
+          pullNormal: asVec3(pullPlane.normal, [0, 0, 1]),
+          partingOrigin: partingTool ? asVec3(partingTool.origin, [0, 0, 0]) : null,
+          fixedEdgeNames: fixedEdges
+            .filter((e) => e && e.bodyId === bodyId && e.edgeName)
+            .map((e) => e.edgeName),
+          flipPullDirection: Boolean(options?.flipPullDirection),
+          angleDeg: angle1,
+          angle2Deg: angle2,
+          direction:
+            options?.direction === 'twoSides'
+              ? 'twoSides'
+              : options?.direction === 'symmetric'
+                ? 'symmetric'
+                : 'oneSide',
+          angleMode: options?.angleMode === 'absolute' ? 'absolute' : 'relative',
+          tangentChain: options?.tangentChain !== false,
+        }),
+        operation: 'replace',
+        targetBodyId: bodyId,
       };
     },
     printProfile: null,
@@ -1792,7 +1868,7 @@ export function syncPluginFastPreview(
   }
 
   const { primitive, operation } = state.scene;
-  if (primitive.kind === 'scale-transform') return;
+  if (primitive.kind === 'scale-transform' || primitive.kind === 'draft-preview') return;
   const isCut = operation === 'cut';
   const isIntersect = operation === 'intersect';
 

@@ -31,6 +31,12 @@ export interface PluginFaceValue {
   faceRef?: TopoRef;
 }
 
+export interface PluginEdgeValue {
+  bodyId: string;
+  edgeName: string;
+  ref?: TopoRef;
+}
+
 export interface PluginPlaneValue {
   kind: 'datum' | 'construction' | 'face' | 'sketchCurve';
   datum?: 'xy' | 'xz' | 'yz';
@@ -99,8 +105,8 @@ export interface PluginAngleInputDef {
   min?: number;
   max?: number;
   step?: number;
-  /** Bind this angle parameter to a live 3D circular angle turner dial. */
-  gizmo?: 'angle';
+  /** Bind this angle parameter to a live 3D circular angle turner dial (`'angle2'` binds to the 2nd ball). */
+  gizmo?: 'angle' | 'angle2';
   visibleWhen?: PluginVisibleWhen;
   description?: string;
 }
@@ -173,6 +179,15 @@ export interface PluginFacesInputDef {
   description?: string;
 }
 
+export interface PluginEdgesInputDef {
+  id: string;
+  label: string;
+  type: 'edges';
+  optional?: boolean;
+  visibleWhen?: PluginVisibleWhen;
+  description?: string;
+}
+
 export interface PluginBodyValue {
   bodyId: string;
   origin: PluginVec3;
@@ -221,6 +236,7 @@ export interface PluginPlaneInputDef {
   allowCurvedFaces?: boolean;
   /** Optional 3D viewport overlay style for picked planes/surfaces (`'cut'` draws extended red cutting planes/cylinders/tori and tints selected construction planes red). */
   overlay?: 'cut';
+  visibleWhen?: PluginVisibleWhen;
   description?: string;
 }
 
@@ -253,6 +269,7 @@ export type PluginInputDef =
   | PluginSelectInputDef
   | PluginFaceInputDef
   | PluginFacesInputDef
+  | PluginEdgesInputDef
   | PluginBodyInputDef
   | PluginBodiesInputDef
   | PluginFeaturesInputDef
@@ -474,6 +491,23 @@ export interface PluginBuildApi {
     targets: readonly PluginBodyValue[] | PluginBodyValue | null | undefined,
     factor: number | PluginVec3,
     options?: { anchor?: 'center' | 'origin' | PluginVec3 },
+  ): PluginBuildOutput;
+  /** Apply a Fixed Plane or Parting Line draft angle to one or more faces on a solid body. */
+  draftSolid(
+    pullPlane: PluginPlaneValue | null | undefined,
+    faces: readonly PluginFaceValue[] | null | undefined,
+    angleDeg: number,
+    options?: {
+      draftType?: 'fixedPlane' | 'partingLine';
+      partingTool?: PluginPlaneValue | null;
+      fixedEdges?: readonly PluginEdgeValue[] | null;
+      flipPullDirection?: boolean;
+      angleMode?: 'relative' | 'absolute';
+      direction?: 'oneSide' | 'twoSides' | 'symmetric';
+      angle2Deg?: number;
+      tangentChain?: boolean;
+      partingLineType?: 'move' | 'fixed';
+    },
   ): PluginBuildOutput;
   /** Active design Print Profile info (or `null` if none assigned). */
   readonly printProfile: PluginPrintProfileInfo | null;

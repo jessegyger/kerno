@@ -5030,6 +5030,7 @@ export class SMLibKernelAdapter {
     spec: {
       draftType: 'fixedPlane' | 'partingLine';
       faceNames: string[];
+      faceTargets?: { faceName: string; origin: [number, number, number]; normal: [number, number, number] }[];
       neutralOrigin: [number, number, number];
       pullDirection: [number, number, number];
       angleDeg: number;
@@ -5055,19 +5056,86 @@ export class SMLibKernelAdapter {
 
     const allFaces = [...part.faces()];
     const seedFaces: Face[] = [];
-    for (const name of spec.faceNames) {
-      const face = allFaces.find((item) => item.name === name);
-      if (!face) throw new Error(`Draft could not find face '${name}'.`);
-      try {
-        const fn = face.normalAt();
-        const fl = Math.hypot(fn.x, fn.y, fn.z);
-        if (fl > 1e-8 && Math.abs((fn.x * d[0] + fn.y * d[1] + fn.z * d[2]) / fl) > 0.985) {
-          continue;
+    const pickBestFaceForTarget = (target: {
+      faceName: string;
+      origin: [number, number, number];
+      normal: [number, number, number];
+    }): Face | null => {
+      const tLen = Math.hypot(target.normal[0], target.normal[1], target.normal[2]) || 1;
+      const tn: [number, number, number] = [
+        target.normal[0] / tLen,
+        target.normal[1] / tLen,
+        target.normal[2] / tLen,
+      ];
+      const namedMatches = target.faceName
+        ? allFaces.filter((item) => item.name === target.faceName)
+        : [];
+      const pool = namedMatches.length > 0 ? namedMatches : allFaces;
+      let best: Face | null = null;
+      let bestScore = Infinity;
+      for (const candidate of pool) {
+        let dist = Infinity;
+        try {
+          dist = candidate.distanceTo(target.origin);
+        } catch {
+          try {
+            const c = candidate.center();
+            dist = Math.hypot(c.x - target.origin[0], c.y - target.origin[1], c.z - target.origin[2]);
+          } catch {
+            continue;
+          }
         }
-      } catch {
-        // Non-planar or degenerate normal check — let kernel decide.
+        let nPenalty = 0;
+        try {
+          const fn = candidate.normalAt(target.origin);
+          const fl = Math.hypot(fn.x, fn.y, fn.z);
+          if (fl > 1e-8) {
+            const dot = (fn.x * tn[0] + fn.y * tn[1] + fn.z * tn[2]) / fl;
+            if (dot < 0.7) nPenalty = 1000;
+            else nPenalty = (1 - dot) * 10;
+          }
+        } catch {
+          // ignore
+        }
+        const score = dist * 100 + nPenalty;
+        if (score < bestScore) {
+          bestScore = score;
+          best = candidate;
+        }
       }
-      if (!seedFaces.includes(face)) seedFaces.push(face);
+      return best;
+    };
+
+    if (spec.faceTargets && spec.faceTargets.length > 0) {
+      for (const target of spec.faceTargets) {
+        const face = pickBestFaceForTarget(target);
+        if (!face) throw new Error(`Draft could not find face '${target.faceName || 'unnamed'}'.`);
+        try {
+          const fn = face.normalAt();
+          const fl = Math.hypot(fn.x, fn.y, fn.z);
+          if (fl > 1e-8 && Math.abs((fn.x * d[0] + fn.y * d[1] + fn.z * d[2]) / fl) > 0.985) {
+            continue;
+          }
+        } catch {
+          // Non-planar or degenerate normal check — let kernel decide.
+        }
+        if (!seedFaces.includes(face)) seedFaces.push(face);
+      }
+    } else {
+      for (const name of spec.faceNames) {
+        const face = allFaces.find((item) => item.name === name);
+        if (!face) throw new Error(`Draft could not find face '${name}'.`);
+        try {
+          const fn = face.normalAt();
+          const fl = Math.hypot(fn.x, fn.y, fn.z);
+          if (fl > 1e-8 && Math.abs((fn.x * d[0] + fn.y * d[1] + fn.z * d[2]) / fl) > 0.985) {
+            continue;
+          }
+        } catch {
+          // Non-planar or degenerate normal check — let kernel decide.
+        }
+        if (!seedFaces.includes(face)) seedFaces.push(face);
+      }
     }
     if (seedFaces.length === 0) {
       throw new Error('Select side faces that are not parallel to the pull plane.');

@@ -26,7 +26,6 @@ import '../solid/extrudeTool';
 import '../solid/revolveTool';
 import '../solid/filletTool';
 import '../solid/chamferTool';
-import '../solid/draftTool';
 import '../solid/holeTool';
 import '../solid/combineTool';
 import '../solid/patternRectTool';

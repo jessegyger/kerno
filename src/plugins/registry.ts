@@ -15,6 +15,7 @@ import { pluginGesture } from './pluginGesture';
 import { BUILTIN_BOX_PLUGIN_ID, BUILTIN_BOX_PLUGIN_SOURCE } from './builtins/boxPlugin';
 import { BUILTIN_COIL_PLUGIN_ID, BUILTIN_COIL_PLUGIN_SOURCE } from './builtins/coilPlugin';
 import { BUILTIN_CYLINDER_PLUGIN_ID, BUILTIN_CYLINDER_PLUGIN_SOURCE } from './builtins/cylinderPlugin';
+import { BUILTIN_DRAFT_PLUGIN_ID, BUILTIN_DRAFT_PLUGIN_SOURCE } from './builtins/draftPlugin';
 import { BUILTIN_MIRROR_PLUGIN_ID, BUILTIN_MIRROR_PLUGIN_SOURCE } from './builtins/mirrorPlugin';
 import { BUILTIN_PIPE_PLUGIN_ID, BUILTIN_PIPE_PLUGIN_SOURCE } from './builtins/pipePlugin';
 import { BUILTIN_SCALE_PLUGIN_ID, BUILTIN_SCALE_PLUGIN_SOURCE } from './builtins/scalePlugin';
@@ -247,6 +248,7 @@ const BUILTIN_PRIMITIVE_IDS = new Set([
   BUILTIN_BOX_PLUGIN_ID,
   BUILTIN_COIL_PLUGIN_ID,
   BUILTIN_CYLINDER_PLUGIN_ID,
+  BUILTIN_DRAFT_PLUGIN_ID,
   BUILTIN_MIRROR_PLUGIN_ID,
   BUILTIN_PIPE_PLUGIN_ID,
   BUILTIN_SCALE_PLUGIN_ID,
@@ -329,6 +331,12 @@ export function defaultIconSvgForPlugin(pluginId: string): string {
   <path d="M8.8 7.2 12.6 3.4M10.2 3.4h2.4v2.4" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>`;
   }
+  if (pluginId === BUILTIN_DRAFT_PLUGIN_ID) {
+    return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+  <path d="M4.2 3.2 L11.8 3.2 L13.6 13 L2.4 13 Z" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
+  <path d="M8 1.5 L8 14.5" stroke="currentColor" stroke-width="1.05" stroke-dasharray="2 1.5" opacity="0.7"/>
+</svg>`;
+  }
   return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
   <path d="M8 2 13.5 5.1v5.8L8 14 2.5 10.9V5.1L8 2Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
   <path d="M2.5 5.1 8 8.2l5.5-3.1M8 8.2V14" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"/>
@@ -349,7 +357,11 @@ export function iconForPlugin(pluginId: string, iconSvg?: string): React.ReactEl
   if (pluginId === BUILTIN_PIPE_PLUGIN_ID) return React.createElement(PipePluginIcon);
   if (pluginId === BUILTIN_SHELL_PLUGIN_ID) return React.createElement(ShellPluginIcon);
   if (pluginId === BUILTIN_SPLIT_BODY_PLUGIN_ID) return React.createElement(SplitBodyPluginIcon);
-  if (pluginId === BUILTIN_MIRROR_PLUGIN_ID || pluginId === BUILTIN_SCALE_PLUGIN_ID) {
+  if (
+    pluginId === BUILTIN_MIRROR_PLUGIN_ID ||
+    pluginId === BUILTIN_SCALE_PLUGIN_ID ||
+    pluginId === BUILTIN_DRAFT_PLUGIN_ID
+  ) {
     return React.createElement('span', {
       style: { display: 'inline-flex', width: 18, height: 18, alignItems: 'center', justifyContent: 'center' },
       dangerouslySetInnerHTML: { __html: defaultIconSvgForPlugin(pluginId) },
@@ -362,6 +374,7 @@ const DEFAULT_BUILTIN_SOURCES: Record<string, string> = {
   [BUILTIN_BOX_PLUGIN_ID]: BUILTIN_BOX_PLUGIN_SOURCE,
   [BUILTIN_COIL_PLUGIN_ID]: BUILTIN_COIL_PLUGIN_SOURCE,
   [BUILTIN_CYLINDER_PLUGIN_ID]: BUILTIN_CYLINDER_PLUGIN_SOURCE,
+  [BUILTIN_DRAFT_PLUGIN_ID]: BUILTIN_DRAFT_PLUGIN_SOURCE,
   [BUILTIN_MIRROR_PLUGIN_ID]: BUILTIN_MIRROR_PLUGIN_SOURCE,
   [BUILTIN_PIPE_PLUGIN_ID]: BUILTIN_PIPE_PLUGIN_SOURCE,
   [BUILTIN_SCALE_PLUGIN_ID]: BUILTIN_SCALE_PLUGIN_SOURCE,
@@ -380,6 +393,7 @@ function featureTypeForPlugin(pluginId: string): string {
   if (pluginId === BUILTIN_BOX_PLUGIN_ID) return 'solid.box';
   if (pluginId === BUILTIN_COIL_PLUGIN_ID) return 'solid.coil';
   if (pluginId === BUILTIN_CYLINDER_PLUGIN_ID) return 'solid.cylinder';
+  if (pluginId === BUILTIN_DRAFT_PLUGIN_ID) return 'solid.draft';
   if (pluginId === BUILTIN_MIRROR_PLUGIN_ID) return 'solid.mirror';
   if (pluginId === BUILTIN_PIPE_PLUGIN_ID) return 'solid.pipe';
   if (pluginId === BUILTIN_SCALE_PLUGIN_ID) return 'solid.scale';
@@ -395,6 +409,7 @@ function buildDefaultRecords(): StoredPluginRecord[] {
     { source: BUILTIN_BOX_PLUGIN_SOURCE, fileName: 'box.plugin.js' },
     { source: BUILTIN_COIL_PLUGIN_SOURCE, fileName: 'coil.plugin.js' },
     { source: BUILTIN_CYLINDER_PLUGIN_SOURCE, fileName: 'cylinder.plugin.js' },
+    { source: BUILTIN_DRAFT_PLUGIN_SOURCE, fileName: 'draft.plugin.js' },
     { source: BUILTIN_MIRROR_PLUGIN_SOURCE, fileName: 'mirror.plugin.js' },
     { source: BUILTIN_PIPE_PLUGIN_SOURCE, fileName: 'pipe.plugin.js' },
     { source: BUILTIN_SCALE_PLUGIN_SOURCE, fileName: 'scale.plugin.js' },

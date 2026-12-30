@@ -19,6 +19,7 @@ const PluginFeatureSchema = z.object({
   values: z.record(z.string(), z.unknown()),
   faceRefs: z.record(z.string(), TopoRefSchema).optional(),
   facesRefs: z.record(z.string(), z.array(TopoRefSchema)).optional(),
+  edgesRefs: z.record(z.string(), z.array(TopoRefSchema)).optional(),
   body: z.string().optional(),
   renderMode: z.enum(['brep', 'mesh']).optional(),
 });
@@ -41,6 +42,11 @@ globalCommandRegistry.register({
     if (params.facesRefs) {
       for (const [key, list] of Object.entries(params.facesRefs)) {
         refs[`faces:${key}`] = list as TopoRef[];
+      }
+    }
+    if (params.edgesRefs) {
+      for (const [key, list] of Object.entries(params.edgesRefs)) {
+        refs[`edges:${key}`] = list as TopoRef[];
       }
     }
     const baseLabel = params.pluginName ? `${params.pluginName} ` : 'Plugin ';

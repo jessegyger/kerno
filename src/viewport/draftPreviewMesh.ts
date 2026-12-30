@@ -483,6 +483,7 @@ export function buildDraftPreviewMesh(
   solid: TessellatedSolid,
   spec: {
     faceNames: string[];
+    faceTargets?: { faceName: string; origin: Vec3; normal: Vec3 }[];
     neutralOrigin: Vec3;
     pullDirection: Vec3;
     angleDeg: number;
@@ -492,16 +493,78 @@ export function buildDraftPreviewMesh(
     tangentChain: boolean;
   },
 ): DraftPreviewMeshResult | null {
-  if (!solid || solid.faces.length === 0 || spec.faceNames.length === 0) return null;
+  if (!solid || solid.faces.length === 0) return null;
+  if (spec.faceNames.length === 0 && (!spec.faceTargets || spec.faceTargets.length === 0)) return null;
   const d = unit3(spec.pullDirection, [0, 0, 1]);
   const negD: Vec3 = [-d[0], -d[1], -d[2]];
   const origin = spec.neutralOrigin;
 
-  // Expand G1 tangent-chained faces if enabled.
-  const draftedFaceSet = new Set<string>(spec.faceNames);
-  if (spec.tangentChain) {
-    const vertToFaces = new Map<string, { faceName: string; normal: Vec3 }[]>();
-    for (const face of solid.faces) {
+  // Resolve exact picked face indices so faces that share a faceName (e.g. after boolean Join or Mirror)
+  // or have an empty faceName never accidentally draft unrelated faces on other parts of the body.
+  const draftedFaceIndices = new Set<number>();
+  if (spec.faceTargets && spec.faceTargets.length > 0) {
+    for (const target of spec.faceTargets) {
+      const tNorm = unit3(target.normal, [0, 0, 1]);
+      let bestIdx = -1;
+      let bestScore = Infinity;
+      for (let fi = 0; fi < solid.faces.length; fi += 1) {
+        const face = solid.faces[fi]!;
+        if (target.faceName && face.faceName && face.faceName !== target.faceName) continue;
+        const pos = face.positions;
+        const norm = face.normals;
+        if (pos.length < 3 || norm.length < 3) continue;
+        // Check average/first face normal alignment
+        const fn = unit3([norm[0]!, norm[1]!, norm[2]!], [0, 0, 1]);
+        const nDot = dot3(fn, tNorm);
+        if (nDot < 0.85) continue;
+        // Measure distance from target.origin to face bounding box + plane
+        let minX = Infinity, minY = Infinity, minZ = Infinity;
+        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        let sx = 0, sy = 0, sz = 0;
+        const vCount = pos.length / 3;
+        for (let i = 0; i < pos.length; i += 3) {
+          const x = pos[i]!, y = pos[i + 1]!, z = pos[i + 2]!;
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+          if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+          sx += x; sy += y; sz += z;
+        }
+        const cx = Math.max(minX, Math.min(maxX, target.origin[0]));
+        const cy = Math.max(minY, Math.min(maxY, target.origin[1]));
+        const cz = Math.max(minZ, Math.min(maxZ, target.origin[2]));
+        const boxDist = Math.hypot(target.origin[0] - cx, target.origin[1] - cy, target.origin[2] - cz);
+        const planeDist = Math.abs(
+          (target.origin[0] - pos[0]!) * fn[0] +
+          (target.origin[1] - pos[1]!) * fn[1] +
+          (target.origin[2] - pos[2]!) * fn[2],
+        );
+        const centDist = Math.hypot(
+          target.origin[0] - sx / vCount,
+          target.origin[1] - sy / vCount,
+          target.origin[2] - sz / vCount,
+        );
+        const score = boxDist * 100 + planeDist * 50 + centDist * 0.01 + (1 - nDot) * 10;
+        if (score < bestScore) {
+          bestScore = score;
+          bestIdx = fi;
+        }
+      }
+      if (bestIdx >= 0) draftedFaceIndices.add(bestIdx);
+    }
+  } else {
+    const draftedFaceSet = new Set<string>(spec.faceNames);
+    for (let fi = 0; fi < solid.faces.length; fi += 1) {
+      if (draftedFaceSet.has(solid.faces[fi]!.faceName)) {
+        draftedFaceIndices.add(fi);
+      }
+    }
+  }
+
+  // Expand G1 tangent-chained faces by face index if enabled.
+  if (spec.tangentChain && draftedFaceIndices.size > 0) {
+    const vertToFaces = new Map<string, { faceIdx: number; normal: Vec3 }[]>();
+    for (let fi = 0; fi < solid.faces.length; fi += 1) {
+      const face = solid.faces[fi]!;
       const pos = face.positions;
       const norm = face.normals;
       const seen = new Set<string>();
@@ -515,13 +578,13 @@ export function buildDraftPreviewMesh(
           list = [];
           vertToFaces.set(k, list);
         }
-        list.push({ faceName: face.faceName, normal: n });
+        list.push({ faceIdx: fi, normal: n });
       }
     }
-    const queue = [...draftedFaceSet];
+    const queue = [...draftedFaceIndices];
     while (queue.length > 0) {
-      const curName = queue.shift()!;
-      const curFace = solid.faces.find((f) => f.faceName === curName);
+      const curIdx = queue.shift()!;
+      const curFace = solid.faces[curIdx];
       if (!curFace) continue;
       const pos = curFace.positions;
       const norm = curFace.normals;
@@ -531,10 +594,10 @@ export function buildDraftPreviewMesh(
         if (!peers || peers.length < 2) continue;
         const n1 = unit3([norm[i], norm[i + 1], norm[i + 2]], [0, 0, 1]);
         for (const p of peers) {
-          if (draftedFaceSet.has(p.faceName)) continue;
+          if (draftedFaceIndices.has(p.faceIdx)) continue;
           if (dot3(n1, p.normal) > 0.992 && Math.abs(dot3(p.normal, d)) < 0.96) {
-            draftedFaceSet.add(p.faceName);
-            queue.push(p.faceName);
+            draftedFaceIndices.add(p.faceIdx);
+            queue.push(p.faceIdx);
           }
         }
       }
@@ -542,7 +605,9 @@ export function buildDraftPreviewMesh(
   }
 
   // Gather drafted face descriptors and check if all drafted faces are planar.
-  const draftedFaces = solid.faces.filter((f) => draftedFaceSet.has(f.faceName));
+  const draftedFaces = [...draftedFaceIndices]
+    .map((fi) => solid.faces[fi])
+    .filter((f): f is NonNullable<typeof f> => Boolean(f));
   if (draftedFaces.length === 0) return null;
 
   let crossesPlane = false;
@@ -747,7 +812,17 @@ export function buildDraftPreviewMesh(
     }
     if (maxFaceDist > 0.1) {
       const negFn: Vec3 = [-desc.normal[0], -desc.normal[1], -desc.normal[2]];
-      untouched.push(clipMeshByHalfSpace(active.tris, active.edges, desc.pt, negFn, true, false));
+      const frontPart = clipMeshByHalfSpace(active.tris, active.edges, desc.pt, negFn, true, false);
+      // Drop edges lying directly on the original drafted wall plane (fd == 0) from `frontPart`
+      // so the old vertical wall's rectangle outline never lingers as a ghost wireframe!
+      const planeDist = (p: Vec3) =>
+        (p[0] - desc.pt[0]) * desc.normal[0] +
+        (p[1] - desc.pt[1]) * desc.normal[1] +
+        (p[2] - desc.pt[2]) * desc.normal[2];
+      frontPart.edges = frontPart.edges.filter(
+        (e) => Math.abs(planeDist(e.a)) > 0.03 || Math.abs(planeDist(e.b)) > 0.03,
+      );
+      untouched.push(frontPart);
       active = clipMeshByHalfSpace(active.tris, active.edges, desc.pt, desc.normal, true, false);
     }
 
@@ -765,13 +840,21 @@ export function buildDraftPreviewMesh(
       }
     }
     const negU: Vec3 = [-desc.uAxis[0], -desc.uAxis[1], -desc.uAxis[2]];
+    const uCoord = (p: Vec3) =>
+      (p[0] - desc.pt[0]) * desc.uAxis[0] +
+      (p[1] - desc.pt[1]) * desc.uAxis[1] +
+      (p[2] - desc.pt[2]) * desc.uAxis[2];
     if (minU < desc.uMin - 0.1) {
       const leftOrigin: Vec3 = [
         desc.pt[0] + desc.uAxis[0] * desc.uMin,
         desc.pt[1] + desc.uAxis[1] * desc.uMin,
         desc.pt[2] + desc.uAxis[2] * desc.uMin,
       ];
-      untouched.push(clipMeshByHalfSpace(active.tris, active.edges, leftOrigin, desc.uAxis, true, false));
+      const leftPart = clipMeshByHalfSpace(active.tris, active.edges, leftOrigin, desc.uAxis, true, false);
+      leftPart.edges = leftPart.edges.filter(
+        (e) => Math.abs(uCoord(e.a) - desc.uMin) > 0.03 || Math.abs(uCoord(e.b) - desc.uMin) > 0.03,
+      );
+      untouched.push(leftPart);
       active = clipMeshByHalfSpace(active.tris, active.edges, leftOrigin, negU, true, false);
     }
     if (maxU > desc.uMax + 0.1) {
@@ -780,7 +863,11 @@ export function buildDraftPreviewMesh(
         desc.pt[1] + desc.uAxis[1] * desc.uMax,
         desc.pt[2] + desc.uAxis[2] * desc.uMax,
       ];
-      untouched.push(clipMeshByHalfSpace(active.tris, active.edges, rightOrigin, negU, true, false));
+      const rightPart = clipMeshByHalfSpace(active.tris, active.edges, rightOrigin, negU, true, false);
+      rightPart.edges = rightPart.edges.filter(
+        (e) => Math.abs(uCoord(e.a) - desc.uMax) > 0.03 || Math.abs(uCoord(e.b) - desc.uMax) > 0.03,
+      );
+      untouched.push(rightPart);
       active = clipMeshByHalfSpace(active.tris, active.edges, rightOrigin, desc.uAxis, true, false);
     }
 
@@ -985,8 +1072,9 @@ export function buildDraftPreviewMesh(
   const outNorm: number[] = [];
   const outLines: number[] = [];
 
-  for (const face of solid.faces) {
-    const isDrafted = draftedFaceSet.has(face.faceName);
+  for (let fi = 0; fi < solid.faces.length; fi += 1) {
+    const face = solid.faces[fi]!;
+    const isDrafted = draftedFaceIndices.has(fi);
     const isCurved = face.geomType && face.geomType !== 'plane';
     const pos = face.positions;
     const norm = face.normals;

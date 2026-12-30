@@ -11,6 +11,7 @@ import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdi
 import { useDocumentStore } from '../core/commands/store';
 import { BUILTIN_DATUMS, type DocumentModel, type FeatureNode } from '../core/document/types';
 import { datumIdForPlane, planeForDatumId, splitToolRefs, type SplitBodyToolRef } from '../solid/splitBody';
+import type { DraftPlaneSource } from '../solid/draft';
 import {
   parameterContext,
   toExpression,
@@ -40,6 +41,7 @@ import type {
   KernoPluginDef,
   PluginAngleInputDef,
   PluginBodyValue,
+  PluginEdgeValue,
   PluginFaceValue,
   PluginLengthInputDef,
   PluginNumberInputDef,
@@ -78,6 +80,7 @@ export type PluginPickMode =
     }
   | { kind: 'face'; inputId: string }
   | { kind: 'faces'; inputId: string; sameBody?: boolean }
+  | { kind: 'edges'; inputId: string }
   | { kind: 'body'; inputId: string }
   | { kind: 'bodies'; inputId: string }
   | { kind: 'features'; inputId: string }
@@ -89,7 +92,7 @@ export interface PluginToolState {
   active: boolean;
   pluginId: string | null;
   editingId: string | null;
-  editingLegacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | 'solid.mirror' | 'solid.scale' | null;
+  editingLegacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | 'solid.mirror' | 'solid.scale' | 'solid.draft' | null;
   values: Record<string, unknown>;
   pickMode: PluginPickMode;
   circleMode: PluginCircleDrawMode;
@@ -98,6 +101,7 @@ export interface PluginToolState {
   hoverPath: PluginPathValue | null;
   hoverBodyId: string | null;
   hoverFeatureId: string | null;
+  hoverEdge: { body: string; name: string } | null;
   hoveredTangentCurve: TangentCurve2D | null;
   helperLines: { a: PluginVec3; b: PluginVec3 }[];
   showOriginPicker: boolean;
@@ -118,6 +122,7 @@ export interface PluginToolState {
   setHoverPath: (hover: PluginPathValue | null) => void;
   setHoverBodyId: (bodyId: string | null) => void;
   setHoverFeatureId: (featureId: string | null) => void;
+  setHoverEdge: (edge: { body: string; name: string } | null) => void;
   setHoveredTangentCurve: (curve: TangentCurve2D | null) => void;
   startPickingPath: (inputId: string) => void;
   pickPath: (path: PluginPathValue) => void;
@@ -149,6 +154,9 @@ export interface PluginToolState {
   startPickingFaces: (inputId: string, sameBody?: boolean) => void;
   toggleFace: (inputId: string, face: PluginFaceValue, sameBody?: boolean) => void;
   clearFaces: (inputId: string) => void;
+  startPickingEdges: (inputId: string) => void;
+  toggleEdge: (inputId: string, edge: PluginEdgeValue) => void;
+  clearEdges: (inputId: string) => void;
   startPickingBody: (inputId: string) => void;
   pickBody: (inputId: string, body: PluginBodyValue) => void;
   clearBody: (inputId: string) => void;
@@ -205,6 +213,20 @@ export function getPluginAngleGizmoInput(
   if (!def) return null;
   for (const inp of def.inputs) {
     if (inp.type === 'angle' && inp.gizmo === 'angle') {
+      if (values && !isPluginInputVisible(inp, values)) continue;
+      return inp;
+    }
+  }
+  return null;
+}
+
+export function getPluginSecondAngleGizmoInput(
+  def: KernoPluginDef | null,
+  values?: Record<string, unknown>,
+): PluginAngleInputDef | null {
+  if (!def) return null;
+  for (const inp of def.inputs) {
+    if (inp.type === 'angle' && inp.gizmo === 'angle2') {
       if (values && !isPluginInputVisible(inp, values)) continue;
       return inp;
     }
@@ -432,6 +454,12 @@ function nextRequiredPickMode(
         return { kind: 'faces', inputId: inp.id, sameBody: inp.sameBody };
       }
     }
+    if (inp.type === 'edges' && !inp.optional) {
+      const list = values[inp.id];
+      if (!Array.isArray(list) || list.length === 0) {
+        return { kind: 'edges', inputId: inp.id };
+      }
+    }
     if (inp.type === 'body' && !inp.optional && !values[inp.id]) {
       return { kind: 'body', inputId: inp.id };
     }
@@ -461,10 +489,12 @@ function serializePluginValues(
   stored: Record<string, unknown>;
   faceRefs: Record<string, TopoRef>;
   facesRefs: Record<string, TopoRef[]>;
+  edgesRefs: Record<string, TopoRef[]>;
 } {
   const stored: Record<string, unknown> = {};
   const faceRefs: Record<string, TopoRef> = {};
   const facesRefs: Record<string, TopoRef[]> = {};
+  const edgesRefs: Record<string, TopoRef[]> = {};
   for (const inp of def.inputs) {
     const raw = values[inp.id];
     if (inp.type === 'length') {
@@ -500,6 +530,14 @@ function serializePluginValues(
       }));
       const refsList = list.map((f) => f.faceRef).filter((r): r is TopoRef => Boolean(r));
       if (refsList.length > 0) facesRefs[inp.id] = refsList;
+    } else if (inp.type === 'edges') {
+      const list = Array.isArray(raw) ? (raw as PluginEdgeValue[]) : [];
+      stored[inp.id] = list.map((e) => ({
+        bodyId: e.bodyId,
+        edgeName: e.edgeName,
+      }));
+      const refsList = list.map((e) => e.ref).filter((r): r is TopoRef => Boolean(r));
+      if (refsList.length > 0) edgesRefs[inp.id] = refsList;
     } else if (inp.type === 'plane') {
       const packPlane = (p: PluginPlaneValue) => ({
         kind: p.kind,
@@ -542,7 +580,7 @@ function serializePluginValues(
       stored[inp.id] = raw;
     }
   }
-  return { stored, faceRefs, facesRefs };
+  return { stored, faceRefs, facesRefs, edgesRefs };
 }
 
 export function hydrateValuesFromFeature(
@@ -592,6 +630,15 @@ export function hydrateValuesFromFeature(
         const faceRef = r && r.kind === 'topo' ? (r as TopoRef) : undefined;
         return { ...obj, ...(faceRef ? { faceRef } : {}) };
       });
+    } else if (inp.type === 'edges') {
+      const list = Array.isArray(raw) ? (raw as Record<string, unknown>[]) : [];
+      const refEntry = feature.refs[`edges:${inp.id}`];
+      const refList = Array.isArray(refEntry) ? refEntry : refEntry ? [refEntry] : [];
+      out[inp.id] = list.map((obj, idx) => {
+        const r = refList[idx];
+        const ref = r && r.kind === 'topo' ? (r as TopoRef) : undefined;
+        return { ...obj, ...(ref ? { ref } : {}) };
+      });
     } else {
       out[inp.id] = raw;
     }
@@ -626,13 +673,16 @@ function buildPreviewDoc(
       if (!Array.isArray(list) || list.length === 0) return null;
     }
   }
-  const { stored, faceRefs, facesRefs } = serializePluginValues(def, values);
+  const { stored, faceRefs, facesRefs, edgesRefs } = serializePluginValues(def, values);
   const refs: Record<string, TopoRef | TopoRef[]> = {};
   for (const [k, ref] of Object.entries(faceRefs)) {
     refs[`face:${k}`] = ref;
   }
   for (const [k, list] of Object.entries(facesRefs)) {
     refs[`faces:${k}`] = list;
+  }
+  for (const [k, list] of Object.entries(edgesRefs)) {
+    refs[`edges:${k}`] = list;
   }
   const previewFeature: FeatureNode = {
     id: editingId ?? PREVIEW_FEATURE_ID,
@@ -756,6 +806,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
   hoverPath: null,
   hoverBodyId: null,
   hoverFeatureId: null,
+  hoverEdge: null,
   hoveredTangentCurve: null,
   helperLines: [],
   showOriginPicker: false,
@@ -786,6 +837,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       hoverPlane: null,
       hoverPoint: null,
       hoverPath: null,
+      hoverEdge: null,
       hoveredTangentCurve: null,
       helperLines: [],
       showOriginPicker: pickMode?.kind === 'plane',
@@ -799,7 +851,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
 
   edit: (feature) => {
     let pluginId = typeof feature.params.pluginId === 'string' ? feature.params.pluginId : '';
-    let legacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | 'solid.mirror' | 'solid.scale' | null = null;
+    let legacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | 'solid.mirror' | 'solid.scale' | 'solid.draft' | null = null;
     if (!pluginId && feature.type === 'solid.box') {
       pluginId = 'box';
       legacyType = 'solid.box';
@@ -830,6 +882,9 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     } else if (!pluginId && feature.type === 'solid.scale') {
       pluginId = 'scale';
       legacyType = 'solid.scale';
+    } else if (!pluginId && feature.type === 'solid.draft') {
+      pluginId = 'draft';
+      legacyType = 'solid.draft';
     }
     if (pluginId === 'sample-box') pluginId = 'box';
     const def = pluginDefLookup(pluginId);
@@ -1086,6 +1141,108 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
                             sz: numVal(feature.params.sz, 1),
                           };
                         })()
+                    : legacyType === 'solid.draft'
+                      ? (() => {
+                          const docNow = useDocumentStore.getState().document;
+                          const toPluginPlane = (
+                            src: DraftPlaneSource | undefined,
+                            faceRefRaw: unknown,
+                          ): PluginPlaneValue | null => {
+                            if (!src) return null;
+                            if (src.kind === 'datum') {
+                              const dPlane = planeForDatumId(src.id);
+                              if (dPlane) {
+                                const info = BUILTIN_DATUMS[src.id];
+                                return {
+                                  kind: 'datum',
+                                  datum: dPlane,
+                                  origin: info?.origin ?? [0, 0, 0],
+                                  x: dPlane === 'yz' ? [0, 1, 0] : [1, 0, 0],
+                                  y: dPlane === 'xy' ? [0, 1, 0] : [0, 0, 1],
+                                  normal: info?.direction ?? [0, 0, 1],
+                                };
+                              }
+                              const datum = docNow.datums[src.id];
+                              if (datum && datum.kind === 'plane') {
+                                return {
+                                  kind: 'construction',
+                                  constructionId: src.id,
+                                  origin: [...datum.origin] as PluginVec3,
+                                  x: [1, 0, 0],
+                                  y: [0, 1, 0],
+                                  normal: [...datum.direction] as PluginVec3,
+                                };
+                              }
+                              return null;
+                            }
+                            if (src.kind === 'plane') {
+                              return {
+                                kind: 'datum',
+                                datum: 'xy',
+                                origin: [...src.origin] as PluginVec3,
+                                x: [1, 0, 0],
+                                y: [0, 1, 0],
+                                normal: [...src.normal] as PluginVec3,
+                              };
+                            }
+                            const singleRef = Array.isArray(faceRefRaw) ? faceRefRaw[0] : faceRefRaw;
+                            const topo = singleRef && typeof singleRef === 'object' && (singleRef as TopoRef).kind === 'topo' ? (singleRef as TopoRef) : undefined;
+                            const frame = topo?.signature.frame ?? [];
+                            const normal: PluginVec3 = frame.length >= 6 ? [frame[3]!, frame[4]!, frame[5]!] : [0, 0, 1];
+                            const origin: PluginVec3 = topo ? [topo.signature.centroid[0], topo.signature.centroid[1], topo.signature.centroid[2]] : [0, 0, 0];
+                            return {
+                              kind: 'face',
+                              body: src.body,
+                              faceName: src.name,
+                              origin,
+                              x: [1, 0, 0],
+                              y: [0, 1, 0],
+                              normal,
+                              ...(topo ? { faceRef: topo } : {}),
+                            };
+                          };
+                          const rawFaces = feature.refs.faces;
+                          const faceList = Array.isArray(rawFaces) ? rawFaces : rawFaces ? [rawFaces] : [];
+                          const faces: PluginFaceValue[] = faceList
+                            .filter((r): r is TopoRef => Boolean(r && r.kind === 'topo'))
+                            .map((r) => {
+                              const fr = r.signature.frame;
+                              const normal: PluginVec3 = fr.length >= 6 ? [fr[3]!, fr[4]!, fr[5]!] : [0, 0, 1];
+                              return {
+                                bodyId: r.body,
+                                faceName: r.name,
+                                origin: [r.signature.centroid[0], r.signature.centroid[1], r.signature.centroid[2]],
+                                normal,
+                                x: [1, 0, 0],
+                                y: [0, 1, 0],
+                                faceRef: r,
+                              };
+                            });
+                          const rawEdges = feature.refs.fixedEdges;
+                          const edgeList = Array.isArray(rawEdges) ? rawEdges : rawEdges ? [rawEdges] : [];
+                          const fixedEdges: PluginEdgeValue[] = edgeList
+                            .filter((r): r is TopoRef => Boolean(r && r.kind === 'topo'))
+                            .map((r) => ({ bodyId: r.body, edgeName: r.name, ref: r }));
+                          return {
+                            draftType: feature.params.draftType === 'partingLine' ? 'partingLine' : 'fixedPlane',
+                            pullPlane: toPluginPlane(feature.params.pullPlane as DraftPlaneSource | undefined, feature.refs.pullFace),
+                            partingTool: toPluginPlane(feature.params.partingTool as DraftPlaneSource | undefined, feature.refs.partingFace),
+                            faces,
+                            fixedEdges,
+                            angleMode: feature.params.angleMode === 'absolute' ? 'absolute' : 'relative',
+                            partingLineType: feature.params.partingLineType === 'fixed' ? 'fixed' : 'move',
+                            direction:
+                              feature.params.direction === 'twoSides'
+                                ? 'twoSides'
+                                : feature.params.direction === 'symmetric'
+                                  ? 'symmetric'
+                                  : 'oneSide',
+                            angle: exprStr(feature.params.angle, '5').replace(/\s*deg$/i, ''),
+                            angle2: exprStr(feature.params.angle2 ?? feature.params.angle, '5').replace(/\s*deg$/i, ''),
+                            flipPullDirection: feature.params.flipPullDirection === true,
+                            tangentChain: feature.params.tangentChain !== false,
+                          };
+                        })()
                     : hydrateValuesFromFeature(def, feature);
     const defaultGizmo = getPluginGizmoArrowInputs(def).find((i) => i.gizmo === 'normal' || i.gizmo === 'arrow') ?? getPluginGizmoArrowInputs(def)[0] ?? null;
     set({
@@ -1126,6 +1283,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       hoverPlane: null,
       hoverPoint: null,
       hoverPath: null,
+      hoverEdge: null,
       hoveredTangentCurve: null,
       helperLines: [],
       showOriginPicker: false,
@@ -1237,6 +1395,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
   setHoverPath: (hoverPath) => set({ hoverPath }),
   setHoverBodyId: (hoverBodyId) => set({ hoverBodyId }),
   setHoverFeatureId: (hoverFeatureId) => set({ hoverFeatureId }),
+  setHoverEdge: (hoverEdge) => set({ hoverEdge }),
   setHoveredTangentCurve: (hoveredTangentCurve) => set({ hoveredTangentCurve }),
 
   toggleOriginPicker: () => {
@@ -1255,6 +1414,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       else if (inp.type === 'body') steps.push({ kind: 'body', inputId: inp.id });
       else if (inp.type === 'features') steps.push({ kind: 'features', inputId: inp.id });
       else if (inp.type === 'faces') steps.push({ kind: 'faces', inputId: inp.id, sameBody: inp.sameBody });
+      else if (inp.type === 'edges') steps.push({ kind: 'edges', inputId: inp.id });
       else if (inp.type === 'face') steps.push({ kind: 'face', inputId: inp.id });
       else if (inp.type === 'plane') steps.push({ kind: 'plane', inputId: inp.id });
       else if (inp.type === 'point') steps.push({ kind: 'point', inputId: inp.id, planeInputId: inp.on });
@@ -1451,6 +1611,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       hoverPlane: null,
       hoverPoint: null,
       hoverPath: null,
+      hoverEdge: null,
       hoveredTangentCurve: null,
       helperLines: [],
       showOriginPicker: isMulti
@@ -1481,6 +1642,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       hoverPlane: null,
       hoverPoint: null,
       hoverPath: null,
+      hoverEdge: null,
       hoveredTangentCurve: null,
       helperLines: [],
       showOriginPicker: def?.inputs[0]?.type === 'plane' ? true : state.showOriginPicker,
@@ -1800,6 +1962,20 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     const state = get();
     const def = getActivePluginDef(state);
     if (!def) return;
+    if (def.id === 'draft' && state.values.pullPlane && typeof state.values.pullPlane === 'object') {
+      const pp = state.values.pullPlane as PluginPlaneValue;
+      const pLen = Math.hypot(pp.normal[0], pp.normal[1], pp.normal[2]) || 1;
+      const fLen = Math.hypot(face.normal[0], face.normal[1], face.normal[2]) || 1;
+      const dot =
+        (pp.normal[0] * face.normal[0] +
+          pp.normal[1] * face.normal[1] +
+          pp.normal[2] * face.normal[2]) /
+        (pLen * fLen);
+      if (Math.abs(dot) > 0.985) {
+        set({ error: 'Cannot draft a face parallel to the pull plane — pick a side face.' });
+        return;
+      }
+    }
     const prev = Array.isArray(state.values[inputId])
       ? (state.values[inputId] as PluginFaceValue[])
       : [];
@@ -1846,6 +2022,40 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       error: null,
     });
     useKernelStore.getState().clearPreview();
+  },
+
+  startPickingEdges: (inputId) => {
+    set({
+      pickMode: { kind: 'edges', inputId },
+      hoverEdge: null,
+      showOriginPicker: false,
+      error: null,
+    });
+  },
+
+  toggleEdge: (inputId, edge) => {
+    const state = get();
+    const prev = Array.isArray(state.values[inputId])
+      ? (state.values[inputId] as PluginEdgeValue[])
+      : [];
+    const exists = prev.some((e) => e.bodyId === edge.bodyId && e.edgeName === edge.edgeName);
+    const nextList = exists
+      ? prev.filter((e) => !(e.bodyId === edge.bodyId && e.edgeName === edge.edgeName))
+      : [...prev, edge];
+    set({
+      values: { ...state.values, [inputId]: nextList },
+      error: null,
+    });
+    schedulePluginPreview();
+  },
+
+  clearEdges: (inputId) => {
+    set((s) => ({
+      values: { ...s.values, [inputId]: [] },
+      hoverEdge: null,
+      error: null,
+    }));
+    schedulePluginPreview();
   },
 
   startPickingBody: (inputId) => {
@@ -2117,6 +2327,10 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
         set({ error: `Pick at least one face for ${inp.label}.` });
         return false;
       }
+      if (inp.type === 'edges' && !inp.optional && (!Array.isArray(raw) || raw.length === 0)) {
+        set({ error: `Pick at least one edge for ${inp.label}.` });
+        return false;
+      }
       if (inp.type === 'bodies' && !inp.optional && (!Array.isArray(raw) || raw.length === 0)) {
         set({ error: `Pick at least one body for ${inp.label}.` });
         return false;
@@ -2140,7 +2354,16 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       }
     }
 
-    const { stored, faceRefs, facesRefs } = serializePluginValues(def, state.values);
+    if (def.id === 'draft' && state.values.draftType === 'partingLine') {
+      const hasParting = Boolean(state.values.partingTool);
+      const hasEdges = Array.isArray(state.values.fixedEdges) && state.values.fixedEdges.length > 0;
+      if (!hasParting && !hasEdges) {
+        set({ error: 'Select a Parting Tool or Fixed Edges.' });
+        return false;
+      }
+    }
+
+    const { stored, faceRefs, facesRefs, edgesRefs } = serializePluginValues(def, state.values);
     const editingId = state.editingId;
 
     if (previewTimer) {
@@ -2366,6 +2589,58 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
             },
           },
         });
+      } else if (state.editingLegacyType === 'solid.draft') {
+        const pullPlaneVal = state.values.pullPlane as PluginPlaneValue | null | undefined;
+        const partingVal = state.values.partingTool as PluginPlaneValue | null | undefined;
+        const faceList = Array.isArray(state.values.faces) ? (state.values.faces as PluginFaceValue[]) : [];
+        const edgeList = Array.isArray(state.values.fixedEdges) ? (state.values.fixedEdges as PluginEdgeValue[]) : [];
+        const toDraftPlane = (p: PluginPlaneValue | null | undefined): DraftPlaneSource | undefined => {
+          if (!p) return undefined;
+          if (p.kind === 'datum') return { kind: 'datum', id: datumIdForPlane(p.datum ?? 'xy') };
+          if (p.kind === 'construction' && p.constructionId) return { kind: 'datum', id: p.constructionId };
+          if (p.kind === 'face' && p.body) return { kind: 'face', body: p.body, name: p.faceName ?? '' };
+          return { kind: 'plane', origin: p.origin, normal: p.normal };
+        };
+        const draftType = state.values.draftType === 'partingLine' ? 'partingLine' : 'fixedPlane';
+        const direction =
+          state.values.direction === 'twoSides'
+            ? 'twoSides'
+            : state.values.direction === 'symmetric'
+              ? 'symmetric'
+              : 'oneSide';
+        const angleExpr = (raw: unknown) => {
+          const t = String(raw ?? '5').trim();
+          return toExpression(/[a-z]/i.test(t) ? t : `${t || '0'} deg`, 'angle');
+        };
+        const refs: Record<string, TopoRef | TopoRef[]> = {
+          faces: faceList.map((f) => f.faceRef).filter((r): r is TopoRef => Boolean(r)),
+        };
+        if (pullPlaneVal?.faceRef) refs.pullFace = pullPlaneVal.faceRef;
+        if (partingVal?.faceRef) refs.partingFace = partingVal.faceRef;
+        if (draftType === 'partingLine' && edgeList.length > 0) {
+          refs.fixedEdges = edgeList.map((e) => e.ref).filter((r): r is TopoRef => Boolean(r));
+        }
+        useDocumentStore.getState().dispatch({
+          type: 'feature.update',
+          version: 1,
+          params: {
+            id: editingId,
+            params: {
+              draftType,
+              body: faceList[0]?.bodyId ?? '',
+              pullPlane: toDraftPlane(pullPlaneVal),
+              ...(partingVal ? { partingTool: toDraftPlane(partingVal) } : {}),
+              flipPullDirection: Boolean(state.values.flipPullDirection),
+              angleMode: state.values.angleMode === 'absolute' ? 'absolute' : 'relative',
+              direction,
+              angle: angleExpr(state.values.angle),
+              ...(direction === 'twoSides' ? { angle2: angleExpr(state.values.angle2 ?? state.values.angle) } : {}),
+              tangentChain: state.values.tangentChain !== false,
+              partingLineType: state.values.partingLineType === 'fixed' ? 'fixed' : 'move',
+            },
+            refs,
+          },
+        });
       } else if (state.editingLegacyType === 'solid.box') {
         const planeVal = state.values.plane as PluginPlaneValue | null;
         const cornerVal = state.values.corner as PluginPointValue | null;
@@ -2396,6 +2671,9 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
         for (const [k, list] of Object.entries(facesRefs)) {
           refs[`faces:${k}`] = list;
         }
+        for (const [k, list] of Object.entries(edgesRefs)) {
+          refs[`edges:${k}`] = list;
+        }
         useDocumentStore.getState().dispatch({
           type: 'feature.update',
           version: 1,
@@ -2424,6 +2702,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
           ...(state.renderMode === 'mesh' ? { renderMode: 'mesh' } : {}),
           ...(Object.keys(faceRefs).length > 0 ? { faceRefs } : {}),
           ...(Object.keys(facesRefs).length > 0 ? { facesRefs } : {}),
+          ...(Object.keys(edgesRefs).length > 0 ? { edgesRefs } : {}),
         },
       });
     }
@@ -2439,6 +2718,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       hoverPlane: null,
       hoverPoint: null,
       hoverPath: null,
+      hoverEdge: null,
       hoveredTangentCurve: null,
       helperLines: [],
       showOriginPicker: false,

@@ -9,8 +9,9 @@ import '../core/commands/coreCommands';
 import '../sketch/commands';
 import './extrude';
 import './draft';
-import './draftTool';
-import { useDraftStore } from './draftSession';
+import '../plugins/registry';
+import '../plugins/pluginEval';
+import { usePluginToolStore } from '../plugins/session';
 
 describe('Solid Draft tool (Fixed Plane + Parting Line)', () => {
   let adapter: SMLibKernelAdapter;
@@ -21,7 +22,7 @@ describe('Solid Draft tool (Fixed Plane + Parting Line)', () => {
   });
 
   beforeEach(() => {
-    useDraftStore.getState().close();
+    usePluginToolStore.getState().close();
     useDocumentStore.getState().reset(createNewDocument());
   });
 
@@ -195,22 +196,67 @@ describe('Solid Draft tool (Fixed Plane + Parting Line)', () => {
     expect(regen.solids[0]!.volume).toBeLessThan(baseVol);
   });
 
-  it('manages Draft session defaults (tangentChain true, partingLineType move) and edit round-trip', () => {
-    const store = useDraftStore.getState();
-    store.open();
-    expect(useDraftStore.getState().active).toBe(true);
-    expect(useDraftStore.getState().draftType).toBe('fixedPlane');
-    expect(useDraftStore.getState().tangentChain).toBe(true);
-    expect(useDraftStore.getState().partingLineType).toBe('move');
-    expect(useDraftStore.getState().angleMode).toBe('relative');
-    expect(useDraftStore.getState().direction).toBe('oneSide');
+  it('manages built-in Draft plugin defaults (tangentChain true, partingLineType move) and evaluates plugin.feature', () => {
+    const store = usePluginToolStore.getState();
+    store.open('draft');
+    expect(usePluginToolStore.getState().active).toBe(true);
+    expect(usePluginToolStore.getState().values.draftType).toBe('fixedPlane');
+    expect(usePluginToolStore.getState().values.tangentChain).toBe(true);
+    expect(usePluginToolStore.getState().values.partingLineType).toBe('move');
+    expect(usePluginToolStore.getState().values.angleMode).toBe('relative');
+    expect(usePluginToolStore.getState().values.direction).toBe('oneSide');
 
-    store.setDraftType('partingLine');
-    expect(useDraftStore.getState().draftType).toBe('partingLine');
-    store.setPartingLineType('fixed');
-    expect(useDraftStore.getState().partingLineType).toBe('fixed');
+    store.setValue('draftType', 'partingLine');
+    expect(usePluginToolStore.getState().values.draftType).toBe('partingLine');
+    store.setValue('partingLineType', 'fixed');
+    expect(usePluginToolStore.getState().values.partingLineType).toBe('fixed');
     store.close();
-    expect(useDraftStore.getState().active).toBe(false);
+    expect(usePluginToolStore.getState().active).toBe(false);
+
+    // Verify built-in Draft plugin B-Rep evaluation produces exact frustum volume
+    const { solid } = makeBox(40, 40, 30);
+    const sides = sideFacesOf(solid);
+    useDocumentStore.getState().dispatch({
+      type: 'plugin.feature',
+      version: 1,
+      params: {
+        pluginId: 'draft',
+        pluginName: 'Draft',
+        values: {
+          draftType: 'fixedPlane',
+          pullPlane: {
+            kind: 'datum',
+            datum: 'xy',
+            origin: [0, 0, 0],
+            x: [1, 0, 0],
+            y: [0, 1, 0],
+            normal: [0, 0, 1],
+          },
+          faces: sides.map((f) => ({
+            bodyId: solid.bodyId,
+            faceName: f.faceName,
+            origin: f.signature?.centroid ?? [0, 0, 0],
+            normal: f.signature?.frame?.slice(3, 6) ?? [1, 0, 0],
+            x: [1, 0, 0],
+            y: [0, 1, 0],
+          })),
+          angleMode: 'relative',
+          direction: 'oneSide',
+          angle: '5 deg',
+          flipPullDirection: false,
+          tangentChain: true,
+        },
+        facesRefs: {
+          faces: sides.map((f) => topoFaceRef(solid.bodyId, f.faceName, f.signature!)),
+        },
+      },
+    });
+    const regen = regenerateDocument(useDocumentStore.getState().document, adapter);
+    expect(regen.features.find((f) => f.status === 'error')).toBeUndefined();
+    expect(regen.solids).toHaveLength(1);
+    const topW = 40 - 2 * 30 * Math.tan((5 * Math.PI) / 180);
+    const expectedVol = (30 / 3) * (40 * 40 + topW * topW + 40 * topW);
+    expect(regen.solids[0]!.volume).toBeCloseTo(expectedVol, -1);
   });
 
   it('drafts a single side face using the top face as Pull Direction and produces exact mesh preview', async () => {

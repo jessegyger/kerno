@@ -6,7 +6,6 @@ import { formatUserLength } from '../core/expressions/units';
 import { useExtrudeStore } from '../solid/session';
 import { useFilletStore } from '../solid/filletSession';
 import { useHoleStore } from '../solid/holeSession';
-import { useDraftStore } from '../solid/draftSession';
 import { useChamferStore } from '../solid/chamferSession';
 import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
 import { useRevolveStore } from '../solid/revolveSession';
@@ -459,16 +458,6 @@ export function grabDragArrow(
   if (tool === 'fillet-end') {
     useFilletStore.getState().armRadiusEnd();
     requestDragFocus('fillet-radius-end');
-    return;
-  }
-  if (tool === 'draft-angle') {
-    useDraftStore.getState().armAngle();
-    requestDragFocus('draft-angle');
-    return;
-  }
-  if (tool === 'draft-angle2') {
-    useDraftStore.getState().armAngle2();
-    requestDragFocus('draft-angle2');
     return;
   }
   if (

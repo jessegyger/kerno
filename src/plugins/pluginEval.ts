@@ -19,6 +19,7 @@ import { compilePluginSource } from './loader';
 import { BUILTIN_BOX_PLUGIN_ID, BUILTIN_BOX_PLUGIN_SOURCE } from './builtins/boxPlugin';
 import { BUILTIN_COIL_PLUGIN_ID, BUILTIN_COIL_PLUGIN_SOURCE } from './builtins/coilPlugin';
 import { BUILTIN_CYLINDER_PLUGIN_ID, BUILTIN_CYLINDER_PLUGIN_SOURCE } from './builtins/cylinderPlugin';
+import { BUILTIN_DRAFT_PLUGIN_ID, BUILTIN_DRAFT_PLUGIN_SOURCE } from './builtins/draftPlugin';
 import { BUILTIN_MIRROR_PLUGIN_ID, BUILTIN_MIRROR_PLUGIN_SOURCE } from './builtins/mirrorPlugin';
 import { BUILTIN_PIPE_PLUGIN_ID, BUILTIN_PIPE_PLUGIN_SOURCE } from './builtins/pipePlugin';
 import { BUILTIN_SCALE_PLUGIN_ID, BUILTIN_SCALE_PLUGIN_SOURCE } from './builtins/scalePlugin';
@@ -34,6 +35,7 @@ import type {
   PluginBooleanOp,
   PluginBuildApi,
   PluginBuildOutput,
+  PluginEdgeValue,
   PluginFaceValue,
   PluginPathValue,
   PluginPlaneValue,
@@ -51,6 +53,7 @@ function ensureBuiltInWorkerPlugins(): void {
     { id: BUILTIN_BOX_PLUGIN_ID, source: BUILTIN_BOX_PLUGIN_SOURCE },
     { id: BUILTIN_COIL_PLUGIN_ID, source: BUILTIN_COIL_PLUGIN_SOURCE },
     { id: BUILTIN_CYLINDER_PLUGIN_ID, source: BUILTIN_CYLINDER_PLUGIN_SOURCE },
+    { id: BUILTIN_DRAFT_PLUGIN_ID, source: BUILTIN_DRAFT_PLUGIN_SOURCE },
     { id: BUILTIN_MIRROR_PLUGIN_ID, source: BUILTIN_MIRROR_PLUGIN_SOURCE },
     { id: BUILTIN_PIPE_PLUGIN_ID, source: BUILTIN_PIPE_PLUGIN_SOURCE },
     { id: BUILTIN_SCALE_PLUGIN_ID, source: BUILTIN_SCALE_PLUGIN_SOURCE },
@@ -492,12 +495,25 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
               if (res.status !== 'error' && res.entities.length > 0) {
                 for (const ent of res.entities) {
                   const live = adapter.faceFrame(host.shape, ent.name);
-                  const normal = live ? live.normal : asVec3(stored?.normal, [0, 0, 1]);
+                  const storedOrigin = stored?.origin ? asVec3(stored.origin, [0, 0, 0]) : null;
+                  const liveMatchesStored =
+                    live &&
+                    (!storedOrigin ||
+                      Math.hypot(
+                        live.center[0] - storedOrigin[0],
+                        live.center[1] - storedOrigin[1],
+                        live.center[2] - storedOrigin[2],
+                      ) < 1.0);
+                  const normal = liveMatchesStored
+                    ? live.normal
+                    : asVec3(stored?.normal, live ? live.normal : [0, 0, 1]);
                   const basis = orthonormalBasisFromNormal(normal);
                   resolvedFaces.push({
                     bodyId: host.bodyId,
                     faceName: ent.name,
-                    origin: live ? live.center : asVec3(stored?.origin, ent.signature.centroid as PluginVec3),
+                    origin: liveMatchesStored
+                      ? live.center
+                      : storedOrigin ?? (ent.signature.centroid as PluginVec3),
                     normal: basis.normal,
                     x: basis.x,
                     y: basis.y,
@@ -524,6 +540,37 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
           }
         }
         evaluatedInputs[inp.id] = resolvedFaces;
+        break;
+      }
+      case 'edges': {
+        const rawList = Array.isArray(raw) ? (raw as Partial<PluginEdgeValue>[]) : [];
+        const refListRaw = feature.refs[`edges:${inp.id}`];
+        const refList = Array.isArray(refListRaw) ? refListRaw : refListRaw ? [refListRaw] : [];
+        const resolvedEdges: PluginEdgeValue[] = [];
+        const count = Math.max(rawList.length, refList.length);
+        for (let ei = 0; ei < count; ei += 1) {
+          const rEntry = refList[ei];
+          const eRef = rEntry && rEntry.kind === 'topo' ? (rEntry as TopoRef) : null;
+          const stored = rawList[ei] ?? null;
+          if (eRef && eRef.name) {
+            const host = bodies.find((b) => b.bodyId === eRef.body);
+            if (host) {
+              const res = resolveTopoRef(eRef.name, eRef.signature, eRef.policy, host.nameTable);
+              if (res.status !== 'error' && res.entities.length > 0) {
+                for (const ent of res.entities) {
+                  resolvedEdges.push({ bodyId: host.bodyId, edgeName: ent.name, ref: eRef });
+                }
+                if (!firstHostBodyId) firstHostBodyId = host.bodyId;
+                continue;
+              }
+            }
+          }
+          if (stored && stored.bodyId && stored.edgeName) {
+            resolvedEdges.push({ bodyId: stored.bodyId, edgeName: stored.edgeName });
+            if (!firstHostBodyId) firstHostBodyId = stored.bodyId;
+          }
+        }
+        evaluatedInputs[inp.id] = resolvedEdges;
         break;
       }
     }
@@ -1221,6 +1268,94 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
         operation: 'replaceBodies',
         replacedTargetIds,
         outputBodies,
+      };
+    },
+
+    draftSolid(pullPlane, facesInput, angleDegVal, options) {
+      if (!bodies.length) throw new Error('A draft needs a solid before it.');
+      if (!pullPlane || typeof pullPlane !== 'object') {
+        throw new Error('Select a pull direction plane or face.');
+      }
+      const faceList = Array.isArray(facesInput) ? facesInput : [];
+      if (faceList.length === 0) throw new Error('Select at least one face to draft.');
+      const hostBodyId = faceList[0]?.bodyId || firstHostBodyId || '';
+      const host =
+        bodies.find((b) => b.bodyId === hostBodyId) ??
+        (bodies.length === 1 ? bodies[0] : undefined);
+      if (!host) throw new Error('Select a solid body to draft.');
+
+      const draftType = options?.draftType === 'partingLine' ? 'partingLine' : 'fixedPlane';
+      const angleMode = options?.angleMode === 'absolute' ? 'absolute' : 'relative';
+      const direction =
+        options?.direction === 'twoSides'
+          ? 'twoSides'
+          : options?.direction === 'symmetric'
+            ? 'symmetric'
+            : 'oneSide';
+      const partingLineType = options?.partingLineType === 'fixed' ? 'fixed' : 'move';
+      const tangentChain = options?.tangentChain !== false;
+      const flipPullDirection = options?.flipPullDirection === true;
+
+      const pullOrigin = asVec3(pullPlane.origin, [0, 0, 0]);
+      const pullNormal = asVec3(pullPlane.normal, [0, 0, 1]);
+      let neutralOrigin: PluginVec3 = pullOrigin;
+      if (draftType === 'partingLine' && options?.partingTool && typeof options.partingTool === 'object') {
+        neutralOrigin = asVec3(options.partingTool.origin, pullOrigin);
+      }
+      const pullDir: PluginVec3 = flipPullDirection
+        ? [-pullNormal[0], -pullNormal[1], -pullNormal[2]]
+        : [pullNormal[0], pullNormal[1], pullNormal[2]];
+
+      const faceNames: string[] = [];
+      const faceTargets: { faceName: string; origin: PluginVec3; normal: PluginVec3 }[] = [];
+      for (const f of faceList) {
+        if (f.bodyId !== host.bodyId) continue;
+        faceTargets.push({
+          faceName: f.faceName ?? '',
+          origin: asVec3(f.origin, [0, 0, 0]),
+          normal: asVec3(f.normal, [1, 0, 0]),
+        });
+        if (f.faceName && !faceNames.includes(f.faceName)) {
+          faceNames.push(f.faceName);
+        }
+      }
+      if (faceTargets.length === 0) throw new Error('Select at least one face to draft.');
+
+      const fixedEdgeNames: string[] = [];
+      if (draftType === 'partingLine' && Array.isArray(options?.fixedEdges)) {
+        for (const e of options.fixedEdges) {
+          if (e.bodyId === host.bodyId && e.edgeName && !fixedEdgeNames.includes(e.edgeName)) {
+            fixedEdgeNames.push(e.edgeName);
+          }
+        }
+      }
+
+      const angle1 = Number.isFinite(angleDegVal) ? angleDegVal : 0;
+      const angle2 =
+        direction === 'twoSides' && Number.isFinite(options?.angle2Deg)
+          ? (options!.angle2Deg as number)
+          : angle1;
+
+      const built = adapter.draftSolid(host.shape, {
+        draftType,
+        faceNames,
+        faceTargets,
+        neutralOrigin,
+        pullDirection: pullDir,
+        angleDeg: angle1,
+        angle2Deg: angle2,
+        direction,
+        angleMode,
+        tangentChain,
+        partingLineType,
+        fixedEdgeNames,
+        featureId: feature.id,
+      });
+
+      return {
+        shape: registerShape(built),
+        operation: 'replace',
+        targetBodyId: host.bodyId,
       };
     },
 

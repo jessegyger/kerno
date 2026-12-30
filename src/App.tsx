@@ -30,7 +30,6 @@ import { RevolveHud } from './ui/RevolveHud';
 import { LoftHud } from './ui/LoftHud';
 import { FilletHud } from './ui/FilletHud';
 import { ChamferHud } from './ui/ChamferHud';
-import { DraftHud } from './ui/DraftHud';
 import { PluginHud } from './plugins/PluginHud';
 import { usePluginStore } from './plugins/registry';
 import { SweepHud } from './ui/SweepHud';
@@ -114,7 +113,6 @@ import './solid/revolveTool';
 import './solid/loftTool';
 import './solid/filletTool';
 import './solid/chamferTool';
-import './solid/draftTool';
 import './solid/holeTool';
 import './solid/combineTool';
 import './solid/combineKeys';
@@ -771,7 +769,6 @@ export const App: React.FC = () => {
       <LoftHud />
       <FilletHud />
       <ChamferHud />
-      <DraftHud />
       <PluginHud />
       <SweepHud />
       <HoleHud />

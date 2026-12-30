@@ -9,7 +9,7 @@
 import * as THREE from 'three';
 import type { AngleGizmoHandle } from '../construction/angleGizmo';
 import { formatUserLength } from '../core/expressions/units';
-import { completeTopoRef } from '../core/naming/topoRef';
+import { completeTopoRef, signatureFromOrigin } from '../core/naming/topoRef';
 import { fitThreeTangentCircle, fitTwoTangentCircle, type CircleMode } from '../sketch/circle';
 import type { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
 import { snapRotationAngle } from '../solid/moveSnap';
@@ -30,6 +30,7 @@ import {
   getActivePluginDef,
   getPluginAngleGizmoInput,
   getPluginGizmoArrowInputs,
+  getPluginSecondAngleGizmoInput,
   isPluginInputVisible,
   parsePluginLengthMm,
   pluginScaleBodiesBoxAndAnchor,
@@ -61,6 +62,7 @@ interface PluginArrowDrag {
 
 interface PluginAngleDrag {
   inputId: string;
+  side: 1 | 2;
   gizmo: AngleGizmoHandle;
   min: number;
   max: number;
@@ -303,11 +305,19 @@ export const pluginGesture: ToolGesture = {
   preemptPointerDown: (event: ToolPointer, host: ToolGestureHost) => {
     const state = usePluginToolStore.getState();
     if (!state.active) return false;
-    if (state.pickMode !== null && state.pickMode.kind !== 'bodies') return false;
+    if (
+      state.pickMode !== null &&
+      state.pickMode.kind !== 'bodies' &&
+      state.pickMode.kind !== 'faces' &&
+      state.pickMode.kind !== 'edges'
+    ) {
+      return false;
+    }
     const def = getActivePluginDef(state);
 
     // 1. Check 3D circular angle turner dial first (if active plugin has an angle gizmo)
     const angleInput = getPluginAngleGizmoInput(def, state.values);
+    const angle2Input = getPluginSecondAngleGizmoInput(def, state.values);
     const angleGizmo = host.pluginAngleGizmo;
     if (angleInput && angleGizmo && host.dom && !event.shiftKey) {
       const extraPx = event.pointerType === 'touch' ? 12 : 0;
@@ -319,24 +329,29 @@ export const pluginGesture: ToolGesture = {
         extraPx,
       );
       if (hitBall) {
-        const raw = Number.parseFloat(String(state.values[angleInput.id] ?? angleInput.default ?? '0').replace(/°$/, ''));
+        const side: 1 | 2 = hitBall === 'ball2' && angle2Input ? 2 : 1;
+        const activeInp = side === 2 && angle2Input ? angle2Input : angleInput;
+        const raw = Number.parseFloat(String(state.values[activeInp.id] ?? activeInp.default ?? '0').replace(/°$/, ''));
         const startAngleDeg = Number.isFinite(raw) ? raw : 0;
         angleDrag = {
-          inputId: angleInput.id,
+          inputId: activeInp.id,
+          side,
           gizmo: angleGizmo,
-          min: angleInput.min ?? -180,
-          max: angleInput.max ?? 180,
+          min: activeInp.min ?? -180,
+          max: activeInp.max ?? 180,
           startAngleDeg,
           lastPointerRad: pointerAngleOnRingPlane(host.raycaster.ray, angleGizmo),
           accumRad: 0,
           startX: event.clientX,
         };
-        angleGizmo.setHotBall(hitBall);
+        angleGizmo.setHotBall(side === 2 ? 'ball2' : 'ball1');
         host.setCursor('grabbing');
-        grabDragArrow(`plugin-${angleInput.id}`);
+        grabDragArrow(`plugin-${activeInp.id}`);
         return true;
       }
     }
+
+    if (state.pickMode !== null && state.pickMode.kind !== 'bodies') return false;
 
     const arrowInputs = getPluginGizmoArrowInputs(def, state.values);
     if (arrowInputs.length === 0) return false;
@@ -435,10 +450,20 @@ export const pluginGesture: ToolGesture = {
       } else {
         deltaDeg = (event.clientX - angleDrag.startX) * 0.4;
       }
-      const rawDeg = angleDrag.startAngleDeg + deltaDeg;
-      const snapped = snapRotationAngle(rawDeg, Boolean(event.shiftKey)).angleDeg;
+      const rawDeg =
+        angleDrag.side === 2
+          ? angleDrag.startAngleDeg - deltaDeg
+          : angleDrag.startAngleDeg + deltaDeg;
+      const snapped = snapRotationAngle(rawDeg, !event.altKey).angleDeg;
       const clamped = Math.max(angleDrag.min, Math.min(angleDrag.max, snapped));
       const clean = Math.round(clamped * 10) / 10;
+      if (angleDrag.side === 2) {
+        liveGizmo.setSecondAngleDeg(-clean);
+        liveGizmo.setHotBall('ball2');
+      } else {
+        liveGizmo.setAngleDeg(clean);
+        liveGizmo.setHotBall('ball1');
+      }
       usePluginToolStore.getState().setValue(angleDrag.inputId, String(clean), 'drag');
       return true;
     }
@@ -533,7 +558,13 @@ export const pluginGesture: ToolGesture = {
     const def = getActivePluginDef(state);
     if (!def) return false;
 
-    if (state.pickMode === null && host.pluginAngleGizmo && host.dom) {
+    if (
+      (state.pickMode === null ||
+        state.pickMode.kind === 'faces' ||
+        state.pickMode.kind === 'edges') &&
+      host.pluginAngleGizmo &&
+      host.dom
+    ) {
       const hitBall = host.pluginAngleGizmo.hitTestBall(
         event.clientX,
         event.clientY,
@@ -708,6 +739,19 @@ export const pluginGesture: ToolGesture = {
       return true;
     }
 
+    if (state.pickMode?.kind === 'edges') {
+      host.hoverFace?.(null);
+      const picked = host.pickedStrokeAt?.(event);
+      if (picked && picked.kind === 'edge') {
+        state.setHoverEdge({ body: picked.bodyId, name: picked.edgeName });
+        host.setCursor('pointer');
+      } else {
+        state.setHoverEdge(null);
+        host.setCursor('crosshair');
+      }
+      return true;
+    }
+
     // For plugins with a visible multi-plane input (like Split Body), hovering another plane/face
     // in ready mode highlights it so users can click to add/remove additional cutting tools!
     const multiPlaneInput = def.inputs.find(
@@ -862,6 +906,36 @@ export const pluginGesture: ToolGesture = {
         return true;
       }
       if (state.pickMode?.kind === 'faces') return true;
+    }
+
+    if (state.pickMode?.kind === 'edges') {
+      const picked = host.pickedStrokeAt?.(event);
+      if (picked && picked.kind === 'edge') {
+        const solid = (host.solids ?? []).find((s) => s.bodyId === picked.bodyId);
+        const wire = solid?.edges?.find((e) => e.edgeName === picked.edgeName);
+        const mid: [number, number, number] =
+          wire && wire.points.length >= 3
+            ? [
+                wire.points[Math.floor(wire.points.length / 6) * 3]!,
+                wire.points[Math.floor(wire.points.length / 6) * 3 + 1]!,
+                wire.points[Math.floor(wire.points.length / 6) * 3 + 2]!,
+              ]
+            : [0, 0, 0];
+        const baseSig = signatureFromOrigin(mid);
+        const ref = {
+          kind: 'topo' as const,
+          body: picked.bodyId,
+          name: picked.edgeName,
+          signature: { ...baseSig, entity: 'edge' as const },
+          policy: 'best' as const,
+        };
+        state.toggleEdge(state.pickMode.inputId, {
+          bodyId: picked.bodyId,
+          edgeName: picked.edgeName,
+          ref,
+        });
+      }
+      return true;
     }
 
     // For plugins with a visible multi-plane input (like Split Body), clicking another plane/face

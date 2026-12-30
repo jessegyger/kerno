@@ -46,7 +46,6 @@ import '../solid/revolveTool';
 import '../solid/loftTool';
 import '../solid/filletTool';
 import '../solid/chamferTool';
-import '../solid/draftTool';
 import '../plugins/registry';
 import '../solid/sweepTool';
 import '../solid/holeTool';

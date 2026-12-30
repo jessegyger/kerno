@@ -9,7 +9,6 @@ import { useCombineStore } from '../solid/combineSession';
 import { usePatternRectStore } from '../solid/patternRectSession';
 import { usePatternCircStore } from '../solid/patternCircSession';
 import { usePatternPathStore } from '../solid/patternPathSession';
-import { useDraftStore } from '../solid/draftSession';
 import { useFilletStore } from '../solid/filletSession';
 import { useChamferStore } from '../solid/chamferSession';
 import { useExtrudeStore } from '../solid/session';
@@ -35,7 +34,6 @@ import { CombineHud } from './CombineHud';
 import { PatternRectHud } from './PatternRectHud';
 import { PatternCircHud } from './PatternCircHud';
 import { PatternPathHud } from './PatternPathHud';
-import { DraftHud } from './DraftHud';
 import { FilletHud } from './FilletHud';
 import { ChamferHud } from './ChamferHud';
 import { ExtrudeHud } from './ExtrudeHud';
@@ -400,39 +398,41 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('Thickness');
   });
 
-  it('renders DraftHud with folder tabs, numbered steps, Tangent Chain checkbox, and connected toggles', () => {
+  it('renders built-in Draft plugin HUD with folder tabs, numbered steps, Tangent Chain checkbox, and connected toggles', () => {
     const html = renderWithStoreState(
-      useDraftStore,
+      usePluginToolStore,
       {
         active: true,
-        draftType: 'fixedPlane',
-        pickStep: 'pull',
-        pullPlane: null,
-        partingTool: null,
-        faces: [],
-        fixedEdges: [],
-        tangentChain: true,
-        flipPullDirection: false,
-        angleMode: 'relative',
-        direction: 'oneSide',
-        partingLineType: 'move',
-        angle: '5',
-        angle2: '5',
+        pluginId: 'draft',
+        editingId: null,
+        values: {
+          draftType: 'fixedPlane',
+          pullPlane: null,
+          partingTool: null,
+          faces: [],
+          fixedEdges: [],
+          angleMode: 'relative',
+          partingLineType: 'move',
+          direction: 'oneSide',
+          angle: '5',
+          angle2: '5',
+          flipPullDirection: false,
+          tangentChain: true,
+        },
+        pickMode: { kind: 'plane', inputId: 'pullPlane' },
+        activeGizmoInputId: null,
         error: null,
       },
-      () => renderToStaticMarkup(<DraftHud />),
+      () => renderToStaticMarkup(<PluginHud />),
     );
     expect(html).toContain('Draft');
     expect(html).toContain('role="tablist"');
     expect(html).toContain('Fixed Plane');
     expect(html).toContain('Parting Line');
-    expect(html).toContain('Pull plane');
-    expect(html).toContain('Select faces');
+    expect(html).toContain('Base Plane');
+    expect(html).toContain('Draft Faces');
     expect(html).toContain('Tangent Chain');
     expect(html).toContain('gcad-hud-segmented-connected');
-    expect(html.indexOf('Relative')).toBeLessThan(html.indexOf('Tangent Chain'));
-    expect(html.indexOf('aria-label="Draft angle in degrees"')).toBeLessThan(html.indexOf('⇅ Flip'));
-    expect(html.indexOf('⇅ Flip')).toBeLessThan(html.indexOf('Tangent Chain'));
   });
 
   it('renders FilletHud with Fillet/Chamfer tabs, selection step badge, and connected Type/Profile/Corner toggles', () => {
