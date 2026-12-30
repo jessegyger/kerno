@@ -5,13 +5,14 @@ import { SMLibKernelAdapter } from '../kernel/adapter';
 import { regenerateDocument } from '../kernel/regen';
 import { toolFamily, toolForFeature } from '../sketch/registry';
 import '../core/commands/coreCommands';
-import './coilTool';
+import { usePluginStore } from '../plugins/registry';
 import '../kernel/features';
 
 describe('coil primitive command, tool registration, and kernel evaluation', () => {
   let adapter: SMLibKernelAdapter;
 
   beforeAll(async () => {
+    await usePluginStore.getState().initPlugins();
     adapter = new SMLibKernelAdapter();
     await adapter.init();
   });

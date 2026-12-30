@@ -3564,8 +3564,12 @@ export class SMLibKernelAdapter {
     height: number,
     revolutions: number,
     sectionSize: number,
-    section: 'circular' | 'square' | 'triangular' = 'circular',
+    section: 'circular' | 'polygon' | 'square' | 'triangular' = 'circular',
     angleDeg = 0,
+    sides = 6,
+    polygonMode: 'inscribed' | 'circumscribed' = 'circumscribed',
+    flatEnds = false,
+    xAxisDir?: [number, number, number],
   ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
     if (!this.smlib) throw new Error('Kernel not initialized');
     const absH = Math.abs(height);
@@ -3591,14 +3595,29 @@ export class SMLibKernelAdapter {
       Math.abs(clampedAngle) > 1e-4
         ? this.smlib.Helix(pitch, absH, radius, { endRadius })
         : this.smlib.Helix(pitch, absH, radius);
+    const polySides = Math.max(3, Math.min(64, Math.round(sides || 6)));
     const profile =
       section === 'square'
         ? this.smlib.Rectangle(sectionSize, sectionSize)
         : section === 'triangular'
           ? this.smlib.RegularPolygon(sectionSize * 0.57735, 3)
-          : this.smlib.Circle(sectionSize * 0.5);
+          : section === 'polygon'
+            ? polySides === 4 && polygonMode === 'circumscribed'
+              ? this.smlib.Rectangle(sectionSize, sectionSize)
+              : this.smlib.RegularPolygon(
+                  polygonMode === 'inscribed'
+                    ? sectionSize * 0.5
+                    : (sectionSize * 0.5) / Math.cos(Math.PI / polySides),
+                  polySides,
+                )
+            : this.smlib.Circle(sectionSize * 0.5);
 
     let part = this.smlib.sweep(profile, helix);
+    if (flatEnds) {
+      const span = (Math.max(radius, endRadius) + sectionSize * 2) * 2;
+      const slab = this.smlib.Box(span, span, absH).translate(0, 0, absH * 0.5);
+      part = part.intersect(slab);
+    }
 
     const len = Math.hypot(axisDir[0], axisDir[1], axisDir[2]) || 1;
     const sign = height >= 0 ? 1 : -1;
@@ -3608,12 +3627,46 @@ export class SMLibKernelAdapter {
       (axisDir[2] / len) * sign,
     ];
     const dot = dir[2];
+    // Compute where local +X = (1,0,0) lands after aligning +Z -> dir, then spin around `dir`
+    // so local +X matches the caller's `xAxisDir` (preventing any twist jump between preview and B-Rep!).
+    let curX: [number, number, number] = [1, 0, 0];
     if (dot < 0.999999) {
       const rotAxis: [number, number, number] =
         dot < -0.999999 ? [1, 0, 0] : [-dir[1], dir[0], 0];
       const angle =
         dot < -0.999999 ? 180 : (Math.acos(Math.max(-1, Math.min(1, dot))) * 180) / Math.PI;
       part = part.rotate(new this.smlib.Axis([0, 0, 0], rotAxis), angle);
+      const rLen = Math.hypot(rotAxis[0], rotAxis[1], rotAxis[2]) || 1;
+      const kx = rotAxis[0] / rLen, ky = rotAxis[1] / rLen, kz = rotAxis[2] / rLen;
+      const rad = (angle * Math.PI) / 180;
+      const c = Math.cos(rad), s = Math.sin(rad);
+      // Rodrigues rotation of (1,0,0) around unit k by rad
+      const kDotX = kx;
+      curX = [
+        c + kx * kDotX * (1 - c),
+        kz * s + ky * kDotX * (1 - c),
+        -ky * s + kz * kDotX * (1 - c),
+      ];
+    }
+    if (xAxisDir) {
+      // Project xAxisDir orthogonal to dir
+      const xd = xAxisDir[0] * dir[0] + xAxisDir[1] * dir[1] + xAxisDir[2] * dir[2];
+      let tx = xAxisDir[0] - dir[0] * xd;
+      let ty = xAxisDir[1] - dir[1] * xd;
+      let tz = xAxisDir[2] - dir[2] * xd;
+      const tLen = Math.hypot(tx, ty, tz);
+      if (tLen > 1e-6) {
+        tx /= tLen; ty /= tLen; tz /= tLen;
+        const cosSpin = Math.max(-1, Math.min(1, curX[0] * tx + curX[1] * ty + curX[2] * tz));
+        const cx = curX[1] * tz - curX[2] * ty;
+        const cy = curX[2] * tx - curX[0] * tz;
+        const cz = curX[0] * ty - curX[1] * tx;
+        const sinSpin = cx * dir[0] + cy * dir[1] + cz * dir[2];
+        const spinDeg = (Math.atan2(sinSpin, cosSpin) * 180) / Math.PI;
+        if (Math.abs(spinDeg) > 1e-4) {
+          part = part.rotate(new this.smlib.Axis([0, 0, 0], dir), spinDeg);
+        }
+      }
     }
     if (baseCenter[0] !== 0 || baseCenter[1] !== 0 || baseCenter[2] !== 0) {
       part = part.translate(baseCenter[0], baseCenter[1], baseCenter[2]);
@@ -4196,22 +4249,33 @@ export class SMLibKernelAdapter {
       | { kind: 'polyline'; points: [number, number, number][]; closed?: boolean }
     )[],
     sectionSize: number,
-    section: 'circular' | 'square' | 'triangular' = 'circular',
+    section: 'circular' | 'polygon' | 'square' | 'triangular' = 'circular',
     hollow = false,
     wallThickness = 0,
     lengthLimit?: number,
     startOffset = 0,
+    sides = 6,
+    polygonMode: 'inscribed' | 'circumscribed' = 'circumscribed',
   ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
     if (!this.smlib) throw new Error('Kernel not initialized');
     if (!(sectionSize > 0)) throw new Error('Pipe section size must be greater than zero.');
     if (pathSegments.length === 0) throw new Error('Pipe requires a path.');
 
-    const makeProfile = (size: number) =>
-      section === 'square'
-        ? this.smlib!.Rectangle(size, size)
-        : section === 'triangular'
-          ? this.smlib!.RegularPolygon(size * 0.57735, 3)
-          : this.smlib!.Circle(size * 0.5);
+    const polySides = Math.max(3, Math.min(64, Math.round(sides || 6)));
+    const makeProfile = (size: number) => {
+      if (section === 'square') return this.smlib!.Rectangle(size, size);
+      if (section === 'triangular') return this.smlib!.RegularPolygon(size * 0.57735, 3);
+      if (section === 'polygon') {
+        if (polySides === 4 && polygonMode === 'circumscribed') {
+          return this.smlib!.Rectangle(size, size);
+        }
+        const half = size * 0.5;
+        const vertexR =
+          polygonMode === 'inscribed' ? half : half / Math.cos(Math.PI / polySides);
+        return this.smlib!.RegularPolygon(vertexR, polySides);
+      }
+      return this.smlib!.Circle(size * 0.5);
+    };
 
     const edges: ReturnType<NonNullable<typeof this.smlib>['Line']>[] = [];
     let wireOverride: ReturnType<NonNullable<typeof this.smlib>['Polyline']> | null = null;

@@ -1,44 +1,182 @@
+/**
+ * Shared 3D path-picking and polyline-trimming helpers (`src/solid/pathPick.ts`).
+ *
+ * Used by Construction Plane Along Path, Pattern on Path, Solid Sweep, and
+ * Kerno's unified declarative Plugin System (`type: 'path'` inputs such as Pipe).
+ */
 import * as THREE from 'three';
 import { useDocumentStore } from '../core/commands/store';
 import { lengthMm, parameterContext } from '../core/expressions/parameters';
 import type { TopoRef } from '../core/naming/topoRef';
 import { fitArc } from '../sketch/arc';
-import { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
+import type { ToolGestureHost } from '../sketch/gesture';
 import { lineUv, sketchById } from '../sketch/model';
-import { formatSketchMm } from '../sketch/snaps';
 import { sampleSplinePoints } from '../sketch/spline';
 import { sketchShownAtPlayhead } from '../sketch/visibility';
-import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
-import type { ExtrudeArrow } from '../viewport/loopFill';
 import { fromPlaneUv, worldUnitsPerPixel } from '../viewport/planes';
-import { arrowUnderPointer, dragDistance } from '../viewport/pointerMath';
 import type { PipePathSegment, PipePathSpec } from './pipe';
-import { parsePipeDistance, parsePipePositiveMm, usePipeStore } from './pipeSession';
 import type { Vec3 } from './sphere';
-import { screenAlong } from './primitivePick';
 
-interface PipeArrowDrag {
-  kind: 'section' | 'distance';
-  arrow: ExtrudeArrow;
-  origin: THREE.Vector3;
-  direction: THREE.Vector3;
-  x: number;
-  y: number;
-  startValue: number;
-  grabAlong: number | null;
-  screenX: number;
-  screenY: number;
-  wpp: number;
+export function totalPathLength(points: Vec3[], closed = false): number {
+  if (points.length < 2) return 0;
+  let sum = 0;
+  const count = closed ? points.length : points.length - 1;
+  for (let i = 0; i < count; i += 1) {
+    const a = points[i]!;
+    const b = points[(i + 1) % points.length]!;
+    sum += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+  }
+  return sum;
 }
 
-function closestRatioOnPipePath(ray: THREE.Ray, points: Vec3[], closed: boolean): number | null {
+export function trimPolylineByLength(
+  points: Vec3[],
+  closed: boolean,
+  maxLength?: number,
+): { points: Vec3[]; closed: boolean } {
+  if (points.length < 2) return { points, closed };
+  const total = totalPathLength(points, closed);
+  if (typeof maxLength !== 'number' || !Number.isFinite(maxLength) || maxLength <= 0) {
+    return { points, closed };
+  }
+  if (maxLength >= total - 0.01) {
+    if (!closed && maxLength > total + 0.01) {
+      const a = points[points.length - 2]!;
+      const b = points[points.length - 1]!;
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const dz = b[2] - a[2];
+      const len = Math.hypot(dx, dy, dz);
+      if (len > 1e-6) {
+        const extra = maxLength - total;
+        return {
+          points: [
+            ...points,
+            [b[0] + (dx / len) * extra, b[1] + (dy / len) * extra, b[2] + (dz / len) * extra],
+          ],
+          closed: false,
+        };
+      }
+    }
+    return { points, closed };
+  }
+  const out: Vec3[] = [points[0]!];
+  let acc = 0;
+  const count = closed ? points.length : points.length - 1;
+  for (let i = 0; i < count; i += 1) {
+    const a = points[i]!;
+    const b = points[(i + 1) % points.length]!;
+    const d = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    if (d < 1e-6) continue;
+    if (acc + d >= maxLength) {
+      const t = Math.max(0, Math.min(1, (maxLength - acc) / d));
+      if (t > 1e-4) {
+        out.push([
+          a[0] + (b[0] - a[0]) * t,
+          a[1] + (b[1] - a[1]) * t,
+          a[2] + (b[2] - a[2]) * t,
+        ]);
+      }
+      return { points: out, closed: false };
+    }
+    acc += d;
+    out.push(b);
+  }
+  return { points: out, closed: false };
+}
+
+export function reversePipeSegments(segments: PipePathSegment[]): PipePathSegment[] {
+  return segments
+    .slice()
+    .reverse()
+    .map((seg) => {
+      if (seg.kind === 'line') return { kind: 'line', a: seg.b, b: seg.a };
+      if (seg.kind === 'arc') return { kind: 'arc', a: seg.b, mid: seg.mid, b: seg.a };
+      if (seg.kind === 'spline') return { kind: 'spline', points: seg.points.slice().reverse(), closed: seg.closed };
+      if (seg.kind === 'polyline') return { kind: 'polyline', points: seg.points.slice().reverse(), closed: seg.closed };
+      return seg;
+    });
+}
+
+export function pipeStartFrame(points: Vec3[]): {
+  origin: [number, number, number];
+  tangent: [number, number, number];
+  normal: [number, number, number];
+} | null {
+  if (points.length < 2) return null;
+  const a = points[0]!;
+  const b = points[1]!;
+  let tx = a[0] - b[0];
+  let ty = a[1] - b[1];
+  let tz = a[2] - b[2];
+  const tLen = Math.hypot(tx, ty, tz) || 1;
+  tx /= tLen;
+  ty /= tLen;
+  tz /= tLen;
+  const refX = Math.abs(tz) < 0.9 ? 0 : 1;
+  const refY = 0;
+  const refZ = Math.abs(tz) < 0.9 ? 1 : 0;
+  let nx = ty * refZ - tz * refY;
+  let ny = tz * refX - tx * refZ;
+  let nz = tx * refY - ty * refX;
+  const nLen = Math.hypot(nx, ny, nz) || 1;
+  nx /= nLen;
+  ny /= nLen;
+  nz /= nLen;
+  return { origin: [a[0], a[1], a[2]], tangent: [tx, ty, tz], normal: [nx, ny, nz] };
+}
+
+export function trimPipePointsRange(
+  rawPoints: Vec3[],
+  closed: boolean,
+  startDistance: number,
+  endDistance: number,
+): { points: Vec3[]; closed: boolean } {
+  const totalLen = totalPathLength(rawPoints, closed);
+  if (totalLen <= 1e-4) return { points: rawPoints, closed };
+  let pts = rawPoints;
+  let isClosed = closed;
+  if (startDistance > 0.001) {
+    let skip = startDistance * totalLen;
+    const count = isClosed ? pts.length : pts.length - 1;
+    let sliced: Vec3[] | null = null;
+    for (let i = 0; i < count; i += 1) {
+      const a = pts[i]!;
+      const b = pts[(i + 1) % pts.length]!;
+      const d = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+      if (d < 1e-6) continue;
+      if (skip < d - 1e-4) {
+        const t = skip / d;
+        const startPt: Vec3 = [
+          a[0] + (b[0] - a[0]) * t,
+          a[1] + (b[1] - a[1]) * t,
+          a[2] + (b[2] - a[2]) * t,
+        ];
+        sliced = [startPt, ...pts.slice(i + 1), ...(isClosed ? [pts[0]!] : [])];
+        break;
+      }
+      skip -= d;
+    }
+    if (sliced && sliced.length >= 2) {
+      pts = sliced;
+      isClosed = false;
+    }
+  }
+  const spanRatio = Math.max(0.01, endDistance - startDistance);
+  if (spanRatio < 0.999) {
+    return trimPolylineByLength(pts, isClosed, spanRatio * totalLen);
+  }
+  return { points: pts, closed: isClosed };
+}
+
+export function closestRatioOnPipePath(ray: THREE.Ray, points: Vec3[], closed: boolean): number | null {
   if (points.length < 2) return null;
   const count = closed ? points.length : points.length - 1;
   let total = 0;
   const segLens: number[] = [];
   for (let i = 0; i < count; i += 1) {
-    const a = points[i];
-    const b = points[(i + 1) % points.length];
+    const a = points[i]!;
+    const b = points[(i + 1) % points.length]!;
     const l = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
     segLens.push(l);
     total += l;
@@ -52,10 +190,10 @@ function closestRatioOnPipePath(ray: THREE.Ray, points: Vec3[], closed: boolean)
   const cRay = new THREE.Vector3();
   const cSeg = new THREE.Vector3();
   for (let i = 0; i < count; i += 1) {
-    const l = segLens[i];
+    const l = segLens[i]!;
     if (l < 1e-6) continue;
-    const a = points[i];
-    const b = points[(i + 1) % points.length];
+    const a = points[i]!;
+    const b = points[(i + 1) % points.length]!;
     va.set(a[0], a[1], a[2]);
     vb.set(b[0], b[1], b[2]);
     const sq = ray.distanceSqToSegment(va, vb, cRay, cSeg);
@@ -65,13 +203,77 @@ function closestRatioOnPipePath(ray: THREE.Ray, points: Vec3[], closed: boolean)
     }
     acc += l;
   }
-  return Math.max(0.05, Math.min(1, bestDist / total));
+  return Math.max(0, Math.min(1, bestDist / total));
 }
 
-let activeDrag: PipeArrowDrag | null = null;
+export function pipeEndFrame(points: Vec3[]): {
+  origin: [number, number, number];
+  tangent: [number, number, number];
+  normal: [number, number, number];
+} | null {
+  if (points.length < 2) return null;
+  const a = points[points.length - 2]!;
+  const b = points[points.length - 1]!;
+  let tx = b[0] - a[0];
+  let ty = b[1] - a[1];
+  let tz = b[2] - a[2];
+  const tLen = Math.hypot(tx, ty, tz) || 1;
+  tx /= tLen;
+  ty /= tLen;
+  tz /= tLen;
 
-function snapHalfMm(v: number): number {
-  return Math.round(v * 2) / 2;
+  const refX = Math.abs(tz) < 0.9 ? 0 : 1;
+  const refY = 0;
+  const refZ = Math.abs(tz) < 0.9 ? 1 : 0;
+  let nx = ty * refZ - tz * refY;
+  let ny = tz * refX - tx * refZ;
+  let nz = tx * refY - ty * refX;
+  const nLen = Math.hypot(nx, ny, nz) || 1;
+  nx /= nLen;
+  ny /= nLen;
+  nz /= nLen;
+
+  return {
+    origin: [b[0], b[1], b[2]],
+    tangent: [tx, ty, tz],
+    normal: [nx, ny, nz],
+  };
+}
+
+export function pipeMidpointFrame(points: Vec3[]): {
+  origin: [number, number, number];
+  normal: [number, number, number];
+  tangent: [number, number, number];
+} | null {
+  if (points.length < 2) return null;
+  const midIdx = Math.floor((points.length - 1) / 2);
+  const a = points[midIdx]!;
+  const b = points[Math.min(points.length - 1, midIdx + 1)]!;
+  const origin: [number, number, number] = [
+    (a[0] + b[0]) * 0.5,
+    (a[1] + b[1]) * 0.5,
+    (a[2] + b[2]) * 0.5,
+  ];
+  let tx = b[0] - a[0];
+  let ty = b[1] - a[1];
+  let tz = b[2] - a[2];
+  const tLen = Math.hypot(tx, ty, tz) || 1;
+  tx /= tLen;
+  ty /= tLen;
+  tz /= tLen;
+
+  const refX = Math.abs(tz) < 0.9 ? 0 : 1;
+  const refY = 0;
+  const refZ = Math.abs(tz) < 0.9 ? 1 : 0;
+  let nx = ty * refZ - tz * refY;
+  let ny = tz * refX - tx * refZ;
+  let nz = tx * refY - ty * refX;
+  const nLen = Math.hypot(nx, ny, nz) || 1;
+  nx /= nLen;
+  ny /= nLen;
+  nz /= nLen;
+
+  return { origin, normal: [nx, ny, nz], tangent: [tx, ty, tz] };
 }
 
 function distRayToPolylinePx(
@@ -89,8 +291,8 @@ function distRayToPolylinePx(
   const cSeg = new THREE.Vector3();
   const count = closed ? pts.length : pts.length - 1;
   for (let i = 0; i < count; i += 1) {
-    const p0 = pts[i];
-    const p1 = pts[(i + 1) % pts.length];
+    const p0 = pts[i]!;
+    const p1 = pts[(i + 1) % pts.length]!;
     a.set(p0[0], p0[1], p0[2]);
     b.set(p1[0], p1[1], p1[2]);
     const sq = ray.distanceSqToSegment(a, b, cRay, cSeg);
@@ -107,6 +309,18 @@ function distRayToPolylinePx(
 
 function samePt3(a: Vec3, b: Vec3, tol = 0.05): boolean {
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) <= tol;
+}
+
+function unitDir3(a: Vec3, b: Vec3): Vec3 {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const dz = b[2] - a[2];
+  const l = Math.hypot(dx, dy, dz) || 1;
+  return [dx / l, dy / l, dz / l];
+}
+
+function dot3(a: Vec3, b: Vec3): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
 interface SketchCurveCandidate {
@@ -146,8 +360,8 @@ function collectSketchCurveCandidates(): SketchCurveCandidate[] {
       let aUv: [number, number] | null = null;
       let bUv: [number, number] | null = null;
       if (sk.solved[p1Id]?.length >= 2 && sk.solved[p2Id]?.length >= 2) {
-        aUv = [sk.solved[p1Id][0], sk.solved[p1Id][1]];
-        bUv = [sk.solved[p2Id][0], sk.solved[p2Id][1]];
+        aUv = [sk.solved[p1Id]![0]!, sk.solved[p1Id]![1]!];
+        bUv = [sk.solved[p2Id]![0]!, sk.solved[p2Id]![1]!];
       } else {
         try {
           const uv = lineUv(line, ctx);
@@ -173,9 +387,9 @@ function collectSketchCurveCandidates(): SketchCurveCandidate[] {
       const p1Id = `${arc.id}_p1`;
       const p2Id = `${arc.id}_p2`;
       const aUv: [number, number] =
-        sk.solved[p1Id]?.length >= 2 ? [sk.solved[p1Id][0], sk.solved[p1Id][1]] : arc.start;
+        sk.solved[p1Id]?.length >= 2 ? [sk.solved[p1Id]![0]!, sk.solved[p1Id]![1]!] : arc.start;
       const bUv: [number, number] =
-        sk.solved[p2Id]?.length >= 2 ? [sk.solved[p2Id][0], sk.solved[p2Id][1]] : arc.end;
+        sk.solved[p2Id]?.length >= 2 ? [sk.solved[p2Id]![0]!, sk.solved[p2Id]![1]!] : arc.end;
       const fitted = fitArc(aUv, bUv, arc.mid);
       if (!fitted) continue;
       const a = toWorld(aUv);
@@ -215,7 +429,7 @@ function collectSketchCurveCandidates(): SketchCurveCandidate[] {
     for (const circle of sk.circles) {
       const cId = `${circle.id}_c`;
       const cUv: [number, number] =
-        sk.solved[cId]?.length >= 2 ? [sk.solved[cId][0], sk.solved[cId][1]] : circle.center;
+        sk.solved[cId]?.length >= 2 ? [sk.solved[cId]![0]!, sk.solved[cId]![1]!] : circle.center;
       const r =
         sk.solved[circle.id]?.[2] ??
         (() => {
@@ -293,52 +507,40 @@ function traceConnectedSketchChain(
   let extended = true;
   while (extended) {
     extended = false;
-    const head = chain[0].pts;
-    const headPt = head[0];
-    const headInDir = unitDir3(head[1], head[0]); // pointing out of head
+    const head = chain[0]!.pts;
+    const headPt = head[0]!;
+    const headInDir = unitDir3(head[1]!, head[0]!);
 
-    const tail = chain[chain.length - 1].pts;
-    const tailPt = tail[tail.length - 1];
-    const tailOutDir = unitDir3(tail[tail.length - 2], tail[tail.length - 1]);
+    const tail = chain[chain.length - 1]!.pts;
+    const tailPt = tail[tail.length - 1]!;
+    const tailOutDir = unitDir3(tail[tail.length - 2]!, tail[tail.length - 1]!);
 
     for (const cand of sameSketch) {
       if (used.has(cand.itemId)) continue;
-      const cStart = cand.points[0];
-      const cEnd = cand.points[cand.points.length - 1];
-      const cStartDir = unitDir3(cand.points[0], cand.points[1]);
-      const cEndDir = unitDir3(cand.points[cand.points.length - 2], cand.points[cand.points.length - 1]);
+      const cStart = cand.points[0]!;
+      const cEnd = cand.points[cand.points.length - 1]!;
+      const cStartDir = unitDir3(cand.points[0]!, cand.points[1]!);
+      const cEndDir = unitDir3(cand.points[cand.points.length - 2]!, cand.points[cand.points.length - 1]!);
 
-      if (
-        samePt3(tailPt, cStart) &&
-        (!tangentOnly || dot3(tailOutDir, cStartDir) >= TANGENT_COS)
-      ) {
+      if (samePt3(tailPt, cStart) && (!tangentOnly || dot3(tailOutDir, cStartDir) >= TANGENT_COS)) {
         chain.push({ seg: cand.segment, pts: cand.points.slice(), id: cand.itemId });
         used.add(cand.itemId);
         extended = true;
         break;
       }
-      if (
-        samePt3(tailPt, cEnd) &&
-        (!tangentOnly || dot3(tailOutDir, [-cEndDir[0], -cEndDir[1], -cEndDir[2]]) >= TANGENT_COS)
-      ) {
+      if (samePt3(tailPt, cEnd) && (!tangentOnly || dot3(tailOutDir, [-cEndDir[0], -cEndDir[1], -cEndDir[2]]) >= TANGENT_COS)) {
         chain.push({ seg: reverseSeg(cand.segment), pts: cand.points.slice().reverse(), id: cand.itemId });
         used.add(cand.itemId);
         extended = true;
         break;
       }
-      if (
-        samePt3(headPt, cEnd) &&
-        (!tangentOnly || dot3(headInDir, [-cEndDir[0], -cEndDir[1], -cEndDir[2]]) >= TANGENT_COS)
-      ) {
+      if (samePt3(headPt, cEnd) && (!tangentOnly || dot3(headInDir, [-cEndDir[0], -cEndDir[1], -cEndDir[2]]) >= TANGENT_COS)) {
         chain.unshift({ seg: cand.segment, pts: cand.points.slice(), id: cand.itemId });
         used.add(cand.itemId);
         extended = true;
         break;
       }
-      if (
-        samePt3(headPt, cStart) &&
-        (!tangentOnly || dot3(headInDir, cStartDir) >= TANGENT_COS)
-      ) {
+      if (samePt3(headPt, cStart) && (!tangentOnly || dot3(headInDir, cStartDir) >= TANGENT_COS)) {
         chain.unshift({ seg: reverseSeg(cand.segment), pts: cand.points.slice().reverse(), id: cand.itemId });
         used.add(cand.itemId);
         extended = true;
@@ -350,12 +552,12 @@ function traceConnectedSketchChain(
   const points: Vec3[] = [];
   for (const item of chain) {
     for (const p of item.pts) {
-      if (points.length === 0 || !samePt3(points[points.length - 1], p, 1e-4)) {
+      if (points.length === 0 || !samePt3(points[points.length - 1]!, p, 1e-4)) {
         points.push(p);
       }
     }
   }
-  const closed = points.length > 2 && samePt3(points[0], points[points.length - 1]);
+  const closed = points.length > 2 && samePt3(points[0]!, points[points.length - 1]!);
   return {
     kind: 'sketch',
     sketchId: seed.sketchId,
@@ -366,26 +568,14 @@ function traceConnectedSketchChain(
   };
 }
 
-function unitDir3(a: Vec3, b: Vec3): Vec3 {
-  const dx = b[0] - a[0];
-  const dy = b[1] - a[1];
-  const dz = b[2] - a[2];
-  const l = Math.hypot(dx, dy, dz) || 1;
-  return [dx / l, dy / l, dz / l];
-}
-
-function dot3(a: Vec3, b: Vec3): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
 function traceTangentSolidEdgeChain(
   seedIdx: number,
   bodyId: string,
   allEdges: { edgeName: string; pts: Vec3[]; closed: boolean; edgeRef?: TopoRef }[],
 ): PipePathSpec {
-  const seed = allEdges[seedIdx];
+  const seed = allEdges[seedIdx]!;
   const makeSeg = (pts: Vec3[], closed: boolean): PipePathSegment =>
-    pts.length === 2 ? { kind: 'line', a: pts[0], b: pts[1] } : { kind: 'spline', points: pts, closed };
+    pts.length === 2 ? { kind: 'line', a: pts[0]!, b: pts[1]! } : { kind: 'spline', points: pts, closed };
 
   if (seed.closed) {
     return {
@@ -400,7 +590,6 @@ function traceTangentSolidEdgeChain(
     };
   }
 
-  // Follow tangent-connected edges (like fillets!) where endpoints meet and tangents align (> ~15°)
   const TANGENT_COS = 0.96;
   const used = new Set<number>([seedIdx]);
   const chain: { edgeName: string; pts: Vec3[] }[] = [{ edgeName: seed.edgeName, pts: seed.pts.slice() }];
@@ -408,22 +597,22 @@ function traceTangentSolidEdgeChain(
   let extended = true;
   while (extended) {
     extended = false;
-    const head = chain[0].pts;
-    const headPt = head[0];
-    const headInDir = unitDir3(head[1], head[0]); // pointing out of head
+    const head = chain[0]!.pts;
+    const headPt = head[0]!;
+    const headInDir = unitDir3(head[1]!, head[0]!);
 
-    const tail = chain[chain.length - 1].pts;
-    const tailPt = tail[tail.length - 1];
-    const tailOutDir = unitDir3(tail[tail.length - 2], tail[tail.length - 1]);
+    const tail = chain[chain.length - 1]!.pts;
+    const tailPt = tail[tail.length - 1]!;
+    const tailOutDir = unitDir3(tail[tail.length - 2]!, tail[tail.length - 1]!);
 
     for (let i = 0; i < allEdges.length; i += 1) {
       if (used.has(i)) continue;
-      const cand = allEdges[i];
+      const cand = allEdges[i]!;
       if (cand.closed || cand.pts.length < 2) continue;
-      const cStart = cand.pts[0];
-      const cEnd = cand.pts[cand.pts.length - 1];
-      const cStartDir = unitDir3(cand.pts[0], cand.pts[1]);
-      const cEndDir = unitDir3(cand.pts[cand.pts.length - 2], cand.pts[cand.pts.length - 1]);
+      const cStart = cand.pts[0]!;
+      const cEnd = cand.pts[cand.pts.length - 1]!;
+      const cStartDir = unitDir3(cand.pts[0]!, cand.pts[1]!);
+      const cEndDir = unitDir3(cand.pts[cand.pts.length - 2]!, cand.pts[cand.pts.length - 1]!);
 
       if (samePt3(tailPt, cStart, 0.08) && dot3(tailOutDir, cStartDir) >= TANGENT_COS) {
         chain.push({ edgeName: cand.edgeName, pts: cand.pts.slice() });
@@ -455,12 +644,12 @@ function traceTangentSolidEdgeChain(
   const points: Vec3[] = [];
   for (const item of chain) {
     for (const p of item.pts) {
-      if (points.length === 0 || !samePt3(points[points.length - 1], p, 1e-4)) {
+      if (points.length === 0 || !samePt3(points[points.length - 1]!, p, 1e-4)) {
         points.push(p);
       }
     }
   }
-  const closed = points.length > 3 && samePt3(points[0], points[points.length - 1], 0.08);
+  const closed = points.length > 3 && samePt3(points[0]!, points[points.length - 1]!, 0.08);
   return {
     kind: 'edge',
     bodyId,
@@ -482,7 +671,6 @@ export function pickPipePathUnderPointer(
   let bestScore = Infinity;
   let bestPath: PipePathSpec | null = null;
 
-  // 1. Sketch curves (lines, arcs, circles, splines)
   const sketchCands = collectSketchCurveCandidates();
   for (const cand of sketchCands) {
     const hit = distRayToPolylinePx(
@@ -508,7 +696,6 @@ export function pickPipePathUnderPointer(
     }
   }
 
-  // 2. 3D solid edges (with optional tangent chain tracing along fillets/curves)
   const doc = useDocumentStore.getState().document;
   for (const solid of host.solids) {
     const bodyId = solid.bodyId;
@@ -519,9 +706,9 @@ export function pickPipePathUnderPointer(
       if (isSeam || edge.points.length < 6) continue;
       const pts: Vec3[] = [];
       for (let i = 0; i < edge.points.length; i += 3) {
-        pts.push([edge.points[i], edge.points[i + 1], edge.points[i + 2]]);
+        pts.push([edge.points[i]!, edge.points[i + 1]!, edge.points[i + 2]!]);
       }
-      const closed = pts.length > 3 && samePt3(pts[0], pts[pts.length - 1]);
+      const closed = pts.length > 3 && samePt3(pts[0]!, pts[pts.length - 1]!);
       const entry = solid.nameTable?.edges.get(edge.edgeName);
       const edgeRef: TopoRef | undefined = entry
         ? {
@@ -535,7 +722,7 @@ export function pickPipePathUnderPointer(
       bodyEdges.push({ edgeName: edge.edgeName, pts, closed, edgeRef });
     }
     for (let i = 0; i < bodyEdges.length; i += 1) {
-      const e = bodyEdges[i];
+      const e = bodyEdges[i]!;
       const hit = distRayToPolylinePx(host.raycaster.ray, e.pts, host.camera, host.viewHeight, e.closed);
       if (hit.px <= MAX_PX && hit.px < bestScore) {
         bestScore = hit.px;
@@ -549,7 +736,7 @@ export function pickPipePathUnderPointer(
                 ...(e.edgeRef ? { edgeRef: e.edgeRef } : {}),
                 segments: [
                   e.pts.length === 2
-                    ? { kind: 'line', a: e.pts[0], b: e.pts[1] }
+                    ? { kind: 'line', a: e.pts[0]!, b: e.pts[1]! }
                     : { kind: 'spline', points: e.pts, closed: e.closed },
                 ],
                 points: e.pts,
@@ -562,121 +749,3 @@ export function pickPipePathUnderPointer(
 
   return bestPath;
 }
-
-export const pipeGesture: ToolGesture = {
-  preemptPointerDown: (event: ToolPointer, host: ToolGestureHost) => {
-    const s = usePipeStore.getState();
-    if (!s.active || s.step !== 'size') return false;
-    const arrows = host.pipeArrows ?? [];
-    if (arrows.length === 0) return false;
-    const hit = arrowUnderPointer(host.raycaster, arrows, host.camera, host.pickHeight);
-    if (!hit) return false;
-
-    const idx = arrows.indexOf(hit);
-    const kind: 'section' | 'distance' = idx === 1 ? 'distance' : 'section';
-    const startValue =
-      kind === 'distance'
-        ? parsePipeDistance(s.distance)
-        : (parsePipePositiveMm(s.sectionSize) ?? 10) * 0.5;
-    const along = screenAlong(hit, host);
-    const grabAlong = dragDistance(host.raycaster.ray, hit.origin, hit.direction, host.camera);
-
-    activeDrag = {
-      kind,
-      arrow: hit,
-      origin: hit.origin.clone(),
-      direction: hit.direction.clone(),
-      x: event.clientX,
-      y: event.clientY,
-      startValue,
-      grabAlong,
-      screenX: along.screenX,
-      screenY: along.screenY,
-      wpp: along.wpp,
-    };
-
-    host.markArrow(arrows, hit);
-    host.setCursor('grabbing');
-    grabDragArrow(kind === 'section' ? 'pipe-section' : 'pipe-length');
-    return true;
-  },
-
-  preemptPointerMove: (event: ToolPointer, host: ToolGestureHost) => {
-    if (!activeDrag) return false;
-    if (activeDrag.kind === 'distance') {
-      const s = usePipeStore.getState();
-      if (s.path) {
-        const oriented = s.flip ? s.path.points.slice().reverse() : s.path.points;
-        const ratio = closestRatioOnPipePath(host.raycaster.ray, oriented, Boolean(s.path.closed));
-        if (ratio !== null) {
-          const rounded = Math.max(0.05, Math.min(1, Math.round(ratio * 1000) / 1000));
-          s.setDistance(String(rounded), 'drag');
-        }
-      }
-      return true;
-    }
-    const nowAlong = dragDistance(
-      host.raycaster.ray,
-      activeDrag.origin,
-      activeDrag.direction,
-      host.camera,
-    );
-    let delta: number;
-    if (nowAlong !== null && activeDrag.grabAlong !== null) {
-      delta = nowAlong - activeDrag.grabAlong;
-    } else {
-      const dx = event.clientX - activeDrag.x;
-      const dy = event.clientY - activeDrag.y;
-      delta = (dx * activeDrag.screenX + dy * activeDrag.screenY) * activeDrag.wpp;
-    }
-    const nextR = Math.max(0.5, snapHalfMm(activeDrag.startValue + delta));
-    usePipeStore.getState().setSectionSize(formatSketchMm(nextR * 2), 'drag');
-    return true;
-  },
-
-  preemptPointerUp: (_event: ToolPointer, host: ToolGestureHost) => {
-    if (!activeDrag) return false;
-    const inputId = activeDrag.kind === 'section' ? 'pipe-section' : 'pipe-length';
-    activeDrag = null;
-    host.setCursor('default');
-    requestDragFocus(inputId);
-    return true;
-  },
-
-  hoverPointerMove: (_event: ToolPointer, host: ToolGestureHost) => {
-    const s = usePipeStore.getState();
-    if (!s.active) return false;
-
-    if (s.step === 'pick-path') {
-      const path = pickPipePathUnderPointer(host);
-      s.setHoverPath(path);
-      host.setCursor(path ? 'pointer' : 'default');
-      return true;
-    }
-
-    if (s.step === 'size') {
-      const arrows = host.pipeArrows ?? [];
-      const hit = arrowUnderPointer(host.raycaster, arrows, host.camera, host.pickHeight);
-      host.markArrow(arrows, hit);
-      host.setCursor(hit ? 'grab' : 'default');
-      return true;
-    }
-
-    return false;
-  },
-
-  pointerDown: (_event: ToolPointer, host: ToolGestureHost) => {
-    const s = usePipeStore.getState();
-    if (!s.active) return false;
-
-    if (s.step === 'pick-path') {
-      const path = pickPipePathUnderPointer(host);
-      if (path) {
-        s.pickPath(path);
-      }
-      return true;
-    }
-
-    return false;
-  },
-};

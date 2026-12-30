@@ -9,6 +9,7 @@ import {
   GripVertical,
   Pin,
   Plus,
+  Puzzle,
   RotateCcw,
   RotateCw,
   SlidersHorizontal,
@@ -49,8 +50,6 @@ import '../solid/shellTool';
 import '../solid/scaleTool';
 import '../solid/draftTool';
 import '../plugins/registry';
-import '../solid/coilTool';
-import '../solid/pipeTool';
 import '../solid/sweepTool';
 import '../solid/holeTool';
 import '../solid/threadTool';
@@ -70,6 +69,7 @@ import { sketchSections, type SketchToolDef } from '../sketch/registry';
 import { useSketchStore } from '../sketch/store';
 import { useToolCoordinator } from '../session/toolCoordinator';
 import { useVariablesWindow } from './variablesStore';
+import { usePluginsWindow } from './pluginsWindowStore';
 import { ConstraintsMark, FxMark, PrimitivesMark, SketchMark, SolidMark, ToolsMark } from './marks';
 import { MenuItem, menuDividerStyle, menuItemStyle, menuPanelStyle } from './Menu';
 import { useSettingsStore } from './settingsStore';
@@ -230,6 +230,7 @@ export function SketchToolbar() {
   const settingsOpen = useSettingsStore((s) => s.open);
   const settingsSection = useSettingsStore((s) => s.section);
   const variablesOpen = useVariablesWindow((s) => s.open);
+  const pluginsWindowOpen = usePluginsWindow((s) => s.open);
   const mode = useSketchStore((s) => s.mode);
   const drawTool = useSketchStore((s) => s.tool);
   const constraintTool = useSketchStore((s) => s.constraintTool);
@@ -2087,6 +2088,54 @@ export function SketchToolbar() {
                         <FxMark size={15} />
                       </span>
                       <span style={{ flex: 1 }}>{t('chrB.menu.variables')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-label="Plugins"
+                      aria-pressed={pluginsWindowOpen}
+                      onMouseEnter={() => setHoveredItemId('plugins-window')}
+                      onMouseLeave={() => setHoveredItemId(null)}
+                      onPointerDown={(ev) =>
+                        beginItemDrag(
+                          {
+                            kind: 'catalog-tool',
+                            toolId: 'plugins-window',
+                            label: 'Plugins',
+                            icon: <Puzzle size={15} />,
+                            color: cssVar('palette-primitives'),
+                          },
+                          ev,
+                        )
+                      }
+                      onClick={() => {
+                        if (performance.now() < suppressClickUntilRef.current) return;
+                        if (!customizing) {
+                          setOpenMenu(null);
+                          usePluginsWindow.getState().show();
+                        }
+                      }}
+                      style={{
+                        ...menuItemBtn(pluginsWindowOpen, false, hoveredItemId === 'plugins-window'),
+                        borderLeft: `3px solid ${cssVar('palette-primitives')}`,
+                        paddingLeft: 8,
+                        cursor: customizing ? 'grab' : 'pointer',
+                        touchAction: menuItemTouchAction,
+                        userSelect: 'none',
+                        WebkitUserSelect: 'none',
+                      }}
+                    >
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          color: cssVar('palette-primitives'),
+                          flex: 'none',
+                        }}
+                      >
+                        <Puzzle size={15} />
+                      </span>
+                      <span style={{ flex: 1 }}>Plugins</span>
                     </button>
                   </>
                 ) : null}

@@ -9,7 +9,7 @@ import { isPlanarFace } from '../viewport/facePullMesh';
 import { arrowUnderPointer, faceFromHit, outlineOnFace, solidFaceUserData } from '../viewport/pointerMath';
 import { loopUnderPointer } from '../viewport/regionPointer';
 import { intersectUnclipped } from '../viewport/sectionMesh';
-import { pickPipePathUnderPointer } from './pipeGesture';
+import { pickPipePathUnderPointer } from './pathPick';
 import type { Vec3 } from './sphere';
 import { datumSweepFrame, resolveSweepProfileFrame } from './sweep';
 import { alignSweepPolylinePoints } from './sweepAlign';

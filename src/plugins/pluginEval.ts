@@ -12,11 +12,14 @@ import type { ShapeHandle, SMLibKernelAdapter } from '../kernel/adapter';
 import { registerFeatureEvaluator, type BuiltBody } from '../kernel/featureEval';
 import { resolveDocumentConstructionPlanes } from '../construction/planes';
 import { resolveBodyPrintProfile } from '../print/printProfiles';
+import { reversePipeSegments, totalPathLength } from '../solid/pathPick';
 import { applyPrimitiveBoolean } from '../solid/primitiveBoolean';
 import type { PrimitiveOperation } from '../solid/sphere';
 import { compilePluginSource } from './loader';
 import { SAMPLE_BOX_PLUGIN_ID, SAMPLE_BOX_PLUGIN_SOURCE } from './sampleBoxPlugin';
+import { SAMPLE_COIL_PLUGIN_ID, SAMPLE_COIL_PLUGIN_SOURCE } from './sampleCoilPlugin';
 import { SAMPLE_CYLINDER_PLUGIN_ID, SAMPLE_CYLINDER_PLUGIN_SOURCE } from './sampleCylinderPlugin';
+import { SAMPLE_PIPE_PLUGIN_ID, SAMPLE_PIPE_PLUGIN_SOURCE } from './samplePipePlugin';
 import { SAMPLE_SPHERE_PLUGIN_ID, SAMPLE_SPHERE_PLUGIN_SOURCE } from './sampleSpherePlugin';
 import { SAMPLE_TORUS_PLUGIN_ID, SAMPLE_TORUS_PLUGIN_SOURCE } from './sampleTorusPlugin';
 import type {
@@ -25,6 +28,7 @@ import type {
   PluginBuildApi,
   PluginBuildOutput,
   PluginFaceValue,
+  PluginPathValue,
   PluginPlaneValue,
   PluginPointValue,
   PluginPrintProfileInfo,
@@ -38,7 +42,9 @@ const workerPlugins = new Map<string, KernoPluginDef>();
 function ensureBuiltInWorkerPlugins(): void {
   const builtIns = [
     { id: SAMPLE_BOX_PLUGIN_ID, source: SAMPLE_BOX_PLUGIN_SOURCE },
+    { id: SAMPLE_COIL_PLUGIN_ID, source: SAMPLE_COIL_PLUGIN_SOURCE },
     { id: SAMPLE_CYLINDER_PLUGIN_ID, source: SAMPLE_CYLINDER_PLUGIN_SOURCE },
+    { id: SAMPLE_PIPE_PLUGIN_ID, source: SAMPLE_PIPE_PLUGIN_SOURCE },
     { id: SAMPLE_SPHERE_PLUGIN_ID, source: SAMPLE_SPHERE_PLUGIN_SOURCE },
     { id: SAMPLE_TORUS_PLUGIN_ID, source: SAMPLE_TORUS_PLUGIN_SOURCE },
   ];
@@ -360,6 +366,18 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) 
         evaluatedInputs[inp.id] = { point, uv } satisfies PluginPointValue;
         break;
       }
+      case 'path': {
+        const pathVal = raw && typeof raw === 'object' ? (raw as PluginPathValue) : null;
+        if (!pathVal || !Array.isArray(pathVal.segments) || pathVal.segments.length === 0) {
+          if (!inp.optional) {
+            throw new Error(`Plugin "${pluginName}" requires "${inp.label}" to be selected.`);
+          }
+          evaluatedInputs[inp.id] = null;
+        } else {
+          evaluatedInputs[inp.id] = pathVal;
+        }
+        break;
+      }
     }
   }
 
@@ -496,6 +514,98 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) 
       };
     },
 
+    coil(diameter, height, revolutions, sectionSize, options) {
+      const radius = Math.abs(diameter) * 0.5;
+      const absH = Math.abs(height);
+      const sec = Math.abs(sectionSize);
+      const rev = Number.isFinite(revolutions) && revolutions > 0 ? revolutions : 3;
+      const angleDegVal = Number.isFinite(options?.angle ?? 0)
+        ? Math.max(-60, Math.min(60, options?.angle ?? 0))
+        : 0;
+      const section = options?.section ?? 'circular';
+      const sides = Math.max(3, Math.min(64, Math.round(options?.sides ?? 6)));
+      const polygonMode = options?.polygonMode ?? 'circumscribed';
+      const flatEnds = Boolean(options?.flatEnds);
+      if (!(radius > 1e-4) || !(absH > 1e-4) || !(sec > 1e-4)) {
+        throw new Error('Coil diameter, height, and section size must be non-zero.');
+      }
+      const center = asVec3(options?.center, [0, 0, 0]);
+      const axis = asVec3(options?.axis, [0, 0, 1]);
+      const xAxis = options?.x ? asVec3(options.x, [1, 0, 0]) : undefined;
+      const built = adapter.createCoil(
+        nextShapeIdx === 0 ? feature.id : stampId(`coil${nextShapeIdx}`),
+        center,
+        axis,
+        radius,
+        height,
+        rev,
+        sec,
+        section,
+        angleDegVal,
+        sides,
+        polygonMode,
+        flatEnds,
+        xAxis,
+      );
+      return {
+        shape: registerShape(built),
+        operation: options?.operation,
+        targetBodyId: options?.targetBodyId,
+      };
+    },
+
+    pipe(path, sectionSize, options) {
+      if (!path || !Array.isArray(path.segments) || path.segments.length === 0) {
+        throw new Error('Pipe requires a valid path.');
+      }
+      const secSize = Math.abs(sectionSize);
+      if (!(secSize > 1e-4)) throw new Error('Pipe section size must be greater than zero.');
+      const hollow = Boolean(options?.hollow);
+      const wall = hollow ? Math.abs(options?.wallThickness ?? 2) : 0;
+      if (hollow && (!(wall > 0) || wall * 2 >= secSize * 0.96)) {
+        throw new Error('Wall thickness must be greater than 0 and less than half the section size.');
+      }
+      const section = options?.section ?? 'circular';
+      const sides = Math.max(3, Math.min(64, Math.round(options?.sides ?? 6)));
+      const polygonMode = options?.polygonMode ?? 'circumscribed';
+      const flip = Boolean(options?.flip);
+      const rawStart = options?.startDistance ?? 0;
+      const startRatio = Number.isFinite(rawStart) ? Math.max(0, Math.min(0.98, rawStart)) : 0;
+      const rawDist = options?.distance ?? 1;
+      const endRatio = Number.isFinite(rawDist) ? Math.max(startRatio + 0.01, Math.min(1, rawDist)) : 1;
+      const totalLen = totalPathLength(path.points, Boolean(path.closed));
+      const isOpenCut = options?.operation === 'cut' && !path.closed;
+      // When cutting along an open edge/sketch flush with front/back faces, extend the cutting
+      // tool by 0.05 mm past open endpoints so SMLib punches cleanly through with zero slivers.
+      const cutExtStart = isOpenCut && startRatio <= 0.001 ? -0.05 : 0;
+      const cutExtEnd = isOpenCut && endRatio >= 0.999 ? 0.05 : 0;
+      const startOffset =
+        startRatio > 0.001 && totalLen > 1e-4 ? startRatio * totalLen : cutExtStart;
+      const spanRatio = endRatio - startRatio;
+      const lengthLimit =
+        totalLen > 1e-4 && (spanRatio < 0.999 || cutExtEnd > 0)
+          ? Math.max(0.01, spanRatio) * totalLen + cutExtEnd
+          : undefined;
+      const segments = flip ? reversePipeSegments(path.segments) : path.segments;
+      const built = adapter.createPipe(
+        nextShapeIdx === 0 ? feature.id : stampId(`pipe${nextShapeIdx}`),
+        segments,
+        secSize,
+        section,
+        hollow,
+        wall,
+        lengthLimit,
+        startOffset,
+        sides,
+        polygonMode,
+      );
+      return {
+        shape: registerShape(built),
+        operation: options?.operation,
+        targetBodyId: options?.targetBodyId ?? path.bodyId,
+      };
+    },
+
     fuse(a, b) {
       const sa = unwrapShape(a);
       const sb = unwrapShape(b);
@@ -551,6 +661,104 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx) 
     scale(shape, factor, center) {
       const s = unwrapShape(shape);
       const built = adapter.scaleSolid(s.shape, factor, center ?? 'center');
+      return registerShape(built);
+    },
+
+    extrude(points2D, height, options) {
+      if (!Array.isArray(points2D) || points2D.length < 3) {
+        throw new Error('api.extrude requires at least 3 2D points.');
+      }
+      if (!(Math.abs(height) > 1e-4)) {
+        throw new Error('api.extrude height must be non-zero.');
+      }
+      const origin = asVec3(options?.origin, [0, 0, 0]);
+      const normal = asVec3(options?.normal, [0, 0, 1]);
+      const basis =
+        options?.x && options?.y
+          ? {
+              x: asVec3(options.x, [1, 0, 0]),
+              y: asVec3(options.y, [0, 1, 0]),
+              normal,
+            }
+          : orthonormalBasisFromNormal(normal);
+      const range =
+        height >= 0
+          ? { start: 0, end: height, both: false }
+          : { start: height, end: 0, both: false };
+      const fid = nextShapeIdx === 0 ? feature.id : stampId(`ext${nextShapeIdx}`);
+      const handle = adapter.extrudeProfiles(
+        { origin, x: basis.x, normal: basis.normal },
+        [{ uv: points2D, ...(options?.holes ? { holes: options.holes } : {}) }],
+        range,
+        { featureId: fid, planeTag: 'plugin' },
+        { polygonOnly: true },
+      );
+      const nameTable = adapter.index(handle);
+      return {
+        shape: registerShape({ shape: handle, nameTable }),
+        operation: options?.operation,
+        targetBodyId: options?.targetBodyId,
+      };
+    },
+
+    rotate(shape, anglesDeg, pivot) {
+      const s = unwrapShape(shape);
+      const a = asVec3(anglesDeg, [0, 0, 0]);
+      const p = asVec3(pivot, [0, 0, 0]);
+      const built = adapter.transformBody(s.shape, {
+        tx: 0,
+        ty: 0,
+        tz: 0,
+        rxDeg: a[0],
+        ryDeg: a[1],
+        rzDeg: a[2],
+        pivot: p,
+        copy: true,
+      });
+      return registerShape(built);
+    },
+
+    mirror(shape, plane) {
+      const s = unwrapShape(shape);
+      const origin = asVec3(plane?.origin, [0, 0, 0]);
+      const normal = asVec3(plane?.normal, [0, 0, 1]);
+      const res = adapter.mirrorBodies({
+        featureId: stampId(`mir${nextShapeIdx}`),
+        operation: 'newBody',
+        sources: [{ id: 'a', shape: s.shape }],
+        allBodies: [],
+        plane: { kind: 'construction', id: 'plugin_mirror', origin, normal },
+      });
+      const first = res.bodies[0];
+      if (!first) throw new Error('Plugin mirror produced no geometry.');
+      return registerShape({ shape: first.shape, nameTable: first.nameTable });
+    },
+
+    fillet(shape, radius) {
+      const s = unwrapShape(shape);
+      if (!(radius > 1e-4)) throw new Error('Fillet radius must be greater than zero.');
+      const edgeNames = [...s.nameTable.edges.keys()];
+      if (edgeNames.length === 0) return registerShape(s);
+      const built = adapter.filletNamedEdges(
+        s.shape,
+        radius,
+        edgeNames,
+        stampId(`fil${nextShapeIdx}`),
+      );
+      return registerShape(built);
+    },
+
+    chamfer(shape, distance) {
+      const s = unwrapShape(shape);
+      if (!(distance > 1e-4)) throw new Error('Chamfer distance must be greater than zero.');
+      const edgeNames = [...s.nameTable.edges.keys()];
+      if (edgeNames.length === 0) return registerShape(s);
+      const built = adapter.chamferNamedEdges(s.shape, {
+        distance1: distance,
+        mode: 'equal',
+        edgeNames,
+        featureId: stampId(`chm${nextShapeIdx}`),
+      });
       return registerShape(built);
     },
 

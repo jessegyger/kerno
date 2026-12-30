@@ -171,6 +171,7 @@ import {
   activePluginGizmoFrame,
   activePluginPlane,
   getActivePluginDef,
+  getPluginAngleGizmoInput,
   getPluginGizmoArrowInputs,
   parsePluginLengthMm,
   usePluginToolStore,
@@ -180,13 +181,6 @@ import {
   tryBuildFastPluginPreview,
 } from '../plugins/fastPreview';
 import {
-  parseCoilAngleDeg,
-  parseCoilPositiveMm,
-  parseCoilRevolutions,
-  parseCoilSignedMm,
-  useCoilStore,
-} from '../solid/coilSession';
-import {
   committedDeferredThreadSpecs,
   resolveCutBodyHolePicks,
   threadLengthArrowGeometry,
@@ -194,14 +188,13 @@ import {
   useThreadStore,
 } from '../solid/threadSession';
 import {
-  parsePipeDistance,
-  parsePipePositiveMm,
   pipeEndFrame,
   pipeMidpointFrame,
+  pipeStartFrame,
   totalPathLength,
+  trimPipePointsRange,
   trimPolylineByLength,
-  usePipeStore,
-} from '../solid/pipeSession';
+} from '../solid/pathPick';
 import {
   parseSweepDistance,
   parseSweepTaperDeg,
@@ -328,13 +321,11 @@ import {
 import { ExtrudeArrow, FacePull, poseExtrudeArrows, pulseBusyArrows, setExtrudeArrowHot, setExtrudePreviewBusy, syncExtrudePreview, syncFilletArrow, syncFilletArrows, syncLoopFills, syncMultiArrows } from './loopFill';
 import { syncHoleCutPreview } from './holeCutPreview';
 import { syncHoleSizeGrabber } from './holeSizeGrabber';
-import { coilEndRadius, syncCoilPreview } from './coilPreview';
 import {
   MESH_MODE_TINT_HEX,
   MESH_MODE_TINT_STRENGTH,
   syncThreadPreview,
 } from './threadPreview';
-import { syncPipePreview } from './pipePreview';
 import { syncSweepPreview } from './sweepPreview';
 import { clearPrimitiveSnapIndicator, getPrimitiveSnapIndicator } from '../solid/primitiveSnap';
 import { nextPreviewHold } from './previewHold';
@@ -342,6 +333,7 @@ import {
   clearBoxCutMask,
   clearCoilCutMask,
   clearCylinderCutMask,
+  clearPipeCutMask,
   clearSphereCutMask,
   clearTorusCutMask,
   injectCutMask,
@@ -350,6 +342,7 @@ import {
   showBoxCutMask,
   showCoilCutMask,
   showCylinderCutMask,
+  showPipeCutMask,
   showSphereCutMask,
   showTorusCutMask,
 } from './cutMask';
@@ -549,7 +542,6 @@ function offsetHitIfIdle(x: number, y: number): { sketchId: string; constraintId
     useShellStore.getState().active ||
     useDraftStore.getState().active ||
     usePluginToolStore.getState().active ||
-    useCoilStore.getState().active ||
     useThreadStore.getState().active ||
     useHoleStore.getState().active
   ) {
@@ -775,23 +767,10 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const pluginToolPickMode = usePluginToolStore((s) => s.pickMode);
   const pluginHoverPlane = usePluginToolStore((s) => s.hoverPlane);
   const pluginHoverPoint = usePluginToolStore((s) => s.hoverPoint);
+  const pluginHoverPath = usePluginToolStore((s) => s.hoverPath);
   const pluginHoveredTangent = usePluginToolStore((s) => s.hoveredTangentCurve);
   const pluginHelperLines = usePluginToolStore((s) => s.helperLines);
   const pluginShowOriginPicker = usePluginToolStore((s) => s.showOriginPicker);
-  const coilActive = useCoilStore((s) => s.active);
-  const coilStep = useCoilStore((s) => s.step);
-  const coilPlane = useCoilStore((s) => s.plane);
-  const coilCenter = useCoilStore((s) => s.center);
-  const coilHoverPlane = useCoilStore((s) => s.hoverPlane);
-  const coilHoverCenter = useCoilStore((s) => s.hoverCenter);
-  const coilDiameter = useCoilStore((s) => s.diameter);
-  const coilHeight = useCoilStore((s) => s.height);
-  const coilRevolutions = useCoilStore((s) => s.revolutions);
-  const coilSectionSize = useCoilStore((s) => s.sectionSize);
-  const coilSection = useCoilStore((s) => s.section);
-  const coilAngle = useCoilStore((s) => s.angle);
-  const coilOperation = useCoilStore((s) => s.operation);
-  const coilShowOriginPicker = useCoilStore((s) => s.showOriginPicker);
   const threadActive = useThreadStore((s) => s.active);
   const threadEditingId = useThreadStore((s) => s.editingId);
   const threadFace = useThreadStore((s) => s.face);
@@ -820,17 +799,6 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const threadPickingCutBody = useThreadStore((s) => s.pickingCutBody);
   const threadHoveredCutBodyId = useThreadStore((s) => s.hoveredCutBodyId);
   const threadXray = useThreadStore((s) => s.xray);
-  const pipeActive = usePipeStore((s) => s.active);
-  const pipeStep = usePipeStore((s) => s.step);
-  const pipePath = usePipeStore((s) => s.path);
-  const pipeHoverPath = usePipeStore((s) => s.hoverPath);
-  const pipeSectionSize = usePipeStore((s) => s.sectionSize);
-  const pipeDistance = usePipeStore((s) => s.distance);
-  const pipeFlip = usePipeStore((s) => s.flip);
-  const pipeSection = usePipeStore((s) => s.section);
-  const pipeHollow = usePipeStore((s) => s.hollow);
-  const pipeWallThickness = usePipeStore((s) => s.wallThickness);
-  const pipeOperation = usePipeStore((s) => s.operation);
   const sweepActive = useSweepStore((s) => s.active);
   const sweepPick = useSweepStore((s) => s.pick);
   const sweepProfile = useSweepStore((s) => s.profile);
@@ -1388,11 +1356,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const pluginPreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
   const pluginArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
   const pluginArrowsRef = useRef<ExtrudeArrow[]>([]);
-  const coilPreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
-  const coilArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
-  const coilArrowsRef = useRef<ExtrudeArrow[]>([]);
-  const coilAngleGizmoGroupRef = useRef<THREE.Group>(new THREE.Group());
-  const coilAngleGizmoRef = useRef<AngleGizmoHandle | null>(null);
+  const pluginAngleGizmoGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const pluginAngleGizmoRef = useRef<AngleGizmoHandle | null>(null);
   const threadPreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
   const committedThreadsGroupRef = useRef<THREE.Group>(new THREE.Group());
   const [threadSectionTick, setThreadSectionTick] = useState(0);
@@ -1400,9 +1365,6 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const threadArrowsRef = useRef<ExtrudeArrow[]>([]);
   const textDepthArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
   const textDepthArrowsRef = useRef<ExtrudeArrow[]>([]);
-  const pipePreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
-  const pipeArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
-  const pipeArrowsRef = useRef<ExtrudeArrow[]>([]);
   const sweepPreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sweepArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sweepArrowsRef = useRef<ExtrudeArrow[]>([]);
@@ -2553,15 +2515,11 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     scene.add(draftPreviewGroupRef.current);
     scene.add(pluginPreviewGroupRef.current);
     scene.add(pluginArrowGroupRef.current);
-    scene.add(coilPreviewGroupRef.current);
-    scene.add(coilArrowGroupRef.current);
-    scene.add(coilAngleGizmoGroupRef.current);
+    scene.add(pluginAngleGizmoGroupRef.current);
     scene.add(threadPreviewGroupRef.current);
     scene.add(committedThreadsGroupRef.current);
     scene.add(threadArrowGroupRef.current);
     scene.add(textDepthArrowGroupRef.current);
-    scene.add(pipePreviewGroupRef.current);
-    scene.add(pipeArrowGroupRef.current);
     scene.add(sweepPreviewGroupRef.current);
     scene.add(sweepArrowGroupRef.current);
     scene.add(holeArrowGroupRef.current);
@@ -3017,11 +2975,9 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       classifyArrows(shellArrowsRef.current, globalPreviewBusy);
       classifyArrows(scaleArrowsRef.current, globalPreviewBusy);
       classifyArrows(pluginArrowsRef.current, globalPreviewBusy);
-      classifyArrows(coilArrowsRef.current, globalPreviewBusy);
-      classifyArrows(threadArrowsRef.current, globalPreviewBusy);
+        classifyArrows(threadArrowsRef.current, globalPreviewBusy);
       classifyArrows(textDepthArrowsRef.current, globalPreviewBusy);
-      classifyArrows(pipeArrowsRef.current, globalPreviewBusy);
-      classifyArrows(sweepArrowsRef.current, globalPreviewBusy);
+        classifyArrows(sweepArrowsRef.current, globalPreviewBusy);
       classifyArrows(holeArrowsRef.current, globalPreviewBusy);
       classifyArrows(holeDiameterArrowsRef.current, globalPreviewBusy);
       classifyArrows(solidPatternRectArrowsRef.current, globalPreviewBusy);
@@ -3210,12 +3166,10 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       if (scaleArrowsRef.current.length) poseExtrudeArrows(scaleArrowsRef.current, camera, container.clientHeight);
       if (draftAngleGizmoRef.current) draftAngleGizmoRef.current.pose(camera, container.clientHeight);
       if (pluginArrowsRef.current.length) poseExtrudeArrows(pluginArrowsRef.current, camera, container.clientHeight);
-      if (coilArrowsRef.current.length) poseExtrudeArrows(coilArrowsRef.current, camera, container.clientHeight);
-      if (coilAngleGizmoRef.current) coilAngleGizmoRef.current.pose(camera, container.clientHeight);
+      if (pluginAngleGizmoRef.current) pluginAngleGizmoRef.current.pose(camera, container.clientHeight);
       if (threadArrowsRef.current.length) poseExtrudeArrows(threadArrowsRef.current, camera, container.clientHeight);
       if (textDepthArrowsRef.current.length) poseExtrudeArrows(textDepthArrowsRef.current, camera, container.clientHeight);
       if (textOverlayGroupRef.current.children.length) poseTextOverlayHandles(textOverlayGroupRef.current, camera, container.clientHeight);
-      if (pipeArrowsRef.current.length) poseExtrudeArrows(pipeArrowsRef.current, camera, container.clientHeight);
       if (sweepArrowsRef.current.length) poseExtrudeArrows(sweepArrowsRef.current, camera, container.clientHeight);
       if (holeArrowsRef.current.length) poseExtrudeArrows(holeArrowsRef.current, camera, container.clientHeight);
       if (holeDiameterArrowsRef.current.length) poseExtrudeArrows(holeDiameterArrowsRef.current, camera, container.clientHeight);
@@ -3236,11 +3190,9 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       if (glyphRef.current) {
         const moveNow = useMoveStore.getState();
         const patRectNow = usePatternRectStore.getState();
-        const coilNow = useCoilStore.getState();
         const pluginNow = usePluginToolStore.getState();
         const primPicking =
-          (coilNow.active && (coilNow.step === 'pick-center' || coilNow.step === 'pick-diameter')) ||
-          (pluginNow.active && (pluginNow.pickMode?.kind === 'point' || pluginNow.pickMode?.kind === 'footprint' || pluginNow.pickMode?.kind === 'circle-footprint' || pluginNow.pickMode?.kind === 'helper-line'));
+          pluginNow.active && (pluginNow.pickMode?.kind === 'point' || pluginNow.pickMode?.kind === 'footprint' || pluginNow.pickMode?.kind === 'circle-footprint' || pluginNow.pickMode?.kind === 'helper-line');
         const primSnap = primPicking ? getPrimitiveSnapIndicator() : null;
         if (!primPicking) clearPrimitiveSnapIndicator();
         if (primSnap) {
@@ -3426,15 +3378,11 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       draftPreviewGroupRef.current,
       pluginPreviewGroupRef.current,
       pluginArrowGroupRef.current,
-      coilPreviewGroupRef.current,
-      coilArrowGroupRef.current,
-      coilAngleGizmoGroupRef.current,
+      pluginAngleGizmoGroupRef.current,
       threadPreviewGroupRef.current,
       committedThreadsGroupRef.current,
       threadArrowGroupRef.current,
       textDepthArrowGroupRef.current,
-      pipePreviewGroupRef.current,
-      pipeArrowGroupRef.current,
       sweepPreviewGroupRef.current,
       sweepArrowGroupRef.current,
       holeArrowGroupRef.current,
@@ -5870,11 +5818,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       hoverOriginPlane(origin, pluginHoverPlane?.kind === 'datum' ? pluginHoverPlane.datum : null);
       return;
     }
-    if (coilActive && coilShowOriginPicker) {
-      origin.visible = true;
-      hoverOriginPlane(origin, coilHoverPlane?.kind === 'datum' ? coilHoverPlane.datum : null);
-      return;
-    }
     if (printOrientActive && printOrientShowOrigin) {
       origin.visible = true;
       hoverOriginPlane(origin, printOrientHoveredOriginPlane);
@@ -5882,7 +5825,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     }
     const sk = useSketchStore.getState();
     origin.visible = sk.mode === 'pick-plane' && sk.showOrigin;
-  }, [splitBodyActive, sectionActive, sectionOrigin, sectionHoveredDatum, constructionActive, constructionTool, constructionAngleRefPicking, constructionHoveredDatum, constructionShowOriginPicker, patCircActive, patCircShowOriginAxes, assetPlaceActive, assetPlaceStep, assetPlaceShowOrigin, pluginToolActive, pluginShowOriginPicker, pluginHoverPlane, coilActive, coilShowOriginPicker, coilHoverPlane, printOrientActive, printOrientShowOrigin, printOrientHoveredOriginPlane]);
+  }, [splitBodyActive, sectionActive, sectionOrigin, sectionHoveredDatum, constructionActive, constructionTool, constructionAngleRefPicking, constructionHoveredDatum, constructionShowOriginPicker, patCircActive, patCircShowOriginAxes, assetPlaceActive, assetPlaceStep, assetPlaceShowOrigin, pluginToolActive, pluginShowOriginPicker, pluginHoverPlane, printOrientActive, printOrientShowOrigin, printOrientHoveredOriginPlane]);
 
   useEffect(() => {
     if (!cameraController) return;
@@ -6242,14 +6185,18 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         revolveAxis?.kind === 'sketchLine' &&
         revolveAxis.sketchId === stroke.featureId &&
         revolveAxis.lineId === stroke.lineId;
+      const pluginPathVal =
+        pluginToolActive && pluginToolValues.path && typeof pluginToolValues.path === 'object'
+          ? (pluginToolValues.path as { kind?: string; sketchId?: string; itemIds?: string[] })
+          : null;
       const isPipeSketch =
-        pipeActive &&
-        ((pipeHoverPath?.kind === 'sketch' &&
-          pipeHoverPath.sketchId === stroke.featureId &&
-          Boolean(pipeHoverPath.itemIds?.includes(stroke.lineId))) ||
-          (pipePath?.kind === 'sketch' &&
-            pipePath.sketchId === stroke.featureId &&
-            Boolean(pipePath.itemIds?.includes(stroke.lineId))));
+        pluginToolActive &&
+        ((pluginHoverPath?.kind === 'sketch' &&
+          pluginHoverPath.sketchId === stroke.featureId &&
+          Boolean(pluginHoverPath.itemIds?.includes(stroke.lineId))) ||
+          (pluginPathVal?.kind === 'sketch' &&
+            pluginPathVal.sketchId === stroke.featureId &&
+            Boolean(pluginPathVal.itemIds?.includes(stroke.lineId))));
       const isPatPathSketch =
         (patPathActive &&
           ((patPathHoveredPath?.kind === 'sketch' &&
@@ -6490,7 +6437,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       }
     }
     committedVerticesRef.current = uniquePoints(vertices);
-  }, [inkLines, hoveredId, selectedId, litLines, curveHover, curveSelected, constraintRelatedCurves, coverSolid, sketchMode, drawTool, circleMode, circleTangentPicks, circleTangentHoverCurveId, sketchPlane, sketchPlacement, activeSketchId, mirrorObjectIds, mirrorAxisLineId, offsetTarget, offsetHovered, hoveredOffsetId, sketchMoveIds, patternActive, patternObjectIds, patternPick, patternCircActive, patternCircObjectIds, patternCircPick, cornerToolActive, cornerPreview, cornerPicks, cornerActiveLineId, cornerHover, extrudeActive, revolveActive, revolveAxis, revolveHoveredSketchLine, pipeActive, pipePath, pipeHoverPath, patPathActive, patPathPath, patPathHoveredPath, skPatPathActive, skPatPathSketchId, skPatPathObjectIds, skPatPathHoveredObjectId, skPatPathPath, skPatPathHoveredPath, filletPreviewUp, chamferPreviewUp, loops, loopHover, loopSelected, document, splitBodyActive, splitBodyHoveredSketchCurve, splitBodyTool, measureActive, measureSelections, measureHovered]);
+  }, [inkLines, hoveredId, selectedId, litLines, curveHover, curveSelected, constraintRelatedCurves, coverSolid, sketchMode, drawTool, circleMode, circleTangentPicks, circleTangentHoverCurveId, sketchPlane, sketchPlacement, activeSketchId, mirrorObjectIds, mirrorAxisLineId, offsetTarget, offsetHovered, hoveredOffsetId, sketchMoveIds, patternActive, patternObjectIds, patternPick, patternCircActive, patternCircObjectIds, patternCircPick, cornerToolActive, cornerPreview, cornerPicks, cornerActiveLineId, cornerHover, extrudeActive, revolveActive, revolveAxis, revolveHoveredSketchLine, pluginToolActive, pluginToolValues, pluginHoverPath, patPathActive, patPathPath, patPathHoveredPath, skPatPathActive, skPatPathSketchId, skPatPathObjectIds, skPatPathHoveredObjectId, skPatPathPath, skPatPathHoveredPath, filletPreviewUp, chamferPreviewUp, loops, loopHover, loopSelected, document, splitBodyActive, splitBodyHoveredSketchCurve, splitBodyTool, measureActive, measureSelections, measureHovered]);
 
   useEffect(() => {
     const ink = inkOverlayRef.current;
@@ -8013,16 +7960,20 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         if (isMeasure1) measureSel1Groups.add(edgeGroups[index]);
         if (isMeasure2) measureSel2Groups.add(edgeGroups[index]);
         if (isMeasureHover) measureHoverGroups.add(edgeGroups[index]);
+        const pluginPathVal =
+          pluginToolActive && pluginToolValues.path && typeof pluginToolValues.path === 'object'
+            ? (pluginToolValues.path as { kind?: string; bodyId?: string; edgeName?: string; edgeNames?: string[] })
+            : null;
         const isPipeEdge =
-          pipeActive &&
-          ((pipeHoverPath?.kind === 'edge' &&
-            pipeHoverPath.bodyId === solid.bodyId &&
-            (pipeHoverPath.edgeName === edge.edgeName ||
-              Boolean(pipeHoverPath.edgeNames?.includes(edge.edgeName)))) ||
-            (pipePath?.kind === 'edge' &&
-              pipePath.bodyId === solid.bodyId &&
-              (pipePath.edgeName === edge.edgeName ||
-                Boolean(pipePath.edgeNames?.includes(edge.edgeName)))));
+          pluginToolActive &&
+          ((pluginHoverPath?.kind === 'edge' &&
+            pluginHoverPath.bodyId === solid.bodyId &&
+            (pluginHoverPath.edgeName === edge.edgeName ||
+              Boolean(pluginHoverPath.edgeNames?.includes(edge.edgeName)))) ||
+            (pluginPathVal?.kind === 'edge' &&
+              pluginPathVal.bodyId === solid.bodyId &&
+              (pluginPathVal.edgeName === edge.edgeName ||
+                Boolean(pluginPathVal.edgeNames?.includes(edge.edgeName)))));
         const isHoveredEdge =
           !engaged &&
           curveHover?.kind === 'edge' &&
@@ -8379,7 +8330,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     applyClippingToObject(group, clipPlanesRef.current);
     applyMoveTransformRef.current();
     applyPullHideRef.current();
-  }, [displaySolids, solids, document.bodies, hoveredFace, curveHover, curveSelected, extrudeActive, filletActive, filletEdges, filletDragging, chamferActive, chamferEdges, chamferDragging, featureLit, bodyLit, combineActive, combineTargetBodies, combineToolBodies, combineHoveredBodyId, splitBodyActive, splitBodyTargets, splitBodyHoveredBodyId, mirrorActive, mirrorType, mirrorBodyIds, mirrorHoveredBodyId, patRectActive, patRectType, patRectBodyIds, patRectHoveredBodyId, patRectHoveredEdge, patCircActive, patCircType, patCircBodyIds, patCircAxis, patCircHoveredBodyId, patCircHoveredEdge, patPathActive, patPathType, patPathBodyIds, patPathPath, patPathHoveredPath, patPathHoveredBodyId, skPatPathActive, skPatPathPath, skPatPathHoveredPath, skPatPathSolidEdges, sketchMode, drawTool, mirrorSolidEdges, mirrorSolidAxis, patternActive, patternSolidEdges, patternCircActive, patternCircSolidEdges, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceSelectedBodyIds, appearanceSelectedFaces, revolveActive, revolveAxis, revolveHoveredEdge, pipeActive, pipePath, pipeHoverPath, threadActive, threadFace, threadFaces, threadMateFace, threadSide, previewSolids, previewError, themeMode, themeOverrides, measureActive, measureSelections, measureHovered]);
+  }, [displaySolids, solids, document.bodies, hoveredFace, curveHover, curveSelected, extrudeActive, filletActive, filletEdges, filletDragging, chamferActive, chamferEdges, chamferDragging, featureLit, bodyLit, combineActive, combineTargetBodies, combineToolBodies, combineHoveredBodyId, splitBodyActive, splitBodyTargets, splitBodyHoveredBodyId, mirrorActive, mirrorType, mirrorBodyIds, mirrorHoveredBodyId, patRectActive, patRectType, patRectBodyIds, patRectHoveredBodyId, patRectHoveredEdge, patCircActive, patCircType, patCircBodyIds, patCircAxis, patCircHoveredBodyId, patCircHoveredEdge, patPathActive, patPathType, patPathBodyIds, patPathPath, patPathHoveredPath, patPathHoveredBodyId, skPatPathActive, skPatPathPath, skPatPathHoveredPath, skPatPathSolidEdges, sketchMode, drawTool, mirrorSolidEdges, mirrorSolidAxis, patternActive, patternSolidEdges, patternCircActive, patternCircSolidEdges, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceSelectedBodyIds, appearanceSelectedFaces, revolveActive, revolveAxis, revolveHoveredEdge, pluginToolActive, pluginToolValues, pluginHoverPath, threadActive, threadFace, threadFaces, threadMateFace, threadSide, previewSolids, previewError, themeMode, themeOverrides, measureActive, measureSelections, measureHovered]);
 
   const profileFaces = solids.flatMap((solid) => solid.faces);
   const profilesCuts = (regions: SketchLoop[], reach: number) => {
@@ -12490,13 +12441,24 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
   useEffect(() => {
     const previewGroup = pluginPreviewGroupRef.current;
     const arrowGroup = pluginArrowGroupRef.current;
+    const angleGizmoGroup = pluginAngleGizmoGroupRef.current;
+    const clearPluginAngleGizmo = () => {
+      if (pluginAngleGizmoRef.current) {
+        angleGizmoGroup.remove(pluginAngleGizmoRef.current.group);
+        pluginAngleGizmoRef.current.dispose();
+        pluginAngleGizmoRef.current = null;
+      }
+    };
     if (!pluginToolActive) {
       pluginArrowsRef.current = syncMultiArrows(arrowGroup, []);
+      clearPluginAngleGizmo();
       if (isPrimitivePreviewHeld('plugin', kernelGeneration)) return;
       clearBoxCutMask();
       clearSphereCutMask();
       clearCylinderCutMask();
       clearTorusCutMask();
+      clearCoilCutMask();
+      clearPipeCutMask();
       syncPluginFastPreview(previewGroup, null);
       return;
     }
@@ -12506,8 +12468,11 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       clearSphereCutMask();
       clearCylinderCutMask();
       clearTorusCutMask();
+      clearCoilCutMask();
+      clearPipeCutMask();
       syncPluginFastPreview(previewGroup, null);
       pluginArrowsRef.current = syncMultiArrows(arrowGroup, []);
+      clearPluginAngleGizmo();
       return;
     }
 
@@ -12612,6 +12577,35 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       return;
     }
 
+    if (pluginToolPickMode?.kind === 'path') {
+      clearBoxCutMask();
+      clearSphereCutMask();
+      clearCylinderCutMask();
+      clearTorusCutMask();
+      clearCoilCutMask();
+      clearPipeCutMask();
+      const res = rendererRef.current
+        ? new THREE.Vector2(
+            Math.max(rendererRef.current.domElement.clientWidth, 1),
+            Math.max(rendererRef.current.domElement.clientHeight, 1),
+          )
+        : new THREE.Vector2(1280, 720);
+      syncPluginFastPreview(
+        previewGroup,
+        pluginHoverPath
+          ? {
+              mode: 'path-hover',
+              points: pluginHoverPath.points,
+              closed: pluginHoverPath.closed,
+            }
+          : null,
+        helperOverlay,
+        res,
+      );
+      pluginArrowsRef.current = syncMultiArrows(arrowGroup, []);
+      return;
+    }
+
     if (pluginToolPickMode !== null) {
       clearBoxCutMask();
       clearSphereCutMask();
@@ -12633,10 +12627,18 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     const useGpuTorusMask =
       fastScene?.primitive.kind === 'torus' &&
       (fastScene.operation === 'cut' || fastScene.operation === 'intersect');
+    const useGpuCoilMask =
+      fastScene?.primitive.kind === 'coil' &&
+      (fastScene.operation === 'cut' || fastScene.operation === 'intersect');
+    const useGpuPipeMask =
+      fastScene?.primitive.kind === 'pipe' &&
+      (fastScene.operation === 'cut' || fastScene.operation === 'intersect');
     if (useGpuBoxMask && fastScene.primitive.kind === 'box') {
       clearSphereCutMask();
       clearCylinderCutMask();
       clearTorusCutMask();
+      clearCoilCutMask();
+      clearPipeCutMask();
       showBoxCutMask(
         fastScene.primitive.center,
         fastScene.primitive.x,
@@ -12685,6 +12687,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       clearBoxCutMask();
       clearSphereCutMask();
       clearCylinderCutMask();
+      clearCoilCutMask();
       showTorusCutMask(
         fastScene.primitive.center,
         fastScene.primitive.axis,
@@ -12693,11 +12696,65 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         fastScene.operation as 'cut' | 'intersect',
         themeColor('solid-edge') || '#d0cbc2',
       );
+    } else if (useGpuCoilMask && fastScene.primitive.kind === 'coil') {
+      clearBoxCutMask();
+      clearSphereCutMask();
+      clearCylinderCutMask();
+      clearTorusCutMask();
+      clearPipeCutMask();
+      const radius = Math.abs(fastScene.primitive.diameter) * 0.5;
+      const absH = Math.abs(fastScene.primitive.height);
+      const sec = Math.abs(fastScene.primitive.sectionSize);
+      const clamped = Math.max(-60, Math.min(60, fastScene.primitive.angleDeg));
+      const endR = Math.max(sec * 0.55 + 0.1, radius + absH * Math.tan((clamped * Math.PI) / 180));
+      showCoilCutMask(
+        fastScene.primitive.center,
+        fastScene.primitive.x,
+        fastScene.primitive.y,
+        fastScene.primitive.normal,
+        radius,
+        sec * 0.5,
+        fastScene.primitive.height,
+        fastScene.primitive.revolutions,
+        fastScene.operation as 'cut' | 'intersect',
+        themeColor('solid-edge') || '#d0cbc2',
+        endR,
+      );
+    } else if (useGpuPipeMask && fastScene.primitive.kind === 'pipe') {
+      clearBoxCutMask();
+      clearSphereCutMask();
+      clearCylinderCutMask();
+      clearTorusCutMask();
+      clearCoilCutMask();
+      const rawPts = fastScene.primitive.flip
+        ? fastScene.primitive.path.points.slice().reverse()
+        : fastScene.primitive.path.points;
+      const trimmed = trimPipePointsRange(
+        rawPts,
+        Boolean(fastScene.primitive.path.closed),
+        fastScene.primitive.startDistance,
+        fastScene.primitive.distance,
+      );
+      const outerR = Math.abs(fastScene.primitive.sectionSize) * 0.5;
+      const innerR =
+        fastScene.primitive.hollow && fastScene.primitive.wallThickness > 0
+          ? Math.max(0, outerR - fastScene.primitive.wallThickness)
+          : 0;
+      showPipeCutMask(
+        trimmed.points,
+        trimmed.closed,
+        outerR,
+        innerR,
+        fastScene.operation as 'cut' | 'intersect',
+        themeColor('solid-edge') || '#d0cbc2',
+      );
     } else {
       clearBoxCutMask();
       clearSphereCutMask();
       clearCylinderCutMask();
       clearTorusCutMask();
+      clearCoilCutMask();
+      clearPipeCutMask();
     }
     syncPluginFastPreview(
       previewGroup,
@@ -12714,11 +12771,27 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       helperOverlay,
     );
 
-    const arrowInputs = getPluginGizmoArrowInputs(def);
-    if (arrowInputs.length === 0) {
+    const arrowInputs = getPluginGizmoArrowInputs(def, pluginToolValues);
+    const angleInput = getPluginAngleGizmoInput(def, pluginToolValues);
+    if (arrowInputs.length === 0 && !angleInput) {
       pluginArrowsRef.current = syncMultiArrows(arrowGroup, []);
+      clearPluginAngleGizmo();
       return;
     }
+    const pipeTrimmed =
+      fastScene?.primitive.kind === 'pipe'
+        ? trimPipePointsRange(
+            fastScene.primitive.flip
+              ? fastScene.primitive.path.points.slice().reverse()
+              : fastScene.primitive.path.points,
+            Boolean(fastScene.primitive.path.closed),
+            fastScene.primitive.startDistance,
+            fastScene.primitive.distance,
+          )
+        : null;
+    const pipeMid = pipeTrimmed ? pipeMidpointFrame(pipeTrimmed.points) : null;
+    const pipeStart = pipeTrimmed ? pipeStartFrame(pipeTrimmed.points) : null;
+    const pipeEnd = pipeTrimmed ? pipeEndFrame(pipeTrimmed.points) : null;
     const frame = activePluginGizmoFrame(def, pluginToolValues);
     const xDir = new THREE.Vector3(frame.x[0], frame.x[1], frame.x[2]).normalize();
     const yDir = new THREE.Vector3(frame.y[0], frame.y[1], frame.y[2]).normalize();
@@ -12739,6 +12812,55 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     // Flip `direction` when `valMm < 0` and pass `Math.abs(valMm)` so arrows ALWAYS point
     // outward away from the box even when dragged into negative quadrants!
     const specs = arrowInputs.map((inp, idx) => {
+      if (inp.gizmo === 'path-radius' && pipeMid) {
+        const secMm = parsePluginLengthMm(pluginToolValues[inp.id]) ?? 10;
+        return {
+          id: idx,
+          origin: new THREE.Vector3(...pipeMid.origin),
+          direction: new THREE.Vector3(...pipeMid.normal),
+          normal: new THREE.Vector3(...pipeMid.tangent),
+          travel: Math.max(Math.abs(secMm) * 0.5, 0.5),
+          convex: false,
+        };
+      }
+      if (inp.gizmo === 'path-wall' && pipeMid) {
+        const secMm = parsePluginLengthMm(pluginToolValues.sectionSize) ?? 10;
+        const wallMm = parsePluginLengthMm(pluginToolValues[inp.id]) ?? 2;
+        const outerR = Math.max(Math.abs(secMm) * 0.5, 0.5);
+        const midN = new THREE.Vector3(...pipeMid.normal).normalize();
+        const midT = new THREE.Vector3(...pipeMid.tangent).normalize();
+        // Place Wall arrow 90° around the pipe from Section Size, pointing INWARD from outer rim
+        const binorm = new THREE.Vector3().crossVectors(midT, midN).normalize();
+        const wallOrigin = new THREE.Vector3(...pipeMid.origin).addScaledVector(binorm, outerR);
+        return {
+          id: idx,
+          origin: wallOrigin,
+          direction: binorm.clone().negate(),
+          normal: midT,
+          travel: Math.max(Math.min(Math.abs(wallMm), outerR * 0.9), 0.25),
+          convex: false,
+        };
+      }
+      if (inp.gizmo === 'path-start' && pipeStart) {
+        return {
+          id: idx,
+          origin: new THREE.Vector3(...pipeStart.origin),
+          direction: new THREE.Vector3(...pipeStart.tangent),
+          normal: new THREE.Vector3(...pipeStart.normal),
+          travel: 0.5,
+          convex: false,
+        };
+      }
+      if (inp.gizmo === 'path-end' && pipeEnd) {
+        return {
+          id: idx,
+          origin: new THREE.Vector3(...pipeEnd.origin),
+          direction: new THREE.Vector3(...pipeEnd.tangent),
+          normal: new THREE.Vector3(...pipeEnd.normal),
+          travel: 0.5,
+          convex: false,
+        };
+      }
       const valMm = parsePluginLengthMm(pluginToolValues[inp.id]) ?? 40;
       const sign = valMm < 0 ? -1 : 1;
       const absTravel = Math.max(Math.abs(valMm), 0.5);
@@ -12823,224 +12945,58 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         rendererRef.current.domElement.clientHeight,
       );
     }
+
+    if (angleInput) {
+      const rawAng = Number.parseFloat(
+        String(pluginToolValues[angleInput.id] ?? angleInput.default ?? '0').replace(/°$/, ''),
+      );
+      const deg = Number.isFinite(rawAng) ? rawAng : 0;
+      let gizmo = pluginAngleGizmoRef.current;
+      if (!gizmo) {
+        gizmo = createAngleGizmo();
+        angleGizmoGroup.add(gizmo.group);
+        pluginAngleGizmoRef.current = gizmo;
+      }
+      if (fastScene?.primitive.kind === 'coil') {
+        const h = fastScene.primitive.height;
+        const axisSign = h >= 0 ? 1 : -1;
+        const midOrigin = base.clone().addScaledVector(nDir, h * 0.5);
+        const axisVec = nDir.clone().multiplyScalar(axisSign);
+        gizmo.setFrame(
+          [midOrigin.x, midOrigin.y, midOrigin.z],
+          [-xDir.x, -xDir.y, -xDir.z],
+          [axisVec.x, axisVec.y, axisVec.z],
+          [yDir.x, yDir.y, yDir.z],
+        );
+      } else {
+        gizmo.setFrame(
+          [base.x, base.y, base.z],
+          [xDir.x, xDir.y, xDir.z],
+          [yDir.x, yDir.y, yDir.z],
+          [nDir.x, nDir.y, nDir.z],
+        );
+      }
+      gizmo.setAngleDeg(deg);
+      if (cameraController && rendererRef.current) {
+        gizmo.pose(cameraController.camera, rendererRef.current.domElement.clientHeight);
+      }
+    } else {
+      clearPluginAngleGizmo();
+    }
+
     return () => {
       pluginArrowsRef.current = syncMultiArrows(arrowGroup, []);
+      clearPluginAngleGizmo();
       if (isPrimitivePreviewHeld('plugin', useKernelStore.getState().generation)) return;
       clearBoxCutMask();
       clearSphereCutMask();
       clearCylinderCutMask();
       clearTorusCutMask();
+      clearCoilCutMask();
+      clearPipeCutMask();
       syncPluginFastPreview(previewGroup, null);
     };
-  }, [pluginToolActive, pluginToolId, pluginToolValues, pluginToolPickMode, pluginHoverPoint, pluginHoveredTangent, pluginHelperLines, document, solids, kernelGeneration, cameraController]);
-
-  useEffect(() => {
-    const previewGroup = coilPreviewGroupRef.current;
-    const arrowGroup = coilArrowGroupRef.current;
-    const angleGizmoGroup = coilAngleGizmoGroupRef.current;
-
-    const clearCoilAngleGizmo = () => {
-      if (coilAngleGizmoRef.current) {
-        angleGizmoGroup.remove(coilAngleGizmoRef.current.group);
-        coilAngleGizmoRef.current.dispose();
-        coilAngleGizmoRef.current = null;
-      }
-    };
-
-    if (!coilActive || !coilPlane) {
-      coilArrowsRef.current = syncMultiArrows(arrowGroup, []);
-      clearCoilAngleGizmo();
-      if (isPrimitivePreviewHeld('coil', kernelGeneration)) return;
-      clearCoilCutMask();
-      syncCoilPreview(previewGroup, null);
-      return;
-    }
-
-    if (coilStep === 'pick-center') {
-      clearCoilCutMask();
-      clearCoilAngleGizmo();
-      syncCoilPreview(
-        previewGroup,
-        coilHoverCenter
-          ? {
-              mode: 'pick-center',
-              plane: coilPlane,
-              center: coilHoverCenter.point,
-              snappedOrigin: coilHoverCenter.snappedOrigin,
-            }
-          : null,
-      );
-      coilArrowsRef.current = syncMultiArrows(arrowGroup, []);
-      return;
-    }
-
-    if (coilStep === 'pick-diameter' && coilCenter) {
-      clearCoilCutMask();
-      clearCoilAngleGizmo();
-      const d = parseCoilPositiveMm(coilDiameter) ?? 0;
-      const radius = d > 0 ? d / 2 : 0;
-      syncCoilPreview(
-        previewGroup,
-        radius > 0
-          ? {
-              mode: 'pick-diameter',
-              plane: coilPlane,
-              center: coilCenter,
-              radius,
-            }
-          : null,
-      );
-      coilArrowsRef.current = syncMultiArrows(arrowGroup, []);
-      return;
-    }
-
-    if (coilStep === 'size' && coilCenter) {
-      const d = parseCoilPositiveMm(coilDiameter) ?? 0;
-      const radius = d > 0 ? d / 2 : 0;
-      const h = parseCoilSignedMm(coilHeight) ?? 0;
-      const rev = parseCoilRevolutions(coilRevolutions) ?? 3;
-      const sec = parseCoilPositiveMm(coilSectionSize) ?? 0;
-      const angleDeg = parseCoilAngleDeg(coilAngle) ?? 0;
-      const endR = coilEndRadius(radius, h, sec, angleDeg);
-      const valid = radius > 0 && Math.abs(h) > 1e-4 && rev > 0 && sec > 0;
-      const useGpuMask = valid && (coilOperation === 'cut' || coilOperation === 'intersect');
-      if (useGpuMask) {
-        showCoilCutMask(
-          coilCenter,
-          coilPlane.x,
-          coilPlane.y,
-          coilPlane.normal,
-          radius,
-          sec * 0.5,
-          h,
-          rev,
-          coilOperation,
-          themeColor('solid-edge') || '#d0cbc2',
-          endR,
-        );
-      } else {
-        clearCoilCutMask();
-      }
-      syncCoilPreview(
-        previewGroup,
-        valid
-          ? {
-              mode: 'size',
-              plane: coilPlane,
-              center: coilCenter,
-              radius,
-              height: h,
-              revolutions: rev,
-              sectionSize: sec,
-              section: coilSection,
-              angleDeg,
-              operation: coilOperation,
-              solidMeshes:
-                coilOperation === 'cut'
-                  ? Array.from(solidFaceMeshMapRef.current.values())
-                  : undefined,
-            }
-          : null,
-      );
-
-      const centerVec = new THREE.Vector3(...coilCenter);
-      const normalDir = new THREE.Vector3(...coilPlane.normal).normalize();
-      const xDir = new THREE.Vector3(...coilPlane.x).normalize();
-      const yDir = new THREE.Vector3(...coilPlane.y).normalize();
-      const tQuarter = Math.min(1, 0.25 / Math.max(rev, 0.25));
-      const rQuarter = radius + (endR - radius) * tQuarter;
-      const wireOnY = centerVec
-        .clone()
-        .addScaledVector(yDir, rQuarter)
-        .addScaledVector(normalDir, h * tQuarter);
-      const arrowSpecs = [
-        {
-          id: 1 as const,
-          origin: centerVec,
-          direction: normalDir,
-          normal: xDir,
-          travel: h,
-          convex: false,
-        },
-        {
-          id: 2 as const,
-          origin: centerVec,
-          direction: xDir,
-          normal: normalDir,
-          travel: Math.max(radius, 1),
-          convex: false,
-        },
-        {
-          id: 3 as const,
-          origin: wireOnY,
-          direction: yDir,
-          normal: normalDir,
-          travel: Math.max(sec * 0.5, 0.5),
-          convex: false,
-        },
-      ];
-      coilArrowsRef.current = syncMultiArrows(arrowGroup, arrowSpecs);
-      if (cameraController && rendererRef.current && coilArrowsRef.current.length) {
-        poseExtrudeArrows(
-          coilArrowsRef.current,
-          cameraController.camera,
-          rendererRef.current.domElement.clientHeight,
-        );
-      }
-
-      // Existing Kerno angle grab turner right in the MIDDLE of the coil,
-      // with its 0° grab bead on -X so it never overlaps the top Height arrow (+normal)
-      const midOrigin = centerVec.clone().addScaledVector(normalDir, h * 0.5);
-      const axisSign = h >= 0 ? 1 : -1;
-      const axisVec = normalDir.clone().multiplyScalar(axisSign);
-      let gizmo = coilAngleGizmoRef.current;
-      if (!gizmo) {
-        gizmo = createAngleGizmo();
-        angleGizmoGroup.add(gizmo.group);
-        coilAngleGizmoRef.current = gizmo;
-      }
-      gizmo.setFrame(
-        [midOrigin.x, midOrigin.y, midOrigin.z],
-        [-xDir.x, -xDir.y, -xDir.z],
-        [axisVec.x, axisVec.y, axisVec.z],
-        [yDir.x, yDir.y, yDir.z],
-      );
-      gizmo.setAngleDeg(angleDeg);
-      if (cameraController && rendererRef.current) {
-        gizmo.pose(cameraController.camera, rendererRef.current.domElement.clientHeight);
-      }
-
-      return () => {
-        coilArrowsRef.current = syncMultiArrows(arrowGroup, []);
-        clearCoilAngleGizmo();
-        if (isPrimitivePreviewHeld('coil', useKernelStore.getState().generation)) return;
-        clearCoilCutMask();
-        syncCoilPreview(previewGroup, null);
-      };
-    }
-
-    clearCoilCutMask();
-    clearCoilAngleGizmo();
-    syncCoilPreview(previewGroup, null);
-    coilArrowsRef.current = syncMultiArrows(arrowGroup, []);
-  }, [
-    coilActive,
-    coilStep,
-    coilPlane,
-    coilCenter,
-    coilHoverCenter,
-    coilDiameter,
-    coilHeight,
-    coilRevolutions,
-    coilSectionSize,
-    coilSection,
-    coilAngle,
-    coilOperation,
-    kernelGeneration,
-    cameraController,
-    themeMode,
-    themeOverrides,
-  ]);
+  }, [pluginToolActive, pluginToolId, pluginToolValues, pluginToolPickMode, pluginHoverPoint, pluginHoverPath, pluginHoveredTangent, pluginHelperLines, document, solids, kernelGeneration, cameraController]);
 
   useEffect(() => {
     const previewGroup = threadPreviewGroupRef.current;
@@ -13340,135 +13296,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     threadActive,
     threadEditingId,
     activeClipPlanes,
-    themeMode,
-    themeOverrides,
-  ]);
-
-  useEffect(() => {
-    const previewGroup = pipePreviewGroupRef.current;
-    const arrowGroup = pipeArrowGroupRef.current;
-
-    if (!pipeActive) {
-      pipeArrowsRef.current = syncMultiArrows(arrowGroup, []);
-      if (isPrimitivePreviewHeld('pipe', kernelGeneration)) return;
-      syncPipePreview(previewGroup, null);
-      return;
-    }
-
-    const res = rendererRef.current
-      ? new THREE.Vector2(
-          Math.max(rendererRef.current.domElement.clientWidth, 1),
-          Math.max(rendererRef.current.domElement.clientHeight, 1),
-        )
-      : new THREE.Vector2(1280, 720);
-
-    if (pipeStep === 'pick-path') {
-      syncPipePreview(
-        previewGroup,
-        pipeHoverPath
-          ? {
-              mode: 'pick-path',
-              points: pipeHoverPath.points,
-              closed: pipeHoverPath.closed,
-              resolution: res,
-            }
-          : null,
-      );
-      pipeArrowsRef.current = syncMultiArrows(arrowGroup, []);
-      return;
-    }
-
-    if (pipeStep === 'size' && pipePath) {
-      const sec = parsePipePositiveMm(pipeSectionSize) ?? 0;
-      const distRatio = parsePipeDistance(pipeDistance);
-      const wall = pipeHollow ? (parsePipePositiveMm(pipeWallThickness) ?? 0) : 0;
-      syncPipePreview(
-        previewGroup,
-        sec > 0
-          ? {
-              mode: 'size',
-              points: pipePath.points,
-              closed: pipePath.closed,
-              sectionSize: sec,
-              distance: distRatio,
-              flip: pipeFlip,
-              section: pipeSection,
-              hollow: pipeHollow,
-              wallThickness: wall,
-              operation: pipeOperation,
-              resolution: res,
-            }
-          : null,
-      );
-
-      const oriented = pipeFlip ? pipePath.points.slice().reverse() : pipePath.points;
-      const totalLen = totalPathLength(oriented, Boolean(pipePath.closed));
-      const trimmed =
-        distRatio < 0.999 && totalLen > 1e-4
-          ? trimPolylineByLength(oriented, Boolean(pipePath.closed), distRatio * totalLen)
-          : { points: oriented, closed: Boolean(pipePath.closed) };
-      const mid = pipeMidpointFrame(trimmed.points);
-      const end = pipeEndFrame(trimmed.points);
-      const arrowSpecs: {
-        id: number;
-        origin: THREE.Vector3;
-        direction: THREE.Vector3;
-        normal: THREE.Vector3;
-        travel: number;
-        convex: boolean;
-      }[] = [];
-      if (mid && sec > 0) {
-        arrowSpecs.push({
-          id: 1,
-          origin: new THREE.Vector3(...mid.origin),
-          direction: new THREE.Vector3(...mid.normal),
-          normal: new THREE.Vector3(...mid.tangent),
-          travel: Math.max(sec * 0.5, 0.5),
-          convex: false,
-        });
-      }
-      if (end && sec > 0) {
-        arrowSpecs.push({
-          id: 2,
-          origin: new THREE.Vector3(...end.origin),
-          direction: new THREE.Vector3(...end.tangent),
-          normal: new THREE.Vector3(...end.normal),
-          travel: 0.5,
-          convex: false,
-        });
-      }
-      pipeArrowsRef.current = syncMultiArrows(arrowGroup, arrowSpecs);
-      if (cameraController && rendererRef.current && pipeArrowsRef.current.length) {
-        poseExtrudeArrows(
-          pipeArrowsRef.current,
-          cameraController.camera,
-          rendererRef.current.domElement.clientHeight,
-        );
-      }
-
-      return () => {
-        pipeArrowsRef.current = syncMultiArrows(arrowGroup, []);
-        if (isPrimitivePreviewHeld('pipe', useKernelStore.getState().generation)) return;
-        syncPipePreview(previewGroup, null);
-      };
-    }
-
-    syncPipePreview(previewGroup, null);
-    pipeArrowsRef.current = syncMultiArrows(arrowGroup, []);
-  }, [
-    pipeActive,
-    pipeStep,
-    pipePath,
-    pipeHoverPath,
-    pipeSectionSize,
-    pipeDistance,
-    pipeFlip,
-    pipeSection,
-    pipeHollow,
-    pipeWallThickness,
-    pipeOperation,
-    kernelGeneration,
-    cameraController,
     themeMode,
     themeOverrides,
   ]);
@@ -14015,8 +13842,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         activeEdge !== null ||
         constructionHoveredId === cp.id ||
         (pluginHoverPlane?.kind === 'construction' && pluginHoverPlane.id === cp.id) ||
-        (coilHoverPlane?.kind === 'construction' && coilHoverPlane.id === cp.id) ||
-        mirrorHoveredConstructionId === cp.id ||
+          mirrorHoveredConstructionId === cp.id ||
         splitBodyHoveredConstructionId === cp.id ||
         sectionHoveredConstructionId === cp.id ||
         hoveredId === cp.id;
@@ -14099,7 +13925,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     constructionEditingId,
     constructionHoveredId,
     pluginHoverPlane,
-    coilHoverPlane,
     mirrorActive,
     mirrorPlane,
     mirrorHoveredConstructionId,
@@ -15730,11 +15555,9 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       scaleArrows: scaleArrowsRef.current,
       draftAngleGizmo: draftAngleGizmoRef.current,
       pluginArrows: pluginArrowsRef.current,
-      coilArrows: coilArrowsRef.current,
-      coilAngleGizmo: coilAngleGizmoRef.current,
+      pluginAngleGizmo: pluginAngleGizmoRef.current,
       threadArrows: threadArrowsRef.current,
       textDepthArrows: textDepthArrowsRef.current,
-      pipeArrows: pipeArrowsRef.current,
       sweepArrows: sweepArrowsRef.current,
       holeArrows: holeArrowsRef.current,
       holeDiameterArrows: holeDiameterArrowsRef.current,
@@ -16361,7 +16184,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     useShellStore.getState().active ||
     useDraftStore.getState().active ||
     usePluginToolStore.getState().active ||
-    useCoilStore.getState().active ||
     useHoleStore.getState().active;
 
   const makeAimEvent = (
@@ -16553,10 +16375,8 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
             constructionArrowsRef.current,
             shellArrowsRef.current,
             pluginArrowsRef.current,
-            coilArrowsRef.current,
             threadArrowsRef.current,
             textDepthArrowsRef.current,
-            pipeArrowsRef.current,
             sweepArrowsRef.current,
             holeArrowsRef.current,
             holeDiameterArrowsRef.current,
@@ -16738,7 +16558,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       useShellStore.getState().active ||
       useDraftStore.getState().active ||
     usePluginToolStore.getState().active ||
-    useCoilStore.getState().active ||
       useHoleStore.getState().active
     ) {
       e.preventDefault();
@@ -16759,10 +16578,8 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       const textNow = useTextSession.getState();
       const assetPlaceNow = useAssetPlaceStore.getState();
       const pluginNow = usePluginToolStore.getState();
-      const coilNow = useCoilStore.getState();
       const primitiveFootprintDrawing =
-        (pluginNow.active && (pluginNow.pickMode?.kind === 'point' || pluginNow.pickMode?.kind === 'footprint' || pluginNow.pickMode?.kind === 'circle-footprint' || pluginNow.pickMode?.kind === 'helper-line')) ||
-        (coilNow.active && (coilNow.step === 'pick-center' || coilNow.step === 'pick-diameter'));
+        pluginNow.active && (pluginNow.pickMode?.kind === 'point' || pluginNow.pickMode?.kind === 'footprint' || pluginNow.pickMode?.kind === 'circle-footprint' || pluginNow.pickMode?.kind === 'helper-line');
       // Once Solid Text, Asset Place, or a Primitive has picked its plane, dragging the footprint or handles owns the pointer immediately.
       // Fillet and Chamfer use left-click drag for Swipe-to-Select, so they never withhold presses for face-stack/marquee.
       const holdingAllowed =
@@ -16796,10 +16613,8 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
           constructionArrowsRef.current,
           shellArrowsRef.current,
           pluginArrowsRef.current,
-          coilArrowsRef.current,
           threadArrowsRef.current,
           textDepthArrowsRef.current,
-          pipeArrowsRef.current,
           sweepArrowsRef.current,
           holeArrowsRef.current,
           holeDiameterArrowsRef.current,

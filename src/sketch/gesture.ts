@@ -78,11 +78,8 @@ export interface ToolGestureHost {
   scaleArrows?: ExtrudeArrow[];
   draftAngleGizmo?: AngleGizmoHandle | null;
   boxArrows?: ExtrudeArrow[];
-  coilArrows?: ExtrudeArrow[];
-  coilAngleGizmo?: AngleGizmoHandle | null;
   threadArrows?: ExtrudeArrow[];
   textDepthArrows?: ExtrudeArrow[];
-  pipeArrows?: ExtrudeArrow[];
   sweepArrows?: ExtrudeArrow[];
   /** The hole depth arrow, when Hole is open and the hole is not through. */
   holeArrows?: ExtrudeArrow[];
@@ -96,6 +93,7 @@ export interface ToolGestureHost {
   constructionAngleGizmo?: AngleGizmoHandle | null;
   /** Generic declarative plugin drag arrow(s), when a plugin tool is active. */
   pluginArrows?: ExtrudeArrow[];
+  pluginAngleGizmo?: AngleGizmoHandle | null;
   /** The revolve rotation ring gizmo, when Revolve is open. */
   revolveAngleGizmo?: AngleGizmoHandle | null;
   /** The loft profile twist ring gizmo, when Loft is open. */

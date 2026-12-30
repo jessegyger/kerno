@@ -16,8 +16,9 @@ import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import type { DocumentModel } from '../core/document/types';
 import { angleDeg, lengthMm, parameterContext, type ExpressionInput } from '../core/expressions/parameters';
-import { SKETCH_CURVE_WIDTH } from '../sketch/style';
+import { SKETCH_CURVE_WIDTH, SKETCH_HIGHLIGHT_WIDTH, sketchHighlightColor } from '../sketch/style';
 import type { TangentCurve2D } from '../sketch/circle';
+import { totalPathLength, trimPolylineByLength } from '../solid/pathPick';
 import { themeColor } from '../ui/theme';
 import {
   attachPrimitivePreviewEdges,
@@ -29,6 +30,7 @@ import type {
   PluginBooleanOp,
   PluginBuildApi,
   PluginBuildOutput,
+  PluginPathValue,
   PluginPlaneValue,
   PluginShapeHandle,
   PluginVec3,
@@ -69,6 +71,35 @@ type FastPrimitive =
       thickness: number;
       center: PluginVec3;
       axis: PluginVec3;
+    }
+  | {
+      kind: 'coil';
+      diameter: number;
+      height: number;
+      revolutions: number;
+      sectionSize: number;
+      section: 'circular' | 'polygon' | 'square' | 'triangular';
+      sides: number;
+      polygonMode: 'inscribed' | 'circumscribed';
+      flatEnds: boolean;
+      angleDeg: number;
+      center: PluginVec3;
+      x: PluginVec3;
+      y: PluginVec3;
+      normal: PluginVec3;
+    }
+  | {
+      kind: 'pipe';
+      path: PluginPathValue;
+      sectionSize: number;
+      startDistance: number;
+      distance: number;
+      flip: boolean;
+      section: 'circular' | 'polygon' | 'square' | 'triangular';
+      sides: number;
+      polygonMode: 'inscribed' | 'circumscribed';
+      hollow: boolean;
+      wallThickness: number;
     };
 
 export interface FastPluginPreviewScene {
@@ -121,12 +152,51 @@ export function fastPreviewOverlapsAnySolid(
     hx = r;
     hy = r;
     hz = r;
-  } else {
+  } else if (p.kind === 'torus') {
     [cx, cy, cz] = p.center;
     const r = Math.max(0.01, (p.diameter + p.thickness) * 0.5 - 0.1);
     hx = r;
     hy = r;
     hz = Math.max(0.01, p.thickness * 0.5 - 0.05);
+  } else if (p.kind === 'coil') {
+    const absH = Math.abs(p.height);
+    const radius = p.diameter * 0.5;
+    const secR = p.sectionSize * 0.5;
+    const clamped = Math.max(-60, Math.min(60, p.angleDeg));
+    const endR = Math.max(p.sectionSize * 0.55 + 0.1, radius + absH * Math.tan((clamped * Math.PI) / 180));
+    const maxR = Math.max(radius, endR) + secR;
+    [xx, xy, xz] = p.x;
+    [yx, yy, yz] = p.y;
+    [zx, zy, zz] = p.normal;
+    cx = p.center[0] + zx * (p.height * 0.5);
+    cy = p.center[1] + zy * (p.height * 0.5);
+    cz = p.center[2] + zz * (p.height * 0.5);
+    hx = Math.max(0.01, maxR - 0.1);
+    hy = Math.max(0.01, maxR - 0.1);
+    hz = p.flatEnds
+      ? Math.max(0.01, absH * 0.5 - 0.1)
+      : Math.max(0.01, absH * 0.5 + secR - 0.1);
+  } else {
+    if (p.path.kind === 'edge') return true;
+    const pts = p.path.points;
+    if (pts.length < 2) return false;
+    let pMinX = Infinity, pMinY = Infinity, pMinZ = Infinity;
+    let pMaxX = -Infinity, pMaxY = -Infinity, pMaxZ = -Infinity;
+    for (const pt of pts) {
+      if (pt[0] < pMinX) pMinX = pt[0];
+      if (pt[1] < pMinY) pMinY = pt[1];
+      if (pt[2] < pMinZ) pMinZ = pt[2];
+      if (pt[0] > pMaxX) pMaxX = pt[0];
+      if (pt[1] > pMaxY) pMaxY = pt[1];
+      if (pt[2] > pMaxZ) pMaxZ = pt[2];
+    }
+    const r = p.sectionSize * 0.5;
+    cx = (pMinX + pMaxX) * 0.5;
+    cy = (pMinY + pMaxY) * 0.5;
+    cz = (pMinZ + pMaxZ) * 0.5;
+    hx = Math.max(0.01, (pMaxX - pMinX) * 0.5 + r - 0.1);
+    hy = Math.max(0.01, (pMaxY - pMinY) * 0.5 + r - 0.1);
+    hz = Math.max(0.01, (pMaxZ - pMinZ) * 0.5 + r - 0.1);
   }
   if (!(hx > 0) || !(hy > 0) || !(hz > 0)) return false;
 
@@ -255,7 +325,9 @@ export function fastPreviewTouchesAnySolid(
         ? { ...p, diameter: p.diameter + pad, height: p.height + pad }
         : p.kind === 'sphere'
           ? { ...p, diameter: p.diameter + pad }
-          : { ...p, thickness: p.thickness + pad };
+          : p.kind === 'torus'
+            ? { ...p, thickness: p.thickness + pad }
+            : { ...p, sectionSize: p.sectionSize + pad };
   return fastPreviewOverlapsAnySolid({ primitive: expanded, operation: scene.operation }, solids);
 }
 
@@ -300,7 +372,7 @@ export function tryBuildFastPluginPreview(
 
   for (const inp of def.inputs) {
     const raw = values[inp.id];
-    if ((inp.type === 'plane' || inp.type === 'point' || inp.type === 'face') && !inp.optional && !raw) {
+    if ((inp.type === 'plane' || inp.type === 'point' || inp.type === 'face' || inp.type === 'path') && !inp.optional && !raw) {
       return null;
     }
     switch (inp.type) {
@@ -431,6 +503,64 @@ export function tryBuildFastPluginPreview(
         targetBodyId: options?.targetBodyId,
       };
     },
+    coil(diameter, height, revolutions, sectionSize, options) {
+      if (!(Math.abs(diameter) > 1e-4) || !(Math.abs(height) > 1e-4) || !(Math.abs(sectionSize) > 1e-4)) {
+        throw new Error('Zero coil dimension');
+      }
+      const axis = asVec3(options?.axis, [0, 0, 1]);
+      const basis =
+        options?.x && options?.y
+          ? {
+              x: asVec3(options.x, [1, 0, 0]),
+              y: asVec3(options.y, [0, 1, 0]),
+              normal: axis,
+            }
+          : orthonormalBasis(axis);
+      return {
+        shape: reg({
+          kind: 'coil',
+          diameter: Math.abs(diameter),
+          height,
+          revolutions: Math.max(0.25, Math.min(100, Number(revolutions) || 3)),
+          sectionSize: Math.abs(sectionSize),
+          section: options?.section ?? 'circular',
+          sides: Math.max(3, Math.min(64, Math.round(Number(options?.sides ?? 6) || 6))),
+          polygonMode: options?.polygonMode ?? 'circumscribed',
+          flatEnds: Boolean(options?.flatEnds),
+          angleDeg: Math.max(-60, Math.min(60, Number(options?.angle) || 0)),
+          center: asVec3(options?.center, [0, 0, 0]),
+          x: basis.x,
+          y: basis.y,
+          normal: basis.normal,
+        }),
+        operation: options?.operation,
+        targetBodyId: options?.targetBodyId,
+      };
+    },
+    pipe(path, sectionSize, options) {
+      if (!path || !Array.isArray(path.points) || path.points.length < 2 || !(Math.abs(sectionSize) > 1e-4)) {
+        throw new Error('Invalid pipe preview input');
+      }
+      const startDist = Math.max(0, Math.min(0.95, Number(options?.startDistance ?? 0) || 0));
+      const endDist = Math.max(startDist + 0.01, Math.min(1, Number(options?.distance ?? 1) || 1));
+      return {
+        shape: reg({
+          kind: 'pipe',
+          path,
+          sectionSize: Math.abs(sectionSize),
+          startDistance: startDist,
+          distance: endDist,
+          flip: Boolean(options?.flip),
+          section: options?.section ?? 'circular',
+          sides: Math.max(3, Math.min(64, Math.round(Number(options?.sides ?? 6) || 6))),
+          polygonMode: options?.polygonMode ?? 'circumscribed',
+          hollow: Boolean(options?.hollow),
+          wallThickness: Math.max(0, Math.abs(Number(options?.wallThickness ?? 0) || 0)),
+        }),
+        operation: options?.operation,
+        targetBodyId: options?.targetBodyId ?? path.bodyId,
+      };
+    },
     fuse() {
       throw new NeedsKernelPreviewError();
     },
@@ -442,6 +572,7 @@ export function tryBuildFastPluginPreview(
     },
     translate(shape, delta) {
       const s = unwrap(shape);
+      if (s.kind === 'pipe') throw new NeedsKernelPreviewError();
       const d = asVec3(delta, [0, 0, 0]);
       const next: FastPrimitive = {
         ...s,
@@ -450,6 +581,21 @@ export function tryBuildFastPluginPreview(
       return reg(next);
     },
     scale() {
+      throw new NeedsKernelPreviewError();
+    },
+    extrude() {
+      throw new NeedsKernelPreviewError();
+    },
+    rotate() {
+      throw new NeedsKernelPreviewError();
+    },
+    mirror() {
+      throw new NeedsKernelPreviewError();
+    },
+    fillet() {
+      throw new NeedsKernelPreviewError();
+    },
+    chamfer() {
       throw new NeedsKernelPreviewError();
     },
     printProfile: null,
@@ -516,6 +662,11 @@ export type PluginViewportOverlayState =
       plane: PluginPlaneValue;
       center: PluginVec3;
       diameter: number;
+    }
+  | {
+      mode: 'path-hover';
+      points: PluginVec3[];
+      closed?: boolean;
     }
   | {
       mode: 'primitive';
@@ -608,6 +759,535 @@ function addDashedHelperLine(
   line.renderOrder = 225;
   line.raycast = () => null;
   group.add(line);
+}
+
+function buildCoilPreviewGeometry(
+  origin: THREE.Vector3,
+  xAxis: THREE.Vector3,
+  yAxis: THREE.Vector3,
+  normal: THREE.Vector3,
+  radius: number,
+  height: number,
+  revolutions: number,
+  sectionSize: number,
+  section: 'circular' | 'polygon' | 'square' | 'triangular',
+  angleDeg = 0,
+  sides = 6,
+  polygonMode: 'inscribed' | 'circumscribed' = 'circumscribed',
+  flatEnds = false,
+): THREE.BufferGeometry {
+  const absH = Math.abs(height);
+  const sign = height >= 0 ? 1 : -1;
+  const axis = normal.clone().multiplyScalar(sign);
+  const clamped = Math.max(-60, Math.min(60, Number.isFinite(angleDeg) ? angleDeg : 0));
+  const endR = Math.max(
+    sectionSize * 0.55 + 0.1,
+    radius + absH * Math.tan((clamped * Math.PI) / 180),
+  );
+  const drDt = endR - radius;
+  const omega = revolutions * Math.PI * 2;
+  const steps = Math.max(24, Math.min(360, Math.round(revolutions * 36)));
+  const spec = pipeSectionSpecs(sectionSize, section, sides, polygonMode);
+  const radialSegs = section === 'circular' ? 18 : spec.radialSegs;
+  const phaseOffset = spec.phase;
+  const profileR = spec.outerR;
+  const flatSides = spec.flatSides;
+
+  const positions: number[] = [];
+  const vertNormals: number[] = [];
+  const indices: number[] = [];
+  const ringCount = steps + 1;
+  const ringPts: THREE.Vector3[] = [];
+  const p = new THREE.Vector3();
+  const radial = new THREE.Vector3();
+  const binormal = new THREE.Vector3();
+  const tangent = new THREE.Vector3();
+
+  type ClipVert = { p: [number, number, number]; n: [number, number, number] };
+  const clipPolyPlane = (
+    poly: ClipVert[],
+    evalPlane: (v: [number, number, number]) => number,
+  ): ClipVert[] => {
+    if (poly.length < 3) return [];
+    const out: ClipVert[] = [];
+    for (let i = 0; i < poly.length; i += 1) {
+      const a = poly[i]!;
+      const b = poly[(i + 1) % poly.length]!;
+      const da = evalPlane(a.p);
+      const db = evalPlane(b.p);
+      const aIn = da >= -1e-6;
+      const bIn = db >= -1e-6;
+      if (aIn) out.push(a);
+      if (aIn !== bIn) {
+        const denom = da - db;
+        const t = Math.abs(denom) > 1e-12 ? da / denom : 0.5;
+        const nx = a.n[0] + (b.n[0] - a.n[0]) * t;
+        const ny = a.n[1] + (b.n[1] - a.n[1]) * t;
+        const nz = a.n[2] + (b.n[2] - a.n[2]) * t;
+        const nLen = Math.hypot(nx, ny, nz) || 1;
+        out.push({
+          p: [
+            a.p[0] + (b.p[0] - a.p[0]) * t,
+            a.p[1] + (b.p[1] - a.p[1]) * t,
+            a.p[2] + (b.p[2] - a.p[2]) * t,
+          ],
+          n: [nx / nLen, ny / nLen, nz / nLen],
+        });
+      }
+    }
+    return out;
+  };
+
+  const ringTangents: THREE.Vector3[] = [];
+  for (let i = 0; i < ringCount; i += 1) {
+    const t = i / steps;
+    const angle = t * omega;
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+    const r = radius + drDt * t;
+
+    p.copy(origin)
+      .addScaledVector(xAxis, cosA * r)
+      .addScaledVector(yAxis, sinA * r)
+      .addScaledVector(axis, t * absH);
+
+    radial.copy(xAxis).multiplyScalar(cosA).addScaledVector(yAxis, sinA).normalize();
+    tangent
+      .copy(xAxis)
+      .multiplyScalar(drDt * cosA - r * omega * sinA)
+      .addScaledVector(yAxis, drDt * sinA + r * omega * cosA)
+      .addScaledVector(axis, absH)
+      .normalize();
+    binormal.crossVectors(tangent, radial).normalize();
+
+    ringPts.push(p.clone());
+    ringTangents.push(tangent.clone());
+    for (let j = 0; j < radialSegs; j += 1) {
+      const phi = (j / radialSegs) * Math.PI * 2 + phaseOffset;
+      const cPhi = Math.cos(phi);
+      const sPhi = Math.sin(phi);
+      const nx = radial.x * cPhi + binormal.x * sPhi;
+      const ny = radial.y * cPhi + binormal.y * sPhi;
+      const nz = radial.z * cPhi + binormal.z * sPhi;
+      positions.push(p.x + nx * profileR, p.y + ny * profileR, p.z + nz * profileR);
+      vertNormals.push(nx, ny, nz);
+    }
+  }
+
+  for (let i = 0; i < steps; i += 1) {
+    const r0 = i * radialSegs;
+    const r1 = (i + 1) * radialSegs;
+    for (let j = 0; j < radialSegs; j += 1) {
+      const jNext = (j + 1) % radialSegs;
+      indices.push(r0 + j, r0 + jNext, r1 + jNext, r0 + j, r1 + jNext, r1 + j);
+    }
+  }
+
+  // Dedicated start & end cap vertices so flat caps never blend normals with tube walls
+  const startCapN: [number, number, number] = [
+    -ringTangents[0]!.x,
+    -ringTangents[0]!.y,
+    -ringTangents[0]!.z,
+  ];
+  const startCapBase = positions.length / 3;
+  for (let j = 0; j < radialSegs; j += 1) {
+    positions.push(positions[j * 3]!, positions[j * 3 + 1]!, positions[j * 3 + 2]!);
+    vertNormals.push(startCapN[0], startCapN[1], startCapN[2]);
+  }
+  const startCenterIdx = positions.length / 3;
+  positions.push(ringPts[0]!.x, ringPts[0]!.y, ringPts[0]!.z);
+  vertNormals.push(startCapN[0], startCapN[1], startCapN[2]);
+  for (let j = 0; j < radialSegs; j += 1) {
+    indices.push(startCenterIdx, startCapBase + ((j + 1) % radialSegs), startCapBase + j);
+  }
+
+  const endCapN: [number, number, number] = [
+    ringTangents[steps]!.x,
+    ringTangents[steps]!.y,
+    ringTangents[steps]!.z,
+  ];
+  const lastRing = steps * radialSegs;
+  const endCapBase = positions.length / 3;
+  for (let j = 0; j < radialSegs; j += 1) {
+    const src = (lastRing + j) * 3;
+    positions.push(positions[src]!, positions[src + 1]!, positions[src + 2]!);
+    vertNormals.push(endCapN[0], endCapN[1], endCapN[2]);
+  }
+  const endCenterIdx = positions.length / 3;
+  const lastPt = ringPts[ringPts.length - 1]!;
+  positions.push(lastPt.x, lastPt.y, lastPt.z);
+  vertNormals.push(endCapN[0], endCapN[1], endCapN[2]);
+  for (let j = 0; j < radialSegs; j += 1) {
+    indices.push(endCenterIdx, endCapBase + j, endCapBase + ((j + 1) % radialSegs));
+  }
+
+  if (flatEnds) {
+    // Clean 2-plane Sutherland-Hodgman clip preserving smooth interpolated tube normals,
+    // PLUS watertight flat ground cap strips on z = 0 and z = absH!
+    const clippedPos: number[] = [];
+    const clippedNrm: number[] = [];
+    const evalLow = (v: [number, number, number]) =>
+      (v[0] - origin.x) * axis.x + (v[1] - origin.y) * axis.y + (v[2] - origin.z) * axis.z;
+    const evalHigh = (v: [number, number, number]) => absH - evalLow(v);
+    for (let i = 0; i + 2 < indices.length; i += 3) {
+      const ia = indices[i]! * 3;
+      const ib = indices[i + 1]! * 3;
+      const ic = indices[i + 2]! * 3;
+      const pa: [number, number, number] = [positions[ia]!, positions[ia + 1]!, positions[ia + 2]!];
+      const pb: [number, number, number] = [positions[ib]!, positions[ib + 1]!, positions[ib + 2]!];
+      const pc: [number, number, number] = [positions[ic]!, positions[ic + 1]!, positions[ic + 2]!];
+      let na: [number, number, number] = [vertNormals[ia]!, vertNormals[ia + 1]!, vertNormals[ia + 2]!];
+      let nb: [number, number, number] = [vertNormals[ib]!, vertNormals[ib + 1]!, vertNormals[ib + 2]!];
+      let nc: [number, number, number] = [vertNormals[ic]!, vertNormals[ic + 1]!, vertNormals[ic + 2]!];
+      if (flatSides) {
+        const e1x = pb[0] - pa[0], e1y = pb[1] - pa[1], e1z = pb[2] - pa[2];
+        const e2x = pc[0] - pa[0], e2y = pc[1] - pa[1], e2z = pc[2] - pa[2];
+        const fnx = e1y * e2z - e1z * e2y;
+        const fny = e1z * e2x - e1x * e2z;
+        const fnz = e1x * e2y - e1y * e2x;
+        const fnLen = Math.hypot(fnx, fny, fnz) || 1;
+        na = [fnx / fnLen, fny / fnLen, fnz / fnLen];
+        nb = na;
+        nc = na;
+      }
+      let poly: ClipVert[] = [
+        { p: pa, n: na },
+        { p: pb, n: nb },
+        { p: pc, n: nc },
+      ];
+      poly = clipPolyPlane(poly, evalLow);
+      if (poly.length < 3) continue;
+      poly = clipPolyPlane(poly, evalHigh);
+      if (poly.length < 3) continue;
+      for (let k = 1; k + 1 < poly.length; k += 1) {
+        const v0 = poly[0]!;
+        const v1 = poly[k]!;
+        const v2 = poly[k + 1]!;
+        clippedPos.push(v0.p[0], v0.p[1], v0.p[2], v1.p[0], v1.p[1], v1.p[2], v2.p[0], v2.p[1], v2.p[2]);
+        clippedNrm.push(v0.n[0], v0.n[1], v0.n[2], v1.n[0], v1.n[1], v1.n[2], v2.n[0], v2.n[1], v2.n[2]);
+      }
+    }
+
+    // Cap the flat-ground intersection strips at z = 0 (normal = -axis) and z = absH (normal = +axis)
+    const addFlatPlaneCap = (planeZ: number, capNormal: [number, number, number]) => {
+      const slices: { a: [number, number, number]; b: [number, number, number] }[] = [];
+      for (let i = 0; i < ringCount; i += 1) {
+        const base = i * radialSegs;
+        const hits: [number, number, number][] = [];
+        for (let j = 0; j < radialSegs; j += 1) {
+          const jNext = (j + 1) % radialSegs;
+          const i0 = (base + j) * 3;
+          const i1 = (base + jNext) * 3;
+          const p0: [number, number, number] = [positions[i0]!, positions[i0 + 1]!, positions[i0 + 2]!];
+          const p1: [number, number, number] = [positions[i1]!, positions[i1 + 1]!, positions[i1 + 2]!];
+          const d0 = evalLow(p0) - planeZ;
+          const d1 = evalLow(p1) - planeZ;
+          if ((d0 <= 0 && d1 > 0) || (d0 >= 0 && d1 < 0)) {
+            const t = d0 / (d0 - d1);
+            hits.push([
+              p0[0] + (p1[0] - p0[0]) * t,
+              p0[1] + (p1[1] - p0[1]) * t,
+              p0[2] + (p1[2] - p0[2]) * t,
+            ]);
+          }
+        }
+        if (hits.length >= 2) {
+          // Order [a, b] consistently by radial distance from coil axis (inner -> outer)
+          const rDist = (pt: [number, number, number]) => {
+            const rx = pt[0] - origin.x, ry = pt[1] - origin.y, rz = pt[2] - origin.z;
+            const h = rx * axis.x + ry * axis.y + rz * axis.z;
+            return Math.hypot(rx - axis.x * h, ry - axis.y * h, rz - axis.z * h);
+          };
+          hits.sort((u, v) => rDist(u) - rDist(v));
+          slices.push({ a: hits[0]!, b: hits[hits.length - 1]! });
+        } else if (slices.length > 0) {
+          // Connect consecutive slices into a solid cap strip, then reset
+          const pushCapTri = (
+            u: [number, number, number],
+            v: [number, number, number],
+            w: [number, number, number],
+          ) => {
+            const e1x = v[0] - u[0], e1y = v[1] - u[1], e1z = v[2] - u[2];
+            const e2x = w[0] - u[0], e2y = w[1] - u[1], e2z = w[2] - u[2];
+            const cx = e1y * e2z - e1z * e2y;
+            const cy = e1z * e2x - e1x * e2z;
+            const cz = e1x * e2y - e1y * e2x;
+            const flipW = cx * capNormal[0] + cy * capNormal[1] + cz * capNormal[2] < 0;
+            const pA = u, pB = flipW ? w : v, pC = flipW ? v : w;
+            clippedPos.push(pA[0], pA[1], pA[2], pB[0], pB[1], pB[2], pC[0], pC[1], pC[2]);
+            clippedNrm.push(
+              capNormal[0], capNormal[1], capNormal[2],
+              capNormal[0], capNormal[1], capNormal[2],
+              capNormal[0], capNormal[1], capNormal[2],
+            );
+          };
+          for (let s = 0; s + 1 < slices.length; s += 1) {
+            const s0 = slices[s]!;
+            const s1 = slices[s + 1]!;
+            pushCapTri(s0.a, s0.b, s1.b);
+            pushCapTri(s0.a, s1.b, s1.a);
+          }
+          slices.length = 0;
+        }
+      }
+      if (slices.length >= 2) {
+        const pushCapTri = (
+          u: [number, number, number],
+          v: [number, number, number],
+          w: [number, number, number],
+        ) => {
+          const e1x = v[0] - u[0], e1y = v[1] - u[1], e1z = v[2] - u[2];
+          const e2x = w[0] - u[0], e2y = w[1] - u[1], e2z = w[2] - u[2];
+          const cx = e1y * e2z - e1z * e2y;
+          const cy = e1z * e2x - e1x * e2z;
+          const cz = e1x * e2y - e1y * e2x;
+          const flipW = cx * capNormal[0] + cy * capNormal[1] + cz * capNormal[2] < 0;
+          const pA = u, pB = flipW ? w : v, pC = flipW ? v : w;
+          clippedPos.push(pA[0], pA[1], pA[2], pB[0], pB[1], pB[2], pC[0], pC[1], pC[2]);
+          clippedNrm.push(
+            capNormal[0], capNormal[1], capNormal[2],
+            capNormal[0], capNormal[1], capNormal[2],
+            capNormal[0], capNormal[1], capNormal[2],
+          );
+        };
+        for (let s = 0; s + 1 < slices.length; s += 1) {
+          const s0 = slices[s]!;
+          const s1 = slices[s + 1]!;
+          pushCapTri(s0.a, s0.b, s1.b);
+          pushCapTri(s0.a, s1.b, s1.a);
+        }
+      }
+    };
+    addFlatPlaneCap(0, [-axis.x, -axis.y, -axis.z]);
+    addFlatPlaneCap(absH, [axis.x, axis.y, axis.z]);
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(clippedPos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(clippedNrm, 3));
+    return geo;
+  }
+
+  let geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  if (flatSides) {
+    const nonIdx = geo.toNonIndexed();
+    geo.dispose();
+    geo = nonIdx;
+    geo.computeVertexNormals();
+  } else {
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(vertNormals, 3));
+  }
+  return geo;
+}
+
+function pipeSectionSpecs(
+  sectionSize: number,
+  section: 'circular' | 'polygon' | 'square' | 'triangular',
+  sides: number,
+  polygonMode: 'inscribed' | 'circumscribed',
+): { radialSegs: number; phase: number; outerR: number; flatSides: boolean } {
+  if (section === 'square') {
+    return { radialSegs: 4, phase: Math.PI / 4, outerR: sectionSize * 0.70710678, flatSides: true };
+  }
+  if (section === 'triangular') {
+    return { radialSegs: 3, phase: 0, outerR: sectionSize * 0.57735, flatSides: true };
+  }
+  if (section === 'polygon') {
+    const n = Math.max(3, Math.min(64, Math.round(sides || 6)));
+    const half = sectionSize * 0.5;
+    const outerR = polygonMode === 'inscribed' ? half : half / Math.cos(Math.PI / n);
+    return { radialSegs: n, phase: n === 4 ? Math.PI / 4 : 0, outerR, flatSides: n <= 24 };
+  }
+  return { radialSegs: 28, phase: 0, outerR: sectionSize * 0.5, flatSides: false };
+}
+
+function trimPipePointsRange(
+  rawPoints: PluginVec3[],
+  closed: boolean,
+  startDistance: number,
+  endDistance: number,
+): { points: PluginVec3[]; closed: boolean } {
+  const totalLen = totalPathLength(rawPoints, closed);
+  if (totalLen <= 1e-4) return { points: rawPoints, closed };
+  let pts = rawPoints;
+  let isClosed = closed;
+  if (startDistance > 0.001) {
+    let skip = startDistance * totalLen;
+    const count = isClosed ? pts.length : pts.length - 1;
+    let sliced: PluginVec3[] | null = null;
+    for (let i = 0; i < count; i += 1) {
+      const a = pts[i]!;
+      const b = pts[(i + 1) % pts.length]!;
+      const d = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+      if (d < 1e-6) continue;
+      if (skip < d - 1e-4) {
+        const t = skip / d;
+        const startPt: PluginVec3 = [
+          a[0] + (b[0] - a[0]) * t,
+          a[1] + (b[1] - a[1]) * t,
+          a[2] + (b[2] - a[2]) * t,
+        ];
+        sliced = [startPt, ...pts.slice(i + 1), ...(isClosed ? [pts[0]!] : [])];
+        break;
+      }
+      skip -= d;
+    }
+    if (sliced && sliced.length >= 2) {
+      pts = sliced;
+      isClosed = false;
+    }
+  }
+  const spanRatio = Math.max(0.01, endDistance - startDistance);
+  if (spanRatio < 0.999) {
+    return trimPolylineByLength(pts, isClosed, spanRatio * totalLen);
+  }
+  return { points: pts, closed: isClosed };
+}
+
+function buildPipePreviewGeometry(
+  rawPoints: PluginVec3[],
+  closed: boolean,
+  sectionSize: number,
+  section: 'circular' | 'polygon' | 'square' | 'triangular',
+  sides: number,
+  polygonMode: 'inscribed' | 'circumscribed',
+  hollow: boolean,
+  wallThickness: number,
+): THREE.BufferGeometry {
+  const pts: THREE.Vector3[] = [];
+  for (const p of rawPoints) {
+    const v = new THREE.Vector3(p[0], p[1], p[2]);
+    if (pts.length === 0 || pts[pts.length - 1]!.distanceToSquared(v) > 1e-8) {
+      pts.push(v);
+    }
+  }
+  if (closed && pts.length > 2 && pts[0]!.distanceToSquared(pts[pts.length - 1]!) < 1e-6) {
+    pts.pop();
+  }
+  if (pts.length < 2) return new THREE.BufferGeometry();
+
+  const n = pts.length;
+  const tangents: THREE.Vector3[] = [];
+  for (let i = 0; i < n; i += 1) {
+    const prev = i > 0 ? pts[i - 1]! : closed ? pts[n - 1]! : pts[i]!;
+    const next = i < n - 1 ? pts[i + 1]! : closed ? pts[0]! : pts[i]!;
+    const t = next.clone().sub(prev);
+    if (t.lengthSq() < 1e-10) t.set(0, 0, 1);
+    else t.normalize();
+    tangents.push(t);
+  }
+
+  const normals: THREE.Vector3[] = [];
+  const binormals: THREE.Vector3[] = [];
+  const t0 = tangents[0]!;
+  const ref = Math.abs(t0.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+  const n0 = new THREE.Vector3().crossVectors(ref, t0).normalize();
+  const b0 = new THREE.Vector3().crossVectors(t0, n0).normalize();
+  normals.push(n0);
+  binormals.push(b0);
+
+  const rotQ = new THREE.Quaternion();
+  for (let i = 1; i < n; i += 1) {
+    rotQ.setFromUnitVectors(tangents[i - 1]!, tangents[i]!);
+    const ni = normals[i - 1]!.clone().applyQuaternion(rotQ).normalize();
+    const bi = new THREE.Vector3().crossVectors(tangents[i]!, ni).normalize();
+    ni.crossVectors(bi, tangents[i]!).normalize();
+    normals.push(ni);
+    binormals.push(bi);
+  }
+
+  const spec = pipeSectionSpecs(sectionSize, section, sides, polygonMode);
+  const { radialSegs, phase, outerR, flatSides } = spec;
+  const isHollow = hollow && wallThickness > 0 && wallThickness * 2 < sectionSize * 0.96;
+  const innerSpec = isHollow
+    ? pipeSectionSpecs(Math.max(0.1, sectionSize - wallThickness * 2), section, sides, polygonMode)
+    : null;
+  const innerR = innerSpec ? innerSpec.outerR : 0;
+
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const pushRingAt = (i: number, r: number) => {
+    const base = positions.length / 3;
+    const p = pts[i]!;
+    const ni = normals[i]!;
+    const bi = binormals[i]!;
+    for (let j = 0; j < radialSegs; j += 1) {
+      const phi = (j / radialSegs) * Math.PI * 2 + phase;
+      const c = Math.cos(phi) * r;
+      const s = Math.sin(phi) * r;
+      positions.push(p.x + ni.x * c + bi.x * s, p.y + ni.y * c + bi.y * s, p.z + ni.z * c + bi.z * s);
+    }
+    return base;
+  };
+  const pushRings = (r: number) => {
+    const baseOffset = positions.length / 3;
+    for (let i = 0; i < n; i += 1) pushRingAt(i, r);
+    return baseOffset;
+  };
+
+  const outerBase = pushRings(outerR);
+  const ringCount = closed ? n : n - 1;
+  for (let i = 0; i < ringCount; i += 1) {
+    const r0 = outerBase + i * radialSegs;
+    const r1 = outerBase + ((i + 1) % n) * radialSegs;
+    for (let j = 0; j < radialSegs; j += 1) {
+      const jNext = (j + 1) % radialSegs;
+      indices.push(r0 + j, r0 + jNext, r1 + jNext, r0 + j, r1 + jNext, r1 + j);
+    }
+  }
+
+  if (isHollow) {
+    const innerBase = pushRings(innerR);
+    for (let i = 0; i < ringCount; i += 1) {
+      const r0 = innerBase + i * radialSegs;
+      const r1 = innerBase + ((i + 1) % n) * radialSegs;
+      for (let j = 0; j < radialSegs; j += 1) {
+        const jNext = (j + 1) % radialSegs;
+        indices.push(r0 + j, r1 + jNext, r0 + jNext, r0 + j, r1 + j, r1 + jNext);
+      }
+    }
+    if (!closed) {
+      // Dedicated cap vertices so flat annular caps never blend normals with curved tube walls!
+      const sOut = pushRingAt(0, outerR);
+      const sIn = pushRingAt(0, innerR);
+      for (let j = 0; j < radialSegs; j += 1) {
+        const jNext = (j + 1) % radialSegs;
+        indices.push(sOut + j, sIn + jNext, sOut + jNext, sOut + j, sIn + j, sIn + jNext);
+      }
+      const eOut = pushRingAt(n - 1, outerR);
+      const eIn = pushRingAt(n - 1, innerR);
+      for (let j = 0; j < radialSegs; j += 1) {
+        const jNext = (j + 1) % radialSegs;
+        indices.push(eOut + j, eOut + jNext, eIn + jNext, eOut + j, eIn + jNext, eIn + j);
+      }
+    }
+  } else if (!closed) {
+    // Dedicated start & end cap rings so flat caps have crisp planar normals (no pillow shading!)
+    const startCapRing = pushRingAt(0, outerR);
+    const startCenter = positions.length / 3;
+    positions.push(pts[0]!.x, pts[0]!.y, pts[0]!.z);
+    for (let j = 0; j < radialSegs; j += 1) {
+      indices.push(startCenter, startCapRing + ((j + 1) % radialSegs), startCapRing + j);
+    }
+    const endCapRing = pushRingAt(n - 1, outerR);
+    const endCenter = positions.length / 3;
+    positions.push(pts[n - 1]!.x, pts[n - 1]!.y, pts[n - 1]!.z);
+    for (let j = 0; j < radialSegs; j += 1) {
+      indices.push(endCenter, endCapRing + j, endCapRing + ((j + 1) % radialSegs));
+    }
+  }
+
+  let geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  if (flatSides) {
+    const nonIdx = geo.toNonIndexed();
+    geo.dispose();
+    geo = nonIdx;
+  }
+  geo.computeVertexNormals();
+  return geo;
 }
 
 export function syncPluginFastPreview(
@@ -703,6 +1383,38 @@ export function syncPluginFastPreview(
     return;
   }
 
+  if (state.mode === 'path-hover') {
+    if (state.points.length < 2) return;
+    const res =
+      resolution ??
+      new THREE.Vector2(
+        typeof window !== 'undefined' ? window.innerWidth : 1280,
+        typeof window !== 'undefined' ? window.innerHeight : 720,
+      );
+    const flat: number[] = [];
+    for (const p of state.points) flat.push(p[0], p[1], p[2]);
+    if (state.closed && state.points.length > 2) {
+      flat.push(state.points[0]![0], state.points[0]![1], state.points[0]![2]);
+    }
+    const geo = new LineGeometry();
+    geo.setPositions(flat);
+    const mat = new LineMaterial({
+      color: sketchHighlightColor(),
+      linewidth: SKETCH_HIGHLIGHT_WIDTH,
+      depthTest: false,
+      depthWrite: false,
+      transparent: true,
+      toneMapped: false,
+      resolution: res,
+    });
+    const line = new Line2(geo, mat);
+    line.frustumCulled = false;
+    line.renderOrder = 226;
+    line.raycast = () => null;
+    group.add(line);
+    return;
+  }
+
   if (state.mode === 'circle-footprint') {
     const { plane, center, diameter } = state;
     const radius = Math.abs(diameter) * 0.5;
@@ -787,7 +1499,7 @@ export function syncPluginFastPreview(
   } else if (primitive.kind === 'sphere') {
     geo = new THREE.SphereGeometry(primitive.diameter * 0.5, 32, 24);
     mat4.makeTranslation(primitive.center[0], primitive.center[1], primitive.center[2]);
-  } else {
+  } else if (primitive.kind === 'torus') {
     geo = new THREE.TorusGeometry(primitive.diameter * 0.5, primitive.thickness * 0.5, 20, 48);
     const axis = new THREE.Vector3(...primitive.axis).normalize();
     const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), axis);
@@ -795,6 +1507,40 @@ export function syncPluginFastPreview(
       new THREE.Vector3(...primitive.center),
       quat,
       new THREE.Vector3(1, 1, 1),
+    );
+  } else if (primitive.kind === 'coil') {
+    geo = buildCoilPreviewGeometry(
+      new THREE.Vector3(...primitive.center),
+      new THREE.Vector3(...primitive.x).normalize(),
+      new THREE.Vector3(...primitive.y).normalize(),
+      new THREE.Vector3(...primitive.normal).normalize(),
+      primitive.diameter * 0.5,
+      primitive.height,
+      primitive.revolutions,
+      primitive.sectionSize,
+      primitive.section,
+      primitive.angleDeg,
+      primitive.sides,
+      primitive.polygonMode,
+      primitive.flatEnds,
+    );
+  } else {
+    const rawPts = primitive.flip ? primitive.path.points.slice().reverse() : primitive.path.points;
+    const trimmed = trimPipePointsRange(
+      rawPts,
+      Boolean(primitive.path.closed),
+      primitive.startDistance,
+      primitive.distance,
+    );
+    geo = buildPipePreviewGeometry(
+      trimmed.points,
+      trimmed.closed,
+      primitive.sectionSize,
+      primitive.section,
+      primitive.sides,
+      primitive.polygonMode,
+      primitive.hollow,
+      primitive.wallThickness,
     );
   }
 

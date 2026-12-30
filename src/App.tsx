@@ -35,8 +35,6 @@ import { ScaleHud } from './ui/ScaleHud';
 import { DraftHud } from './ui/DraftHud';
 import { PluginHud } from './plugins/PluginHud';
 import { usePluginStore } from './plugins/registry';
-import { CoilHud } from './ui/CoilHud';
-import { PipeHud } from './ui/PipeHud';
 import { SweepHud } from './ui/SweepHud';
 import { HoleHud } from './ui/HoleHud';
 import { ThreadHud } from './ui/ThreadHud';
@@ -66,6 +64,7 @@ import { OverhangHud } from './ui/OverhangHud';
 import { PrintProfilesPage } from './ui/PrintProfilesPage';
 import { PrintDialog } from './ui/PrintDialog';
 import { VariablesWindow } from './ui/VariablesWindow';
+import { PluginsWindow } from './ui/PluginsWindow';
 import { ToastHost, toast } from './ui/Toast';
 import { MinimizedWindowTray } from './ui/windowTray';
 import { ComparatorWindow } from './ui/ComparatorWindow';
@@ -784,8 +783,6 @@ export const App: React.FC = () => {
       <ScaleHud />
       <DraftHud />
       <PluginHud />
-      <CoilHud />
-      <PipeHud />
       <SweepHud />
       <HoleHud />
       <ThreadHud />
@@ -817,6 +814,7 @@ export const App: React.FC = () => {
       <PrintProfilesPage />
       <PrintDialog />
       <VariablesWindow />
+      <PluginsWindow />
       <ComparatorWindow />
       <FusionImportWindow />
       <FusionLibraryPage />

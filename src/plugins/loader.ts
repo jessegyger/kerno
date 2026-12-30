@@ -20,6 +20,7 @@ const VALID_INPUT_TYPES = new Set([
   'face',
   'plane',
   'point',
+  'path',
 ]);
 
 /**
@@ -184,6 +185,7 @@ export function defaultPluginInputValues(def: KernoPluginDef): Record<string, un
       case 'face':
       case 'plane':
       case 'point':
+      case 'path':
         out[inp.id] = null;
         break;
     }

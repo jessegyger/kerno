@@ -107,6 +107,10 @@ interface CutUniforms {
   uCoilCutAxis: { value: THREE.Vector3 };
   uCoilCutParams: { value: THREE.Vector4 }; // (majorR, sectionR, pitch, absHeight)
   uCoilCutEndRadius: { value: number };
+  uPipeCutMode: { value: number };
+  uPipeCutCount: { value: number };
+  uPipeCutParams: { value: THREE.Vector3 }; // (outerR, innerR, closedFlag)
+  uPipeCutPts: { value: THREE.Vector3[] };
 }
 
 let fallback: THREE.DataTexture | null = null;
@@ -168,6 +172,12 @@ const uniforms: CutUniforms = {
   uCoilCutAxis: existingUniforms?.uCoilCutAxis ?? { value: new THREE.Vector3(0, 0, 1) },
   uCoilCutParams: existingUniforms?.uCoilCutParams ?? { value: new THREE.Vector4(0, 0, 1, 0) },
   uCoilCutEndRadius: existingUniforms?.uCoilCutEndRadius ?? { value: 0 },
+  uPipeCutMode: existingUniforms?.uPipeCutMode ?? { value: 0 },
+  uPipeCutCount: existingUniforms?.uPipeCutCount ?? { value: 0 },
+  uPipeCutParams: existingUniforms?.uPipeCutParams ?? { value: new THREE.Vector3(0, 0, 0) },
+  uPipeCutPts: existingUniforms?.uPipeCutPts ?? {
+    value: Array.from({ length: 17 }, () => new THREE.Vector3()),
+  },
 };
 (globalThis as Record<string, unknown>)[GLOBAL_CUT_UNIFORMS_KEY] = uniforms;
 
@@ -391,6 +401,51 @@ export function showCoilCutMask(
   }
 }
 
+export function clearPipeCutMask() {
+  uniforms.uPipeCutMode.value = 0;
+  uniforms.uPipeCutCount.value = 0;
+  uniforms.uPipeCutParams.value.set(0, 0, 0);
+}
+
+export function showPipeCutMask(
+  points: readonly [number, number, number][],
+  closed: boolean,
+  outerRadius: number,
+  innerRadius: number,
+  mode: 'cut' | 'intersect',
+  rimColorHex?: string,
+) {
+  if (points.length < 2 || !(outerRadius > 0)) {
+    clearPipeCutMask();
+    return;
+  }
+  const raw = closed ? [...points, points[0]!] : points.slice();
+  const maxVerts = 17;
+  const sampled: [number, number, number][] = [];
+  if (raw.length <= maxVerts) {
+    for (const p of raw) sampled.push(p);
+  } else {
+    for (let i = 0; i < maxVerts; i += 1) {
+      const idx = Math.round((i / (maxVerts - 1)) * (raw.length - 1));
+      sampled.push(raw[idx]!);
+    }
+  }
+  const arr = uniforms.uPipeCutPts.value;
+  for (let i = 0; i < sampled.length; i += 1) {
+    arr[i]!.set(sampled[i]![0], sampled[i]![1], sampled[i]![2]);
+  }
+  uniforms.uPipeCutCount.value = sampled.length - 1;
+  uniforms.uPipeCutParams.value.set(
+    outerRadius,
+    innerRadius > 0 && innerRadius < outerRadius ? innerRadius : 0,
+    closed ? 1 : 0,
+  );
+  uniforms.uPipeCutMode.value = mode === 'cut' ? 1 : 2;
+  if (rimColorHex) {
+    uniforms.uSphereRimColor.value.set(rimColorHex);
+  }
+}
+
 export function injectSphereCutLineMask(shader: {
   uniforms: Record<string, { value: unknown }>;
   vertexShader: string;
@@ -424,6 +479,10 @@ export function injectSphereCutLineMask(shader: {
   shader.uniforms.uCoilCutAxis = uniforms.uCoilCutAxis;
   shader.uniforms.uCoilCutParams = uniforms.uCoilCutParams;
   shader.uniforms.uCoilCutEndRadius = uniforms.uCoilCutEndRadius;
+  shader.uniforms.uPipeCutMode = uniforms.uPipeCutMode;
+  shader.uniforms.uPipeCutCount = uniforms.uPipeCutCount;
+  shader.uniforms.uPipeCutParams = uniforms.uPipeCutParams;
+  shader.uniforms.uPipeCutPts = uniforms.uPipeCutPts;
 
   if (shader.vertexShader.includes('attribute vec3 instanceStart;')) {
     const vs = `varying vec3 vSphereCutLinePos;\n` + shader.vertexShader;
@@ -470,6 +529,10 @@ export function injectSphereCutLineMask(shader: {
     `uniform vec3 uCoilCutAxis;\n` +
     `uniform vec4 uCoilCutParams;\n` +
     `uniform float uCoilCutEndRadius;\n` +
+    `uniform float uPipeCutMode;\n` +
+    `uniform float uPipeCutCount;\n` +
+    `uniform vec3 uPipeCutParams;\n` +
+    `uniform vec3 uPipeCutPts[17];\n` +
     `varying vec3 vSphereCutLinePos;\n` +
     shader.fragmentShader.replace(
       '#include <clipping_planes_fragment>',
@@ -528,7 +591,8 @@ export function injectSphereCutLineMask(shader: {
         float kTurnL = floor((kHL / kPitchL) - (kAngL / 6.2831853) + 0.5);
         float kBestL = 1e9;
         for (int ki = -1; ki <= 1; ki++) {
-          float kh = clamp((kTurnL + float(ki) + kAngL / 6.2831853) * kPitchL, 0.0, kMaxHL);
+          float kh = (kTurnL + float(ki) + kAngL / 6.2831853) * kPitchL;
+          if (kh < 0.0 || kh > kMaxHL) continue;
           float kRadL = mix(uCoilCutParams.x, uCoilCutEndRadius, clamp(kh / max(kMaxHL, 1e-4), 0.0, 1.0));
           float kd = length(vec2(kRL - kRadL, kHL - kh));
           if (kd < kBestL) kBestL = kd;
@@ -538,6 +602,36 @@ export function injectSphereCutLineMask(shader: {
           if (kSdfL < 0.0) discard;
         } else {
           if (kSdfL > 0.0) discard;
+        }
+      }
+      if (uPipeCutMode > 0.5 && uPipeCutCount > 0.5 && uPipeCutParams.x > 0.0) {
+        float pBestL = 1e9;
+        for (int pi = 0; pi < 16; pi++) {
+          if (float(pi) >= uPipeCutCount) break;
+          vec3 pa = uPipeCutPts[pi];
+          vec3 pb = uPipeCutPts[pi + 1];
+          vec3 ab = pb - pa;
+          float abLen2 = max(dot(ab, ab), 1e-8);
+          float t = clamp(dot(vSphereCutLinePos - pa, ab) / abLen2, 0.0, 1.0);
+          float d = length(vSphereCutLinePos - (pa + ab * t));
+          if (d < pBestL) pBestL = d;
+        }
+        float pSdfL = pBestL - uPipeCutParams.x;
+        if (uPipeCutParams.y > 0.0) pSdfL = max(pSdfL, uPipeCutParams.y - pBestL);
+        if (uPipeCutParams.z < 0.5) {
+          float capSlackL = uPipeCutMode < 1.5 ? 0.05 : 0.0;
+          vec3 sDir = normalize(uPipeCutPts[1] - uPipeCutPts[0]);
+          float sCap = dot(uPipeCutPts[0] - vSphereCutLinePos, sDir) - capSlackL;
+          pSdfL = max(pSdfL, sCap);
+          int lastI = int(uPipeCutCount);
+          vec3 eDir = normalize(uPipeCutPts[lastI] - uPipeCutPts[lastI - 1]);
+          float eCap = dot(vSphereCutLinePos - uPipeCutPts[lastI], eDir) - capSlackL;
+          pSdfL = max(pSdfL, eCap);
+        }
+        if (uPipeCutMode < 1.5) {
+          if (pSdfL < 0.0) discard;
+        } else {
+          if (pSdfL > 0.0) discard;
         }
       }`,
     );
@@ -594,6 +688,10 @@ export function injectCutMask(shader: { uniforms: Record<string, { value: unknow
     `uniform vec3 uCoilCutAxis;\n` +
     `uniform vec4 uCoilCutParams;\n` +
     `uniform float uCoilCutEndRadius;\n` +
+    `uniform float uPipeCutMode;\n` +
+    `uniform float uPipeCutCount;\n` +
+    `uniform vec3 uPipeCutParams;\n` +
+    `uniform vec3 uPipeCutPts[17];\n` +
     `varying vec3 vCutWorldPos;\n` +
     `varying vec3 vCutWorldNormal;\n` +
     shader.fragmentShader.replace(
@@ -653,7 +751,8 @@ export function injectCutMask(shader: { uniforms: Record<string, { value: unknow
         float kTurn = floor((kH / kPitch) - (kAng / 6.2831853) + 0.5);
         float kBest = 1e9;
         for (int ki = -1; ki <= 1; ki++) {
-          float kh = clamp((kTurn + float(ki) + kAng / 6.2831853) * kPitch, 0.0, kMaxH);
+          float kh = (kTurn + float(ki) + kAng / 6.2831853) * kPitch;
+          if (kh < 0.0 || kh > kMaxH) continue;
           float kRad = mix(uCoilCutParams.x, uCoilCutEndRadius, clamp(kh / max(kMaxH, 1e-4), 0.0, 1.0));
           float kd = length(vec2(kR - kRad, kH - kh));
           if (kd < kBest) kBest = kd;
@@ -663,6 +762,36 @@ export function injectCutMask(shader: { uniforms: Record<string, { value: unknow
           if (kSdf < 0.0) discard;
         } else {
           if (kSdf > 0.0) discard;
+        }
+      }
+      if (uPipeCutMode > 0.5 && uPipeCutCount > 0.5 && uPipeCutParams.x > 0.0) {
+        float pBest = 1e9;
+        for (int pi = 0; pi < 16; pi++) {
+          if (float(pi) >= uPipeCutCount) break;
+          vec3 pa = uPipeCutPts[pi];
+          vec3 pb = uPipeCutPts[pi + 1];
+          vec3 ab = pb - pa;
+          float abLen2 = max(dot(ab, ab), 1e-8);
+          float t = clamp(dot(vCutWorldPos - pa, ab) / abLen2, 0.0, 1.0);
+          float d = length(vCutWorldPos - (pa + ab * t));
+          if (d < pBest) pBest = d;
+        }
+        float pSdf = pBest - uPipeCutParams.x;
+        if (uPipeCutParams.y > 0.0) pSdf = max(pSdf, uPipeCutParams.y - pBest);
+        if (uPipeCutParams.z < 0.5) {
+          float capSlack = uPipeCutMode < 1.5 ? 0.05 : 0.0;
+          vec3 sDir = normalize(uPipeCutPts[1] - uPipeCutPts[0]);
+          float sCap = dot(uPipeCutPts[0] - vCutWorldPos, sDir) - capSlack;
+          pSdf = max(pSdf, sCap);
+          int lastI = int(uPipeCutCount);
+          vec3 eDir = normalize(uPipeCutPts[lastI] - uPipeCutPts[lastI - 1]);
+          float eCap = dot(vCutWorldPos - uPipeCutPts[lastI], eDir) - capSlack;
+          pSdf = max(pSdf, eCap);
+        }
+        if (uPipeCutMode < 1.5) {
+          if (pSdf < 0.0) discard;
+        } else {
+          if (pSdf > 0.0) discard;
         }
       }
       if (uCutActive > 0.5 && uCutDist > 0.0) {

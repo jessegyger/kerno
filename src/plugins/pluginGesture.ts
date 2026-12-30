@@ -7,10 +7,13 @@
  * 3D drag arrows as built-in tools like Box, Cylinder, Sphere, and Torus.
  */
 import * as THREE from 'three';
+import type { AngleGizmoHandle } from '../construction/angleGizmo';
 import { formatUserLength } from '../core/expressions/units';
 import { completeTopoRef } from '../core/naming/topoRef';
 import { fitThreeTangentCircle, fitTwoTangentCircle, type CircleMode } from '../sketch/circle';
 import type { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
+import { snapRotationAngle } from '../solid/moveSnap';
+import { closestRatioOnPipePath, pickPipePathUnderPointer } from '../solid/pathPick';
 import { pickBestPlaneUnderPointer, rayPointOnPlane, screenAlong } from '../solid/primitivePick';
 import { getPrimitiveSnapIndicator, pickPrimitiveTangentCurveOnPlane } from '../solid/primitiveSnap';
 import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
@@ -19,14 +22,19 @@ import {
   activePluginGizmoFrame,
   activePluginPlane,
   getActivePluginDef,
+  getPluginAngleGizmoInput,
   getPluginGizmoArrowInputs,
   parsePluginLengthMm,
   usePluginToolStore,
 } from './session';
-import type { PluginFaceValue } from './types';
+import type { PluginFaceValue, PluginPathValue } from './types';
 
 interface PluginArrowDrag {
   inputId: string;
+  gizmo?: string;
+  valueType: 'length' | 'number';
+  pathPoints?: [number, number, number][];
+  pathClosed?: boolean;
   min?: number;
   max?: number;
   sign: 1 | -1;
@@ -42,8 +50,31 @@ interface PluginArrowDrag {
   wpp: number;
 }
 
+interface PluginAngleDrag {
+  inputId: string;
+  gizmo: AngleGizmoHandle;
+  min: number;
+  max: number;
+  startAngleDeg: number;
+  lastPointerRad: number | null;
+  accumRad: number;
+  startX: number;
+}
+
 let activeDrag: PluginArrowDrag | null = null;
+let angleDrag: PluginAngleDrag | null = null;
 let footprintDrag: { startX: number; startY: number; dragged: boolean; pointerId?: number } | null = null;
+
+function pointerAngleOnRingPlane(ray: THREE.Ray, gizmo: AngleGizmoHandle): number | null {
+  const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(gizmo.normal, gizmo.origin);
+  const hit = new THREE.Vector3();
+  if (!ray.intersectPlane(plane, hit)) return null;
+  const rel = hit.sub(gizmo.origin);
+  const x = rel.dot(gizmo.u);
+  const y = rel.dot(gizmo.v);
+  if (x * x + y * y < 1e-8) return null;
+  return Math.atan2(y, x);
+}
 
 function snapHalfMm(v: number): number {
   return Math.round(v * 2) / 2;
@@ -157,7 +188,40 @@ export const pluginGesture: ToolGesture = {
     const state = usePluginToolStore.getState();
     if (!state.active || state.pickMode !== null) return false;
     const def = getActivePluginDef(state);
-    const arrowInputs = getPluginGizmoArrowInputs(def);
+
+    // 1. Check 3D circular angle turner dial first (if active plugin has an angle gizmo)
+    const angleInput = getPluginAngleGizmoInput(def, state.values);
+    const angleGizmo = host.pluginAngleGizmo;
+    if (angleInput && angleGizmo && host.dom && !event.shiftKey) {
+      const extraPx = event.pointerType === 'touch' ? 12 : 0;
+      const hitBall = angleGizmo.hitTestBall(
+        event.clientX,
+        event.clientY,
+        host.camera,
+        host.dom,
+        extraPx,
+      );
+      if (hitBall) {
+        const raw = Number.parseFloat(String(state.values[angleInput.id] ?? angleInput.default ?? '0').replace(/°$/, ''));
+        const startAngleDeg = Number.isFinite(raw) ? raw : 0;
+        angleDrag = {
+          inputId: angleInput.id,
+          gizmo: angleGizmo,
+          min: angleInput.min ?? -180,
+          max: angleInput.max ?? 180,
+          startAngleDeg,
+          lastPointerRad: pointerAngleOnRingPlane(host.raycaster.ray, angleGizmo),
+          accumRad: 0,
+          startX: event.clientX,
+        };
+        angleGizmo.setHotBall(hitBall);
+        host.setCursor('grabbing');
+        grabDragArrow(`plugin-${angleInput.id}`);
+        return true;
+      }
+    }
+
+    const arrowInputs = getPluginGizmoArrowInputs(def, state.values);
     if (arrowInputs.length === 0) return false;
     const arrows = host.pluginArrows ?? [];
     if (arrows.length === 0) return false;
@@ -166,16 +230,34 @@ export const pluginGesture: ToolGesture = {
 
     const arrowIdx = arrows.indexOf(hit);
     const arrowInput = arrowInputs[arrowIdx] ?? arrowInputs[0]!;
-    const startVal = parsePluginLengthMm(state.values[arrowInput.id]) ?? 40;
+    const startVal =
+      arrowInput.type === 'number'
+        ? Number(state.values[arrowInput.id] ?? arrowInput.default ?? 1)
+        : (parsePluginLengthMm(state.values[arrowInput.id]) ?? 40);
     const along = screenAlong(hit, host);
     const grabAlong = dragDistance(host.raycaster.ray, hit.origin, hit.direction, host.camera);
+    const pathVal =
+      (arrowInput.gizmo === 'path-start' || arrowInput.gizmo === 'path-end') &&
+      state.values.path &&
+      typeof state.values.path === 'object'
+        ? (state.values.path as PluginPathValue)
+        : null;
 
     activeDrag = {
       inputId: arrowInput.id,
+      gizmo: arrowInput.gizmo,
+      valueType: arrowInput.type,
+      pathPoints: pathVal?.points,
+      pathClosed: Boolean(pathVal?.closed),
       min: arrowInput.min,
       max: arrowInput.max,
       sign: startVal < 0 ? -1 : 1,
-      scale: arrowInput.gizmo === 'radius' || arrowInput.gizmo === 'tube' ? 2 : 1,
+      scale:
+        arrowInput.gizmo === 'radius' ||
+        arrowInput.gizmo === 'tube' ||
+        arrowInput.gizmo === 'path-radius'
+          ? 2
+          : 1,
       origin: hit.origin.clone(),
       direction: hit.direction.clone(),
       x: event.clientX,
@@ -195,7 +277,53 @@ export const pluginGesture: ToolGesture = {
   },
 
   preemptPointerMove: (event: ToolPointer, host: ToolGestureHost) => {
+    if (angleDrag) {
+      const liveGizmo = host.pluginAngleGizmo ?? angleDrag.gizmo;
+      angleDrag.gizmo = liveGizmo;
+      const rad = pointerAngleOnRingPlane(host.raycaster.ray, liveGizmo);
+      let deltaDeg: number;
+      if (rad !== null && angleDrag.lastPointerRad !== null) {
+        let step = rad - angleDrag.lastPointerRad;
+        if (step > Math.PI) step -= Math.PI * 2;
+        if (step < -Math.PI) step += Math.PI * 2;
+        angleDrag.accumRad += step;
+        angleDrag.lastPointerRad = rad;
+        deltaDeg = (angleDrag.accumRad * 180) / Math.PI;
+      } else {
+        deltaDeg = (event.clientX - angleDrag.startX) * 0.4;
+      }
+      const rawDeg = angleDrag.startAngleDeg + deltaDeg;
+      const snapped = snapRotationAngle(rawDeg, Boolean(event.shiftKey)).angleDeg;
+      const clamped = Math.max(angleDrag.min, Math.min(angleDrag.max, snapped));
+      const clean = Math.round(clamped * 10) / 10;
+      usePluginToolStore.getState().setValue(angleDrag.inputId, String(clean), 'drag');
+      return true;
+    }
     if (!activeDrag) return false;
+    if (
+      (activeDrag.gizmo === 'path-start' || activeDrag.gizmo === 'path-end') &&
+      activeDrag.pathPoints &&
+      activeDrag.pathPoints.length >= 2
+    ) {
+      const rawRatio = closestRatioOnPipePath(
+        host.raycaster.ray,
+        activeDrag.pathPoints,
+        Boolean(activeDrag.pathClosed),
+      );
+      if (rawRatio !== null) {
+        const vals = usePluginToolStore.getState().values;
+        let nextRatio = Math.round(rawRatio * 100) / 100;
+        if (activeDrag.gizmo === 'path-start') {
+          const endVal = Number(vals.distance ?? 1);
+          nextRatio = Math.max(0, Math.min(Number.isFinite(endVal) ? endVal - 0.02 : 0.95, nextRatio));
+        } else {
+          const startVal = Number(vals.startDistance ?? 0);
+          nextRatio = Math.max(Number.isFinite(startVal) ? startVal + 0.02 : 0.02, Math.min(1, nextRatio));
+        }
+        usePluginToolStore.getState().setValue(activeDrag.inputId, nextRatio, 'drag');
+      }
+      return true;
+    }
     const nowAlong = dragDistance(
       host.raycaster.ray,
       activeDrag.origin,
@@ -211,13 +339,29 @@ export const pluginGesture: ToolGesture = {
       delta = (dx * activeDrag.screenX + dy * activeDrag.screenY) * activeDrag.wpp;
     }
     let nextVal = snapHalfMm(activeDrag.startVal + delta * activeDrag.sign * activeDrag.scale);
+    if (activeDrag.gizmo === 'path-wall') {
+      const secMm = parsePluginLengthMm(usePluginToolStore.getState().values.sectionSize) ?? 10;
+      nextVal = Math.max(0.1, Math.min(Math.round((secMm * 0.45) * 10) / 10, nextVal));
+    }
     if (activeDrag.min !== undefined) nextVal = Math.max(activeDrag.min, nextVal);
     if (activeDrag.max !== undefined) nextVal = Math.min(activeDrag.max, nextVal);
-    usePluginToolStore.getState().setValue(activeDrag.inputId, formatUserLength(nextVal), 'drag');
+    usePluginToolStore.getState().setValue(
+      activeDrag.inputId,
+      activeDrag.valueType === 'number' ? nextVal : formatUserLength(nextVal),
+      'drag',
+    );
     return true;
   },
 
   preemptPointerUp: (_event: ToolPointer, host: ToolGestureHost) => {
+    if (angleDrag) {
+      const id = `plugin-${angleDrag.inputId}` as const;
+      angleDrag = null;
+      host.pluginAngleGizmo?.setHotBall(null);
+      host.setCursor('default');
+      requestDragFocus(id);
+      return true;
+    }
     if (!activeDrag) return false;
     const id = `plugin-${activeDrag.inputId}` as const;
     activeDrag = null;
@@ -226,11 +370,25 @@ export const pluginGesture: ToolGesture = {
     return true;
   },
 
-  hoverPointerMove: (_event: ToolPointer, host: ToolGestureHost) => {
+  hoverPointerMove: (event: ToolPointer, host: ToolGestureHost) => {
     const state = usePluginToolStore.getState();
     if (!state.active) return false;
     const def = getActivePluginDef(state);
     if (!def) return false;
+
+    if (state.pickMode === null && host.pluginAngleGizmo && host.dom) {
+      const hitBall = host.pluginAngleGizmo.hitTestBall(
+        event.clientX,
+        event.clientY,
+        host.camera,
+        host.dom,
+      );
+      host.pluginAngleGizmo.setHotBall(hitBall);
+      if (hitBall) {
+        host.setCursor('grab');
+        return true;
+      }
+    }
 
     if (state.pickMode?.kind === 'plane') {
       const hit = pickBestPlaneUnderPointer(host);
@@ -384,6 +542,11 @@ export const pluginGesture: ToolGesture = {
           return true;
         }
         host.hoverFace?.(null);
+      } else if (state.pickMode?.kind === 'path') {
+        const picked = pickPipePathUnderPointer(host);
+        state.setHoverPath(picked);
+        host.setCursor(picked ? 'pointer' : 'default');
+        return Boolean(picked);
       }
     }
 
@@ -606,6 +769,12 @@ export const pluginGesture: ToolGesture = {
       };
       host.hoverFace?.(null);
       state.pickFace(picked);
+      return true;
+    }
+
+    if (state.pickMode.kind === 'path') {
+      const picked = pickPipePathUnderPointer(host);
+      if (picked) state.pickPath(picked);
       return true;
     }
 

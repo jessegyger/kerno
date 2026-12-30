@@ -12,7 +12,7 @@ import { hitPatternBodyId } from './patternAxisPick';
 import type { PatternPathRef } from './patternPath';
 import { usePatternPathStore } from './patternPathSession';
 import { evalPatternCount } from './patternShared';
-import { pickPipePathUnderPointer } from './pipeGesture';
+import { pickPipePathUnderPointer } from './pathPick';
 
 interface PathArrowDrag {
   arrow: ExtrudeArrow;

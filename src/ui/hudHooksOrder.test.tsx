@@ -21,10 +21,8 @@ import { useHoleStore } from '../solid/holeSession';
 import { useThreadStore } from '../solid/threadSession';
 import { useLoftStore } from '../solid/loftSession';
 import { useSweepStore } from '../solid/sweepSession';
-import { usePipeStore } from '../solid/pipeSession';
 import { usePluginToolStore } from '../plugins/session';
 import '../plugins/registry';
-import { useCoilStore } from '../solid/coilSession';
 import { useTextSession } from '../sketch/textSession';
 import { sketchTools, toolForFeature } from '../sketch/registry';
 import '../sketch/textTool';
@@ -53,9 +51,7 @@ import { HoleHud } from './HoleHud';
 import { ThreadHud } from './ThreadHud';
 import { LoftHud } from './LoftHud';
 import { SweepHud } from './SweepHud';
-import { PipeHud } from './PipeHud';
 import { PluginHud } from '../plugins/PluginHud';
-import { CoilHud } from './CoilHud';
 import { TextHud } from './TextHud';
 import { ConstructionPlaneHud } from './ConstructionPlaneHud';
 import { SectionAnalysisHud } from './SectionAnalysisHud';
@@ -779,56 +775,60 @@ describe('HUD smoke renders', () => {
     expect(readyHtml).toContain('aria-label="Clear path"');
   });
 
-  it('renders PipeHud with HudSteps, connected shape/operation strips, and HudCheckbox for Hollow tube', () => {
+  it('renders Pipe plugin HUD with HudSteps, connected shape/operation strips, and HudCheckbox for Hollow', () => {
     const pickHtml = renderWithStoreState(
-      usePipeStore,
+      usePluginToolStore,
       {
         active: true,
+        pluginId: 'pipe',
         editingId: null,
-        step: 'pick-path',
-        path: null,
-        sectionSize: '10',
-        sectionTyped: false,
-        distance: '1',
-        flip: false,
-        section: 'circular',
-        hollow: false,
-        wallThickness: '2',
-        operation: 'new_body',
+        values: {
+          path: null,
+          sectionSize: '10',
+          distance: 1,
+          flip: false,
+          section: 'circular',
+          hollow: false,
+          wallThickness: '2',
+          operation: 'new_body',
+        },
+        pickMode: { kind: 'path', inputId: 'path' },
+        activeGizmoInputId: null,
         error: null,
       },
-      () => renderToStaticMarkup(<PipeHud />),
+      () => renderToStaticMarkup(<PluginHud />),
     );
-    expect(pickHtml).toContain('aria-label="Pipe selection step"');
-    expect(pickHtml).toContain('Select path');
+    expect(pickHtml).toContain('aria-label="Pipe placement steps"');
+    expect(pickHtml).toContain('Pick Path');
     expect(pickHtml).toContain('data-step-state="active"');
-    expect(pickHtml).toContain('Select a path first');
-    expect(pickHtml).not.toContain('>Curve<');
 
     const sizeHtml = renderWithStoreState(
-      usePipeStore,
+      usePluginToolStore,
       {
         active: true,
+        pluginId: 'pipe',
         editingId: null,
-        step: 'size',
-        path: { kind: 'edge', bodyId: 'b1', edgeName: 'e1' } as never,
-        sectionSize: '10',
-        sectionTyped: true,
-        distance: '1',
-        flip: false,
-        section: 'circular',
-        hollow: false,
-        wallThickness: '2',
-        operation: 'new_body',
+        values: {
+          path: { kind: 'edge', bodyId: 'b1', edgeName: 'e1', segments: [], points: [] },
+          sectionSize: '10',
+          distance: 1,
+          flip: false,
+          section: 'circular',
+          hollow: false,
+          wallThickness: '2',
+          operation: 'new_body',
+        },
+        pickMode: null,
+        activeGizmoInputId: null,
         error: null,
       },
-      () => renderToStaticMarkup(<PipeHud />),
+      () => renderToStaticMarkup(<PluginHud />),
     );
     expect(sizeHtml).toContain('data-step-state="done"');
-    expect(sizeHtml).toContain('Solid Edge');
+    expect(sizeHtml).toContain('Edge');
     expect(sizeHtml).toContain('gcad-hud-segmented-connected');
-    expect(sizeHtml).toContain('Hollow tube');
-    expect(sizeHtml).toContain('aria-label="Clear path"');
+    expect(sizeHtml).toContain('Hollow');
+    expect(sizeHtml).toContain('aria-label="Clear Path"');
   });
 
   it('renders TextHud font combobox, HudSteps, connected Mapping, and no duplicate Cancel button in solid and sketch modes', () => {
@@ -1152,26 +1152,29 @@ describe('HUD smoke renders', () => {
     expect(torusHtml).toContain('gcad-hud-segmented-connected');
 
     const coilHtml = renderWithStoreState(
-      useCoilStore,
+      usePluginToolStore,
       {
         active: true,
+        pluginId: 'coil',
         editingId: null,
-        step: 'size',
-        plane: xyPlane,
-        center: [0, 0, 0],
-        centerUv: [0, 0],
-        diameter: '40',
-        height: '40',
-        revolutions: '3',
-        sectionSize: '5',
-        section: 'circular',
-        angle: '0',
-        operation: 'new_body',
+        values: {
+          plane: xyPlane,
+          center: { point: [0, 0, 0], uv: [0, 0] },
+          diameter: '40',
+          height: '40',
+          revolutions: 3,
+          sectionSize: '5',
+          section: 'circular',
+          angle: '0',
+          operation: 'new_body',
+        },
+        pickMode: null,
+        activeGizmoInputId: 'height',
         error: null,
       },
-      () => renderToStaticMarkup(<CoilHud />),
+      () => renderToStaticMarkup(<PluginHud />),
     );
-    expect(coilHtml).toContain('aria-label="Coil placement step"');
+    expect(coilHtml).toContain('aria-label="Coil placement steps"');
     expect(coilHtml).toContain('aria-label="New construction plane"');
     expect(coilHtml).toContain('gcad-hud-segmented-connected');
     expect(coilHtml).not.toContain('>Placement<');

@@ -54,11 +54,11 @@ function resolveCoilFrame(
       const resolved = resolveTopoRef(faceRef.name, faceRef.signature, faceRef.policy, host.nameTable);
       if (resolved.status !== 'error' && resolved.entities.length > 0) {
         const entity = resolved.entities[0];
-        const liveFrame = adapter.faceFrame(host.shape, entity.name);
+        const liveFrame = adapter.resolveFacePlane(host.shape, entity.name, storedCenter ?? undefined);
         if (liveFrame && storedCenter) {
-          const dx = storedCenter[0] - liveFrame.center[0];
-          const dy = storedCenter[1] - liveFrame.center[1];
-          const dz = storedCenter[2] - liveFrame.center[2];
+          const dx = storedCenter[0] - liveFrame.origin[0];
+          const dy = storedCenter[1] - liveFrame.origin[1];
+          const dz = storedCenter[2] - liveFrame.origin[2];
           const alongN = dx * liveFrame.normal[0] + dy * liveFrame.normal[1] + dz * liveFrame.normal[2];
           const projected: Vec3 = [
             storedCenter[0] - liveFrame.normal[0] * alongN,

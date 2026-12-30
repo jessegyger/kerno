@@ -3,7 +3,7 @@ import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { SKETCH_HIGHLIGHT_WIDTH, sketchHighlightColor } from '../sketch/style';
-import { totalPathLength, trimPolylineByLength } from '../solid/pipeSession';
+import { totalPathLength, trimPolylineByLength } from '../solid/pathPick';
 import type { PrimitiveOperation, Vec3 } from '../solid/sphere';
 import type { SweepProfileFrame } from '../solid/sweep';
 import { alignSweepPolylinePoints } from '../solid/sweepAlign';

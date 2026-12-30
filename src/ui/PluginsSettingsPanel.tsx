@@ -5,11 +5,12 @@
  * live Playground, export `.js` templates, toggle plugins on/off, or run them directly.
  */
 import { useRef, useState, type CSSProperties } from 'react';
-import { Code2, Download, Play, Plus, Puzzle, RotateCcw, Trash2, Upload } from 'lucide-react';
+import { Code2, Download, ExternalLink, Play, Plus, Puzzle, RotateCcw, Trash2, Upload } from 'lucide-react';
 import { usePluginStore } from '../plugins/registry';
 import { NEW_PLUGIN_TEMPLATE_SOURCE, SAMPLE_BOX_PLUGIN_ID } from '../plugins/sampleBoxPlugin';
 import { usePluginToolStore } from '../plugins/session';
 import type { StoredPluginRecord } from '../plugins/types';
+import { usePluginsWindow } from './pluginsWindowStore';
 import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
 import { toast } from './Toast';
@@ -105,6 +106,18 @@ export function PluginsSettingsPanel() {
               e.target.value = '';
             }}
           />
+          <button
+            type="button"
+            onClick={() => {
+              closeSettings();
+              usePluginsWindow.getState().show();
+            }}
+            style={secondaryBtnStyle}
+            title="Open the floating Plugins window beside the 3D viewport"
+          >
+            <ExternalLink size={13} />
+            <span>Open Window</span>
+          </button>
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}

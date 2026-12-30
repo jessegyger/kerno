@@ -1,0 +1,523 @@
+/**
+ * Starter templates and AI Plugin Authoring Spec (`src/plugins/templates.ts`).
+ */
+
+export interface PluginStarterTemplate {
+  id: string;
+  label: string;
+  description: string;
+  fileName: string;
+  source: string;
+}
+
+export const PLUGIN_STARTER_TEMPLATES: readonly PluginStarterTemplate[] = [
+  {
+    id: 'blank-primitive',
+    label: 'Blank Primitive',
+    description: 'Plane + Point placement with 3D drag arrows and Join/Cut/New Body.',
+    fileName: 'my-part.plugin.js',
+    source: `export default {
+  id: 'my-part',
+  name: 'My Part',
+  version: '1.0.0',
+  category: 'Plugins',
+  description: 'Custom parametric block with a through-hole.',
+  inputs: [
+    { id: 'plane', label: 'Plane', type: 'plane' },
+    { id: 'center', label: 'Center', type: 'point', on: 'plane' },
+    { id: 'size', label: 'Size', type: 'length', default: '30', min: 2, gizmo: 'x' },
+    { id: 'height', label: 'Height', type: 'length', default: '12', min: 1, gizmo: 'normal' },
+    { id: 'hole', label: 'Hole Dia', type: 'length', default: '10', min: 1 },
+    {
+      id: 'operation',
+      label: 'Operation',
+      type: 'select',
+      default: 'new_body',
+      options: [
+        { value: 'join', label: 'Join' },
+        { value: 'cut', label: 'Cut' },
+        { value: 'new_body', label: 'New Body' },
+        { value: 'intersect', label: 'Intersect' },
+      ],
+    },
+  ],
+  build(inputs, api) {
+    const p = inputs.plane;
+    const c = inputs.center.point;
+    const h = inputs.height;
+    const mid = [
+      c[0] + p.normal[0] * (h * 0.5),
+      c[1] + p.normal[1] * (h * 0.5),
+      c[2] + p.normal[2] * (h * 0.5),
+    ];
+    const outer = api.box(inputs.size, inputs.size, h, {
+      center: mid,
+      x: p.x,
+      y: p.y,
+      normal: p.normal,
+    });
+    const bore = api.cylinder(Math.min(inputs.hole, inputs.size - 2), h + 4, {
+      center: mid,
+      axis: p.normal,
+    });
+    return {
+      shape: api.cut(outer, bore),
+      operation: inputs.operation,
+      targetBodyId: p.body,
+    };
+  },
+};
+`,
+  },
+  {
+    id: 'gear-extrude',
+    label: '2D Extrude (Gear / Star)',
+    description: 'Uses api.extrude() to build a custom parametric toothed wheel.',
+    fileName: 'parametric-gear.plugin.js',
+    source: `export default {
+  id: 'parametric-gear',
+  name: 'Spur Gear',
+  version: '1.0.0',
+  category: 'Plugins',
+  description: 'Simple parametric toothed wheel extruded with api.extrude().',
+  inputs: [
+    { id: 'plane', label: 'Plane', type: 'plane' },
+    { id: 'center', label: 'Center', type: 'point', on: 'plane' },
+    { id: 'teeth', label: 'Teeth', type: 'number', default: 12, min: 4, max: 60, step: 1, integer: true },
+    { id: 'outerDia', label: 'Outer Dia', type: 'length', default: '40', min: 6, gizmo: 'radius' },
+    { id: 'toothDepth', label: 'Tooth Depth', type: 'length', default: '4', min: 0.5 },
+    { id: 'thickness', label: 'Thickness', type: 'length', default: '8', min: 1, gizmo: 'normal' },
+    { id: 'boreDia', label: 'Bore Dia', type: 'length', default: '8', min: 0 },
+    {
+      id: 'operation',
+      label: 'Operation',
+      type: 'select',
+      default: 'new_body',
+      options: [
+        { value: 'join', label: 'Join' },
+        { value: 'cut', label: 'Cut' },
+        { value: 'new_body', label: 'New Body' },
+      ],
+    },
+  ],
+  build(inputs, api) {
+    const p = inputs.plane;
+    const n = Math.max(4, Math.round(inputs.teeth));
+    const rOut = Math.max(3, inputs.outerDia * 0.5);
+    const rIn = Math.max(1.5, rOut - Math.min(inputs.toothDepth, rOut * 0.6));
+    const pts = [];
+    for (let i = 0; i < n; i++) {
+      const a0 = (i / n) * Math.PI * 2;
+      const a1 = ((i + 0.35) / n) * Math.PI * 2;
+      const a2 = ((i + 0.5) / n) * Math.PI * 2;
+      const a3 = ((i + 0.85) / n) * Math.PI * 2;
+      pts.push([Math.cos(a0) * rIn, Math.sin(a0) * rIn]);
+      pts.push([Math.cos(a1) * rOut, Math.sin(a1) * rOut]);
+      pts.push([Math.cos(a2) * rOut, Math.sin(a2) * rOut]);
+      pts.push([Math.cos(a3) * rIn, Math.sin(a3) * rIn]);
+    }
+    const gear = api.extrude(pts, inputs.thickness, {
+      origin: inputs.center.point,
+      x: p.x,
+      y: p.y,
+      normal: p.normal,
+    });
+    if (inputs.boreDia > 0.5 && inputs.boreDia < rIn * 1.8) {
+      const c = inputs.center.point;
+      const mid = [
+        c[0] + p.normal[0] * (inputs.thickness * 0.5),
+        c[1] + p.normal[1] * (inputs.thickness * 0.5),
+        c[2] + p.normal[2] * (inputs.thickness * 0.5),
+      ];
+      const bore = api.cylinder(inputs.boreDia, Math.abs(inputs.thickness) + 4, {
+        center: mid,
+        axis: p.normal,
+      });
+      return { shape: api.cut(gear, bore), operation: inputs.operation, targetBodyId: p.body };
+    }
+    return { shape: gear.shape, operation: inputs.operation, targetBodyId: p.body };
+  },
+};
+`,
+  },
+  {
+    id: 'path-bead',
+    label: 'Path Sweep',
+    description: 'Picks any sketch curve or 3D solid edge and sweeps a custom profile.',
+    fileName: 'edge-bead.plugin.js',
+    source: `export default {
+  id: 'edge-bead',
+  name: 'Edge Bead',
+  version: '1.0.0',
+  category: 'Plugins',
+  description: 'Adds a decorative or reinforcing bead along any sketch curve or solid edge.',
+  inputs: [
+    { id: 'path', label: 'Path', type: 'path' },
+    { id: 'size', label: 'Bead Dia', type: 'length', default: '4', min: 0.4, gizmo: 'path-radius' },
+    { id: 'sides', label: 'Sides', type: 'number', default: 6, min: 3, max: 32, step: 1, integer: true },
+    {
+      id: 'operation',
+      label: 'Operation',
+      type: 'select',
+      default: 'join',
+      options: [
+        { value: 'join', label: 'Join' },
+        { value: 'cut', label: 'Cut' },
+        { value: 'new_body', label: 'New Body' },
+      ],
+    },
+  ],
+  build(inputs, api) {
+    return api.pipe(inputs.path, inputs.size, {
+      section: 'polygon',
+      sides: inputs.sides,
+      polygonMode: 'circumscribed',
+      operation: inputs.operation,
+      targetBodyId: inputs.path.bodyId,
+    });
+  },
+};
+`,
+  },
+  {
+    id: 'print-aware',
+    label: 'Print-Profile Aware',
+    description: 'Reads api.printProfile (nozzle, clearance) for 3D-printable fit.',
+    fileName: 'heatset-boss.plugin.js',
+    source: `export default {
+  id: 'heatset-boss',
+  name: 'Heat-Set Boss',
+  version: '1.0.0',
+  category: 'Plugins',
+  description: 'Creates a 3D-printable boss sized from the active Print Profile nozzle & clearance.',
+  inputs: [
+    { id: 'plane', label: 'Plane', type: 'plane' },
+    { id: 'center', label: 'Center', type: 'point', on: 'plane' },
+    { id: 'insertDia', label: 'Insert OD', type: 'length', default: '4.6', min: 1 },
+    { id: 'height', label: 'Height', type: 'length', default: '8', min: 2, gizmo: 'normal' },
+    { id: 'wallPerimeters', label: 'Wall Perimeters', type: 'number', default: 4, min: 2, max: 12, step: 1, integer: true },
+    {
+      id: 'operation',
+      label: 'Operation',
+      type: 'select',
+      default: 'join',
+      options: [
+        { value: 'join', label: 'Join' },
+        { value: 'new_body', label: 'New Body' },
+      ],
+    },
+  ],
+  build(inputs, api) {
+    const p = inputs.plane;
+    const c = inputs.center.point;
+    const nozzle = api.printProfile ? api.printProfile.nozzleMm : 0.4;
+    const clearance = api.printProfile ? api.printProfile.clearanceSnugMm : 0.15;
+    const boreDia = inputs.insertDia + clearance;
+    const outerDia = boreDia + nozzle * 2 * inputs.wallPerimeters;
+    const h = inputs.height;
+    const mid = [
+      c[0] + p.normal[0] * (h * 0.5),
+      c[1] + p.normal[1] * (h * 0.5),
+      c[2] + p.normal[2] * (h * 0.5),
+    ];
+    const outer = api.cylinder(outerDia, h, { center: mid, axis: p.normal });
+    const bore = api.cylinder(boreDia, Math.abs(h) + 2, { center: mid, axis: p.normal });
+    return {
+      shape: api.cut(outer, bore),
+      operation: inputs.operation,
+      targetBodyId: p.body,
+    };
+  },
+};
+`,
+  },
+];
+
+export interface PluginApiDocEntry {
+  id: string;
+  section: 'Inputs' | '3D Gizmos' | 'Geometry API' | 'Booleans & Transforms';
+  name: string;
+  signature: string;
+  summary: string;
+  snippet: string;
+  keywords: string[];
+}
+
+export const PLUGIN_API_DOCS: readonly PluginApiDocEntry[] = [
+  // Inputs
+  {
+    id: 'inp-plane',
+    section: 'Inputs',
+    name: 'plane',
+    signature: `{ id: 'plane', label: 'Plane', type: 'plane' }`,
+    summary: 'Origin XY/XZ/YZ cards, construction plane, or solid face. Gives { origin, x, y, normal, body? }.',
+    snippet: `{ id: 'plane', label: 'Plane', type: 'plane' },`,
+    keywords: ['plane', 'origin', 'datum', 'face', 'placement'],
+  },
+  {
+    id: 'inp-point',
+    section: 'Inputs',
+    name: 'point',
+    signature: `{ id: 'center', label: 'Center', type: 'point', on: 'plane', footprint? }`,
+    summary: 'Snapped point on a plane. Add footprint: { x, y } for rect drag or { diameter } for 5-mode circle drag.',
+    snippet: `{ id: 'center', label: 'Center', type: 'point', on: 'plane', footprint: { diameter: 'diameter' } },`,
+    keywords: ['point', 'center', 'corner', 'snap', 'footprint', 'circle', 'rectangle'],
+  },
+  {
+    id: 'inp-path',
+    section: 'Inputs',
+    name: 'path',
+    signature: `{ id: 'path', label: 'Path', type: 'path' }`,
+    summary: 'Picks a connected sketch curve chain or 3D solid edge chain. Gives { kind, points, segments, closed, bodyId? }.',
+    snippet: `{ id: 'path', label: 'Path', type: 'path' },`,
+    keywords: ['path', 'edge', 'curve', 'sketch', 'sweep', 'pipe'],
+  },
+  {
+    id: 'inp-face',
+    section: 'Inputs',
+    name: 'face',
+    signature: `{ id: 'face', label: 'Face', type: 'face', optional? }`,
+    summary: 'Picks a single solid face with persistent topological ref. Gives { bodyId, faceName, origin, normal, x, y }.',
+    snippet: `{ id: 'face', label: 'Face', type: 'face' },`,
+    keywords: ['face', 'topo', 'solid', 'pick'],
+  },
+  {
+    id: 'inp-length',
+    section: 'Inputs',
+    name: 'length',
+    signature: `{ id: 'size', label: 'Size', type: 'length', default: '20', min?, max?, gizmo? }`,
+    summary: 'Expression-enabled length input (supports Variables & units, evaluated to mm in build()).',
+    snippet: `{ id: 'height', label: 'Height', type: 'length', default: '20', min: 1, gizmo: 'normal' },`,
+    keywords: ['length', 'mm', 'dimension', 'expression', 'variable'],
+  },
+  {
+    id: 'inp-angle',
+    section: 'Inputs',
+    name: 'angle',
+    signature: `{ id: 'angle', label: 'Angle', type: 'angle', default: '0', min?, max?, gizmo?: 'angle' }`,
+    summary: 'Angle input in degrees. Add gizmo: "angle" for Kerno’s native 3D circular angle dial.',
+    snippet: `{ id: 'angle', label: 'Angle', type: 'angle', default: '0', min: -60, max: 60, gizmo: 'angle' },`,
+    keywords: ['angle', 'degrees', 'dial', 'taper', 'rotation'],
+  },
+  {
+    id: 'inp-number',
+    section: 'Inputs',
+    name: 'number',
+    signature: `{ id: 'count', label: 'Count', type: 'number', default: 6, min?, max?, step?, integer? }`,
+    summary: 'Custom styled numeric stepper (no native browser spinner).',
+    snippet: `{ id: 'sides', label: 'Sides', type: 'number', default: 6, min: 3, max: 64, step: 1, integer: true },`,
+    keywords: ['number', 'stepper', 'integer', 'count', 'sides'],
+  },
+  {
+    id: 'inp-select',
+    section: 'Inputs',
+    name: 'select',
+    signature: `{ id: 'mode', label: 'Mode', type: 'select', default: 'a', options: [...] }`,
+    summary: 'Segmented buttons (<= 4 options) or dropdown. Use id: "operation" for Join / Cut / New Body / Intersect.',
+    snippet: `{ id: 'operation', label: 'Operation', type: 'select', default: 'new_body', options: [{ value: 'join', label: 'Join' }, { value: 'cut', label: 'Cut' }, { value: 'new_body', label: 'New Body' }] },`,
+    keywords: ['select', 'segmented', 'operation', 'dropdown', 'options'],
+  },
+  {
+    id: 'inp-boolean',
+    section: 'Inputs',
+    name: 'boolean / visibleWhen',
+    signature: `{ id: 'hollow', label: 'Hollow', type: 'boolean', default: false }`,
+    summary: 'Checkbox toggle. Any parameter can set visibleWhen: { inputId: "hollow", equals: true } to show conditionally.',
+    snippet: `{ id: 'wall', label: 'Wall', type: 'length', default: '2', min: 0.2, visibleWhen: { inputId: 'hollow', equals: true } },`,
+    keywords: ['boolean', 'checkbox', 'conditional', 'visibleWhen', 'toggle'],
+  },
+
+  // 3D Gizmos
+  {
+    id: 'gizmo-axis',
+    section: '3D Gizmos',
+    name: 'x / y / normal / radius / tube',
+    signature: `gizmo: 'x' | 'y' | 'normal' | 'radius' | 'tube'`,
+    summary: 'Live 3D drag arrows on length inputs. Dragging focuses & selects the HUD input; clicking a face snaps to it.',
+    snippet: `{ id: 'diameter', label: 'Diameter', type: 'length', default: '30', min: 1, gizmo: 'radius' },`,
+    keywords: ['gizmo', 'arrow', 'drag', 'x', 'y', 'normal', 'radius', 'tube'],
+  },
+  {
+    id: 'gizmo-angle',
+    section: '3D Gizmos',
+    name: 'angle',
+    signature: `gizmo: 'angle'`,
+    summary: 'Native 3D circular angle turner dial with Shift free-drag and automatic snapping.',
+    snippet: `{ id: 'angle', label: 'Angle', type: 'angle', default: '0', min: -60, max: 60, gizmo: 'angle' },`,
+    keywords: ['gizmo', 'angle', 'dial', 'turner', 'rotate'],
+  },
+  {
+    id: 'gizmo-path',
+    section: '3D Gizmos',
+    name: 'path-radius / path-wall / path-start / path-end',
+    signature: `gizmo: 'path-radius' | 'path-wall' | 'path-start' | 'path-end'`,
+    summary: 'Path-aligned 3D arrows for section diameter, hollow wall thickness, and start/end trim ratios (0..1).',
+    snippet: `{ id: 'distance', label: 'End', type: 'number', default: 1, min: 0.05, max: 1, step: 0.05, gizmo: 'path-end' },`,
+    keywords: ['gizmo', 'path', 'pipe', 'start', 'end', 'wall'],
+  },
+
+  // Geometry API
+  {
+    id: 'api-box',
+    section: 'Geometry API',
+    name: 'api.box',
+    signature: `api.box(length, width, height, { center, x, y, normal, operation, targetBodyId })`,
+    summary: 'Creates an oriented solid box centered at center (120 FPS preview + GPU cutaway).',
+    snippet: `api.box(20, 20, 10, { center: inputs.center.point, x: p.x, y: p.y, normal: p.normal, operation: inputs.operation, targetBodyId: p.body })`,
+    keywords: ['box', 'cube', 'primitive', 'block'],
+  },
+  {
+    id: 'api-cylinder',
+    section: 'Geometry API',
+    name: 'api.cylinder',
+    signature: `api.cylinder(diameter, height, { center, axis, operation, targetBodyId })`,
+    summary: 'Creates a solid cylinder centered at center along axis (120 FPS preview + GPU cutaway).',
+    snippet: `api.cylinder(20, 30, { center: inputs.center.point, axis: p.normal, operation: inputs.operation, targetBodyId: p.body })`,
+    keywords: ['cylinder', 'hole', 'pin', 'rod', 'bore'],
+  },
+  {
+    id: 'api-sphere',
+    section: 'Geometry API',
+    name: 'api.sphere',
+    signature: `api.sphere(diameter, { center, operation, targetBodyId })`,
+    summary: 'Creates a solid sphere centered at center (120 FPS preview + GPU cutaway).',
+    snippet: `api.sphere(20, { center: inputs.center.point, operation: inputs.operation, targetBodyId: p.body })`,
+    keywords: ['sphere', 'ball', 'dome'],
+  },
+  {
+    id: 'api-torus',
+    section: 'Geometry API',
+    name: 'api.torus',
+    signature: `api.torus(diameter, thickness, { center, axis, operation, targetBodyId })`,
+    summary: 'Creates a solid torus with major diameter and tube thickness (120 FPS preview + GPU cutaway).',
+    snippet: `api.torus(40, 8, { center: inputs.center.point, axis: p.normal, operation: inputs.operation, targetBodyId: p.body })`,
+    keywords: ['torus', 'ring', 'donut', 'o-ring'],
+  },
+  {
+    id: 'api-coil',
+    section: 'Geometry API',
+    name: 'api.coil',
+    signature: `api.coil(diameter, height, revolutions, sectionSize, { center, axis, x, y, section, sides, polygonMode, flatEnds, angle, operation })`,
+    summary: 'Creates a helical coil or spring with round or N-gon polygon section, taper angle, and optional flat ground ends.',
+    snippet: `api.coil(30, 40, 4, 4, { center: inputs.center.point, axis: p.normal, x: p.x, y: p.y, flatEnds: true, operation: inputs.operation })`,
+    keywords: ['coil', 'spring', 'helix', 'thread', 'flatEnds'],
+  },
+  {
+    id: 'api-pipe',
+    section: 'Geometry API',
+    name: 'api.pipe',
+    signature: `api.pipe(path, sectionSize, { startDistance, distance, section, sides, polygonMode, hollow, wallThickness, operation })`,
+    summary: 'Sweeps a round or polygonal (solid or hollow) section along any picked sketch/edge path.',
+    snippet: `api.pipe(inputs.path, 8, { section: 'circular', hollow: true, wallThickness: 1.5, operation: inputs.operation })`,
+    keywords: ['pipe', 'tube', 'sweep', 'hollow', 'path'],
+  },
+  {
+    id: 'api-extrude',
+    section: 'Geometry API',
+    name: 'api.extrude',
+    signature: `api.extrude(points2D, height, { origin, x, y, normal, holes, operation, targetBodyId })`,
+    summary: 'Extrudes any closed 2D polygon [[u, v], ...] (with optional inner holes) along normal by height mm.',
+    snippet: `api.extrude([[0,0],[20,0],[20,10],[0,10]], 8, { origin: inputs.center.point, x: p.x, y: p.y, normal: p.normal })`,
+    keywords: ['extrude', 'polygon', '2d', 'profile', 'gear', 'bracket'],
+  },
+  {
+    id: 'api-printProfile',
+    section: 'Geometry API',
+    name: 'api.printProfile',
+    signature: `api.printProfile // { printerName, nozzleMm, layerHeightMm, maxOverhangDeg, bedX, bedY, bedZ, clearanceSnugMm, clearanceStandardMm, clearanceLooseMm } | null`,
+    summary: 'Read-only active 3D Print Profile so plugins can auto-size clearances, wall perimeters, and bed limits.',
+    snippet: `const clearance = api.printProfile ? api.printProfile.clearanceStandardMm : 0.25;`,
+    keywords: ['print', 'profile', 'nozzle', 'clearance', '3d print', 'bed'],
+  },
+
+  // Booleans & Transforms
+  {
+    id: 'api-booleans',
+    section: 'Booleans & Transforms',
+    name: 'api.fuse / api.cut / api.intersect',
+    signature: `api.fuse(a, b) | api.cut(a, b) | api.intersect(a, b)`,
+    summary: 'Exact NURBS solid booleans between two shapes created inside build(). Returns a shape handle.',
+    snippet: `return { shape: api.cut(outer, bore), operation: inputs.operation, targetBodyId: p.body };`,
+    keywords: ['fuse', 'union', 'join', 'cut', 'subtract', 'intersect', 'boolean'],
+  },
+  {
+    id: 'api-transforms',
+    section: 'Booleans & Transforms',
+    name: 'api.translate / api.rotate / api.scale / api.mirror',
+    signature: `api.translate(s, [dx,dy,dz]) | api.rotate(s, [rx,ry,rz], pivot?) | api.scale(s, factor, center?) | api.mirror(s, { origin, normal })`,
+    summary: 'Exact solid transformations returning a new shape handle.',
+    snippet: `const rotated = api.rotate(part, [0, 0, 45], inputs.center.point);`,
+    keywords: ['translate', 'move', 'rotate', 'scale', 'mirror', 'transform'],
+  },
+  {
+    id: 'api-finishes',
+    section: 'Booleans & Transforms',
+    name: 'api.fillet / api.chamfer',
+    signature: `api.fillet(shape, radius) | api.chamfer(shape, distance)`,
+    summary: 'Rounds or bevels all edges of a plugin shape by radius / distance in mm.',
+    snippet: `const rounded = api.fillet(outer, 2);`,
+    keywords: ['fillet', 'chamfer', 'round', 'bevel', 'edge'],
+  },
+];
+
+export const KERNO_PLUGIN_AI_SPEC = `# Kerno Single-File .js Plugin Spec
+Write a single-file JavaScript plugin with NO external imports using \`export default { ... }\`.
+
+## Schema
+\`\`\`js
+export default {
+  id: 'my-plugin',            // lowercase 2-64 chars: a-z, 0-9, ., _, -
+  name: 'My Plugin',          // display name in toolbar, S-menu, HUD
+  version: '1.0.0',
+  category: 'Plugins',        // e.g. 'Plugins' | 'Primitives'
+  description: 'What it builds.',
+  iconSvg: '<svg width="18" height="18" viewBox="0 0 16 16">...</svg>', // optional
+  inputs: [
+    // Placement pickers:
+    { id: 'plane', label: 'Plane', type: 'plane' },
+    { id: 'center', label: 'Center', type: 'point', on: 'plane', footprint: { diameter: 'dia' } },
+    // or rect footprint: footprint: { x: 'length', y: 'width' }
+    // or 3D curve/edge picker: { id: 'path', label: 'Path', type: 'path' }
+    // or face picker: { id: 'face', label: 'Face', type: 'face' }
+
+    // Parameters (optional visibleWhen: { inputId: 'flag', equals: true }):
+    { id: 'dia', label: 'Diameter', type: 'length', default: '20', min: 1, gizmo: 'radius' },
+    { id: 'height', label: 'Height', type: 'length', default: '10', gizmo: 'normal' },
+    { id: 'angle', label: 'Angle', type: 'angle', default: '0', min: -60, max: 60, gizmo: 'angle' },
+    { id: 'count', label: 'Count', type: 'number', default: 6, min: 3, max: 64, step: 1, integer: true },
+    { id: 'hollow', label: 'Hollow', type: 'boolean', default: false },
+    { id: 'operation', label: 'Operation', type: 'select', default: 'new_body', options: [
+      { value: 'join', label: 'Join' },
+      { value: 'cut', label: 'Cut' },
+      { value: 'new_body', label: 'New Body' },
+      { value: 'intersect', label: 'Intersect' },
+    ]},
+  ],
+  build(inputs, api) {
+    // inputs.plane -> { origin:[x,y,z], x:[x,y,z], y:[x,y,z], normal:[x,y,z], body? }
+    // inputs.center -> { point:[x,y,z], uv:[u,v] }
+    // inputs.path -> { kind, points, segments, closed, bodyId? }
+    // length/angle inputs are already evaluated numbers in mm / degrees!
+    return api.box(20, 20, 10, { center: inputs.center.point, x: inputs.plane.x, y: inputs.plane.y, normal: inputs.plane.normal, operation: inputs.operation, targetBodyId: inputs.plane.body });
+  },
+};
+\`\`\`
+
+## Available 3D Gizmos (\`gizmo\`)
+- \`'x'\`, \`'y'\`, \`'normal'\`, \`'radius'\`, \`'tube'\` (length inputs)
+- \`'angle'\` (3D circular angle dial on angle inputs)
+- \`'path-radius'\`, \`'path-wall'\`, \`'path-start'\`, \`'path-end'\` (for path-based plugins)
+
+## Geometry Builder API (\`api.*\`)
+- \`api.box(length, width, height, { center, x, y, normal, operation, targetBodyId })\`
+- \`api.cylinder(diameter, height, { center, axis, operation, targetBodyId })\`
+- \`api.sphere(diameter, { center, operation, targetBodyId })\`
+- \`api.torus(diameter, thickness, { center, axis, operation, targetBodyId })\`
+- \`api.coil(diameter, height, revolutions, sectionSize, { center, axis, x, y, section:'circular'|'polygon', sides, polygonMode:'circumscribed'|'inscribed', flatEnds, angle, operation, targetBodyId })\`
+- \`api.pipe(path, sectionSize, { startDistance, distance, section:'circular'|'polygon', sides, polygonMode, hollow, wallThickness, operation, targetBodyId })\`
+- \`api.extrude(points2D, height, { origin, x, y, normal, holes, operation, targetBodyId })\`
+- \`api.fuse(a, b)\`, \`api.cut(a, b)\`, \`api.intersect(a, b)\`
+- \`api.translate(shape, [dx, dy, dz])\`, \`api.rotate(shape, [rxDeg, ryDeg, rzDeg], pivot)\`, \`api.scale(shape, factor, center)\`, \`api.mirror(shape, { origin, normal })\`
+- \`api.fillet(shape, radius)\`, \`api.chamfer(shape, distance)\`
+- \`api.printProfile\` -> \`{ printerName, nozzleMm, layerHeightMm, maxOverhangDeg, bedX, bedY, bedZ, clearanceSnugMm, clearanceStandardMm, clearanceLooseMm } | null\`
+`;

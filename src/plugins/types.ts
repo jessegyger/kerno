@@ -5,8 +5,15 @@
  * typed parameter schema, and pure `build(inputs, api)` geometry builder.
  */
 import type { TopoRef } from '../core/naming/topoRef';
+import type { PipePathSpec } from '../solid/pipe';
 
 export type PluginVec3 = [number, number, number];
+export type PluginPathValue = PipePathSpec;
+
+export interface PluginVisibleWhen {
+  inputId: string;
+  equals: string | boolean | number;
+}
 
 export type PluginBooleanOp = 'new_body' | 'join' | 'cut' | 'intersect';
 
@@ -38,7 +45,17 @@ export interface PluginPointValue {
   uv: [number, number];
 }
 
-export type PluginGizmoAxis = 'arrow' | 'x' | 'y' | 'normal' | 'radius' | 'tube';
+export type PluginGizmoAxis =
+  | 'arrow'
+  | 'x'
+  | 'y'
+  | 'normal'
+  | 'radius'
+  | 'tube'
+  | 'path-radius'
+  | 'path-wall'
+  | 'path-start'
+  | 'path-end';
 
 export interface PluginLengthInputDef {
   id: string;
@@ -50,6 +67,7 @@ export interface PluginLengthInputDef {
   step?: number;
   /** Bind this length parameter to a live 3D drag arrow along the active frame's axis. */
   gizmo?: PluginGizmoAxis;
+  visibleWhen?: PluginVisibleWhen;
   description?: string;
 }
 
@@ -61,6 +79,9 @@ export interface PluginAngleInputDef {
   min?: number;
   max?: number;
   step?: number;
+  /** Bind this angle parameter to a live 3D circular angle turner dial. */
+  gizmo?: 'angle';
+  visibleWhen?: PluginVisibleWhen;
   description?: string;
 }
 
@@ -73,6 +94,9 @@ export interface PluginNumberInputDef {
   max?: number;
   step?: number;
   integer?: boolean;
+  /** Optional 3D drag gizmo binding (e.g. `'path-start'` / `'path-end'` for 0..1 path trim ratios). */
+  gizmo?: PluginGizmoAxis;
+  visibleWhen?: PluginVisibleWhen;
   description?: string;
 }
 
@@ -82,6 +106,7 @@ export interface PluginTextInputDef {
   type: 'text';
   default: string;
   placeholder?: string;
+  visibleWhen?: PluginVisibleWhen;
   description?: string;
 }
 
@@ -90,6 +115,7 @@ export interface PluginBooleanInputDef {
   label: string;
   type: 'boolean';
   default: boolean;
+  visibleWhen?: PluginVisibleWhen;
   description?: string;
 }
 
@@ -99,6 +125,7 @@ export interface PluginSelectInputDef {
   type: 'select';
   default: string;
   options: readonly { value: string; label: string }[];
+  visibleWhen?: PluginVisibleWhen;
   description?: string;
 }
 
@@ -130,6 +157,14 @@ export interface PluginPointInputDef {
   description?: string;
 }
 
+export interface PluginPathInputDef {
+  id: string;
+  label: string;
+  type: 'path';
+  optional?: boolean;
+  description?: string;
+}
+
 export type PluginInputDef =
   | PluginLengthInputDef
   | PluginAngleInputDef
@@ -139,7 +174,8 @@ export type PluginInputDef =
   | PluginSelectInputDef
   | PluginFaceInputDef
   | PluginPlaneInputDef
-  | PluginPointInputDef;
+  | PluginPointInputDef
+  | PluginPathInputDef;
 
 export interface PluginShapeHandle {
   readonly __pluginShape: true;
@@ -173,6 +209,48 @@ export interface PluginTorusOptions {
   axis?: PluginVec3;
   operation?: PluginBooleanOp;
   targetBodyId?: string;
+}
+
+export interface PluginCoilOptions {
+  center?: PluginVec3;
+  axis?: PluginVec3;
+  x?: PluginVec3;
+  y?: PluginVec3;
+  section?: 'circular' | 'polygon' | 'square' | 'triangular';
+  sides?: number;
+  polygonMode?: 'inscribed' | 'circumscribed';
+  flatEnds?: boolean;
+  angle?: number;
+  operation?: PluginBooleanOp;
+  targetBodyId?: string;
+}
+
+export interface PluginPipeOptions {
+  startDistance?: number;
+  distance?: number;
+  flip?: boolean;
+  section?: 'circular' | 'polygon' | 'square' | 'triangular';
+  sides?: number;
+  polygonMode?: 'inscribed' | 'circumscribed';
+  hollow?: boolean;
+  wallThickness?: number;
+  operation?: PluginBooleanOp;
+  targetBodyId?: string;
+}
+
+export interface PluginExtrudeOptions {
+  origin?: PluginVec3;
+  x?: PluginVec3;
+  y?: PluginVec3;
+  normal?: PluginVec3;
+  holes?: [number, number][][];
+  operation?: PluginBooleanOp;
+  targetBodyId?: string;
+}
+
+export interface PluginMirrorPlane {
+  origin: PluginVec3;
+  normal: PluginVec3;
 }
 
 export interface PluginPrintProfileInfo {
@@ -220,6 +298,20 @@ export interface PluginBuildApi {
     thickness: number,
     options?: PluginTorusOptions,
   ): PluginBuildOutput;
+  /** Create a helical coil with ring diameter, signed height, revolutions, and section size in mm. */
+  coil(
+    diameter: number,
+    height: number,
+    revolutions: number,
+    sectionSize: number,
+    options?: PluginCoilOptions,
+  ): PluginBuildOutput;
+  /** Sweep a circular, square, or triangular (solid or hollow) pipe along a 3D path. */
+  pipe(
+    path: PluginPathValue,
+    sectionSize: number,
+    options?: PluginPipeOptions,
+  ): PluginBuildOutput;
   /** Boolean union of two plugin shapes. */
   fuse(a: PluginBuildOutput | PluginShapeHandle, b: PluginBuildOutput | PluginShapeHandle): PluginShapeHandle;
   /** Boolean subtraction (a - b) of two plugin shapes. */
@@ -236,6 +328,33 @@ export interface PluginBuildApi {
     shape: PluginBuildOutput | PluginShapeHandle,
     factor: number | PluginVec3,
     center?: PluginVec3,
+  ): PluginShapeHandle;
+  /** Extrude a closed 2D polygon (with optional holes) along `normal` by `height` mm. */
+  extrude(
+    points2D: [number, number][],
+    height: number,
+    options?: PluginExtrudeOptions,
+  ): PluginBuildOutput;
+  /** Rotate a plugin shape by `[rxDeg, ryDeg, rzDeg]` around an optional pivot point. */
+  rotate(
+    shape: PluginBuildOutput | PluginShapeHandle,
+    anglesDeg: PluginVec3,
+    pivot?: PluginVec3,
+  ): PluginShapeHandle;
+  /** Mirror a plugin shape across a plane `{ origin, normal }`. */
+  mirror(
+    shape: PluginBuildOutput | PluginShapeHandle,
+    plane: PluginMirrorPlane,
+  ): PluginShapeHandle;
+  /** Fillet all edges of a plugin shape by `radius` mm. */
+  fillet(
+    shape: PluginBuildOutput | PluginShapeHandle,
+    radius: number,
+  ): PluginShapeHandle;
+  /** Chamfer all edges of a plugin shape by `distance` mm. */
+  chamfer(
+    shape: PluginBuildOutput | PluginShapeHandle,
+    distance: number,
   ): PluginShapeHandle;
   /** Active design Print Profile info (or `null` if none assigned). */
   readonly printProfile: PluginPrintProfileInfo | null;

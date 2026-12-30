@@ -12,7 +12,9 @@ import { geometryOwnedBy, registerSketchTool, unregisterSketchTool } from '../sk
 import { compilePluginSource } from './loader';
 import { pluginGesture } from './pluginGesture';
 import { SAMPLE_BOX_PLUGIN_ID, SAMPLE_BOX_PLUGIN_SOURCE } from './sampleBoxPlugin';
+import { SAMPLE_COIL_PLUGIN_ID, SAMPLE_COIL_PLUGIN_SOURCE } from './sampleCoilPlugin';
 import { SAMPLE_CYLINDER_PLUGIN_ID, SAMPLE_CYLINDER_PLUGIN_SOURCE } from './sampleCylinderPlugin';
+import { SAMPLE_PIPE_PLUGIN_ID, SAMPLE_PIPE_PLUGIN_SOURCE } from './samplePipePlugin';
 import { SAMPLE_SPHERE_PLUGIN_ID, SAMPLE_SPHERE_PLUGIN_SOURCE } from './sampleSpherePlugin';
 import { SAMPLE_TORUS_PLUGIN_ID, SAMPLE_TORUS_PLUGIN_SOURCE } from './sampleTorusPlugin';
 import { setPluginDefLookup, usePluginToolStore } from './session';
@@ -128,9 +130,55 @@ function TorusPluginIcon() {
   );
 }
 
+function CoilPluginIcon() {
+  return React.createElement(
+    'svg',
+    { width: 18, height: 18, viewBox: '0 0 16 16', 'aria-hidden': 'true' },
+    React.createElement('path', {
+      d: 'M3.2 4.2 C3.2 2.9 12.8 2.9 12.8 4.2 C12.8 5.6 3.2 5.9 3.2 7.3 C3.2 8.7 12.8 9.0 12.8 10.4 C12.8 11.8 3.2 12.1 3.2 13.3',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.45,
+      strokeLinecap: 'round',
+    }),
+  );
+}
+
+function PipePluginIcon() {
+  return React.createElement(
+    'svg',
+    { width: 18, height: 18, viewBox: '0 0 16 16', 'aria-hidden': 'true' },
+    React.createElement('path', {
+      d: 'M3 13V7a4 4 0 0 1 4-4h6',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.5,
+      strokeLinecap: 'round',
+    }),
+    React.createElement('circle', {
+      cx: 13,
+      cy: 3,
+      r: 1.7,
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.35,
+    }),
+    React.createElement('circle', {
+      cx: 3,
+      cy: 13,
+      r: 1.7,
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.35,
+    }),
+  );
+}
+
 const BUILTIN_PRIMITIVE_IDS = new Set([
   SAMPLE_BOX_PLUGIN_ID,
+  SAMPLE_COIL_PLUGIN_ID,
   SAMPLE_CYLINDER_PLUGIN_ID,
+  SAMPLE_PIPE_PLUGIN_ID,
   SAMPLE_SPHERE_PLUGIN_ID,
   SAMPLE_TORUS_PLUGIN_ID,
 ]);
@@ -145,16 +193,40 @@ function toolIdForPlugin(pluginId: string): string {
   return `plugin:${pluginId}`;
 }
 
-function iconForPlugin(pluginId: string): React.ReactElement {
+function iconForPlugin(pluginId: string, iconSvg?: string): React.ReactElement {
   if (pluginId === SAMPLE_SPHERE_PLUGIN_ID) return React.createElement(SpherePluginIcon);
   if (pluginId === SAMPLE_CYLINDER_PLUGIN_ID) return React.createElement(CylinderPluginIcon);
   if (pluginId === SAMPLE_TORUS_PLUGIN_ID) return React.createElement(TorusPluginIcon);
+  if (pluginId === SAMPLE_COIL_PLUGIN_ID) return React.createElement(CoilPluginIcon);
+  if (pluginId === SAMPLE_PIPE_PLUGIN_ID) return React.createElement(PipePluginIcon);
+  if (iconSvg && iconSvg.trim().startsWith('<svg') && !/<script/i.test(iconSvg)) {
+    return React.createElement('span', {
+      style: { display: 'inline-flex', width: 18, height: 18, alignItems: 'center', justifyContent: 'center' },
+      dangerouslySetInnerHTML: { __html: iconSvg },
+    });
+  }
   return React.createElement(DefaultPluginIcon);
+}
+
+const DEFAULT_BUILTIN_SOURCES: Record<string, string> = {
+  [SAMPLE_BOX_PLUGIN_ID]: SAMPLE_BOX_PLUGIN_SOURCE,
+  [SAMPLE_COIL_PLUGIN_ID]: SAMPLE_COIL_PLUGIN_SOURCE,
+  [SAMPLE_CYLINDER_PLUGIN_ID]: SAMPLE_CYLINDER_PLUGIN_SOURCE,
+  [SAMPLE_PIPE_PLUGIN_ID]: SAMPLE_PIPE_PLUGIN_SOURCE,
+  [SAMPLE_SPHERE_PLUGIN_ID]: SAMPLE_SPHERE_PLUGIN_SOURCE,
+  [SAMPLE_TORUS_PLUGIN_ID]: SAMPLE_TORUS_PLUGIN_SOURCE,
+};
+
+export function isBuiltInModified(rec: StoredPluginRecord): boolean {
+  const defSrc = DEFAULT_BUILTIN_SOURCES[rec.id];
+  return Boolean(rec.builtIn && defSrc && rec.source.trim() !== defSrc.trim());
 }
 
 function featureTypeForPlugin(pluginId: string): string {
   if (pluginId === SAMPLE_BOX_PLUGIN_ID) return 'solid.box';
+  if (pluginId === SAMPLE_COIL_PLUGIN_ID) return 'solid.coil';
   if (pluginId === SAMPLE_CYLINDER_PLUGIN_ID) return 'solid.cylinder';
+  if (pluginId === SAMPLE_PIPE_PLUGIN_ID) return 'solid.pipe';
   if (pluginId === SAMPLE_SPHERE_PLUGIN_ID) return 'solid.sphere';
   if (pluginId === SAMPLE_TORUS_PLUGIN_ID) return 'solid.torus';
   return 'plugin.feature';
@@ -163,7 +235,9 @@ function featureTypeForPlugin(pluginId: string): string {
 function buildDefaultRecords(): StoredPluginRecord[] {
   const specs = [
     { source: SAMPLE_BOX_PLUGIN_SOURCE, fileName: 'box.plugin.js' },
+    { source: SAMPLE_COIL_PLUGIN_SOURCE, fileName: 'coil.plugin.js' },
     { source: SAMPLE_CYLINDER_PLUGIN_SOURCE, fileName: 'cylinder.plugin.js' },
+    { source: SAMPLE_PIPE_PLUGIN_SOURCE, fileName: 'pipe.plugin.js' },
     { source: SAMPLE_SPHERE_PLUGIN_SOURCE, fileName: 'sphere.plugin.js' },
     { source: SAMPLE_TORUS_PLUGIN_SOURCE, fileName: 'torus.plugin.js' },
   ];
@@ -205,7 +279,7 @@ function syncRegisteredToolsAndWorker(records: readonly StoredPluginRecord[]): v
         label: def.name,
         section: def.category || 'Plugins',
         family: 'primitives',
-        icon: iconForPlugin(def.id),
+        icon: iconForPlugin(def.id, def.iconSvg),
         start: () => usePluginToolStore.getState().open(def.id),
         featureType: featureTypeForPlugin(def.id),
         edit: (feature) => usePluginToolStore.getState().edit(feature),
@@ -271,6 +345,8 @@ export interface PluginStoreState {
   installFromSource: (source: string, fileName?: string) => StoredPluginRecord;
   togglePlugin: (id: string, enabled: boolean) => void;
   removePlugin: (id: string) => void;
+  resetBuiltInPlugin: (id: string) => StoredPluginRecord | null;
+  duplicatePlugin: (id: string) => StoredPluginRecord | null;
   resetSamplePlugin: () => void;
 }
 
@@ -334,6 +410,8 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
   },
 
   removePlugin: (id) => {
+    const target = get().records.find((r) => r.id === id);
+    if (target?.builtIn) return;
     const activeState = usePluginToolStore.getState();
     if (activeState.active && activeState.pluginId === id) {
       activeState.close();
@@ -342,6 +420,51 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     syncRegisteredToolsAndWorker(next);
     set({ records: next });
     void saveStoredPlugins(next);
+  },
+
+  resetBuiltInPlugin: (id) => {
+    const defSrc = DEFAULT_BUILTIN_SOURCES[id];
+    if (!defSrc) return null;
+    const def = compilePluginSource(defSrc);
+    const now = new Date().toISOString();
+    const prev = get().records;
+    const existing = prev.find((r) => r.id === id);
+    const restored: StoredPluginRecord = {
+      id: def.id,
+      name: def.name,
+      version: def.version ?? '1.0.0',
+      category: def.category ?? 'Primitives',
+      description: def.description ?? '',
+      enabled: existing?.enabled ?? true,
+      builtIn: true,
+      fileName: `${def.id}.plugin.js`,
+      source: defSrc,
+      updatedAt: now,
+    };
+    const next = existing
+      ? prev.map((r) => (r.id === id ? restored : r))
+      : [restored, ...prev];
+    syncRegisteredToolsAndWorker(next);
+    set({ records: next });
+    void saveStoredPlugins(next);
+    return restored;
+  },
+
+  duplicatePlugin: (id) => {
+    const srcRec = get().records.find((r) => r.id === id);
+    if (!srcRec) return null;
+    const existingIds = new Set(get().records.map((r) => r.id));
+    let n = 1;
+    let newId = `${srcRec.id}-custom`;
+    while (existingIds.has(newId)) {
+      n += 1;
+      newId = `${srcRec.id}-custom-${n}`;
+    }
+    const newName = `${srcRec.name} Copy`;
+    const forkedSource = srcRec.source
+      .replace(/(\bid\s*:\s*['"])[^'"]+(['"])/, `$1${newId}$2`)
+      .replace(/(\bname\s*:\s*['"])[^'"]+(['"])/, `$1${newName}$2`);
+    return get().installFromSource(forkedSource, `${newId}.plugin.js`);
   },
 
   resetSamplePlugin: () => {

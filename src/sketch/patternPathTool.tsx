@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { useDocumentStore } from '../core/commands/store';
 import { formatUserLength } from '../core/expressions/units';
-import { pickPipePathUnderPointer } from '../solid/pipeGesture';
+import { pickPipePathUnderPointer } from '../solid/pathPick';
 import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
 import type { ExtrudeArrow } from '../viewport/loopFill';
 import { fromPlaneUv, toPlaneUv } from '../viewport/planes';

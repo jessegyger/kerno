@@ -21,8 +21,7 @@ import { worldUnitsPerPixel } from '../viewport/planes';
 import { arrowUnderPointer, dragDistance, faceFromHit, solidFaceUserData } from '../viewport/pointerMath';
 import { intersectUnclipped } from '../viewport/sectionMesh';
 import type { AngleGizmoHandle } from './angleGizmo';
-import { pickPipePathUnderPointer } from '../solid/pipeGesture';
-import { totalPathLength } from '../solid/pipeSession';
+import { pickPipePathUnderPointer, totalPathLength } from '../solid/pathPick';
 import {
   parseConstructionAngleDeg,
   parseConstructionOffsetMm,

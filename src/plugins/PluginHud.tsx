@@ -49,6 +49,7 @@ import type {
   PluginFaceValue,
   PluginInputDef,
   PluginNumberInputDef,
+  PluginPathValue,
   PluginPlaneValue,
   PluginPointValue,
 } from './types';
@@ -213,6 +214,8 @@ function PluginHudBody({
   clearPoint,
   startPickingFace,
   clearFace,
+  startPickingPath,
+  clearPath,
   startHelperLine,
 }: {
   def: KernoPluginDef;
@@ -228,6 +231,8 @@ function PluginHudBody({
   clearPoint: (id: string) => void;
   startPickingFace: (id: string) => void;
   clearFace: (id: string) => void;
+  startPickingPath: (id: string) => void;
+  clearPath: (id: string) => void;
   startHelperLine: (planeInputId?: string) => void;
 }) {
   const layout = useHudLayout();
@@ -250,8 +255,26 @@ function PluginHudBody({
       dx = p.diameter; dy = p.diameter; dz = p.height;
     } else if (p.kind === 'sphere') {
       dx = p.diameter; dy = p.diameter; dz = p.diameter;
-    } else {
+    } else if (p.kind === 'torus') {
       dx = p.diameter + p.thickness; dy = dx; dz = p.thickness;
+    } else if (p.kind === 'coil') {
+      dx = p.diameter + p.sectionSize; dy = dx; dz = Math.abs(p.height) + p.sectionSize;
+    } else {
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      for (const pt of p.path.points) {
+        if (pt[0] < minX) minX = pt[0];
+        if (pt[1] < minY) minY = pt[1];
+        if (pt[2] < minZ) minZ = pt[2];
+        if (pt[0] > maxX) maxX = pt[0];
+        if (pt[1] > maxY) maxY = pt[1];
+        if (pt[2] > maxZ) maxZ = pt[2];
+      }
+      if (Number.isFinite(minX)) {
+        dx = (maxX - minX) + p.sectionSize;
+        dy = (maxY - minY) + p.sectionSize;
+        dz = (maxZ - minZ) + p.sectionSize;
+      }
     }
     if (dx <= 0 && dy <= 0 && dz <= 0) return null;
     const check = checkBedFit(dx, dy, dz, ctx.profile);
@@ -275,7 +298,7 @@ function PluginHudBody({
   useEffect(() => {
     const unsubs: (() => void)[] = [];
     for (const inp of def.inputs) {
-      if (inp.type === 'length' && inp.gizmo) {
+      if ((inp.type === 'length' || inp.type === 'angle') && inp.gizmo) {
         unsubs.push(
           bindDraggedInput(`plugin-${inp.id}`, () => inputRefs.current[inp.id] ?? null),
         );
@@ -286,8 +309,14 @@ function PluginHudBody({
     };
   }, [def]);
 
+  const isInputVisible = (i: PluginInputDef): boolean => {
+    if ('visibleWhen' in i && i.visibleWhen) {
+      return values[i.visibleWhen.inputId] === i.visibleWhen.equals;
+    }
+    return true;
+  };
   const placementInputs = def.inputs.filter(
-    (i) => i.type === 'plane' || i.type === 'point',
+    (i) => i.type === 'plane' || i.type === 'point' || i.type === 'path',
   );
   const isWideSelect = (i: PluginInputDef): boolean => {
     if (i.type !== 'select' || i.options.length > 4) return false;
@@ -297,10 +326,10 @@ function PluginHudBody({
   const isPrePlacementOption = (i: PluginInputDef): boolean =>
     (i.type === 'select' || i.type === 'boolean') && i.id !== 'operation';
   const inlineParamInputs = def.inputs.filter(
-    (i) => i.type !== 'plane' && i.type !== 'point' && !isWideSelect(i),
+    (i) => i.type !== 'plane' && i.type !== 'point' && i.type !== 'path' && !isWideSelect(i) && isInputVisible(i),
   );
   const prePlacementInlineInputs = inlineParamInputs.filter(isPrePlacementOption);
-  const sectionSelectInputs = def.inputs.filter(isWideSelect);
+  const sectionSelectInputs = def.inputs.filter((i) => isWideSelect(i) && isInputVisible(i));
   const prePlacementSectionInputs = sectionSelectInputs.filter(isPrePlacementOption);
   const firstPlaneInput = placementInputs.find((i) => i.type === 'plane');
   const hasActivePlane = Boolean(firstPlaneInput && values[firstPlaneInput.id]);
@@ -359,6 +388,9 @@ function PluginHudBody({
           <HudField key={inp.id} label={inp.label}>
             <label style={adaptiveFieldBoxStyle('primitives', hotField === inp.id, layout)}>
               <VariableOfferInput
+                ref={(el) => {
+                  inputRefs.current[inp.id] = el;
+                }}
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
@@ -577,6 +609,45 @@ function PluginHudBody({
                     </span>
                   );
                 }
+                if (inp.type === 'path') {
+                  const pathVal = values[inp.id] as PluginPathValue | null | undefined;
+                  const has = Boolean(pathVal);
+                  const isActive = pickMode?.kind === 'path' && pickMode.inputId === inp.id;
+                  const pathText = pathVal
+                    ? pathVal.kind === 'edge'
+                      ? 'Edge'
+                      : 'Sketch'
+                    : `Pick ${inp.label}`;
+                  return (
+                    <span
+                      key={inp.id}
+                      data-step-state={has ? 'done' : 'active'}
+                      style={hudStepSegmentStateStyle('primitives', isActive, has, idx > 0, isVertical)}
+                    >
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => startPickingPath(inp.id)}
+                        aria-pressed={isActive}
+                        style={hudStepHitStateBtnStyle('primitives', isActive, has)}
+                      >
+                        <HudStepBadge step={idx + 1} active={isActive} done={has} />
+                        <span style={hudStepTextStyle}>{pathText}</span>
+                      </button>
+                      {has ? (
+                        <button
+                          type="button"
+                          aria-label={`Clear ${inp.label}`}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => clearPath(inp.id)}
+                          style={clearStepBtnStyle}
+                        >
+                          ×
+                        </button>
+                      ) : null}
+                    </span>
+                  );
+                }
                 const pt = values[inp.id] as PluginPointValue | null | undefined;
                 const has = Boolean(pt);
                 const isActive = pickMode?.kind === 'point' && pickMode.inputId === inp.id;
@@ -756,6 +827,8 @@ export function PluginHud() {
   const clearPoint = usePluginToolStore((s) => s.clearPoint);
   const startPickingFace = usePluginToolStore((s) => s.startPickingFace);
   const clearFace = usePluginToolStore((s) => s.clearFace);
+  const startPickingPath = usePluginToolStore((s) => s.startPickingPath);
+  const clearPath = usePluginToolStore((s) => s.clearPath);
   const startHelperLine = usePluginToolStore((s) => s.startHelperLine);
   const commit = usePluginToolStore((s) => s.commit);
   const close = usePluginToolStore((s) => s.close);
@@ -792,6 +865,8 @@ export function PluginHud() {
         clearPoint={clearPoint}
         startPickingFace={startPickingFace}
         clearFace={clearFace}
+        startPickingPath={startPickingPath}
+        clearPath={clearPath}
         startHelperLine={startHelperLine}
       />
     </ToolHudShell>
