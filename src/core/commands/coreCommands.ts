@@ -295,7 +295,17 @@ function referencedBodyIds(features: FeatureNode[]): Set<string> {
   const ids = new Set<string>();
   for (const feature of features) {
     if (feature.type === 'solid.box') ids.add('body_main');
-    if (feature.type === 'plugin.feature') ids.add(`body_${feature.id}`);
+    if (feature.type === 'plugin.feature') {
+      ids.add(`body_${feature.id}`);
+      const apps = feature.params.bodyAppearances;
+      if (Array.isArray(apps)) {
+        for (const a of apps) {
+          if (a && typeof a === 'object' && typeof (a as { bodyId?: unknown }).bodyId === 'string') {
+            ids.add((a as { bodyId: string }).bodyId);
+          }
+        }
+      }
+    }
     const body = feature.params.body;
     if (typeof body === 'string' && body) ids.add(body);
     const copyBody = feature.params.copyBody;
@@ -570,6 +580,30 @@ globalCommandRegistry.register({
             opacity: 1,
           };
         }
+      }
+      bodies = nextBodies;
+    }
+    if (next.type === 'plugin.feature' && Array.isArray(next.params.bodyAppearances)) {
+      const nextBodies = { ...bodies };
+      for (const rawSpec of next.params.bodyAppearances) {
+        if (!rawSpec || typeof rawSpec !== 'object') continue;
+        const spec = rawSpec as { bodyId?: unknown; name?: unknown; color?: unknown; material?: unknown };
+        if (typeof spec.bodyId !== 'string' || !spec.bodyId) continue;
+        if (typeof spec.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(spec.color)) continue;
+        const existing = nextBodies[spec.bodyId];
+        nextBodies[spec.bodyId] = {
+          id: spec.bodyId,
+          name: existing?.name || (typeof spec.name === 'string' && spec.name ? spec.name : spec.bodyId),
+          color: spec.color,
+          visible: existing?.visible ?? true,
+          opacity: existing?.opacity ?? 1,
+          ...(existing?.printProfileId ? { printProfileId: existing.printProfileId } : {}),
+          ...(existing?.printOrientation ? { printOrientation: existing.printOrientation } : {}),
+          appearance: {
+            color: spec.color,
+            material: (typeof spec.material === 'string' ? spec.material : '3d-printed') as import('../document/types').AppearanceMaterialId,
+          },
+        };
       }
       bodies = nextBodies;
     }

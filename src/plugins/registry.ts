@@ -25,6 +25,7 @@ import { BUILTIN_REVOLVE_PLUGIN_ID, BUILTIN_REVOLVE_PLUGIN_SOURCE } from './buil
 import { BUILTIN_LOFT_PLUGIN_ID, BUILTIN_LOFT_PLUGIN_SOURCE } from './builtins/loftPlugin';
 import { BUILTIN_ALIGN_PLUGIN_ID, BUILTIN_ALIGN_PLUGIN_SOURCE } from './builtins/alignPlugin';
 import { BUILTIN_PIPE_PLUGIN_ID, BUILTIN_PIPE_PLUGIN_SOURCE } from './builtins/pipePlugin';
+import { BUILTIN_QR_CODE_PLUGIN_ID, BUILTIN_QR_CODE_PLUGIN_SOURCE } from './builtins/qrCodePlugin';
 import { BUILTIN_SCALE_PLUGIN_ID, BUILTIN_SCALE_PLUGIN_SOURCE } from './builtins/scalePlugin';
 import { BUILTIN_SHELL_PLUGIN_ID, BUILTIN_SHELL_PLUGIN_SOURCE } from './builtins/shellPlugin';
 import { BUILTIN_SPLIT_BODY_PLUGIN_ID, BUILTIN_SPLIT_BODY_PLUGIN_SOURCE } from './builtins/splitBodyPlugin';
@@ -266,6 +267,7 @@ const BUILTIN_PRIMITIVE_IDS = new Set([
   BUILTIN_LOFT_PLUGIN_ID,
   BUILTIN_ALIGN_PLUGIN_ID,
   BUILTIN_PIPE_PLUGIN_ID,
+  BUILTIN_QR_CODE_PLUGIN_ID,
   BUILTIN_SCALE_PLUGIN_ID,
   BUILTIN_SHELL_PLUGIN_ID,
   BUILTIN_SPLIT_BODY_PLUGIN_ID,
@@ -472,6 +474,7 @@ const DEFAULT_BUILTIN_SOURCES: Record<string, string> = {
   [BUILTIN_LOFT_PLUGIN_ID]: BUILTIN_LOFT_PLUGIN_SOURCE,
   [BUILTIN_ALIGN_PLUGIN_ID]: BUILTIN_ALIGN_PLUGIN_SOURCE,
   [BUILTIN_PIPE_PLUGIN_ID]: BUILTIN_PIPE_PLUGIN_SOURCE,
+  [BUILTIN_QR_CODE_PLUGIN_ID]: BUILTIN_QR_CODE_PLUGIN_SOURCE,
   [BUILTIN_SCALE_PLUGIN_ID]: BUILTIN_SCALE_PLUGIN_SOURCE,
   [BUILTIN_SHELL_PLUGIN_ID]: BUILTIN_SHELL_PLUGIN_SOURCE,
   [BUILTIN_SPLIT_BODY_PLUGIN_ID]: BUILTIN_SPLIT_BODY_PLUGIN_SOURCE,
@@ -523,6 +526,7 @@ function buildDefaultRecords(): StoredPluginRecord[] {
     { source: BUILTIN_LOFT_PLUGIN_SOURCE, fileName: 'loft.plugin.js' },
     { source: BUILTIN_ALIGN_PLUGIN_SOURCE, fileName: 'align.plugin.js' },
     { source: BUILTIN_PIPE_PLUGIN_SOURCE, fileName: 'pipe.plugin.js' },
+    { source: BUILTIN_QR_CODE_PLUGIN_SOURCE, fileName: 'qr-code.plugin.js' },
     { source: BUILTIN_SCALE_PLUGIN_SOURCE, fileName: 'scale.plugin.js' },
     { source: BUILTIN_SHELL_PLUGIN_SOURCE, fileName: 'shell.plugin.js' },
     { source: BUILTIN_SPLIT_BODY_PLUGIN_SOURCE, fileName: 'split-body.plugin.js' },
@@ -571,7 +575,7 @@ function syncRegisteredToolsAndWorker(records: readonly StoredPluginRecord[]): v
         def.category === 'Construction' ||
         def.category === 'Sketch'
           ? def.category
-          : 'Primitives';
+          : 'Plugins';
       registerSketchTool({
         id: tid,
         label: def.name,

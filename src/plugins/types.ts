@@ -43,7 +43,14 @@ export interface PluginVisibleWhen {
   not?: boolean;
 }
 
-export type PluginBooleanOp = 'new_body' | 'join' | 'cut' | 'intersect' | 'replace' | 'replaceBodies';
+export type PluginBooleanOp =
+  | 'new_body'
+  | 'join'
+  | 'cut'
+  | 'intersect'
+  | 'replace'
+  | 'replaceBodies'
+  | 'addBodies';
 
 export interface PluginFaceValue {
   bodyId: string;
@@ -202,6 +209,19 @@ export interface PluginTextInputDef {
   type: 'text';
   default: string;
   placeholder?: string;
+  section?: string;
+  row?: string;
+  visibleWhen?: PluginVisibleWhen;
+  description?: string;
+}
+
+export interface PluginColorInputDef {
+  id: string;
+  label: string;
+  type: 'color';
+  default: string;
+  section?: string;
+  row?: string;
   visibleWhen?: PluginVisibleWhen;
   description?: string;
 }
@@ -403,6 +423,7 @@ export type PluginInputDef =
   | PluginAngleInputDef
   | PluginNumberInputDef
   | PluginTextInputDef
+  | PluginColorInputDef
   | PluginBooleanInputDef
   | PluginSelectInputDef
   | PluginFaceInputDef
@@ -512,12 +533,18 @@ export interface PluginBuildOutput {
   shape?: PluginShapeHandle;
   operation?: PluginBooleanOp;
   targetBodyId?: string;
-  /** Multi-body replacement result (used by `operation: 'replaceBodies'`, e.g. `api.splitBody`). */
+  /** Optional default hex color (e.g. '#18181b') applied to the created body's Appearance. */
+  color?: string;
+  /** Multi-body replacement/addition result (used by `operation: 'replaceBodies' | 'addBodies'`). */
   replacedTargetIds?: string[];
   outputBodies?: Array<{
     bodyId: string;
     shape: PluginShapeHandle;
     wasSplit?: boolean;
+    name?: string;
+    color?: string;
+    operation?: 'new_body' | 'join';
+    targetBodyId?: string;
   }>;
 }
 
@@ -583,6 +610,12 @@ export interface PluginBuildApi {
     points2D: [number, number][],
     height: number,
     options?: PluginExtrudeOptions,
+  ): PluginBuildOutput;
+  /** Extrude multiple disjoint 2D regions (`{ outer, holes? }[]`) in a single fast call (works in both B-Rep and Mesh modes without disjoint fuse errors). */
+  extrudeRegions(
+    regions: readonly { outer: [number, number][]; holes?: [number, number][][] }[],
+    height: number,
+    options?: Omit<PluginExtrudeOptions, 'holes'>,
   ): PluginBuildOutput;
   /** Rotate a plugin shape by `[rxDeg, ryDeg, rzDeg]` around an optional pivot point. */
   rotate(
@@ -771,6 +804,28 @@ export interface PluginBuildApi {
       flip?: boolean;
       angleDeg?: number;
     },
+  ): PluginBuildOutput;
+  /** Encode a UTF-8 string into an ISO/IEC 18004 QR Code boolean matrix (`modules[row][col] === true` for dark). */
+  qrMatrix(
+    text: string,
+    options?: { ecLevel?: 'L' | 'M' | 'Q' | 'H' },
+  ): { version: number; size: number; ecLevel: 'L' | 'M' | 'Q' | 'H'; modules: boolean[][] };
+  /** Merge adjacent dark QR cells into manifold-safe 2D orthogonal `{ outer, holes }` island polygons for fast extrusion. */
+  qrIslands(
+    modules: readonly (readonly boolean[])[],
+    moduleSizeMm: number,
+    options?: { originOffset?: [number, number]; cornerGapMm?: number },
+  ): Array<{ outer: [number, number][]; holes: [number, number][][] }>;
+  /** Emit multiple distinct (optionally pre-colored) solid/mesh bodies from a single plugin feature (ideal for 2-color 3D printing & signs). */
+  multiBody(
+    parts: readonly {
+      id: string;
+      name?: string;
+      shape: PluginBuildOutput | PluginShapeHandle;
+      color?: string;
+      operation?: 'new_body' | 'join';
+      targetBodyId?: string;
+    }[],
   ): PluginBuildOutput;
   /** Active design Print Profile info (or `null` if none assigned). */
   readonly printProfile: PluginPrintProfileInfo | null;

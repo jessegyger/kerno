@@ -275,11 +275,65 @@ export const PLUGIN_API_DOCS: readonly PluginApiDocEntry[] = [
   {
     id: 'inp-face',
     section: 'Inputs',
-    name: 'face',
-    signature: `{ id: 'face', label: 'Face', type: 'face', optional? }`,
-    summary: 'Picks a single solid face with persistent topological ref. Gives { bodyId, faceName, origin, normal, x, y }.',
-    snippet: `{ id: 'face', label: 'Face', type: 'face' },`,
-    keywords: ['face', 'topo', 'solid', 'pick'],
+    name: 'face / faces',
+    signature: `{ id: 'face', label: 'Face', type: 'face', optional? } | { id: 'faces', label: 'Faces', type: 'faces', sameBody? }`,
+    summary: 'Picks a single solid face or multiple faces with persistent topological refs. Gives { bodyId, faceName, origin, normal, x, y } (or array).',
+    snippet: `{ id: 'faces', label: 'Faces', type: 'faces', sameBody: true },`,
+    keywords: ['face', 'faces', 'topo', 'solid', 'pick'],
+  },
+  {
+    id: 'inp-edges',
+    section: 'Inputs',
+    name: 'edges',
+    signature: `{ id: 'edges', label: 'Edges', type: 'edges', optional? }`,
+    summary: 'Picks one or more 3D solid edges with persistent topological refs. Gives [{ bodyId, edgeName, ref }].',
+    snippet: `{ id: 'fixedEdges', label: 'Fixed Edges', type: 'edges', optional: true },`,
+    keywords: ['edge', 'edges', 'topo', 'solid', 'pick'],
+  },
+  {
+    id: 'inp-body',
+    section: 'Inputs',
+    name: 'body / bodies / features',
+    signature: `{ id: 'body', type: 'body' } | { id: 'bodies', type: 'bodies' } | { id: 'features', type: 'features' }`,
+    summary: 'Picks a single solid body, multiple bodies (with marquee box selection!), or timeline features.',
+    snippet: `{ id: 'bodies', label: 'Bodies', type: 'bodies' },`,
+    keywords: ['body', 'bodies', 'features', 'marquee', 'select'],
+  },
+  {
+    id: 'inp-profile',
+    section: 'Inputs',
+    name: 'profile',
+    signature: `{ id: 'profile', label: 'Profile', type: 'profile', multiple? }`,
+    summary: 'Picks one or more closed sketch regions or planar 3D faces (used by Sweep, Revolve, and Loft).',
+    snippet: `{ id: 'sections', label: 'Profiles', type: 'profile', multiple: true },`,
+    keywords: ['profile', 'region', 'sketch', 'loop', 'sweep', 'revolve', 'loft'],
+  },
+  {
+    id: 'inp-axis',
+    section: 'Inputs',
+    name: 'axis',
+    signature: `{ id: 'axis', label: 'Axis', type: 'axis', defaultDatum?: 'x' | 'y' | 'z', optional? }`,
+    summary: 'Picks a sketch line, straight/circular solid edge, cylindrical/planar face, or Origin X/Y/Z axis. Gives { kind, origin, direction, label }.',
+    snippet: `{ id: 'axis', label: 'Axis', type: 'axis' },`,
+    keywords: ['axis', 'line', 'edge', 'origin', 'revolve', 'pattern'],
+  },
+  {
+    id: 'inp-pointPair',
+    section: 'Inputs',
+    name: 'pointPair',
+    signature: `{ id: 'span', label: 'Between Points', type: 'pointPair' }`,
+    summary: 'Picks two snapped 3D points (start -> end) with live preview between points. Gives { start: [x,y,z], end: [x,y,z] }.',
+    snippet: `{ id: 'axis1', label: 'Direction 1', type: 'pointPair' },`,
+    keywords: ['pointPair', 'between', 'points', 'vector', 'span', 'pattern'],
+  },
+  {
+    id: 'inp-alignPick',
+    section: 'Inputs',
+    name: 'alignPick',
+    signature: `{ id: 'from', label: 'From', type: 'alignPick' }`,
+    summary: 'Fusion-style rigid alignment picker: vertices, straight/circular edges, cylindrical axes, or planar faces with center/corner/midpoint snap reticles.',
+    snippet: `{ id: 'from', label: 'From', type: 'alignPick' },`,
+    keywords: ['align', 'alignPick', 'reticle', 'mate', 'face', 'vertex'],
   },
   {
     id: 'inp-length',
@@ -320,31 +374,31 @@ export const PLUGIN_API_DOCS: readonly PluginApiDocEntry[] = [
   {
     id: 'inp-boolean',
     section: 'Inputs',
-    name: 'boolean / visibleWhen',
-    signature: `{ id: 'hollow', label: 'Hollow', type: 'boolean', default: false }`,
-    summary: 'Checkbox toggle. Any parameter can set visibleWhen: { inputId: "hollow", equals: true } to show conditionally.',
+    name: 'boolean / layout / visibleWhen',
+    signature: `{ id: 'flag', type: 'boolean', presentation?: 'checkbox' | 'button', section?, row?, visibleWhen?, disabledWhen? }`,
+    summary: 'Checkbox or full-width toggle button. Any input supports section, row, hideLabel, presets: "clearance", presentation: "tabs" | "slider", and compound visibleWhen (equals, notEquals, truthy, nonZero, gt, filled, planarFace, any, all, not).',
     snippet: `{ id: 'wall', label: 'Wall', type: 'length', default: '2', min: 0.2, visibleWhen: { inputId: 'hollow', equals: true } },`,
-    keywords: ['boolean', 'checkbox', 'conditional', 'visibleWhen', 'toggle'],
+    keywords: ['boolean', 'checkbox', 'conditional', 'visibleWhen', 'disabledWhen', 'section', 'row', 'tabs', 'slider', 'toggle'],
   },
 
   // 3D Gizmos
   {
     id: 'gizmo-axis',
     section: '3D Gizmos',
-    name: 'x / y / normal / radius / tube',
-    signature: `gizmo: 'x' | 'y' | 'normal' | 'radius' | 'tube'`,
-    summary: 'Live 3D drag arrows on length inputs. Dragging focuses & selects the HUD input; clicking a face snaps to it.',
+    name: 'x / y / normal / radius / tube / scale-*',
+    signature: `gizmo: 'x' | 'y' | 'normal' | 'radius' | 'tube' | 'scale-factor' | 'scale-distance' | 'scale-sx' | 'scale-sy' | 'scale-sz'`,
+    summary: 'Live 3D drag arrows on length/number inputs. Dragging focuses & selects the HUD input; clicking a face snaps to it.',
     snippet: `{ id: 'diameter', label: 'Diameter', type: 'length', default: '30', min: 1, gizmo: 'radius' },`,
-    keywords: ['gizmo', 'arrow', 'drag', 'x', 'y', 'normal', 'radius', 'tube'],
+    keywords: ['gizmo', 'arrow', 'drag', 'x', 'y', 'normal', 'radius', 'tube', 'scale'],
   },
   {
     id: 'gizmo-angle',
     section: '3D Gizmos',
-    name: 'angle',
-    signature: `gizmo: 'angle'`,
-    summary: 'Native 3D circular angle turner dial with Shift free-drag and automatic snapping.',
+    name: 'angle / angle2',
+    signature: `gizmo: 'angle' | 'angle2'`,
+    summary: 'Native 3D circular angle turner dial with automatic snapping. Use angle2 for a second opposing handle (Two Sides Revolve / Draft).',
     snippet: `{ id: 'angle', label: 'Angle', type: 'angle', default: '0', min: -60, max: 60, gizmo: 'angle' },`,
-    keywords: ['gizmo', 'angle', 'dial', 'turner', 'rotate'],
+    keywords: ['gizmo', 'angle', 'angle2', 'dial', 'turner', 'rotate'],
   },
   {
     id: 'gizmo-path',
@@ -477,13 +531,94 @@ export const PLUGIN_API_DOCS: readonly PluginApiDocEntry[] = [
     keywords: ['split', 'slice', 'body', 'plane', 'torus', 'cylinder', 'cut'],
   },
   {
+    id: 'api-sweep',
+    section: 'Geometry API',
+    name: 'api.sweep',
+    signature: `api.sweep(profile, path, { distance, twist, taperAngle, operation, targetBodyId })`,
+    summary: 'Sweeps a closed sketch profile or planar face along any 2D/3D path with optional twist, taper, and distance ratio (0..1).',
+    snippet: `return api.sweep(inputs.profile, inputs.path, { distance: inputs.distance, twist: inputs.twist, operation: inputs.operation });`,
+    keywords: ['sweep', 'profile', 'path', 'twist', 'taper'],
+  },
+  {
+    id: 'api-revolve',
+    section: 'Geometry API',
+    name: 'api.revolve',
+    signature: `api.revolve(profiles, axis, { span, angle, angle2, operation, targetBodyId })`,
+    summary: 'Revolves one or more closed sketch profiles or a planar face around a 3D axis (1-Side or 2-Side angles).',
+    snippet: `return api.revolve(inputs.profiles, inputs.axis, { span: inputs.span, angle: inputs.angle, angle2: inputs.angle2, operation: inputs.operation });`,
+    keywords: ['revolve', 'lathe', 'spin', 'profile', 'axis'],
+  },
+  {
+    id: 'api-loft',
+    section: 'Geometry API',
+    name: 'api.loft',
+    signature: `api.loft(sections, { start, end, closed, transition, operation, targetBodyId })`,
+    summary: 'Blends smoothly (or ruled) across two or more ordered sketch profiles or planar faces with per-section twist, Start/End Free/Direction/Tangent, and Closed loops.',
+    snippet: `return api.loft(inputs.sections, { start: inputs.start, end: inputs.end, closed: inputs.closed, transition: inputs.ruled ? 'ruled' : 'smooth', operation: inputs.operation });`,
+    keywords: ['loft', 'blend', 'sections', 'profiles', 'ruled', 'closed', 'twist'],
+  },
+  {
+    id: 'api-mirrorSolid',
+    section: 'Booleans & Transforms',
+    name: 'api.mirrorSolid',
+    signature: `api.mirrorSolid({ type, bodies, faces, features }, plane, { operation, halfMode, halfSide })`,
+    summary: 'Mirrors existing bodies, faces, or timeline features across a datum/construction plane or planar face (with Mirror Half support).',
+    snippet: `return api.mirrorSolid({ type: 'bodies', bodies: inputs.bodies }, inputs.plane, { operation: inputs.operation });`,
+    keywords: ['mirror', 'mirrorSolid', 'symmetry', 'half', 'bodies', 'faces', 'features'],
+  },
+  {
+    id: 'api-scaleBodies',
+    section: 'Booleans & Transforms',
+    name: 'api.scaleBodies',
+    signature: `api.scaleBodies(bodies, factorOrVec3, { anchor: 'center' | 'origin' | [x,y,z] })`,
+    summary: 'Scales existing solid bodies uniformly or non-uniformly ([sx, sy, sz]) about their center, origin, or a custom 3D point.',
+    snippet: `return api.scaleBodies(inputs.bodies, inputs.factor, { anchor: 'center' });`,
+    keywords: ['scale', 'scaleBodies', 'resize', 'uniform', 'nonUniform'],
+  },
+  {
+    id: 'api-draftSolid',
+    section: 'Booleans & Transforms',
+    name: 'api.draftSolid',
+    signature: `api.draftSolid(pullPlane, faces, angleDeg, { draftType, partingTool, fixedEdges, direction, angle2Deg, angleMode, flipPullDirection, tangentChain })`,
+    summary: 'Applies Fixed Plane or Parting Line draft angles to faces on a solid body (One Side, Two Sides, or Symmetric).',
+    snippet: `return api.draftSolid(inputs.pullPlane, inputs.faces, inputs.angle, { direction: inputs.direction, tangentChain: inputs.tangentChain });`,
+    keywords: ['draft', 'draftSolid', 'taper', 'mold', 'partingLine'],
+  },
+  {
+    id: 'api-combineBodies',
+    section: 'Booleans & Transforms',
+    name: 'api.combineBodies',
+    signature: `api.combineBodies(target, tools, { operation, keepTools, clearance, clearanceScope, clearanceFaces })`,
+    summary: 'Combines a target body with one or more tool bodies (Join, Cut with optional 3D-print clearance offset, or Intersect).',
+    snippet: `return api.combineBodies(inputs.target, inputs.tools, { operation: inputs.operation, keepTools: inputs.keepTools, clearance: inputs.clearance });`,
+    keywords: ['combine', 'combineBodies', 'boolean', 'join', 'cut', 'intersect', 'clearance'],
+  },
+  {
+    id: 'api-patterns',
+    section: 'Booleans & Transforms',
+    name: 'api.patternRect / api.patternCirc / api.patternPath',
+    signature: `api.patternRect(targets, opts) | api.patternCirc(targets, opts) | api.patternPath(targets, opts)`,
+    summary: 'Patterns existing solid bodies or faces in a 1D/2D/3D rectangular grid, radially around an axis, or along a 2D/3D path.',
+    snippet: `return api.patternCirc({ type: 'bodies', bodies: inputs.bodies }, { axisOrigin: ax.origin, axisDirection: ax.direction, count: inputs.count, patternType: 'full', operation: 'newBody' });`,
+    keywords: ['pattern', 'patternRect', 'patternCirc', 'patternPath', 'array', 'grid', 'circular', 'path'],
+  },
+  {
+    id: 'api-align',
+    section: 'Booleans & Transforms',
+    name: 'api.align',
+    signature: `api.align(from, to, { flip, angleDeg })`,
+    summary: 'Rigidly aligns a solid body from a picked face/cylinder/edge/vertex onto a target pick with 60fps animated GPU preview.',
+    snippet: `return api.align(inputs.from, inputs.to, { flip: inputs.flip, angleDeg: inputs.angle });`,
+    keywords: ['align', 'mate', 'flush', 'rigid', 'transform', 'position'],
+  },
+  {
     id: 'fast-mesh-preview',
     section: 'Booleans & Transforms',
     name: 'Automatic Fast Mesh Preview',
-    signature: `// Automatic for all plugins using box, cylinder, sphere, torus, coil, pipe, extrude, fuse, cut, intersect, translate, rotate, scale, mirror`,
-    summary: 'During live dragging/typing, Kerno automatically runs build() against a fast main-thread Three.js mesh backend, then swaps in the exact NURBS B-Rep solid on OK/Enter.',
+    signature: `// Automatic for box, cylinder, sphere, torus, coil, pipe, extrude, sweep, revolve, loft, fuse, cut, intersect, translate, rotate, scale, mirror, draftSolid, scaleBodies, patternRect/Circ/Path, align`,
+    summary: 'During live dragging/typing, Kerno automatically runs build() against a fast main-thread Three.js mesh / GPU transform preview backend, then commits the exact NURBS B-Rep solid on OK/Enter.',
     snippet: `// Tip: api.extrude(outerPts, h, { holes: [borePts], ... }) previews smoothly AND commits as a single NURBS extrude!`,
-    keywords: ['preview', 'mesh', 'fast', 'performance', 'smooth', 'gear', 'extrude'],
+    keywords: ['preview', 'mesh', 'fast', 'performance', 'smooth', 'gear', 'extrude', 'loft', 'align'],
   },
 ];
 
@@ -514,15 +649,21 @@ export default {
     { id: 'center', label: 'Center', type: 'point', on: 'plane', footprint: { diameter: 'dia' } },
     // or rect footprint: footprint: { x: 'length', y: 'width' }
     // or 3D curve/edge picker: { id: 'path', label: 'Path', type: 'path' }
-    // or face picker: { id: 'face', label: 'Face', type: 'face' }
-    // or multi-face picker: { id: 'faces', label: 'Faces', type: 'faces', sameBody: true }
-    // or body / multi-body picker: { id: 'body', label: 'Body', type: 'body' } / { id: 'bodies', label: 'Bodies', type: 'bodies' }
+    // or profile picker (sketch region or planar face): { id: 'profile', label: 'Profile', type: 'profile', multiple?: true }
+    // or axis picker (sketch line, edge, cylindrical/planar face, or Origin X/Y/Z): { id: 'axis', label: 'Axis', type: 'axis', defaultDatum?: 'x'|'y'|'z' }
+    // or 2-point span picker: { id: 'span', label: 'Between Points', type: 'pointPair' }
+    // or rigid align entity picker: { id: 'from', label: 'From', type: 'alignPick' }
+    // or face / multi-face / edge picker: type: 'face' | 'faces' (sameBody?: true) | 'edges'
+    // or body / multi-body (supports marquee!) / feature picker: type: 'body' | 'bodies' | 'features'
 
-    // Parameters (optional visibleWhen: { inputId: 'flag', equals: true }):
+    // Parameters (optional section, row, hideLabel, visibleWhen, disabledWhen):
+    // visibleWhen supports: equals, notEquals, truthy, nonZero, gt, filled, planarFace, any:[...], all:[...], not:true
     { id: 'dia', label: 'Diameter', type: 'length', default: '20', min: 1, gizmo: 'radius' },
+    // length options: stepper: true, presets: 'clearance' (Snug/Std/Loose from active Print Profile)
     { id: 'height', label: 'Height', type: 'length', default: '10', gizmo: 'normal' },
     { id: 'angle', label: 'Angle', type: 'angle', default: '0', min: -60, max: 60, step: 5, gizmo: 'angle' },
     { id: 'count', label: 'Count', type: 'number', default: 6, min: 3, max: 64, step: 1, integer: true },
+    // number presentation: 'stepper' (default) | 'slider'
     { id: 'hollow', label: 'Hollow', type: 'boolean', default: false },
     // boolean presentation: 'checkbox' (default) | 'button' (full-width toggle button)
     { id: 'operation', label: 'Operation', type: 'select', default: 'new_body', options: [
@@ -537,6 +678,8 @@ export default {
     // inputs.plane -> { origin:[x,y,z], x:[x,y,z], y:[x,y,z], normal:[x,y,z], body? } (or array when multiple:true)
     // inputs.center -> { point:[x,y,z], uv:[u,v] }
     // inputs.path -> { kind, points, segments, closed, bodyId? }
+    // inputs.profile -> { kind:'sketch'|'face', uv, holes?, frame?, sketchId?, loopKey?, bodyId?, faceName?, twist? } (or array when multiple:true)
+    // inputs.axis -> { kind, origin:[x,y,z], direction:[x,y,z], label, datum?, bodyId?, faceName?, edgeName? }
     // inputs.body / inputs.bodies -> { bodyId, origin, normal, x, y } (or array)
     // length/angle inputs are already evaluated numbers in mm / degrees!
     return api.box(20, 20, 10, { center: inputs.center.point, x: inputs.plane.x, y: inputs.plane.y, normal: inputs.plane.normal, operation: inputs.operation, targetBodyId: inputs.plane.body });
@@ -545,27 +688,47 @@ export default {
 \`\`\`
 
 ## Fast Mesh Preview (Automatic!)
-- During live dragging/typing, Kerno automatically runs your \`build(inputs, api)\` against a fast main-thread Three.js mesh preview backend for \`box\`, \`cylinder\`, \`sphere\`, \`torus\`, \`coil\`, \`pipe\`, \`extrude\`, \`fuse\`, \`cut\`, \`intersect\`, \`translate\`, \`rotate\`, \`scale\`, \`mirror\`, \`fillet\`, and \`chamfer\`.
+- During live dragging/typing, Kerno automatically runs your \`build(inputs, api)\` against a fast main-thread Three.js mesh / GPU transform preview backend for \`box\`, \`cylinder\`, \`sphere\`, \`torus\`, \`coil\`, \`pipe\`, \`extrude\`, \`sweep\`, \`revolve\`, \`loft\`, \`fuse\`, \`cut\`, \`intersect\`, \`translate\`, \`rotate\`, \`scale\`, \`mirror\`, \`fillet\`, \`chamfer\`, \`draftSolid\`, \`scaleBodies\`, \`patternRect\`, \`patternCirc\`, \`patternPath\`, and \`align\`.
 - When the user presses **OK / Enter**, Kerno holds the mesh preview and builds the exact NURBS B-Rep solid in the kernel.
 - **Performance tip for gears / sprockets / brackets:** Prefer \`api.extrude(outerPoints2D, height, { holes: [borePoints2D], origin, x, y, normal })\` over looping dozens of \`api.fuse()\` calls — it previews smoothly AND commits as a single fast NURBS extrusion!
 
 ## Available 3D Gizmos (\`gizmo\`)
 - \`'x'\`, \`'y'\`, \`'normal'\`, \`'radius'\`, \`'tube'\` (length inputs)
-- \`'angle'\` (3D circular angle dial on angle inputs)
+- \`'angle'\`, \`'angle2'\` (3D circular angle dial on angle inputs; \`'angle2'\` binds to the 2nd opposing ball)
 - \`'path-radius'\`, \`'path-wall'\`, \`'path-start'\`, \`'path-end'\` (for path-based plugins)
+- \`'scale-factor'\`, \`'scale-distance'\`, \`'scale-sx'\`, \`'scale-sy'\`, \`'scale-sz'\` (for scale arrows)
 
 ## Geometry Builder API (\`api.*\`)
-- \`api.box(length, width, height, { center, x, y, normal, operation, targetBodyId })\`
-- \`api.cylinder(diameter, height, { center, axis, operation, targetBodyId })\`
-- \`api.sphere(diameter, { center, operation, targetBodyId })\`
-- \`api.torus(diameter, thickness, { center, axis, operation, targetBodyId })\`
-- \`api.coil(diameter, height, revolutions, sectionSize, { center, axis, x, y, section:'circular'|'polygon', sides, polygonMode:'circumscribed'|'inscribed', flatEnds, angle, operation, targetBodyId })\`
-- \`api.pipe(path, sectionSize, { startDistance, distance, section:'circular'|'polygon', sides, polygonMode, hollow, wallThickness, operation, targetBodyId })\`
-- \`api.extrude(points2D, height, { origin, x, y, normal, holes, operation, targetBodyId })\`
-- \`api.fuse(a, b)\`, \`api.cut(a, b)\`, \`api.intersect(a, b)\`
-- \`api.translate(shape, [dx, dy, dz])\`, \`api.rotate(shape, [rxDeg, ryDeg, rzDeg], pivot)\`, \`api.scale(shape, factor, center)\`, \`api.mirror(shape, { origin, normal })\`
-- \`api.fillet(shape, radius)\`, \`api.chamfer(shape, distance)\`
-- \`api.shell(facesOrBody, thickness, { bodyId, straight, angle })\`
-- \`api.splitBody(bodies, planesOrFaces, { extendTool })\`
-- \`api.printProfile\` -> \`{ printerName, nozzleMm, layerHeightMm, maxOverhangDeg, bedX, bedY, bedZ, clearanceSnugMm, clearanceStandardMm, clearanceLooseMm } | null\`
+- **Primitives & Curves:**
+  - \`api.box(length, width, height, { center, x, y, normal, operation, targetBodyId })\`
+  - \`api.cylinder(diameter, height, { center, axis, operation, targetBodyId })\`
+  - \`api.sphere(diameter, { center, operation, targetBodyId })\`
+  - \`api.torus(diameter, thickness, { center, axis, operation, targetBodyId })\`
+  - \`api.coil(diameter, height, revolutions, sectionSize, { center, axis, x, y, section:'circular'|'polygon', sides, polygonMode:'circumscribed'|'inscribed', flatEnds, angle, operation, targetBodyId })\`
+  - \`api.pipe(path, sectionSize, { startDistance, distance, section:'circular'|'polygon', sides, polygonMode, hollow, wallThickness, operation, targetBodyId })\`
+  - \`api.extrude(points2D, height, { origin, x, y, normal, holes, operation, targetBodyId })\`
+  - \`api.sweep(profile, path, { distance, twist, taperAngle, operation, targetBodyId })\`
+  - \`api.revolve(profiles, axis, { span:'one'|'two', angle, angle2, operation, targetBodyId })\`
+  - \`api.loft(sections, { start:'free'|'direction'|'tangent', end, closed, transition:'smooth'|'ruled', operation, targetBodyId })\`
+- **Plugin-Shape Booleans, Transforms & Finishes:**
+  - \`api.fuse(a, b)\`, \`api.cut(a, b)\`, \`api.intersect(a, b)\`
+  - \`api.translate(shape, [dx, dy, dz])\`, \`api.rotate(shape, [rxDeg, ryDeg, rzDeg], pivot)\`, \`api.scale(shape, factor, center)\`, \`api.mirror(shape, { origin, normal })\`
+  - \`api.fillet(shape, radius)\`, \`api.chamfer(shape, distance)\`
+- **Existing-Solid Feature Operations:**
+  - \`api.shell(facesOrBody, thickness, { bodyId, straight, angle })\`
+  - \`api.splitBody(bodies, planesOrFaces, { extendTool })\`
+  - \`api.mirrorSolid({ type:'bodies'|'faces'|'features', bodies, faces, features }, plane, { operation:'join'|'newBody', halfMode, halfSide })\`
+  - \`api.scaleBodies(bodies, factorOrVec3, { anchor:'center'|'origin'|[x,y,z] })\`
+  - \`api.draftSolid(pullPlane, faces, angleDeg, { draftType:'fixedPlane'|'partingLine', partingTool, fixedEdges, flipPullDirection, angleMode:'relative'|'absolute', direction:'oneSide'|'twoSides'|'symmetric', angle2Deg, tangentChain, partingLineType:'move'|'fixed' })\`
+  - \`api.combineBodies(target, tools, { operation:'join'|'cut'|'intersect', keepTools, clearance, clearanceScope:'all'|'faces', clearanceFaces })\`
+  - \`api.patternRect(targets, { axis1, axis2, axis3, count1, distance1, spacingType1, directionType1, count2, distance2, count3, distance3, betweenPoints1, betweenPoints2, operation:'newBody'|'join' })\`
+  - \`api.patternCirc(targets, { axisOrigin, axisDirection, count, patternType:'full'|'partial'|'symmetric', angle, flip, operation:'newBody'|'join' })\`
+  - \`api.patternPath(targets, { path, count, distance, spacingType:'extent'|'spacing', directionType:'oneSide'|'symmetric', orientation:'pathDirection'|'keepOrientation'|'identical', startPoint, flip, operation:'newBody'|'join' })\`
+  - \`api.align(from, to, { flip, angleDeg })\`
+- **QR Codes & Multi-Color 3D Printing:**
+  - \`api.qrMatrix(text, { ecLevel: 'L'|'M'|'Q'|'H' })\` -> \`{ version, size, ecLevel, modules: boolean[][] }\`
+  - \`api.qrIslands(modules, moduleSizeMm, { originOffset, cornerGapMm })\` -> \`Array<{ outer, holes }>\` (manifold-safe merged QR polygons for fast \`api.extrude\`)
+  - \`api.multiBody([{ id, name, shape, color }...])\` -> emits multiple pre-colored bodies with automatic 3D-Print Appearances (pair with \`{ type: 'color', default: '#18181b' }\` inputs!)
+- **Print Profile:**
+  - \`api.printProfile\` -> \`{ printerName, nozzleMm, layerHeightMm, maxOverhangDeg, bedX, bedY, bedZ, clearanceSnugMm, clearanceStandardMm, clearanceLooseMm } | null\`
 `;

@@ -21,6 +21,7 @@ import { angleDeg, lengthMm, parameterContext, type ExpressionInput } from '../c
 import { SKETCH_CURVE_WIDTH, SKETCH_HIGHLIGHT_WIDTH, sketchHighlightColor } from '../sketch/style';
 import type { TangentCurve2D } from '../sketch/circle';
 import { totalPathLength, trimPolylineByLength } from '../solid/pathPick';
+import { encodeQrMatrix, traceQrIslands } from './qrEncode';
 import { themeColor } from '../ui/theme';
 import {
   attachPrimitivePreviewEdges,
@@ -110,6 +111,18 @@ type FastPrimitive =
       bbox: { min: PluginVec3; max: PluginVec3 };
     }
   | {
+      kind: 'multi-mesh';
+      parts: Array<{
+        id: string;
+        name?: string;
+        color?: string;
+        operation?: 'new_body' | 'join';
+        solids: THREE.BufferGeometry[];
+        cutters: THREE.BufferGeometry[];
+      }>;
+      bbox: { min: PluginVec3; max: PluginVec3 };
+    }
+  | {
       kind: 'scale-transform';
       bodyIds: string[];
       sx: number;
@@ -163,6 +176,8 @@ type FastPrimitive =
 export interface FastPluginPreviewScene {
   primitive: FastPrimitive;
   operation: PluginBooleanOp;
+  color?: string;
+  bodyAppearances?: Array<{ id: string; name?: string; color: string }>;
 }
 
 /**
@@ -235,7 +250,7 @@ export function fastPreviewOverlapsAnySolid(
     hz = p.flatEnds
       ? Math.max(0.01, absH * 0.5 - 0.1)
       : Math.max(0.01, absH * 0.5 + secR - 0.1);
-  } else if (p.kind === 'mesh') {
+  } else if (p.kind === 'mesh' || p.kind === 'multi-mesh') {
     cx = (p.bbox.min[0] + p.bbox.max[0]) * 0.5;
     cy = (p.bbox.min[1] + p.bbox.max[1]) * 0.5;
     cz = (p.bbox.min[2] + p.bbox.max[2]) * 0.5;
@@ -394,7 +409,7 @@ export function fastPreviewTouchesAnySolid(
           ? { ...p, diameter: p.diameter + pad }
           : p.kind === 'torus'
             ? { ...p, thickness: p.thickness + pad }
-            : p.kind === 'mesh'
+            : p.kind === 'mesh' || p.kind === 'multi-mesh'
               ? {
                   ...p,
                   bbox: {
@@ -484,6 +499,12 @@ function bakePrimitiveToMesh(p: FastPrimitive): { solids: THREE.BufferGeometry[]
       cutters: p.cutters.map((g) => g.clone()),
     };
   }
+  if (p.kind === 'multi-mesh') {
+    return {
+      solids: p.parts.flatMap((part) => part.solids.map((g) => g.clone())),
+      cutters: p.parts.flatMap((part) => part.cutters.map((g) => g.clone())),
+    };
+  }
   let geo: THREE.BufferGeometry;
   const mat4 = new THREE.Matrix4();
   if (p.kind === 'scale-transform' || p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview' || p.kind === 'revolve-preview' || p.kind === 'align-transform') throw new NeedsKernelPreviewError();
@@ -551,9 +572,15 @@ function makeMeshPrim(solids: THREE.BufferGeometry[], cutters: THREE.BufferGeome
 }
 
 function disposeMeshPrim(p: FastPrimitive): void {
-  if (p.kind !== 'mesh') return;
-  for (const g of p.solids) g.dispose();
-  for (const g of p.cutters) g.dispose();
+  if (p.kind === 'mesh') {
+    for (const g of p.solids) g.dispose();
+    for (const g of p.cutters) g.dispose();
+  } else if (p.kind === 'multi-mesh') {
+    for (const part of p.parts) {
+      for (const g of part.solids) g.dispose();
+      for (const g of part.cutters) g.dispose();
+    }
+  }
 }
 
 /**
@@ -604,6 +631,11 @@ export function tryBuildFastPluginPreview(
       case 'text':
         evalInputs[inp.id] = String(raw ?? inp.default ?? '');
         break;
+      case 'color': {
+        const c = String(raw ?? inp.default ?? '#18181b').trim();
+        evalInputs[inp.id] = /^#[0-9a-fA-F]{6}$/.test(c) ? c : '#18181b';
+        break;
+      }
       case 'boolean':
         evalInputs[inp.id] = raw === undefined ? Boolean(inp.default) : Boolean(raw);
         break;
@@ -779,7 +811,7 @@ export function tryBuildFastPluginPreview(
       const s = unwrap(shape);
       if (s.kind === 'scale-transform' || s.kind === 'draft-preview' || s.kind === 'pattern-rect-preview' || s.kind === 'pattern-circ-preview' || s.kind === 'pattern-path-preview' || s.kind === 'sweep-preview' || s.kind === 'revolve-preview' || s.kind === 'align-transform') throw new NeedsKernelPreviewError();
       const d = asVec3(delta, [0, 0, 0]);
-      if (s.kind === 'mesh') {
+      if (s.kind === 'mesh' || s.kind === 'multi-mesh') {
         const m = bakePrimitiveToMesh(s);
         for (const g of m.solids) g.translate(d[0], d[1], d[2]);
         for (const g of m.cutters) g.translate(d[0], d[1], d[2]);
@@ -859,6 +891,50 @@ export function tryBuildFastPluginPreview(
       geo.applyMatrix4(mat4);
       return {
         shape: reg(makeMeshPrim([geo], [])),
+        operation: options?.operation,
+        targetBodyId: options?.targetBodyId,
+      };
+    },
+    extrudeRegions(regions, height, options) {
+      const valid = Array.isArray(regions)
+        ? regions.filter((r) => r && Array.isArray(r.outer) && r.outer.length >= 3)
+        : [];
+      if (valid.length === 0 || !(Math.abs(height) > 1e-4)) {
+        throw new Error('Invalid extrudeRegions input');
+      }
+      const absH = Math.abs(height);
+      const origin = asVec3(options?.origin, [0, 0, 0]);
+      const normal = asVec3(options?.normal, [0, 0, 1]);
+      const basis =
+        options?.x && options?.y
+          ? { x: asVec3(options.x, [1, 0, 0]), y: asVec3(options.y, [0, 1, 0]), normal }
+          : orthonormalBasis(normal);
+      const xv = new THREE.Vector3(...basis.x).normalize();
+      const yv = new THREE.Vector3(...basis.y).normalize();
+      const nv = new THREE.Vector3(...basis.normal).normalize();
+      const mat4 = new THREE.Matrix4().makeBasis(xv, yv, nv);
+      mat4.setPosition(origin[0], origin[1], origin[2]);
+      const geos: THREE.BufferGeometry[] = [];
+      for (const r of valid) {
+        const shape = new THREE.Shape(
+          r.outer.map(([px, py]: [number, number]) => new THREE.Vector2(px, py)),
+        );
+        if (Array.isArray(r.holes)) {
+          for (const hole of r.holes) {
+            if (Array.isArray(hole) && hole.length >= 3) {
+              shape.holes.push(
+                new THREE.Path(hole.map(([hx, hy]: [number, number]) => new THREE.Vector2(hx, hy))),
+              );
+            }
+          }
+        }
+        const geo = new THREE.ExtrudeGeometry(shape, { depth: absH, bevelEnabled: false, curveSegments: 1 });
+        if (height < 0) geo.translate(0, 0, height);
+        geo.applyMatrix4(mat4);
+        geos.push(geo);
+      }
+      return {
+        shape: reg(makeMeshPrim(geos, [])),
         operation: options?.operation,
         targetBodyId: options?.targetBodyId,
       };
@@ -1092,6 +1168,58 @@ export function tryBuildFastPluginPreview(
         targetBodyId: transform.bodyId,
       };
     },
+    qrMatrix(text, options) {
+      return encodeQrMatrix(String(text ?? ''), options);
+    },
+    qrIslands(modules, moduleSizeMm, options) {
+      return traceQrIslands(modules, moduleSizeMm, options);
+    },
+    multiBody(parts) {
+      const bakedParts: Array<{
+        id: string;
+        name?: string;
+        color?: string;
+        operation?: 'new_body' | 'join';
+        solids: THREE.BufferGeometry[];
+        cutters: THREE.BufferGeometry[];
+      }> = [];
+      const allSolids: THREE.BufferGeometry[] = [];
+      const outputBodies: NonNullable<PluginBuildOutput['outputBodies']> = [];
+      for (let i = 0; i < parts.length; i += 1) {
+        const part = parts[i];
+        if (!part || !part.shape) continue;
+        const baked = bakePrimitiveToMesh(unwrap(part.shape));
+        const suffix = String(part.id || `part${i + 1}`).replace(/[^a-zA-Z0-9_-]/g, '_');
+        bakedParts.push({
+          id: suffix,
+          ...(part.name ? { name: part.name } : {}),
+          ...(part.color ? { color: part.color } : {}),
+          ...(part.operation ? { operation: part.operation } : {}),
+          solids: baked.solids,
+          cutters: baked.cutters,
+        });
+        allSolids.push(...baked.solids);
+        const h = '__pluginShape' in part.shape ? part.shape : part.shape.shape;
+        if (h) {
+          outputBodies.push({
+            bodyId: suffix,
+            shape: h,
+            ...(part.name ? { name: part.name } : {}),
+            ...(part.color ? { color: part.color } : {}),
+          });
+        }
+      }
+      const handle = reg({
+        kind: 'multi-mesh',
+        parts: bakedParts,
+        bbox: computeMeshBbox(allSolids),
+      });
+      return {
+        shape: handle,
+        operation: 'addBodies',
+        outputBodies,
+      };
+    },
     printProfile: null,
   };
 
@@ -1112,7 +1240,27 @@ export function tryBuildFastPluginPreview(
     }
     const operation: PluginBooleanOp =
       !('__pluginShape' in out) && out.operation ? out.operation : 'new_body';
-    return { primitive, operation };
+    const color = !('__pluginShape' in out) && typeof out.color === 'string' ? out.color : undefined;
+    let bodyAppearances: Array<{ id: string; name?: string; color: string }> | undefined;
+    if (primitive.kind === 'multi-mesh') {
+      const apps = primitive.parts
+        .filter(
+          (part) =>
+            part.operation !== 'join' &&
+            typeof part.color === 'string' &&
+            /^#[0-9a-fA-F]{6}$/.test(part.color),
+        )
+        .map((part) => ({ id: part.id, ...(part.name ? { name: part.name } : {}), color: part.color! }));
+      if (apps.length > 0) bodyAppearances = apps;
+    } else if (color && /^#[0-9a-fA-F]{6}$/.test(color)) {
+      bodyAppearances = [{ id: '', color }];
+    }
+    return {
+      primitive,
+      operation,
+      ...(color ? { color } : {}),
+      ...(bodyAppearances ? { bodyAppearances } : {}),
+    };
   } catch {
     for (const p of shapes.values()) disposeMeshPrim(p);
     return null;
@@ -1980,11 +2128,58 @@ export function syncPluginFastPreview(
   const isCut = operation === 'cut';
   const isIntersect = operation === 'intersect';
 
+  if (primitive.kind === 'multi-mesh') {
+    for (const part of primitive.parts) {
+      for (const g of part.solids) {
+        if (part.color && /^#[0-9a-fA-F]{6}$/.test(part.color)) {
+          const mat = new THREE.MeshStandardMaterial({
+            color: part.color,
+            roughness: 0.58,
+            metalness: 0.04,
+            transparent: true,
+            opacity: 0.92,
+            side: THREE.DoubleSide,
+          });
+          const mesh = new THREE.Mesh(g, mat);
+          mesh.renderOrder = 110;
+          mesh.raycast = () => null;
+          attachPrimitivePreviewEdges(mesh, g, 25);
+          group.add(mesh);
+        } else {
+          const { material, renderOrder } = createPrimitivePreviewMaterial({ isIntersect });
+          const mesh = new THREE.Mesh(g, material);
+          mesh.renderOrder = renderOrder;
+          mesh.raycast = () => null;
+          if (!isIntersect) attachPrimitivePreviewEdges(mesh, g, 25);
+          group.add(mesh);
+        }
+      }
+      for (const cg of part.cutters) {
+        group.add(buildUnifiedCutPreviewGroup(cg, 25));
+      }
+    }
+    return;
+  }
+
   if (primitive.kind === 'mesh') {
     for (const g of primitive.solids) {
       if (isCut) {
         const cutShell = buildUnifiedCutPreviewGroup(g, 25);
         group.add(cutShell);
+      } else if (state.scene.color && /^#[0-9a-fA-F]{6}$/.test(state.scene.color)) {
+        const mat = new THREE.MeshStandardMaterial({
+          color: state.scene.color,
+          roughness: 0.58,
+          metalness: 0.04,
+          transparent: true,
+          opacity: 0.92,
+          side: THREE.DoubleSide,
+        });
+        const mesh = new THREE.Mesh(g, mat);
+        mesh.renderOrder = 110;
+        mesh.raycast = () => null;
+        attachPrimitivePreviewEdges(mesh, g, 25);
+        group.add(mesh);
       } else {
         const { material, renderOrder } = createPrimitivePreviewMaterial({ isIntersect });
         const mesh = new THREE.Mesh(g, material);

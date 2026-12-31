@@ -16,6 +16,7 @@ import { reversePipeSegments, totalPathLength } from '../solid/pathPick';
 import { applyPrimitiveBoolean } from '../solid/primitiveBoolean';
 import type { PrimitiveOperation } from '../solid/sphere';
 import { compilePluginSource } from './loader';
+import { encodeQrMatrix, traceQrIslands } from './qrEncode';
 import { BUILTIN_BOX_PLUGIN_ID, BUILTIN_BOX_PLUGIN_SOURCE } from './builtins/boxPlugin';
 import { BUILTIN_COIL_PLUGIN_ID, BUILTIN_COIL_PLUGIN_SOURCE } from './builtins/coilPlugin';
 import { BUILTIN_COMBINE_PLUGIN_ID, BUILTIN_COMBINE_PLUGIN_SOURCE } from './builtins/combinePlugin';
@@ -33,6 +34,7 @@ import { revolveSweepRange } from '../solid/revolveMath';
 import type { LoftSectionSpec } from '../kernel/adapter';
 import { matchesPluginCondition } from './condition';
 import { BUILTIN_PIPE_PLUGIN_ID, BUILTIN_PIPE_PLUGIN_SOURCE } from './builtins/pipePlugin';
+import { BUILTIN_QR_CODE_PLUGIN_ID, BUILTIN_QR_CODE_PLUGIN_SOURCE } from './builtins/qrCodePlugin';
 import { BUILTIN_SCALE_PLUGIN_ID, BUILTIN_SCALE_PLUGIN_SOURCE } from './builtins/scalePlugin';
 import { BUILTIN_SHELL_PLUGIN_ID, BUILTIN_SHELL_PLUGIN_SOURCE } from './builtins/shellPlugin';
 import { BUILTIN_SPLIT_BODY_PLUGIN_ID, BUILTIN_SPLIT_BODY_PLUGIN_SOURCE } from './builtins/splitBodyPlugin';
@@ -77,6 +79,7 @@ function ensureBuiltInWorkerPlugins(): void {
     { id: BUILTIN_LOFT_PLUGIN_ID, source: BUILTIN_LOFT_PLUGIN_SOURCE },
     { id: BUILTIN_ALIGN_PLUGIN_ID, source: BUILTIN_ALIGN_PLUGIN_SOURCE },
     { id: BUILTIN_PIPE_PLUGIN_ID, source: BUILTIN_PIPE_PLUGIN_SOURCE },
+    { id: BUILTIN_QR_CODE_PLUGIN_ID, source: BUILTIN_QR_CODE_PLUGIN_SOURCE },
     { id: BUILTIN_SCALE_PLUGIN_ID, source: BUILTIN_SCALE_PLUGIN_SOURCE },
     { id: BUILTIN_SHELL_PLUGIN_ID, source: BUILTIN_SHELL_PLUGIN_SOURCE },
     { id: BUILTIN_SPLIT_BODY_PLUGIN_ID, source: BUILTIN_SPLIT_BODY_PLUGIN_SOURCE },
@@ -118,6 +121,10 @@ export function registerWorkerPluginDef(def: KernoPluginDef): void {
 
 export function unregisterWorkerPluginDef(id: string): void {
   workerPlugins.delete(id);
+}
+
+export function getWorkerPluginDef(id: string): KernoPluginDef | undefined {
+  return workerPlugins.get(id);
 }
 
 function asVec3(raw: unknown, fallback: PluginVec3): PluginVec3 {
@@ -295,6 +302,11 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
       case 'text':
         evaluatedInputs[inp.id] = String(raw ?? inp.default ?? '');
         break;
+      case 'color': {
+        const c = String(raw ?? inp.default ?? '#18181b').trim();
+        evaluatedInputs[inp.id] = /^#[0-9a-fA-F]{6}$/.test(c) ? c : '#18181b';
+        break;
+      }
       case 'boolean':
         evaluatedInputs[inp.id] = raw === undefined ? Boolean(inp.default) : Boolean(raw);
         break;
@@ -962,6 +974,46 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
       const handle = adapter.extrudeProfiles(
         { origin, x: basis.x, normal: basis.normal },
         [{ uv: points2D, ...(options?.holes ? { holes: options.holes } : {}) }],
+        range,
+        { featureId: fid, planeTag: 'plugin' },
+        { polygonOnly: true },
+      );
+      const nameTable = adapter.index(handle);
+      return {
+        shape: registerShape({ shape: handle, nameTable }),
+        operation: options?.operation,
+        targetBodyId: options?.targetBodyId,
+      };
+    },
+
+    extrudeRegions(regions, height, options) {
+      const valid = Array.isArray(regions)
+        ? regions.filter((r) => r && Array.isArray(r.outer) && r.outer.length >= 3)
+        : [];
+      if (valid.length === 0) {
+        throw new Error('api.extrudeRegions requires at least one closed 2D region.');
+      }
+      if (!(Math.abs(height) > 1e-4)) {
+        throw new Error('api.extrudeRegions height must be non-zero.');
+      }
+      const origin = asVec3(options?.origin, [0, 0, 0]);
+      const normal = asVec3(options?.normal, [0, 0, 1]);
+      const basis =
+        options?.x && options?.y
+          ? {
+              x: asVec3(options.x, [1, 0, 0]),
+              y: asVec3(options.y, [0, 1, 0]),
+              normal,
+            }
+          : orthonormalBasisFromNormal(normal);
+      const range =
+        height >= 0
+          ? { start: 0, end: height, both: false }
+          : { start: height, end: 0, both: false };
+      const fid = nextShapeIdx === 0 ? feature.id : stampId(`extr${nextShapeIdx}`);
+      const handle = adapter.extrudeProfiles(
+        { origin, x: basis.x, normal: basis.normal },
+        valid.map((r) => ({ uv: r.outer, ...(r.holes && r.holes.length > 0 ? { holes: r.holes } : {}) })),
         range,
         { featureId: fid, planeTag: 'plugin' },
         { polygonOnly: true },
@@ -2069,6 +2121,37 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
       };
     },
 
+    qrMatrix(text, options) {
+      return encodeQrMatrix(String(text ?? ''), options);
+    },
+
+    qrIslands(modules, moduleSizeMm, options) {
+      return traceQrIslands(modules, moduleSizeMm, options);
+    },
+
+    multiBody(parts) {
+      const outputBodies: NonNullable<PluginBuildOutput['outputBodies']> = [];
+      for (let i = 0; i < parts.length; i += 1) {
+        const part = parts[i];
+        if (!part || !part.shape) continue;
+        const suffix = String(part.id || `part${i + 1}`).replace(/[^a-zA-Z0-9_-]/g, '_');
+        const handle = '__pluginShape' in part.shape ? part.shape : part.shape.shape;
+        if (!handle || !handle.__pluginShape) continue;
+        outputBodies.push({
+          bodyId: `body_${feature.id}_${suffix}`,
+          shape: handle,
+          ...(part.name ? { name: part.name } : {}),
+          ...(part.color ? { color: part.color } : {}),
+          ...(part.operation ? { operation: part.operation } : {}),
+          ...(part.targetBodyId ? { targetBodyId: part.targetBodyId } : {}),
+        });
+      }
+      return {
+        operation: 'addBodies',
+        outputBodies,
+      };
+    },
+
     printProfile: buildPrintProfileInfo(doc, firstHostBodyId),
   };
 
@@ -2107,6 +2190,46 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
           if (out.wasSplit) touched.push(out.bodyId);
         }
       }
+    }
+    return {
+      kind: 'solid',
+      bodies: next,
+      touched,
+      ...(faceWarning ? { warning: faceWarning } : {}),
+    };
+  }
+
+  if (
+    rawOp === 'addBodies' &&
+    !('__pluginShape' in result) &&
+    Array.isArray(result.outputBodies)
+  ) {
+    let next = bodies.slice();
+    const touched: string[] = [];
+    for (const out of result.outputBodies) {
+      const built = unwrapShape(out.shape);
+      if (out.operation === 'join' && out.targetBodyId) {
+        const joined = applyPrimitiveBoolean(
+          adapter,
+          feature,
+          next,
+          built,
+          'join',
+          out.targetBodyId,
+          faceWarning,
+        );
+        if (joined.kind === 'solid') {
+          next = joined.bodies;
+          touched.push(...joined.touched);
+          continue;
+        }
+      }
+      next.push({
+        bodyId: out.bodyId,
+        shape: built.shape,
+        nameTable: built.nameTable,
+      });
+      touched.push(out.bodyId);
     }
     return {
       kind: 'solid',

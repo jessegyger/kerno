@@ -202,6 +202,7 @@ export function defaultMainToolbar(): ToolbarInstance {
       { kind: 'menu', menuId: 'primitives' },
       { kind: 'menu', menuId: 'constraints' },
       { kind: 'menu', menuId: 'construction' },
+      { kind: 'menu', menuId: 'plugins' },
       { kind: 'divider', id: 'div_default_file' },
       { kind: 'menu', menuId: 'file' },
     ],
@@ -713,8 +714,39 @@ function migratePrimitivesMenu(profile: WorkspaceProfilePayload): WorkspaceProfi
   return migrated;
 }
 
+const PLUGINS_MENU_MIGRATION_KEY = 'kerno:toolbar-plugins-menu-migrated:v1';
+
+function migratePluginsMenu(profile: WorkspaceProfilePayload): WorkspaceProfilePayload {
+  if (typeof window === 'undefined' || !window.localStorage) return profile;
+  try {
+    if (window.localStorage.getItem(PLUGINS_MENU_MIGRATION_KEY)) return profile;
+    window.localStorage.setItem(PLUGINS_MENU_MIGRATION_KEY, '1');
+  } catch {
+    return profile;
+  }
+  const hasPlugins = profile.toolbars.some((bar) =>
+    bar.items.some((item) => item.kind === 'menu' && item.menuId === 'plugins'),
+  );
+  if (hasPlugins) return profile;
+  const nextToolbars = profile.toolbars.map((bar, barIdx) => {
+    const isPrimary = bar.id === 'main' || (barIdx === 0 && !profile.toolbars.some((b) => b.id === 'main'));
+    if (!isPrimary) return bar;
+    const constructionIdx = bar.items.findIndex((item) => item.kind === 'menu' && item.menuId === 'construction');
+    const dividerIdx = bar.items.findIndex((item) => item.kind === 'divider');
+    const insertAt = constructionIdx >= 0 ? constructionIdx + 1 : dividerIdx >= 0 ? dividerIdx : bar.items.length;
+    const items = bar.items.slice();
+    items.splice(insertAt, 0, { kind: 'menu', menuId: 'plugins' });
+    return { ...bar, items };
+  });
+  const migrated = { ...profile, toolbars: nextToolbars };
+  saveProfileToStorage(STORAGE_KEY, migrated);
+  return migrated;
+}
+
 const rawInitialLocal = loadProfileFromStorage(STORAGE_KEY);
-const initialLocal = rawInitialLocal ? migratePrimitivesMenu(rawInitialLocal) : defaultWorkspaceProfile();
+const initialLocal = rawInitialLocal
+  ? migratePluginsMenu(migratePrimitivesMenu(rawInitialLocal))
+  : defaultWorkspaceProfile();
 const initialCloudSaved = loadProfileFromStorage(CLOUD_SAVED_KEY);
 
 export const useToolbarStore = create<ToolbarStoreState>((set, get) => ({

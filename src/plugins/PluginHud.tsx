@@ -398,7 +398,7 @@ function PluginHudBody({
         dx = p.diameter + p.thickness; dy = dx; dz = p.thickness;
       } else if (p.kind === 'coil') {
         dx = p.diameter + p.sectionSize; dy = dx; dz = Math.abs(p.height) + p.sectionSize;
-      } else if (p.kind === 'mesh') {
+      } else if (p.kind === 'mesh' || p.kind === 'multi-mesh') {
         dx = Math.max(0, p.bbox.max[0] - p.bbox.min[0]);
         dy = Math.max(0, p.bbox.max[1] - p.bbox.min[1]);
         dz = Math.max(0, p.bbox.max[2] - p.bbox.min[2]);
@@ -1137,6 +1137,75 @@ function PluginHudBody({
                 onChange={(e) => setValue(inp.id, e.target.value)}
                 style={{ ...adaptiveInputStyle(layout, 120, val), textAlign: 'left' }}
               />
+            </div>
+          </HudField>
+        );
+      }
+
+      case 'color': {
+        const raw = String(values[inp.id] ?? inp.default ?? '#18181b').trim();
+        const hex = /^#[0-9a-fA-F]{6}$/.test(raw) ? raw : '#18181b';
+        const quickSwatches = ['#18181b', '#f5f5f5', '#dc2626', '#2563eb', '#16a34a', '#eab308'];
+        return (
+          <HudField key={inp.id} label={inp.label}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+              <label
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  height: 24,
+                  padding: '0 6px 0 3px',
+                  borderRadius: 5,
+                  border: `1px solid ${cssVar('border-strong')}`,
+                  background: cssVar('surface-subtle'),
+                  cursor: 'pointer',
+                }}
+              >
+                <span
+                  style={{
+                    width: 16,
+                    height: 16,
+                    borderRadius: 3,
+                    background: hex,
+                    border: '1px solid rgba(255,255,255,0.22)',
+                    flexShrink: 0,
+                  }}
+                />
+                <input
+                  type="color"
+                  aria-label={inp.label}
+                  value={hex}
+                  onChange={(e) => setValue(inp.id, e.target.value)}
+                  style={{ position: 'absolute', opacity: 0, width: 1, height: 1, pointerEvents: 'none' }}
+                />
+                <span style={{ fontSize: 10.5, fontFamily: 'monospace', color: cssVar('text-muted') }}>
+                  {hex.toUpperCase()}
+                </span>
+              </label>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                {quickSwatches.map((sw) => (
+                  <button
+                    key={sw}
+                    type="button"
+                    title={sw}
+                    aria-label={`${inp.label} ${sw}`}
+                    onClick={() => setValue(inp.id, sw)}
+                    style={{
+                      width: 13,
+                      height: 13,
+                      padding: 0,
+                      borderRadius: 3,
+                      background: sw,
+                      border:
+                        hex.toLowerCase() === sw
+                          ? `2px solid ${cssVar('accent')}`
+                          : '1px solid rgba(255,255,255,0.24)',
+                      cursor: 'pointer',
+                    }}
+                  />
+                ))}
+              </div>
             </div>
           </HudField>
         );

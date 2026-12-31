@@ -15,6 +15,7 @@ const VALID_INPUT_TYPES = new Set([
   'angle',
   'number',
   'text',
+  'color',
   'boolean',
   'select',
   'face',
@@ -189,6 +190,9 @@ export function defaultPluginInputValues(def: KernoPluginDef): Record<string, un
         break;
       case 'text':
         out[inp.id] = String(inp.default ?? '');
+        break;
+      case 'color':
+        out[inp.id] = typeof inp.default === 'string' && /^#[0-9a-fA-F]{6}$/.test(inp.default) ? inp.default : '#18181b';
         break;
       case 'boolean':
         out[inp.id] = Boolean(inp.default);

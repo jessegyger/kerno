@@ -13,6 +13,7 @@ import { lengthMm, type ExpressionInput } from '../core/expressions/parameters';
 import { createEmptyNameTable } from '../core/naming/names';
 import type { TessellatedEdgeWire, TessellatedFaceMesh, TessellatedSolid } from './adapter';
 import type { FeatureReport } from './regen';
+import { evaluatePluginFeatureToManifolds } from '../plugins/pluginMeshEval';
 import { classifyTextContours, type SketchText } from '../sketch/text';
 import { simplifyTextContours } from '../sketch/textSimplify';
 import type { PlaneId, SketchPlacement } from '../sketch/placement';
@@ -2451,7 +2452,15 @@ export function applyMeshFeaturesToSolids(
   reports: FeatureReport[],
 ): void {
   const specs = collectMeshFeatureSpecs(doc, limit, ctx);
-  if (specs.length === 0) return;
+  const endLimit = Math.min(limit, doc.features.length);
+  const meshPluginFeatures: FeatureNode[] = [];
+  for (let i = 0; i < endLimit; i += 1) {
+    const f = doc.features[i];
+    if (f && !f.suppressed && f.type === 'plugin.feature' && f.params.renderMode === 'mesh') {
+      meshPluginFeatures.push(f);
+    }
+  }
+  if (specs.length === 0 && meshPluginFeatures.length === 0) return;
 
   const reportById = new Map<string, number>();
   for (let i = 0; i < reports.length; i += 1) {
@@ -2559,6 +2568,85 @@ export function applyMeshFeaturesToSolids(
       tool.delete();
     }
   }
+
+  for (const feat of meshPluginFeatures) {
+    const res = evaluatePluginFeatureToManifolds(M, doc, feat, ctx);
+    if (!res) continue;
+    if (!res.ok) {
+      updateReport(feat.id, [], res.error);
+      continue;
+    }
+    try {
+      if (res.operation === 'addBodies') {
+        const createdIds: string[] = [];
+        for (const part of res.parts) {
+          if (part.operation === 'join' && part.targetBodyId) {
+            const joinIdx = solids.findIndex((s) => s.bodyId === part.targetBodyId);
+            if (joinIdx >= 0) {
+              const opRes = applySingleManifoldOpToSolid(M, solids[joinIdx]!, feat.id, part.manifold, 'add');
+              solids[joinIdx] = opRes.solid;
+              createdIds.push(solids[joinIdx]!.bodyId);
+              continue;
+            }
+          }
+          const standalone = buildStandaloneMeshSolid(part.bodyId, feat.id, part.manifold);
+          const existingIdx = solids.findIndex((s) => s.bodyId === part.bodyId);
+          if (existingIdx >= 0) solids[existingIdx] = standalone;
+          else solids.push(standalone);
+          createdIds.push(part.bodyId);
+        }
+        updateReport(feat.id, createdIds);
+        continue;
+      }
+      const first = res.parts[0];
+      if (!first) continue;
+      const targetId = res.targetBodyId ?? first.bodyId;
+      const targetIdx = solids.findIndex((s) => s.bodyId === targetId);
+      if (res.operation === 'new_body' || (res.operation === 'join' && targetIdx < 0)) {
+        const standalone = buildStandaloneMeshSolid(first.bodyId, feat.id, first.manifold);
+        const existingIdx = solids.findIndex((s) => s.bodyId === first.bodyId);
+        if (existingIdx >= 0) solids[existingIdx] = standalone;
+        else solids.push(standalone);
+        updateReport(feat.id, [first.bodyId]);
+        continue;
+      }
+      if (res.operation === 'join') {
+        const opRes = applySingleManifoldOpToSolid(M, solids[targetIdx]!, feat.id, first.manifold, 'add');
+        solids[targetIdx] = opRes.solid;
+        updateReport(feat.id, [solids[targetIdx]!.bodyId], opRes.error);
+        continue;
+      }
+      if (res.operation === 'cut') {
+        const toolBox = first.manifold.boundingBox();
+        const candidateIndices: number[] = [];
+        for (let i = 0; i < solids.length; i += 1) {
+          const sb = solidBbox(solids[i]!);
+          if (sb && boxesOverlap(sb, toolBox)) candidateIndices.push(i);
+        }
+        if (candidateIndices.length === 0 && targetIdx >= 0) candidateIndices.push(targetIdx);
+        const touched: string[] = [];
+        let lastErr: string | undefined;
+        for (const idx of candidateIndices) {
+          const opRes = applySingleManifoldOpToSolid(M, solids[idx]!, feat.id, first.manifold, 'subtract');
+          if (opRes.error) lastErr = opRes.error;
+          else {
+            solids[idx] = opRes.solid;
+            touched.push(opRes.solid.bodyId);
+          }
+        }
+        updateReport(feat.id, touched, touched.length > 0 ? undefined : lastErr);
+        continue;
+      }
+      // Fallback: standalone body
+      const standalone = buildStandaloneMeshSolid(first.bodyId, feat.id, first.manifold);
+      solids.push(standalone);
+      updateReport(feat.id, [first.bodyId]);
+    } finally {
+      for (const part of res.parts) {
+        try { part.manifold.delete(); } catch { /* ignore */ }
+      }
+    }
+  }
 }
 
 /**
@@ -2574,7 +2662,15 @@ export function applyMeshFeaturesToPrintMeshes(
   wantedBodyIds: ReadonlySet<string>,
 ): void {
   const specs = collectMeshFeatureSpecs(doc, limit, ctx);
-  if (specs.length === 0) return;
+  const endLimit = Math.min(limit, doc.features.length);
+  const meshPluginFeatures: FeatureNode[] = [];
+  for (let i = 0; i < endLimit; i += 1) {
+    const f = doc.features[i];
+    if (f && !f.suppressed && f.type === 'plugin.feature' && f.params.renderMode === 'mesh') {
+      meshPluginFeatures.push(f);
+    }
+  }
+  if (specs.length === 0 && meshPluginFeatures.length === 0) return;
 
   const manifoldToRaw = (m: Manifold): { positions: Float32Array; indices: Uint32Array } => {
     const out = m.getMesh();
@@ -2657,6 +2753,63 @@ export function applyMeshFeaturesToPrintMeshes(
       }
     } finally {
       tool.delete();
+    }
+  }
+
+  for (const feat of meshPluginFeatures) {
+    const res = evaluatePluginFeatureToManifolds(M, doc, feat, ctx);
+    if (!res || !res.ok) continue;
+    try {
+      if (res.operation === 'addBodies') {
+        for (const part of res.parts) {
+          if (part.operation === 'join' && part.targetBodyId) {
+            const joinIdx = meshes.findIndex((m) => m.bodyId === part.targetBodyId);
+            if (joinIdx >= 0) {
+              meshes[joinIdx] = {
+                bodyId: part.targetBodyId,
+                ...applyToolToRaw(meshes[joinIdx]!, part.manifold, 'add'),
+              };
+              continue;
+            }
+          }
+          if (!wantedBodyIds.has(part.bodyId)) continue;
+          const raw = manifoldToRaw(part.manifold);
+          const idx = meshes.findIndex((m) => m.bodyId === part.bodyId);
+          if (idx >= 0) meshes[idx] = { bodyId: part.bodyId, ...raw };
+          else meshes.push({ bodyId: part.bodyId, ...raw });
+        }
+        continue;
+      }
+      const first = res.parts[0];
+      if (!first) continue;
+      const targetId = res.targetBodyId ?? first.bodyId;
+      const targetIdx = meshes.findIndex((m) => m.bodyId === targetId);
+      if (res.operation === 'new_body' || (res.operation === 'join' && targetIdx < 0)) {
+        if (wantedBodyIds.has(first.bodyId)) {
+          const raw = manifoldToRaw(first.manifold);
+          const idx = meshes.findIndex((m) => m.bodyId === first.bodyId);
+          if (idx >= 0) meshes[idx] = { bodyId: first.bodyId, ...raw };
+          else meshes.push({ bodyId: first.bodyId, ...raw });
+        }
+        continue;
+      }
+      if (res.operation === 'join') {
+        meshes[targetIdx] = {
+          bodyId: targetId,
+          ...applyToolToRaw(meshes[targetIdx]!, first.manifold, 'add'),
+        };
+        continue;
+      }
+      if (res.operation === 'cut') {
+        for (let i = 0; i < meshes.length; i += 1) {
+          const m = meshes[i]!;
+          meshes[i] = { bodyId: m.bodyId, ...applyToolToRaw(m, first.manifold, 'subtract') };
+        }
+      }
+    } finally {
+      for (const part of res.parts) {
+        try { part.manifold.delete(); } catch { /* ignore */ }
+      }
     }
   }
 }

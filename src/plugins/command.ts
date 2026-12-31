@@ -7,8 +7,15 @@
 import { z } from 'zod';
 import { globalCommandRegistry } from '../core/commands/registry';
 import { insertFeature, mintId, nextDisplayName } from '../core/document/edit';
-import type { FeatureNode, Ref } from '../core/document/types';
+import type { AppearanceMaterialId, BodyMeta, FeatureNode, Ref } from '../core/document/types';
 import { TopoRefSchema, type TopoRef } from '../core/naming/topoRef';
+
+const PluginBodyAppearanceSchema = z.object({
+  bodyId: z.string().min(1),
+  name: z.string().optional(),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+  material: z.string().optional(),
+});
 
 const PluginFeatureSchema = z.object({
   id: z.string().optional(),
@@ -22,6 +29,7 @@ const PluginFeatureSchema = z.object({
   edgesRefs: z.record(z.string(), z.array(TopoRefSchema)).optional(),
   body: z.string().optional(),
   renderMode: z.enum(['brep', 'mesh']).optional(),
+  bodyAppearances: z.array(PluginBodyAppearanceSchema).optional(),
 });
 
 export type PluginFeatureCommandParams = z.infer<typeof PluginFeatureSchema>;
@@ -63,10 +71,35 @@ globalCommandRegistry.register({
         values: params.values,
         ...(params.body ? { body: params.body } : {}),
         ...(params.renderMode === 'mesh' ? { renderMode: 'mesh' } : {}),
+        ...(params.bodyAppearances && params.bodyAppearances.length > 0
+          ? { bodyAppearances: params.bodyAppearances }
+          : {}),
       },
       refs,
       status: 'ok',
     };
-    return insertFeature(doc, feat);
+    let nextDoc = insertFeature(doc, feat);
+    if (params.bodyAppearances && params.bodyAppearances.length > 0) {
+      const nextBodies: Record<string, BodyMeta> = { ...nextDoc.bodies };
+      for (const spec of params.bodyAppearances) {
+        const existing = nextBodies[spec.bodyId];
+        const material = (spec.material ?? '3d-printed') as AppearanceMaterialId;
+        nextBodies[spec.bodyId] = {
+          id: spec.bodyId,
+          name: existing?.name || spec.name || spec.bodyId,
+          color: spec.color,
+          visible: existing?.visible ?? true,
+          opacity: existing?.opacity ?? 1,
+          ...(existing?.printProfileId ? { printProfileId: existing.printProfileId } : {}),
+          ...(existing?.printOrientation ? { printOrientation: existing.printOrientation } : {}),
+          appearance: {
+            color: spec.color,
+            material,
+          },
+        };
+      }
+      nextDoc = { ...nextDoc, bodies: nextBodies };
+    }
+    return nextDoc;
   },
 });

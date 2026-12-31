@@ -390,16 +390,9 @@ export function SketchToolbar() {
       ],
     };
 
-    const allSectionTools = [
-      ...sketchGroup.tools,
-      ...constraintsGroup.tools,
-      ...solidGroup.tools,
-      ...primitivesGroup.tools,
-      ...constructionGroup.tools,
-    ];
-    const pluginsGroup = {
+    const pluginsGroup = sections.find((s) => s.section === 'Plugins') ?? {
       section: 'Plugins',
-      tools: allSectionTools.filter((t) => Boolean(t.pluginId)),
+      tools: [],
     };
 
     const byId = new Map<string, { tool: SketchToolDef; section: string; color: string }>();
@@ -413,6 +406,7 @@ export function SketchToolbar() {
     registerGroup(solidGroup);
     registerGroup(primitivesGroup);
     registerGroup(constructionGroup);
+    registerGroup(pluginsGroup);
 
     // Extra draggable actions that live outside sketchSections() (Edit, Variables, File/Libraries).
     for (const extra of buildExtraToolbarTools()) {

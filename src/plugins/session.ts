@@ -10,6 +10,7 @@ import * as THREE from 'three';
 import { create } from 'zustand';
 import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { useDocumentStore } from '../core/commands/store';
+import { mintId } from '../core/document/edit';
 import { BUILTIN_DATUMS, type DocumentModel, type FeatureNode } from '../core/document/types';
 import { datumIdForPlane, planeForDatumId, splitToolRefs, type SplitBodyToolRef } from '../solid/splitBody';
 import type { DraftPlaneSource } from '../solid/draft';
@@ -847,6 +848,9 @@ function maybeAutoOperation(
   const doc = useDocumentStore.getState().document;
   const fastScene = tryBuildFastPluginPreview(def, values, doc);
   if (!fastScene) return values;
+  // Multi-body / multi-color plugins (e.g. QR Code plaques) default to `new_body`
+  // so their colored bodies aren't silently merged into the host body on placement.
+  if (fastScene.primitive.kind === 'multi-mesh') return values;
   const overlaps = fastPreviewOverlapsAnySolid(fastScene, solids);
   let desired: string;
   if (overlaps) {
@@ -4486,6 +4490,13 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
         for (const [k, list] of Object.entries(edgesRefs)) {
           refs[`edges:${k}`] = list;
         }
+        const previewApps = tryBuildFastPluginPreview(def, state.values, doc)?.bodyAppearances;
+        const bodyAppearances = previewApps?.map((a) => ({
+          bodyId: a.id ? `body_${editingId}_${a.id}` : `body_${editingId}`,
+          ...(a.name ? { name: a.name } : {}),
+          color: a.color,
+          material: '3d-printed',
+        }));
         useDocumentStore.getState().dispatch({
           type: 'feature.update',
           version: 1,
@@ -4496,7 +4507,8 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
               pluginVersion: def.version ?? '1.0.0',
               pluginName: def.name,
               values: stored,
-              ...(state.renderMode === 'mesh' ? { renderMode: 'mesh' } : {}),
+              renderMode: state.renderMode === 'mesh' ? 'mesh' : undefined,
+              bodyAppearances: bodyAppearances && bodyAppearances.length > 0 ? bodyAppearances : undefined,
             },
             refs,
           },
@@ -4566,15 +4578,25 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
         }
       }
       if (!foldedAlign) {
+        const newFeatureId = mintId('feat_');
+        const previewApps = tryBuildFastPluginPreview(def, state.values, doc)?.bodyAppearances;
+        const bodyAppearances = previewApps?.map((a) => ({
+          bodyId: a.id ? `body_${newFeatureId}_${a.id}` : `body_${newFeatureId}`,
+          ...(a.name ? { name: a.name } : {}),
+          color: a.color,
+          material: '3d-printed',
+        }));
         useDocumentStore.getState().dispatch({
           type: 'plugin.feature',
           version: 1,
           params: {
+            id: newFeatureId,
             pluginId: def.id,
             pluginVersion: def.version ?? '1.0.0',
             pluginName: def.name,
             values: stored,
             ...(state.renderMode === 'mesh' ? { renderMode: 'mesh' } : {}),
+            ...(bodyAppearances && bodyAppearances.length > 0 ? { bodyAppearances } : {}),
             ...(Object.keys(faceRefs).length > 0 ? { faceRefs } : {}),
             ...(Object.keys(facesRefs).length > 0 ? { facesRefs } : {}),
             ...(Object.keys(edgesRefs).length > 0 ? { edgesRefs } : {}),

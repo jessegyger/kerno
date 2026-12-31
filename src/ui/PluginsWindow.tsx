@@ -426,7 +426,8 @@ export function PluginsWindow() {
 
   const renderCard = (rec: StoredPluginRecord) => {
     const modified = isBuiltInModified(rec);
-    const accent = categoryAccentColor(rec.category, rec.color);
+    const isMutedBuiltIn = Boolean(rec.builtIn && !modified);
+    const accent = isMutedBuiltIn ? cssVar('text-muted') : categoryAccentColor(rec.category, rec.color);
     let liveIconSvg = rec.iconSvg;
     if (!liveIconSvg) {
       try {

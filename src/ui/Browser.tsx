@@ -2405,7 +2405,9 @@ export function Browser() {
                   >
                     {isBodyExpanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
                   </button>
-                ) : null}
+                ) : (
+                  <span aria-hidden="true" style={{ width: 16, flex: 'none' }} />
+                )}
                 <button
                   type="button"
                   aria-label={body.visible ? t('chrA.browser.hideItem', { name: body.name }) : t('chrA.browser.showItem', { name: body.name })}
@@ -2597,9 +2599,9 @@ export function Browser() {
                         onMouseLeave={() => hover(null)}
                         style={{
                           ...chip(isLit, false),
-                          marginLeft: 13 + indentPx,
+                          marginLeft: 34 + indentPx,
                           height: 22,
-                          padding: '0 7px',
+                          padding: '0 7px 0 3px',
                         }}
                         onContextMenu={(e) => {
                           e.preventDefault();
@@ -2614,6 +2616,7 @@ export function Browser() {
                           });
                         }}
                       >
+                        <span aria-hidden="true" style={{ width: 16, flex: 'none' }} />
                         <button
                           type="button"
                           title={t('chrA.browser.selectOrEditTitle', { name: rawContent || feat.name })}
@@ -2658,7 +2661,7 @@ export function Browser() {
                         onMouseLeave={() => setAppearanceHoveredGroupId(null)}
                         style={{
                           ...chip(isLit, isVisuallyHidden && !isLit),
-                          marginLeft: 13 + indentPx,
+                          marginLeft: 34 + indentPx,
                           height: 22,
                           padding: '0 7px 0 3px',
                           ...(isAppHovered && !isLit

@@ -4850,7 +4850,8 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
 
       const batchedMesh = batchedSolidMeshMapRef.current.get(solid.bodyId);
       if (batchedMesh) {
-        const bodyMeta = document.bodies[solid.bodyId];
+        const bodyMeta =
+          document.bodies[solid.bodyId] ?? document.bodies[solid.bodyId.split('#')[0]!];
         const bodySelected = selectedBodySet.has(solid.bodyId);
         const bodyHovered =
           (!bodyLit.exactBodyId || solid.bodyId === bodyLit.exactBodyId) &&
@@ -5609,7 +5610,9 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
             }
           }
           if (faceSpec) return faceSpec;
-          let bodySpec = document.bodies[solid.bodyId]?.appearance;
+          let bodySpec =
+            document.bodies[solid.bodyId]?.appearance ??
+            document.bodies[solid.bodyId.split('#')[0]!]?.appearance;
           if (bodySpec && hiddenGroupSet && allGroups) {
             const ownerBodyGroup = allGroups.find(
               (g) => g.targetMode === 'body' && g.bodyIds.includes(solid.bodyId),
@@ -8599,7 +8602,8 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       });
 
       if (normalEdgePolylines.length > 0) {
-        const bodyMeta = document.bodies[solid.bodyId];
+        const bodyMeta =
+          document.bodies[solid.bodyId] ?? document.bodies[solid.bodyId.split('#')[0]!];
         const bodyMat = bodyMeta?.appearance?.material;
         const bodyOpacity = bodyMeta?.appearance?.opacity;
         const bodyTranslucent =
@@ -12732,6 +12736,14 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       const feat = document.features[i]!;
       if (feat.type !== 'plugin.feature' || feat.suppressed || feat.params.renderMode !== 'mesh') continue;
       if (pluginToolActive && feat.id === usePluginToolStore.getState().editingId) continue;
+      // Skip overlay fallback when the worker's manifold-3d mesh pipeline already produced live solid(s).
+      const alreadyInSolids = solids.some(
+        (s) =>
+          s.bodyId === `body_${feat.id}` ||
+          s.bodyId.startsWith(`body_${feat.id}_`) ||
+          s.faces.some((f) => f.faceName.startsWith(`${feat.id}/`)),
+      );
+      if (alreadyInSolids) continue;
       const pid = typeof feat.params.pluginId === 'string' ? feat.params.pluginId : '';
       const def = pid ? getPluginDefById(pid) : null;
       if (!def) continue;
@@ -12740,7 +12752,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       if (scene) scenes.push({ featureId: feat.id, scene });
     }
     syncCommittedPluginMeshes(group, scenes);
-  }, [document, pluginToolActive, themeMode, themeOverrides]);
+  }, [document, solids, pluginToolActive, themeMode, themeOverrides]);
 
   useEffect(() => {
     const previewGroup = pluginPreviewGroupRef.current;
