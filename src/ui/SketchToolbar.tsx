@@ -42,8 +42,6 @@ import '../sketch/patternCircTool';
 import '../sketch/patternPathTool';
 import '../sketch/constraintTools';
 import '../solid/extrudeTool';
-import '../solid/revolveTool';
-import '../solid/loftTool';
 import '../solid/filletTool';
 import '../solid/chamferTool';
 import '../plugins/registry';

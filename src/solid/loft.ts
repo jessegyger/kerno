@@ -288,6 +288,17 @@ export function loftFeatureParams(
   };
 }
 
+/** End conditions allowed for a given first/last section under the current Closed / Transition mode. */
+export function loftEndChoices(
+  section: { kind: string } | undefined,
+  closed: boolean,
+  transition: LoftTransition,
+): LoftEndCondition[] {
+  if (closed || transition === 'ruled') return ['free'];
+  if (section?.kind === 'face') return ['free', 'direction', 'tangent'];
+  return ['free', 'direction'];
+}
+
 function withBody(doc: DocumentModel, id: string): Record<string, BodyMeta> {
   if (doc.bodies[id]) return doc.bodies;
   return {

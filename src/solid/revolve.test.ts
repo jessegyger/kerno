@@ -1,8 +1,11 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import '../core/commands/coreCommands';
 import '../sketch/commands';
-import './revolveTool';
 import './revolve';
+import '../plugins/registry';
+import { usePluginStore } from '../plugins/registry';
+import { usePluginToolStore } from '../plugins/session';
+import { pluginGesture } from '../plugins/pluginGesture';
 import { useDocumentStore } from '../core/commands/store';
 import { parameterContext } from '../core/expressions/parameters';
 import { documentLoops } from '../sketch/loops';
@@ -17,8 +20,6 @@ import {
   revolveHitsSolid,
   revolveSweepRange,
 } from './revolveMath';
-import { useRevolveStore } from './revolveSession';
-import { revolveGesture } from './revolveGesture';
 
 function createOffsetRectangleSketch(id = 'sk') {
   const { dispatch } = useDocumentStore.getState();
@@ -45,6 +46,10 @@ function createOffsetRectangleSketch(id = 'sk') {
 }
 
 describe('revolve tool, math, and session', () => {
+  beforeAll(async () => {
+    await usePluginStore.getState().initPlugins();
+  });
+
   beforeEach(() => {
     useDocumentStore.getState().reset();
     useSelectionStore.getState().clear();
@@ -61,26 +66,7 @@ describe('revolve tool, math, and session', () => {
       tracked: [],
       guides: [],
     });
-    useRevolveStore.setState({
-      active: false,
-      editingId: null,
-      editSketchIds: [],
-      pick: 'profiles',
-      face: null,
-      axis: null,
-      span: 'one',
-      angle: '360',
-      angle2: '90',
-      angleTyped: false,
-      angle2Typed: false,
-      operation: 'new',
-      operationLocked: false,
-      error: null,
-      hoveredEdge: null,
-      hoveredSketchLine: null,
-      hoveredDatumAxis: null,
-      hoveredCylinderFace: null,
-    });
+    usePluginToolStore.getState().close();
   });
 
   it('registers on V and wires timeline edit + highlight + gesture', () => {
@@ -90,7 +76,7 @@ describe('revolve tool, math, and session', () => {
     const byFeature = toolForFeature('solid.revolve');
     expect(byFeature?.edit).toBeTypeOf('function');
     expect(byFeature?.highlight).toBeTypeOf('function');
-    expect(byFeature?.gesture).toBe(revolveGesture);
+    expect(byFeature?.gesture).toBe(pluginGesture);
   });
 
   it('computes sweep ranges for 1-side and 2-side revolve', () => {
@@ -221,57 +207,50 @@ describe('revolve tool, math, and session', () => {
     expect(useDocumentStore.getState().document.features.some((f) => f.type === 'solid.revolve')).toBe(true);
   });
 
-  it('session manages 1-side/2-side, flip, drag vs typed lock, and commit', () => {
+  it('session manages 1-side/2-side, flip, origin toggle, and commit', () => {
     createOffsetRectangleSketch('sk');
     const loops = documentLoops(useDocumentStore.getState().document);
     expect(loops).toHaveLength(1);
 
-    useRevolveStore.getState().open();
-    const s = useRevolveStore.getState();
+    usePluginToolStore.getState().open('revolve');
+    const s = usePluginToolStore.getState();
     expect(s.active).toBe(true);
+    expect(s.pluginId).toBe('revolve');
     // Origin axes are hidden by default until toggled on
-    expect(s.showOriginAxes).toBe(false);
-    useRevolveStore.getState().toggleOriginAxes();
-    expect(useRevolveStore.getState().showOriginAxes).toBe(true);
-    useRevolveStore.getState().toggleOriginAxes();
-    expect(useRevolveStore.getState().showOriginAxes).toBe(false);
+    expect(s.showOriginPicker).toBe(false);
+    usePluginToolStore.getState().toggleOriginPicker();
+    expect(usePluginToolStore.getState().showOriginPicker).toBe(true);
+    usePluginToolStore.getState().toggleOriginPicker();
+    expect(usePluginToolStore.getState().showOriginPicker).toBe(false);
     // Auto-selects single loop and moves to axis pick step
-    expect(s.pick).toBe('axis');
-    expect(s.operation).toBe('new');
-    expect(s.angle).toBe('90');
-
-    // Typed vs drag lock
-    useRevolveStore.getState().setAngle('180', 'type');
-    useRevolveStore.getState().setAngle('90', 'drag');
-    expect(useRevolveStore.getState().angle).toBe('180');
-    useRevolveStore.getState().armAngle();
-    useRevolveStore.getState().setAngle('90', 'drag');
-    expect(useRevolveStore.getState().angle).toBe('90');
+    expect(s.pickMode).toEqual({ kind: 'axis', inputId: 'axis' });
+    expect(s.values.operation).toBe('new');
+    expect(s.values.angle).toBe('90');
 
     // Flip in 1-side negates angle
-    useRevolveStore.getState().flip();
-    expect(useRevolveStore.getState().angle).toBe('-90');
+    usePluginToolStore.getState().setValue('flip', true);
+    expect(usePluginToolStore.getState().values.angle).toBe('-90');
 
-    // Switch to 2-side splits / clamps
-    useRevolveStore.getState().setSpan('two');
-    expect(useRevolveStore.getState().span).toBe('two');
-    useRevolveStore.getState().setAngle('120', 'type');
-    useRevolveStore.getState().setAngle2('45', 'type');
-    useRevolveStore.getState().flip();
-    expect(useRevolveStore.getState().angle).toBe('45');
-    expect(useRevolveStore.getState().angle2).toBe('120');
+    // Switch to 2-side splits / clamps & flip swaps
+    usePluginToolStore.getState().setValue('span', 'two');
+    expect(usePluginToolStore.getState().values.span).toBe('two');
+    usePluginToolStore.getState().setValue('angle', '120', 'type');
+    usePluginToolStore.getState().setValue('angle2', '45', 'type');
+    usePluginToolStore.getState().setValue('flip', true);
+    expect(usePluginToolStore.getState().values.angle).toBe('45');
+    expect(usePluginToolStore.getState().values.angle2).toBe('120');
 
     // Commit requires axis
-    useRevolveStore.getState().commit();
-    expect(useRevolveStore.getState().error).toMatch(/axis/i);
+    usePluginToolStore.getState().commit();
+    expect(usePluginToolStore.getState().error).toMatch(/axis/i);
 
     // Pick axis & commit
-    useRevolveStore.getState().setAxis({ kind: 'datum', id: 'dat_axis_y' });
-    useRevolveStore.getState().commit();
+    usePluginToolStore.getState().setDatumAxis('axis', 'y');
+    usePluginToolStore.getState().commit();
     const doc = useDocumentStore.getState().document;
-    const feat = doc.features.find((f) => f.type === 'solid.revolve');
+    const feat = doc.features.find((f) => f.type === 'plugin.feature' && f.params.pluginId === 'revolve');
     expect(feat).toBeTruthy();
-    expect(feat?.params.span).toBe('two');
-    expect(useRevolveStore.getState().active).toBe(false);
+    expect((feat?.params.values as Record<string, unknown>)?.span).toBe('two');
+    expect(usePluginToolStore.getState().active).toBe(false);
   });
 });

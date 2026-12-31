@@ -109,8 +109,8 @@ export function computeAlignTransform(
 
   let qRot = new THREE.Quaternion();
   if (fromAxis && toAxis) {
-    // Match Fusion 360 Align: align `from.axis` to `+to.axis` by default (flush / coplanar),
-    // and clicking Flip inverts 180° to `-to.axis` (opposing).
+    // Match Fusion 360 Align: align `from.axis` to `+to.axis` by default (flush / coplanar,
+    // no surprise 180° flip on Top -> Top), and clicking Flip inverts 180° to `-to.axis` (mated).
     const targetAxis = flip ? toAxis.clone().negate() : toAxis.clone();
     const fallbackPerp = normalizedVec(from.refX);
     qRot = rotationBetweenAxes(fromAxis, targetAxis, fallbackPerp);

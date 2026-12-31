@@ -23,7 +23,6 @@ import type { FeatureNode } from '../core/document/types';
 import { validateFeatureReorder } from '../core/document/edit';
 import { sketchTools, toolFamily, toolForFeature, type OwnedSolid } from '../sketch/registry';
 import '../solid/extrudeTool';
-import '../solid/revolveTool';
 import '../solid/filletTool';
 import '../solid/chamferTool';
 import '../solid/holeTool';

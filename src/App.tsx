@@ -26,8 +26,6 @@ import { PerfLogWindow } from './ui/PerfLogWindow';
 import { KernelBusyIndicator } from './ui/KernelBusyIndicator';
 import { LineToolHud } from './ui/LineToolHud';
 import { ExtrudeHud } from './ui/ExtrudeHud';
-import { RevolveHud } from './ui/RevolveHud';
-import { LoftHud } from './ui/LoftHud';
 import { FilletHud } from './ui/FilletHud';
 import { ChamferHud } from './ui/ChamferHud';
 import { PluginHud } from './plugins/PluginHud';
@@ -36,7 +34,6 @@ import { HoleHud } from './ui/HoleHud';
 import { ThreadHud } from './ui/ThreadHud';
 import { SketchPatternPathHud } from './ui/SketchPatternPathHud';
 import { MoveHud } from './ui/MoveHud';
-import { AlignHud } from './ui/AlignHud';
 import { AppearanceHud } from './ui/AppearanceHud';
 import './ui/appearanceTool';
 import { SectionAnalysisHud } from './ui/SectionAnalysisHud';
@@ -104,14 +101,11 @@ import { sketchById } from './sketch/model';
 import { setActiveLengthUnit } from './core/expressions/units';
 import './solid/extrudeTool';
 import './solid/textFeature';
-import './solid/revolveTool';
-import './solid/loftTool';
 import './solid/filletTool';
 import './solid/chamferTool';
 import './solid/holeTool';
 import './sketch/patternPathTool';
 import './solid/moveTool';
-import './solid/alignTool';
 import './solid/removeFaces';
 import './construction/constructionPlaneTools';
 import './solid/sectionAnalysisTool';
@@ -755,8 +749,6 @@ export const App: React.FC = () => {
       <TextHud />
       <AssetPlaceHud />
       <ExtrudeHud />
-      <RevolveHud />
-      <LoftHud />
       <FilletHud />
       <ChamferHud />
       <PluginHud />
@@ -764,7 +756,6 @@ export const App: React.FC = () => {
       <ThreadHud />
       <SketchPatternPathHud />
       <MoveHud />
-      <AlignHud />
       <AppearanceHud />
       <SectionAnalysisHud />
       <PrintOrientationHud />

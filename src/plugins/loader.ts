@@ -29,6 +29,7 @@ const VALID_INPUT_TYPES = new Set([
   'axis',
   'path',
   'profile',
+  'alignPick',
 ]);
 
 /**
@@ -203,8 +204,11 @@ export function defaultPluginInputValues(def: KernoPluginDef): Record<string, un
       case 'point':
       case 'pointPair':
       case 'path':
-      case 'profile':
+      case 'alignPick':
         out[inp.id] = null;
+        break;
+      case 'profile':
+        out[inp.id] = inp.multiple ? [] : null;
         break;
       case 'axis': {
         const d = inp.defaultDatum;

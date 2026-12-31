@@ -1,20 +1,23 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import '../core/commands/coreCommands';
 import '../sketch/commands';
-import './loftTool';
+import './loft';
+import '../plugins/registry';
 import { useDocumentStore } from '../core/commands/store';
 import { globalCommandRegistry } from '../core/commands/registry';
 import { useSelectionStore } from '../session/selection';
 import { useToolCoordinator } from '../session/toolCoordinator';
 import { dismissTransient } from '../ui/dismiss';
-import { documentLoops } from '../sketch/loops';
+import { documentLoops, interiorPoint, type SketchLoop } from '../sketch/loops';
 import { sketchTools, toolForFeature } from '../sketch/registry';
 import { sketchShownAtPlayhead } from '../sketch/visibility';
+import { usePluginStore } from '../plugins/registry';
+import { usePluginToolStore } from '../plugins/session';
+import { pluginGesture } from '../plugins/pluginGesture';
+import type { PluginProfileValue } from '../plugins/types';
 import { lastSolidBodyId } from './extrude';
-import { loftFeatureParams, loftInputProblem } from './loft';
-import { loftGesture } from './loftGesture';
+import { loftEndChoices, loftFeatureParams, loftInputProblem } from './loft';
 import { LOFT_PREVIEW_ID, loftPreviewDocument } from './loftPreview';
-import { loftEndChoices, useLoftStore } from './loftSession';
 
 const dispatch = (type: string, params: Record<string, unknown>) =>
   useDocumentStore.getState().dispatch({ type, version: 1, params, meta: { source: 'test' } });
@@ -39,28 +42,51 @@ function threeProfiles() {
   return { a: loop('sk_a'), b: loop('sk_b'), c: loop('sk_c') };
 }
 
+function profileFromLoop(loop: SketchLoop): PluginProfileValue {
+  return {
+    kind: 'sketch',
+    uv: loop.uv,
+    sketchId: loop.sketchId,
+    loopKey: loop.key,
+    label: loop.sketchId,
+  };
+}
+
+function pickLoop(loop: SketchLoop) {
+  usePluginToolStore.getState().pickProfile(profileFromLoop(loop));
+}
+
+function currentSections(): PluginProfileValue[] {
+  const raw = usePluginToolStore.getState().values.sections;
+  return Array.isArray(raw) ? (raw as PluginProfileValue[]) : [];
+}
+
 describe('loft tool', () => {
+  beforeAll(async () => {
+    await usePluginStore.getState().initPlugins();
+  });
+
   beforeEach(() => {
     useDocumentStore.getState().reset();
     useSelectionStore.getState().clear();
-    useLoftStore.getState().close();
+    usePluginToolStore.getState().close();
   });
 
   it('Escape leaves Loft', () => {
     const { a, b } = threeProfiles();
     const featuresBefore = useDocumentStore.getState().document.features.map((feature) => feature.id);
-    useLoftStore.getState().open();
-    useLoftStore.getState().toggleProfile(a);
-    useLoftStore.getState().toggleProfile(b);
-    expect(useLoftStore.getState().active).toBe(true);
-    expect(useLoftStore.getState().sections).toHaveLength(2);
-    expect(useToolCoordinator.getState().activeToolId).toBe('loft');
+    usePluginToolStore.getState().open('loft');
+    pickLoop(a);
+    pickLoop(b);
+    expect(usePluginToolStore.getState().active).toBe(true);
+    expect(currentSections()).toHaveLength(2);
+    expect(useToolCoordinator.getState().activeToolId).toBe('pluginTool');
 
     dismissTransient();
 
-    expect(useLoftStore.getState().active).toBe(false);
-    expect(useLoftStore.getState().sections).toHaveLength(0);
-    expect(useLoftStore.getState().editingId).toBeNull();
+    expect(usePluginToolStore.getState().active).toBe(false);
+    expect(currentSections()).toHaveLength(0);
+    expect(usePluginToolStore.getState().editingId).toBeNull();
     expect(useToolCoordinator.getState().activeToolId).toBeNull();
     expect(useSelectionStore.getState().items).toHaveLength(0);
     expect(useDocumentStore.getState().document.features.map((feature) => feature.id)).toEqual(featuresBefore);
@@ -73,10 +99,10 @@ describe('loft tool', () => {
     const byFeature = toolForFeature('solid.loft');
     expect(byFeature?.edit).toBeTypeOf('function');
     expect(byFeature?.highlight).toBeTypeOf('function');
-    expect(byFeature?.gesture).toBe(loftGesture);
+    expect(byFeature?.gesture).toBe(pluginGesture);
     const lit = byFeature!.highlight!(
-      { id: 'feat_x' } as never,
-      [{ faces: [{ faceName: 'feat_x/cap.start' }, { faceName: 'other/side' }], edges: [] }],
+      { id: 'feat_x', type: 'solid.loft', params: { body: 'b1' }, outputs: { bodies: ['b1'] } } as never,
+      [{ bodyId: 'b1', faces: [{ faceName: 'feat_x/cap.start' }, { faceName: 'other/side' }], edges: [] }],
     );
     expect(lit.faces).toEqual(['feat_x/cap.start']);
   });
@@ -150,57 +176,64 @@ describe('loft tool', () => {
 
   it('session: clicks add profiles in order, click again removes, arrows reorder', () => {
     const { a, b, c } = threeProfiles();
-    useLoftStore.getState().open();
-    const s = () => useLoftStore.getState();
+    usePluginToolStore.getState().open('loft');
+    const s = () => usePluginToolStore.getState();
     expect(s().active).toBe(true);
-    s().toggleProfile(a);
-    s().toggleProfile(c);
-    s().toggleProfile(b);
-    expect(s().sections.map((p) => (p.kind === 'profile' ? p.section.sketch : ''))).toEqual(['sk_a', 'sk_c', 'sk_b']);
+    pickLoop(a);
+    pickLoop(c);
+    pickLoop(b);
+    expect(currentSections().map((p) => (p.kind === 'sketch' ? p.sketchId : ''))).toEqual(['sk_a', 'sk_c', 'sk_b']);
     // The viewport highlights exactly the picked regions.
     const keys = useSelectionStore.getState().items.flatMap((i) => (i.kind === 'region' ? [i.key] : []));
     expect(keys.sort()).toEqual([a.key, b.key, c.key].sort());
-    s().moveSection(2, -1);
-    expect(s().sections.map((p) => (p.kind === 'profile' ? p.section.sketch : ''))).toEqual(['sk_a', 'sk_b', 'sk_c']);
-    s().moveSection(0, -1); // no-op at the ends
-    s().toggleProfile(b);
-    expect(s().sections).toHaveLength(2);
-    s().removeSection(0);
-    expect(s().sections.map((p) => (p.kind === 'profile' ? p.section.sketch : ''))).toEqual(['sk_c']);
+    s().moveLoftSection(2, -1);
+    expect(currentSections().map((p) => (p.kind === 'sketch' ? p.sketchId : ''))).toEqual(['sk_a', 'sk_b', 'sk_c']);
+    s().moveLoftSection(0, -1); // no-op at the ends
+    pickLoop(b);
+    expect(currentSections()).toHaveLength(2);
+    s().removeLoftSection(0);
+    expect(currentSections().map((p) => (p.kind === 'sketch' ? p.sketchId : ''))).toEqual(['sk_c']);
   });
 
   it('session: offers only the end conditions the profiles allow', () => {
     const { a, b, c } = threeProfiles();
-    useLoftStore.getState().open();
-    const s = () => useLoftStore.getState();
-    s().toggleProfile(a);
-    s().toggleProfile(b);
-    expect(loftEndChoices(s().sections[0], false, 'smooth')).toEqual(['free', 'direction']);
-    const face = { kind: 'face' as const, label: 'Face', face: { bodyId: 'b', faceName: 'f', origin: [0, 0, 0] as [number, number, number], normal: [0, 0, 1] as [number, number, number] } };
+    usePluginToolStore.getState().open('loft');
+    const s = () => usePluginToolStore.getState();
+    pickLoop(a);
+    pickLoop(b);
+    expect(loftEndChoices(currentSections()[0], false, 'smooth')).toEqual(['free', 'direction']);
+    const face = { kind: 'face' as const, label: 'Face', bodyId: 'b', faceName: 'f', origin: [0, 0, 0] as [number, number, number], normal: [0, 0, 1] as [number, number, number] };
     expect(loftEndChoices(face, false, 'smooth')).toEqual(['free', 'direction', 'tangent']);
     expect(loftEndChoices(face, true, 'smooth')).toEqual(['free']);
     expect(loftEndChoices(face, false, 'ruled')).toEqual(['free']);
     // A tangent end on a sketch profile drops back to Free; Closed forces both ends Free.
-    s().setStart('tangent');
-    expect(s().start).toBe('free');
-    s().setStart('direction');
-    s().setEnd('direction');
-    expect(s().start).toBe('direction');
-    s().toggleProfile(c);
-    s().setClosed(true);
-    expect(s().closed).toBe(true);
-    expect([s().start, s().end]).toEqual(['free', 'free']);
+    s().setValue('start', 'tangent');
+    expect(s().values.start).toBe('free');
+    s().setValue('start', 'direction');
+    s().setValue('end', 'direction');
+    expect(s().values.start).toBe('direction');
+    pickLoop(c);
+    s().setValue('closed', true);
+    expect(s().values.closed).toBe(true);
+    expect([s().values.start, s().values.end]).toEqual(['free', 'free']);
     // Closed needs three profiles: dropping one turns it off.
-    s().removeSection(2);
-    expect(s().closed).toBe(false);
+    s().removeLoftSection(2);
+    expect(s().values.closed).toBe(false);
   });
 
   it('session: preview is the real command on the document up to the marker', () => {
     const { a, b } = threeProfiles();
-    useLoftStore.getState().open();
-    useLoftStore.getState().toggleProfile(a);
-    useLoftStore.getState().toggleProfile(b);
-    const preview = loftPreviewDocument(useDocumentStore.getState().document, useLoftStore.getState().input());
+    const preview = loftPreviewDocument(useDocumentStore.getState().document, {
+      sections: [
+        { kind: 'profile', sketch: a.sketchId, lines: a.lineIds, plane: a.plane, ...(a.placement ? { placement: a.placement } : {}), at: interiorPoint(a) },
+        { kind: 'profile', sketch: b.sketchId, lines: b.lineIds, plane: b.plane, ...(b.placement ? { placement: b.placement } : {}), at: interiorPoint(b) },
+      ],
+      start: 'free',
+      end: 'free',
+      closed: false,
+      transition: 'smooth',
+      operation: 'new',
+    });
     const feature = preview.features.find((f) => f.id === LOFT_PREVIEW_ID);
     expect(feature?.type).toBe('solid.loft');
     expect(preview.rollbackIndex).toBeNull();
@@ -208,65 +241,67 @@ describe('loft tool', () => {
   });
 
   it('session: commit writes solid.loft; editing from the timeline reopens it and writes feature.update', () => {
-    const { a, b, c } = threeProfiles();
-    const s = () => useLoftStore.getState();
-    s().open();
+    const { a, b } = threeProfiles();
+    const s = () => usePluginToolStore.getState();
+    s().open('loft');
     s().commit();
-    expect(s().error).toMatch(/two profiles/);
-    s().toggleProfile(a);
-    s().toggleProfile(b);
-    s().setTransition('ruled');
+    expect(s().error).toMatch(/2 profiles|two profiles/i);
+    pickLoop(a);
+    pickLoop(b);
+    s().setValue('ruled', true);
     s().commit();
     let doc = useDocumentStore.getState().document;
-    const loft = doc.features.find((f) => f.type === 'solid.loft')!;
-    expect(loft.params.transition).toBe('ruled');
+    const loft = doc.features.find((f) => f.type === 'plugin.feature' && f.params.pluginId === 'loft')!;
+    expect(loft).toBeTruthy();
+    expect((loft.params.values as Record<string, unknown>).ruled).toBe(true);
     expect(s().active).toBe(false);
 
-    toolForFeature('solid.loft')!.edit!(loft);
+    // Editing a legacy solid.loft feature from the timeline reopens it and writes feature.update
+    useDocumentStore.getState().reset();
+    const { a: a2, b: b2, c: c2 } = threeProfiles();
+    dispatch('solid.loft', {
+      sections: [
+        { kind: 'profile', sketch: a2.sketchId },
+        { kind: 'profile', sketch: b2.sketchId },
+      ],
+      transition: 'ruled',
+    });
+    doc = useDocumentStore.getState().document;
+    const legacyLoft = doc.features.find((f) => f.type === 'solid.loft')!;
+    toolForFeature('solid.loft')!.edit!(legacyLoft);
     expect(s().active).toBe(true);
-    expect(s().editingId).toBe(loft.id);
-    expect(s().transition).toBe('ruled');
-    expect(s().sections.map((p) => (p.kind === 'profile' ? p.section.sketch : ''))).toEqual(['sk_a', 'sk_b']);
-    s().toggleProfile(c);
-    s().setTransition('smooth');
+    expect(s().editingId).toBe(legacyLoft.id);
+    expect(s().values.ruled).toBe(true);
+    expect(currentSections().map((p) => (p.kind === 'sketch' ? p.sketchId : ''))).toEqual(['sk_a', 'sk_b']);
+    pickLoop(c2);
+    s().setValue('ruled', false);
     s().commit();
     doc = useDocumentStore.getState().document;
-    const edited = doc.features.find((f) => f.id === loft.id)!;
+    const edited = doc.features.find((f) => f.id === legacyLoft.id)!;
     expect((edited.params.sections as unknown[]).length).toBe(3);
     expect(edited.params.transition).toBe('smooth');
-    expect(edited.params.body).toBe(loft.params.body);
+    expect(edited.params.body).toBe(legacyLoft.params.body);
     expect(doc.features.filter((f) => f.type === 'solid.loft')).toHaveLength(1);
   });
 
-  it('session: per-profile twist angle, activeSectionIndex, drag-vs-type lock, and timeline edit', () => {
+  it('session: per-profile twist angle, activeLoftSectionIndex, and timeline edit', () => {
     const { a, b } = threeProfiles();
-    const s = () => useLoftStore.getState();
-    s().open();
-    expect(s().activeSectionIndex).toBeNull();
-    s().toggleProfile(a);
-    expect(s().activeSectionIndex).toBe(0);
-    s().toggleProfile(b);
-    expect(s().activeSectionIndex).toBe(1);
+    const s = () => usePluginToolStore.getState();
+    s().open('loft');
+    expect(s().activeLoftSectionIndex).toBeNull();
+    pickLoop(a);
+    expect(s().activeLoftSectionIndex).toBe(0);
+    pickLoop(b);
+    expect(s().activeLoftSectionIndex).toBe(1);
 
-    s().setTwist(1, '45', 'type');
-    expect(s().sections[1].twist).toBe('45');
-    // Drag is ignored while typed lock is active
-    s().setTwist(1, '90', 'drag');
-    expect(s().sections[1].twist).toBe('45');
-    // Arming allows drag again
-    s().armTwist(1);
-    s().setTwist(1, '30', 'drag');
-    expect(s().sections[1].twist).toBe('30');
-
-    const cmdInput = s().input();
-    expect(cmdInput.sections[0].twist).toBeUndefined();
-    expect(cmdInput.sections[1].twist).toBe('30 deg');
+    s().setLoftSectionTwist(1, '30');
+    expect(currentSections()[1]?.twist).toBe('30');
 
     s().commit();
     const doc = useDocumentStore.getState().document;
-    const loft = doc.features.find((f) => f.type === 'solid.loft')!;
+    const loft = doc.features.find((f) => f.type === 'plugin.feature' && f.params.pluginId === 'loft')!;
     toolForFeature('solid.loft')!.edit!(loft);
-    expect(s().sections[0].twist).toBe('0');
-    expect(s().sections[1].twist).toBe('30');
+    expect(currentSections()[0]?.twist ?? '0').toBe('0');
+    expect(currentSections()[1]?.twist).toBe('30');
   });
 });

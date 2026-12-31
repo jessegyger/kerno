@@ -5,12 +5,20 @@
  * typed parameter schema, and pure `build(inputs, api)` geometry builder.
  */
 import type { TopoRef } from '../core/naming/topoRef';
+import type { AlignPick } from '../solid/alignMath';
 import type { PipePathSpec } from '../solid/pipe';
 import type { SweepProfileSpec } from '../solid/sweep';
 
+export type PluginAlignPickValue = AlignPick;
+
 export type PluginVec3 = [number, number, number];
 export type PluginPathValue = PipePathSpec;
-export type PluginProfileValue = SweepProfileSpec;
+export type PluginProfileValue = SweepProfileSpec & {
+  /** Optional twist angle string in degrees (used by Loft sections). */
+  twist?: string;
+  /** Optional pickToken for face profiles so unnamed faces match uniquely. */
+  pickToken?: string;
+};
 
 export interface PluginVisibleWhen {
   inputId?: string;
@@ -373,7 +381,19 @@ export interface PluginProfileInputDef {
   id: string;
   label: string;
   type: 'profile';
+  /** Allow selecting multiple coplanar sketch profiles (e.g. Revolve, Loft). */
+  multiple?: boolean;
   optional?: boolean;
+  visibleWhen?: PluginVisibleWhen;
+  description?: string;
+}
+
+export interface PluginAlignPickInputDef {
+  id: string;
+  label: string;
+  type: 'alignPick';
+  optional?: boolean;
+  section?: string;
   visibleWhen?: PluginVisibleWhen;
   description?: string;
 }
@@ -396,7 +416,8 @@ export type PluginInputDef =
   | PluginPointPairInputDef
   | PluginAxisInputDef
   | PluginPathInputDef
-  | PluginProfileInputDef;
+  | PluginProfileInputDef
+  | PluginAlignPickInputDef;
 
 export interface PluginShapeHandle {
   readonly __pluginShape: true;
@@ -716,6 +737,39 @@ export interface PluginBuildApi {
       taperAngle?: number;
       operation?: PluginBooleanOp;
       targetBodyId?: string;
+    },
+  ): PluginBuildOutput;
+  /** Revolve one or more closed sketch profiles or a planar face around a 3D axis. */
+  revolve(
+    profiles: PluginProfileValue | readonly PluginProfileValue[] | null | undefined,
+    axis: PluginAxisValue | null | undefined,
+    options?: {
+      span?: 'one' | 'two';
+      angle?: number;
+      angle2?: number;
+      operation?: 'join' | 'cut' | 'intersect' | 'new';
+      targetBodyId?: string;
+    },
+  ): PluginBuildOutput;
+  /** Blend smoothly (or ruled) across two or more ordered sketch profiles or planar faces. */
+  loft(
+    sections: readonly PluginProfileValue[] | null | undefined,
+    options?: {
+      start?: 'free' | 'direction' | 'tangent';
+      end?: 'free' | 'direction' | 'tangent';
+      closed?: boolean;
+      transition?: 'smooth' | 'ruled';
+      operation?: 'join' | 'cut' | 'intersect' | 'new';
+      targetBodyId?: string;
+    },
+  ): PluginBuildOutput;
+  /** Align a solid body rigidly from a picked face/cylinder/edge/vertex onto a target pick. */
+  align(
+    from: PluginAlignPickValue | null | undefined,
+    to: PluginAlignPickValue | null | undefined,
+    options?: {
+      flip?: boolean;
+      angleDeg?: number;
     },
   ): PluginBuildOutput;
   /** Active design Print Profile info (or `null` if none assigned). */

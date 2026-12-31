@@ -85,42 +85,56 @@ export function createAngleGizmo(): AngleGizmoHandle {
 
   const ringStrokeMat = new THREE.MeshBasicMaterial({
     color: RING_STROKE,
+    transparent: true,
+    opacity: 1,
     depthTest: false,
     depthWrite: false,
     toneMapped: false,
   });
   const idleFillMat = new THREE.MeshBasicMaterial({
     color: RING_IDLE,
+    transparent: true,
+    opacity: 1,
     depthTest: false,
     depthWrite: false,
     toneMapped: false,
   });
   const activeFillMat = new THREE.MeshBasicMaterial({
     color: RING_ACTIVE,
+    transparent: true,
+    opacity: 1,
     depthTest: false,
     depthWrite: false,
     toneMapped: false,
   });
   const tickFillMat = new THREE.MeshBasicMaterial({
     color: TICK_COLOR,
+    transparent: true,
+    opacity: 1,
     depthTest: false,
     depthWrite: false,
     toneMapped: false,
   });
   const beadRimMat = new THREE.MeshBasicMaterial({
     color: CAD_ARROW_STROKE,
+    transparent: true,
+    opacity: 1,
     depthTest: false,
     depthWrite: false,
     toneMapped: false,
   });
   const beadFillMat = new THREE.MeshBasicMaterial({
     color: CAD_ARROW_FILL,
+    transparent: true,
+    opacity: 1,
     depthTest: false,
     depthWrite: false,
     toneMapped: false,
   });
   const bead2FillMat = new THREE.MeshBasicMaterial({
     color: '#fbbf24',
+    transparent: true,
+    opacity: 1,
     depthTest: false,
     depthWrite: false,
     toneMapped: false,

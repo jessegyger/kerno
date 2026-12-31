@@ -21,6 +21,9 @@ import { BUILTIN_MIRROR_PLUGIN_ID, BUILTIN_MIRROR_PLUGIN_SOURCE } from './builti
 import { BUILTIN_PATTERN_RECT_PLUGIN_ID, BUILTIN_PATTERN_RECT_PLUGIN_SOURCE } from './builtins/patternRectPlugin';
 import { BUILTIN_PATTERN_CIRC_PLUGIN_ID, BUILTIN_PATTERN_CIRC_PLUGIN_SOURCE } from './builtins/patternCircPlugin';
 import { BUILTIN_PATTERN_PATH_PLUGIN_ID, BUILTIN_PATTERN_PATH_PLUGIN_SOURCE } from './builtins/patternPathPlugin';
+import { BUILTIN_REVOLVE_PLUGIN_ID, BUILTIN_REVOLVE_PLUGIN_SOURCE } from './builtins/revolvePlugin';
+import { BUILTIN_LOFT_PLUGIN_ID, BUILTIN_LOFT_PLUGIN_SOURCE } from './builtins/loftPlugin';
+import { BUILTIN_ALIGN_PLUGIN_ID, BUILTIN_ALIGN_PLUGIN_SOURCE } from './builtins/alignPlugin';
 import { BUILTIN_PIPE_PLUGIN_ID, BUILTIN_PIPE_PLUGIN_SOURCE } from './builtins/pipePlugin';
 import { BUILTIN_SCALE_PLUGIN_ID, BUILTIN_SCALE_PLUGIN_SOURCE } from './builtins/scalePlugin';
 import { BUILTIN_SHELL_PLUGIN_ID, BUILTIN_SHELL_PLUGIN_SOURCE } from './builtins/shellPlugin';
@@ -259,6 +262,9 @@ const BUILTIN_PRIMITIVE_IDS = new Set([
   BUILTIN_PATTERN_RECT_PLUGIN_ID,
   BUILTIN_PATTERN_CIRC_PLUGIN_ID,
   BUILTIN_PATTERN_PATH_PLUGIN_ID,
+  BUILTIN_REVOLVE_PLUGIN_ID,
+  BUILTIN_LOFT_PLUGIN_ID,
+  BUILTIN_ALIGN_PLUGIN_ID,
   BUILTIN_PIPE_PLUGIN_ID,
   BUILTIN_SCALE_PLUGIN_ID,
   BUILTIN_SHELL_PLUGIN_ID,
@@ -390,6 +396,27 @@ export function defaultIconSvgForPlugin(pluginId: string): string {
   <rect x="10.8" y="1.6" width="3.4" height="3.0" rx="0.6" fill="currentColor" fill-opacity="0.25" stroke="currentColor" stroke-width="1.2"/>
 </svg>`;
   }
+  if (pluginId === BUILTIN_REVOLVE_PLUGIN_ID) {
+    return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+  <path d="M8 2.2v11.6" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2 1.6"/>
+  <path d="M11.8 4.4c1.6.7 2.5 1.8 2.5 3.1 0 2.1-2.8 3.8-6.3 3.8s-6.3-1.7-6.3-3.8c0-1.3 1-2.4 2.5-3.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+  <path d="M10.4 3.4 12.1 4.4 10.6 5.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`;
+  }
+  if (pluginId === BUILTIN_LOFT_PLUGIN_ID) {
+    return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+  <rect x="2.2" y="10.6" width="11.6" height="3.2" rx="0.6" stroke="currentColor" stroke-width="1.2"/>
+  <ellipse cx="8" cy="3.4" rx="2.6" ry="1.2" stroke="currentColor" stroke-width="1.2"/>
+  <path d="M2.2 10.6 C3.2 7.4 5 5.2 5.4 3.4 M13.8 10.6 C12.8 7.4 11 5.2 10.6 3.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+</svg>`;
+  }
+  if (pluginId === BUILTIN_ALIGN_PLUGIN_ID) {
+    return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+  <line x1="2" y1="2.5" x2="2" y2="13.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+  <rect x="4.5" y="3.5" width="9" height="3.5" rx="0.8" fill="none" stroke="currentColor" stroke-width="1.2"/>
+  <rect x="4.5" y="9" width="6" height="3.5" rx="0.8" fill="none" stroke="currentColor" stroke-width="1.2"/>
+</svg>`;
+  }
   return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
   <path d="M8 2 13.5 5.1v5.8L8 14 2.5 10.9V5.1L8 2Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
   <path d="M2.5 5.1 8 8.2l5.5-3.1M8 8.2V14" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"/>
@@ -418,6 +445,9 @@ export function iconForPlugin(pluginId: string, iconSvg?: string): React.ReactEl
     pluginId === BUILTIN_PATTERN_RECT_PLUGIN_ID ||
     pluginId === BUILTIN_PATTERN_CIRC_PLUGIN_ID ||
     pluginId === BUILTIN_PATTERN_PATH_PLUGIN_ID ||
+    pluginId === BUILTIN_REVOLVE_PLUGIN_ID ||
+    pluginId === BUILTIN_LOFT_PLUGIN_ID ||
+    pluginId === BUILTIN_ALIGN_PLUGIN_ID ||
     pluginId === BUILTIN_SWEEP_PLUGIN_ID
   ) {
     return React.createElement('span', {
@@ -438,6 +468,9 @@ const DEFAULT_BUILTIN_SOURCES: Record<string, string> = {
   [BUILTIN_PATTERN_RECT_PLUGIN_ID]: BUILTIN_PATTERN_RECT_PLUGIN_SOURCE,
   [BUILTIN_PATTERN_CIRC_PLUGIN_ID]: BUILTIN_PATTERN_CIRC_PLUGIN_SOURCE,
   [BUILTIN_PATTERN_PATH_PLUGIN_ID]: BUILTIN_PATTERN_PATH_PLUGIN_SOURCE,
+  [BUILTIN_REVOLVE_PLUGIN_ID]: BUILTIN_REVOLVE_PLUGIN_SOURCE,
+  [BUILTIN_LOFT_PLUGIN_ID]: BUILTIN_LOFT_PLUGIN_SOURCE,
+  [BUILTIN_ALIGN_PLUGIN_ID]: BUILTIN_ALIGN_PLUGIN_SOURCE,
   [BUILTIN_PIPE_PLUGIN_ID]: BUILTIN_PIPE_PLUGIN_SOURCE,
   [BUILTIN_SCALE_PLUGIN_ID]: BUILTIN_SCALE_PLUGIN_SOURCE,
   [BUILTIN_SHELL_PLUGIN_ID]: BUILTIN_SHELL_PLUGIN_SOURCE,
@@ -462,6 +495,9 @@ function featureTypeForPlugin(pluginId: string): string {
   if (pluginId === BUILTIN_PATTERN_RECT_PLUGIN_ID) return 'solid.patternRect';
   if (pluginId === BUILTIN_PATTERN_CIRC_PLUGIN_ID) return 'solid.patternCirc';
   if (pluginId === BUILTIN_PATTERN_PATH_PLUGIN_ID) return 'solid.patternPath';
+  if (pluginId === BUILTIN_REVOLVE_PLUGIN_ID) return 'solid.revolve';
+  if (pluginId === BUILTIN_LOFT_PLUGIN_ID) return 'solid.loft';
+  if (pluginId === BUILTIN_ALIGN_PLUGIN_ID) return 'solid.align';
   if (pluginId === BUILTIN_PIPE_PLUGIN_ID) return 'solid.pipe';
   if (pluginId === BUILTIN_SCALE_PLUGIN_ID) return 'solid.scale';
   if (pluginId === BUILTIN_SHELL_PLUGIN_ID) return 'solid.shell';
@@ -483,6 +519,9 @@ function buildDefaultRecords(): StoredPluginRecord[] {
     { source: BUILTIN_PATTERN_RECT_PLUGIN_SOURCE, fileName: 'pattern-rect.plugin.js' },
     { source: BUILTIN_PATTERN_CIRC_PLUGIN_SOURCE, fileName: 'pattern-circ.plugin.js' },
     { source: BUILTIN_PATTERN_PATH_PLUGIN_SOURCE, fileName: 'pattern-path.plugin.js' },
+    { source: BUILTIN_REVOLVE_PLUGIN_SOURCE, fileName: 'revolve.plugin.js' },
+    { source: BUILTIN_LOFT_PLUGIN_SOURCE, fileName: 'loft.plugin.js' },
+    { source: BUILTIN_ALIGN_PLUGIN_SOURCE, fileName: 'align.plugin.js' },
     { source: BUILTIN_PIPE_PLUGIN_SOURCE, fileName: 'pipe.plugin.js' },
     { source: BUILTIN_SCALE_PLUGIN_SOURCE, fileName: 'scale.plugin.js' },
     { source: BUILTIN_SHELL_PLUGIN_SOURCE, fileName: 'shell.plugin.js' },
@@ -536,6 +575,7 @@ function syncRegisteredToolsAndWorker(records: readonly StoredPluginRecord[]): v
       registerSketchTool({
         id: tid,
         label: def.name,
+        ...(def.id === BUILTIN_REVOLVE_PLUGIN_ID ? { shortcut: 'V' } : {}),
         section,
         family:
           def.category === 'Solid'

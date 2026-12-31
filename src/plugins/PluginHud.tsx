@@ -6,7 +6,7 @@
  * ▲/▼ numeric steppers, checkboxes, segmented buttons, and drag-to-type 3D arrow binding.
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, FlipHorizontal2 } from 'lucide-react';
+import { ArrowLeftRight, Check, Copy, FlipHorizontal2, RotateCw } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
 import { formatUserLength } from '../core/expressions/units';
 import { pathPolylineLength } from '../kernel/pattern';
@@ -352,6 +352,8 @@ function PluginHudBody({
     (def.category === 'Plugins' && def.livePreview !== false);
   const hudCategory: HudCategory = pluginHudCategory(def);
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const loftTwistRefs = useRef<(HTMLInputElement | null)[]>([]);
+  const activeLoftSectionIndex = usePluginToolStore((s) => s.activeLoftSectionIndex);
   const [hotField, setHotField] = useState<string | null>(null);
   const previewSolids = useKernelStore((s) => s.previewSolids);
   const solids = useKernelStore((s) => s.solids);
@@ -363,8 +365,8 @@ function PluginHudBody({
     const scene = tryBuildFastPluginPreview(def, values, doc);
     if (scene) {
       const p = scene.primitive;
-      if (p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview') {
-        if (p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview') return null;
+      if (p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview' || p.kind === 'revolve-preview' || p.kind === 'align-transform') {
+        if (p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview' || p.kind === 'revolve-preview' || p.kind === 'align-transform') return null;
         const baseSolid = solids.find((s) => s.bodyId === p.bodyId);
         if (!baseSolid) return null;
         const bodyCtx = resolveToolPrintContext(doc, p.bodyId) ?? ctx;
@@ -492,12 +494,21 @@ function PluginHudBody({
         (def.id === 'pattern-rect' && (inp.id === 'distance1' || inp.id === 'distance2' || inp.id === 'distance3')) ||
         (def.id === 'pattern-circ' && inp.id === 'angle') ||
         (def.id === 'pattern-path' && inp.id === 'distance') ||
-        (def.id === 'sweep' && inp.id === 'distance')
+        (def.id === 'sweep' && inp.id === 'distance') ||
+        (def.id === 'revolve' && (inp.id === 'angle' || inp.id === 'angle2'))
       ) {
         unsubs.push(
           bindDraggedInput(`plugin-${inp.id}`, () => inputRefs.current[inp.id] ?? null),
         );
       }
+    }
+    if (def.id === 'loft') {
+      unsubs.push(
+        bindDraggedInput('plugin-loft-twist', () => {
+          const idx = usePluginToolStore.getState().activeLoftSectionIndex;
+          return idx !== null ? (loftTwistRefs.current[idx] ?? null) : null;
+        }),
+      );
     }
     return () => {
       for (const u of unsubs) u();
@@ -523,7 +534,7 @@ function PluginHudBody({
   const placementInputs = def.inputs.filter(
     (i) =>
       !hasExplicitSection(i) &&
-      (i.type === 'plane' || i.type === 'point' || i.type === 'pointPair' || i.type === 'axis' || i.type === 'path' || i.type === 'profile' || i.type === 'faces' || i.type === 'edges' || i.type === 'body' || i.type === 'bodies' || i.type === 'features') &&
+      (i.type === 'plane' || i.type === 'point' || i.type === 'pointPair' || i.type === 'axis' || i.type === 'path' || i.type === 'profile' || i.type === 'alignPick' || i.type === 'faces' || i.type === 'edges' || i.type === 'body' || i.type === 'bodies' || i.type === 'features') &&
       isInputVisible(i),
   );
   const explicitSectionInputs = def.inputs.filter(
@@ -549,6 +560,7 @@ function PluginHudBody({
       i.type !== 'axis' &&
       i.type !== 'path' &&
       i.type !== 'profile' &&
+      i.type !== 'alignPick' &&
       i.type !== 'faces' &&
       i.type !== 'edges' &&
       i.type !== 'body' &&
@@ -583,6 +595,7 @@ function PluginHudBody({
     if ('optional' in i && i.optional) return true;
     const v = values[i.id];
     if (i.type === 'faces' || i.type === 'edges' || i.type === 'bodies' || i.type === 'features') return Array.isArray(v) && v.length > 0;
+    if (i.type === 'profile' && i.multiple) return Array.isArray(v) && v.length >= (def.id === 'loft' ? 2 : 1);
     if (i.type === 'plane' && Array.isArray(v)) return v.length > 0;
     return Boolean(v);
   });
@@ -1132,10 +1145,12 @@ function PluginHudBody({
       case 'boolean': {
         const checked = Boolean(values[inp.id] ?? inp.default);
         const isPathFlip = def.id === 'pattern-path' && inp.id === 'flip';
+        const isRevolveFlip = def.id === 'revolve' && inp.id === 'flip';
         const isCompactToggle =
           (def.id === 'pattern-circ' && inp.id === 'flip') ||
           (def.id === 'pattern-rect' && inp.id === 'showAxis3') ||
-          isPathFlip;
+          isPathFlip ||
+          isRevolveFlip;
         const btnLabel =
           def.id === 'pattern-circ' && inp.id === 'flip'
             ? (checked ? 'CW' : 'CCW')
@@ -1144,11 +1159,11 @@ function PluginHudBody({
               : inp.label;
         if (inp.presentation === 'button') {
           const inlineCompact = !isVertical || isCompactToggle;
-          return (
+          const flipBtn = (
             <button
               key={inp.id}
               type="button"
-              aria-pressed={checked}
+              aria-pressed={isRevolveFlip ? undefined : checked}
               aria-label={inp.label}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setValue(inp.id, !checked)}
@@ -1159,9 +1174,13 @@ function PluginHudBody({
                     : 'Add 3rd axis (3D grid)'
                   : isPathFlip
                     ? 'Reverse path direction'
-                    : inp.description
+                    : isRevolveFlip
+                      ? values.span === 'two'
+                        ? 'Swap angles'
+                        : 'Flip direction'
+                      : inp.description
               }
-              style={adaptiveModeBtnStyle(hudCategory, checked, layout, {
+              style={adaptiveModeBtnStyle(hudCategory, isRevolveFlip ? false : checked, layout, {
                 height: 26,
                 ...(def.id === 'pattern-rect' && inp.id === 'showAxis3'
                   ? { width: 26, padding: 0, fontSize: 15, fontWeight: 600, flexShrink: 0 }
@@ -1174,6 +1193,88 @@ function PluginHudBody({
             >
               {isPathFlip ? <FlipHorizontal2 size={14} /> : btnLabel}
             </button>
+          );
+          if (isRevolveFlip && values.span !== 'two') {
+            const trimmed = String(values.angle ?? '90').trim();
+            const numeric = parseFloat(trimmed);
+            const accent = hudAccent(hudCategory);
+            const presetSize = isVertical ? 28 : 26;
+            return (
+              <React.Fragment key={inp.id}>
+                {flipBtn}
+                {([180, 360] as const).map((preset) => {
+                  const isAct = Number.isFinite(numeric) && Math.abs(Math.abs(numeric) - preset) < 0.01;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      aria-label={`Set angle to ${preset} degrees`}
+                      aria-pressed={isAct}
+                      title={preset === 180 ? 'Half revolve (180°)' : 'Full revolve (360°)'}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        const neg = trimmed.startsWith('-');
+                        setValue('angle', neg ? `-${preset}` : String(preset));
+                      }}
+                      style={{
+                        width: presetSize,
+                        height: presetSize,
+                        boxSizing: 'border-box',
+                        padding: 0,
+                        borderRadius: 6,
+                        border: `1px solid ${isAct ? accent : cssVar('border')}`,
+                        background: isAct ? `color-mix(in srgb, ${accent} 18%, transparent)` : cssVar('section-bg'),
+                        color: isAct ? accent : cssVar('text-muted'),
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {preset === 180 ? (
+                        <svg width={15} height={15} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                          <path
+                            d="M2.5 10.5A5.5 5.5 0 0 1 13.5 10.5Z"
+                            fill="currentColor"
+                            fillOpacity={0.22}
+                            stroke="currentColor"
+                            strokeWidth={1.4}
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      ) : (
+                        <svg width={15} height={15} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                          <circle
+                            cx="8"
+                            cy="8"
+                            r="5.2"
+                            fill="currentColor"
+                            fillOpacity={0.22}
+                            stroke="currentColor"
+                            strokeWidth={1.4}
+                          />
+                        </svg>
+                      )}
+                    </button>
+                  );
+                })}
+              </React.Fragment>
+            );
+          }
+          return flipBtn;
+        }
+        if (def.id === 'loft' && inp.id === 'closed') {
+          const secList = Array.isArray(values.sections) ? values.sections : [];
+          return (
+            <HudCheckbox
+              key={inp.id}
+              checked={checked}
+              disabled={secList.length < 3}
+              onChange={(next) => setValue(inp.id, next)}
+              label={inp.label}
+              title={inp.description}
+            />
           );
         }
         return (
@@ -1343,9 +1444,21 @@ function PluginHudBody({
             if (chunk.items.length === 1 && chunk.items[0]!.type === 'select') {
               const sel = chunk.items[0]!;
               const val = String(values[sel.id] ?? sel.default ?? sel.options[0]?.value ?? '');
+              let opts = sel.options;
+              if (def.id === 'loft' && (sel.id === 'start' || sel.id === 'end')) {
+                const secList = Array.isArray(values.sections) ? (values.sections as PluginProfileValue[]) : [];
+                const endSec = sel.id === 'start' ? secList[0] : secList[secList.length - 1];
+                const isClosedOrRuled = (Boolean(values.closed) && secList.length >= 3) || Boolean(values.ruled);
+                opts = sel.options.filter((o) => {
+                  if (o.value === 'free') return true;
+                  if (isClosedOrRuled) return false;
+                  if (o.value === 'tangent') return endSec?.kind === 'face';
+                  return true;
+                });
+              }
               return (
                 <HudSegmented key={sel.id} ariaLabel={sel.label} connected>
-                  {sel.options.map((o) => (
+                  {opts.map((o) => (
                     <button
                       key={o.value}
                       type="button"
@@ -1751,10 +1864,30 @@ function PluginHudBody({
                   );
                 }
                 if (inp.type === 'profile') {
-                  const profVal = values[inp.id] as PluginProfileValue | null | undefined;
-                  const has = Boolean(profVal);
-                  const isActive = pickMode?.kind === 'profile' && pickMode.inputId === inp.id;
-                  const profText = profVal ? (profVal.label || 'Profile') : `Select ${inp.label}`;
+                  const rawProf = values[inp.id];
+                  const profList = Array.isArray(rawProf)
+                    ? (rawProf as PluginProfileValue[])
+                    : rawProf
+                      ? [rawProf as PluginProfileValue]
+                      : [];
+                  const isLoft = def.id === 'loft';
+                  const has = isLoft ? profList.length >= 2 : profList.length > 0;
+                  const isActive = isLoft ? !has : pickMode?.kind === 'profile' && pickMode.inputId === inp.id;
+                  const profText = isLoft
+                    ? profList.length === 0
+                      ? 'Select 2+ profiles'
+                      : profList.length === 1
+                        ? '1 profile — pick more'
+                        : `${profList.length} profiles`
+                    : has
+                      ? inp.multiple
+                        ? profList.length === 1 && profList[0]!.kind === 'face'
+                          ? 'Face'
+                          : profList.length === 1
+                            ? '1 profile'
+                            : `${profList.length} profiles`
+                        : (profList[0]!.label || 'Profile')
+                      : `Select ${inp.label}`;
                   return (
                     <span
                       key={inp.id}
@@ -1766,6 +1899,7 @@ function PluginHudBody({
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => usePluginToolStore.getState().startPickingProfile(inp.id)}
                         aria-pressed={isActive}
+                        aria-required={!has ? true : undefined}
                         style={hudStepHitStateBtnStyle(hudCategory, isActive, has)}
                       >
                         <HudStepBadge step={idx + 1} active={isActive} done={has} />
@@ -1780,6 +1914,46 @@ function PluginHudBody({
                             e.preventDefault();
                             e.stopPropagation();
                             usePluginToolStore.getState().clearProfile(inp.id);
+                          }}
+                          style={clearStepBtnStyle}
+                        >
+                          ×
+                        </button>
+                      ) : null}
+                    </span>
+                  );
+                }
+                if (inp.type === 'alignPick') {
+                  const pick = values[inp.id] as { label?: string } | null | undefined;
+                  const has = Boolean(pick);
+                  const isActive = pickMode?.kind === 'alignPick' && pickMode.inputId === inp.id;
+                  const labelText = pick?.label || inp.label;
+                  return (
+                    <span
+                      key={inp.id}
+                      data-step-state={has ? 'done' : isActive ? 'active' : 'missing'}
+                      style={hudStepSegmentStateStyle(hudCategory, isActive, has, segBorder, isVertical)}
+                    >
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => usePluginToolStore.getState().startPickingAlign(inp.id)}
+                        aria-pressed={isActive}
+                        style={hudStepHitStateBtnStyle(hudCategory, isActive, has)}
+                        title={inp.description || inp.label}
+                      >
+                        <HudStepBadge step={idx + 1} active={isActive} done={has} />
+                        <span style={hudStepTextStyle}>{labelText}</span>
+                      </button>
+                      {has ? (
+                        <button
+                          type="button"
+                          aria-label={`Clear ${inp.label}`}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            usePluginToolStore.getState().clearAlignPick(inp.id);
                           }}
                           style={clearStepBtnStyle}
                         >
@@ -2006,9 +2180,263 @@ function PluginHudBody({
         </HudSection>
       ) : null}
 
+      {def.id === 'loft' && Array.isArray(values.sections) && (values.sections as PluginProfileValue[]).length > 0 ? (
+        <div
+          style={
+            isVertical
+              ? { display: 'flex', flexDirection: 'column', gap: 5 }
+              : { display: 'flex', flexWrap: 'wrap', gap: 6, width: '100%' }
+          }
+        >
+          {(values.sections as PluginProfileValue[]).map((item, idx, arr) => {
+            const isAct = idx === activeLoftSectionIndex;
+            const accent = hudAccent(hudCategory);
+            return (
+              <span
+                key={`${item.kind}-${idx}-${item.loopKey ?? item.faceName ?? idx}`}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  height: 28,
+                  borderRadius: 6,
+                  border: `1px solid ${isAct ? accent : cssVar('border')}`,
+                  background: isAct ? `color-mix(in srgb, ${accent} 12%, transparent)` : cssVar('section-bg'),
+                  fontSize: 12,
+                  whiteSpace: 'nowrap',
+                  width: isVertical ? '100%' : undefined,
+                  justifyContent: isVertical ? 'space-between' : undefined,
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', minWidth: 0, flex: isVertical ? 1 : undefined }}>
+                  <button
+                    type="button"
+                    aria-label={`Move profile ${idx + 1} earlier`}
+                    disabled={idx === 0}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => usePluginToolStore.getState().moveLoftSection(idx, -1)}
+                    style={{ height: '100%', minWidth: 20, padding: '0 4px', border: 'none', background: 'transparent', color: 'inherit', fontSize: 13, cursor: 'pointer', opacity: idx === 0 ? 0.3 : 0.8 }}
+                  >
+                    ‹
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => usePluginToolStore.getState().setActiveLoftSection(idx)}
+                    style={{
+                      height: '100%',
+                      padding: '0 4px',
+                      border: 'none',
+                      background: 'transparent',
+                      color: isAct ? accent : 'inherit',
+                      fontWeight: isAct ? 600 : 500,
+                      fontSize: 12,
+                      cursor: 'pointer',
+                      flex: isVertical ? 1 : undefined,
+                      textAlign: isVertical ? 'left' : 'center',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {idx + 1}. {item.label || 'Profile'}
+                  </button>
+                </span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+                  <label
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      height: 20,
+                      margin: '0 2px',
+                      padding: '0 4px 0 2px',
+                      borderRadius: 4,
+                      border: `1px solid ${hotField === `loft-twist-${idx}` ? accent : cssVar('border')}`,
+                      background: cssVar('input-bg'),
+                    }}
+                  >
+                    <VariableOfferInput
+                      ref={(el) => {
+                        loftTwistRefs.current[idx] = el;
+                      }}
+                      value={item.twist ?? '0'}
+                      placeholder="0"
+                      aria-label={`Profile ${idx + 1} twist angle`}
+                      inputMode="decimal"
+                      autoComplete="off"
+                      spellCheck={false}
+                      onFocus={() => {
+                        usePluginToolStore.getState().setActiveLoftSection(idx);
+                        setHotField(`loft-twist-${idx}`);
+                      }}
+                      onBlur={() => setHotField((cur) => (cur === `loft-twist-${idx}` ? null : cur))}
+                      onChange={(e) => usePluginToolStore.getState().setLoftSectionTwist(idx, e.target.value)}
+                      style={{
+                        width: 36,
+                        height: '100%',
+                        border: 'none',
+                        background: 'transparent',
+                        outline: 'none',
+                        padding: '0 2px',
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        fontSize: 11,
+                        fontWeight: 500,
+                        color: cssVar('text'),
+                        textAlign: 'right',
+                      }}
+                    />
+                    <span style={{ fontSize: 11, color: cssVar('text-muted'), userSelect: 'none' }}>°</span>
+                  </label>
+                  <button
+                    type="button"
+                    aria-label={`Move profile ${idx + 1} later`}
+                    disabled={idx === arr.length - 1}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => usePluginToolStore.getState().moveLoftSection(idx, 1)}
+                    style={{ height: '100%', minWidth: 20, padding: '0 4px', border: 'none', background: 'transparent', color: 'inherit', fontSize: 13, cursor: 'pointer', opacity: idx === arr.length - 1 ? 0.3 : 0.8 }}
+                  >
+                    ›
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Remove profile ${idx + 1}`}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => usePluginToolStore.getState().removeLoftSection(idx)}
+                    style={{ height: '100%', minWidth: 20, padding: '0 4px', border: 'none', background: 'transparent', color: 'inherit', fontSize: 13, cursor: 'pointer' }}
+                  >
+                    ×
+                  </button>
+                </span>
+              </span>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {def.id === 'align' ? (() => {
+        const ready = Boolean(values.from && values.to);
+        const rawAngle = String(values.angle ?? '0');
+        const angleNum = Number.parseFloat(rawAngle) || 0;
+        const isFlip = Boolean(values.flip);
+        const capturePos = values.capturePosition !== false;
+        const stepAlignAngle = (delta: number) => {
+          if (!ready) return;
+          const next = Math.round((angleNum + delta) * 100) / 100;
+          setValue('angle', String(Object.is(next, -0) ? 0 : next));
+        };
+        return (
+          <>
+            <HudField label="Angle">
+              <label
+                style={{
+                  ...adaptiveFieldBoxStyle(hudCategory, hotField === 'angle', layout),
+                  gap: 2,
+                  paddingRight: 3,
+                  opacity: ready ? 1 : 0.5,
+                  ...(isVertical ? { flex: '1 1 0%', minWidth: 72 } : null),
+                }}
+                title="Rotation around the alignment axis"
+              >
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  disabled={!ready}
+                  aria-label="Align angle"
+                  value={rawAngle}
+                  onFocus={() => setHotField('angle')}
+                  onBlur={() => setHotField((cur) => (cur === 'angle' ? null : cur))}
+                  onChange={(e) => setValue('angle', e.target.value)}
+                  style={adaptiveInputStyle(layout, 48, rawAngle)}
+                />
+                <span style={hudUnitStyle}>°</span>
+                <div style={{ display: 'inline-flex', flexDirection: 'column', gap: 1, flexShrink: 0, marginLeft: 2 }}>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    disabled={!ready}
+                    aria-label="Increase angle by 15 degrees"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => stepAlignAngle(15)}
+                    style={stepperBtnStyle}
+                  >
+                    ▲
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    disabled={!ready}
+                    aria-label="Decrease angle by 15 degrees"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => stepAlignAngle(-15)}
+                    style={stepperBtnStyle}
+                  >
+                    ▼
+                  </button>
+                </div>
+              </label>
+            </HudField>
+            <HudSegmented connected ariaLabel="Align orientation">
+              <button
+                type="button"
+                disabled={!ready}
+                aria-pressed={isFlip}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setValue('flip', !isFlip)}
+                style={{
+                  ...adaptiveModeBtnStyle(hudCategory, isFlip, layout),
+                  height: isVertical ? 28 : 26,
+                  padding: '0 8px',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 4,
+                  flex: 1,
+                  opacity: ready ? 1 : 0.45,
+                  cursor: ready ? 'pointer' : 'default',
+                }}
+                title="Flip orientation 180°"
+              >
+                <ArrowLeftRight size={13} />
+                <span>Flip</span>
+              </button>
+              <button
+                type="button"
+                disabled={!ready}
+                aria-pressed={angleNum % 360 !== 0}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => usePluginToolStore.getState().rotateAlign90()}
+                style={{
+                  ...adaptiveModeBtnStyle(hudCategory, angleNum % 360 !== 0, layout),
+                  height: isVertical ? 28 : 26,
+                  padding: '0 8px',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 4,
+                  flex: 1,
+                  opacity: ready ? 1 : 0.45,
+                  cursor: ready ? 'pointer' : 'default',
+                }}
+                title="Rotate +90° around the alignment axis"
+              >
+                <RotateCw size={13} />
+                <span>+90°</span>
+              </button>
+            </HudSegmented>
+            {!usePluginToolStore.getState().editingId ? (
+              <HudCheckbox
+                checked={capturePos}
+                onChange={(checked) => setValue('capturePosition', checked)}
+                label="Capture Position"
+                title="Record as a separate timeline feature (when unchecked, folds into the previous Move/Align on the same body)"
+              />
+            ) : null}
+          </>
+        );
+      })() : null}
+
       {renderExplicitSections(afterPlacementSectionInputs)}
 
-      {(() => {
+      {def.id !== 'align' ? (() => {
         const activeInline = placementComplete ? inlineParamInputs : prePlacementInlineInputs;
         const activeSections = placementComplete ? sectionSelectInputs : prePlacementSectionInputs;
         const firstInlineIdx = activeInline.length > 0 ? def.inputs.indexOf(activeInline[0]!) : Infinity;
@@ -2066,7 +2494,7 @@ function PluginHudBody({
             {afterSections.map(renderSectionSelect)}
           </>
         );
-      })()}
+      })() : null}
 
       {placementComplete && showMeshModeToggle ? (
         <HudSection title="Output">
@@ -2164,7 +2592,13 @@ function PluginHudBody({
                 ...(isPhoneHorizontal ? { height: 26, padding: '0 11px' } : {}),
                 ...(canOk ? {} : { opacity: 0.45, cursor: 'not-allowed' }),
               }}
-              title={canOk ? 'Apply (Enter)' : 'Complete placement steps first'}
+              title={
+                canOk
+                  ? 'Apply (Enter)'
+                  : def.id === 'loft'
+                    ? 'Select at least 2 profiles first'
+                    : 'Complete placement steps first'
+              }
             >
               OK
             </button>

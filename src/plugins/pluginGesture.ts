@@ -30,7 +30,9 @@ import {
   pickPrimitiveTangentCurveOnPlane,
   setPrimitiveSnapIndicator,
 } from '../solid/primitiveSnap';
+import { browserBodyRows } from '../ui/browserBodies';
 import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
+import type { AlignPick } from '../solid/alignMath';
 import { isPlanarFace } from '../viewport/facePullMesh';
 import { arrowUnderPointer, dragDistance, faceFromHit, outlineOnFace, solidFaceUserData } from '../viewport/pointerMath';
 import { loopUnderPointer } from '../viewport/regionPointer';
@@ -77,12 +79,22 @@ interface PluginAngleDrag {
   side: 1 | 2;
   gizmo: AngleGizmoHandle;
   patternCirc?: boolean;
+  revolve?: boolean;
+  loftSectionIndex?: number;
   min: number;
   max: number;
   startAngleDeg: number;
   lastPointerRad: number | null;
   accumRad: number;
   startX: number;
+}
+
+export function isRevolveGizmoDragging(): boolean {
+  return Boolean(angleDrag?.revolve);
+}
+
+export function isLoftGizmoDragging(): boolean {
+  return angleDrag?.loftSectionIndex !== undefined;
 }
 
 export function solidPatternCircWheelDegrees(
@@ -398,10 +410,280 @@ function fallbackPointPairEnd(
   return [hit.x, hit.y, hit.z];
 }
 
+function alignBodyDisplayName(bodyId: string, solids: readonly { bodyId?: string }[]): string {
+  const doc = useDocumentStore.getState().document;
+  const solidIds = solids.filter((s): s is { bodyId: string } => typeof s.bodyId === 'string');
+  const rows = browserBodyRows(doc.bodies, solidIds, solidIds.length > 0 ? 1 : 0, doc.bodyOrder);
+  const row = rows.find((r) => r.id === bodyId);
+  if (row?.name) return row.name;
+  const meta = doc.bodies[bodyId];
+  if (meta?.name && meta.name !== bodyId) return meta.name;
+  return 'Body';
+}
+
+function alignFaceCentroid(positions: Float32Array): Vec3 | null {
+  const count = Math.floor(positions.length / 3);
+  if (count === 0) return null;
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i + 2 < positions.length; i += 3) {
+    const x = positions[i]!, y = positions[i + 1]!, z = positions[i + 2]!;
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  return [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5];
+}
+
+function alignEdgeMidpointAndDir(points: Float32Array): { origin: Vec3; axis?: Vec3 } | null {
+  const count = Math.floor(points.length / 3);
+  if (count < 2) return null;
+  const ax = points[0]!, ay = points[1]!, az = points[2]!;
+  const bx = points[(count - 1) * 3]!, by = points[(count - 1) * 3 + 1]!, bz = points[(count - 1) * 3 + 2]!;
+  const closedLoop = count >= 8 && Math.hypot(bx - ax, by - ay, bz - az) < 0.05;
+  if (closedLoop) {
+    let sx = 0, sy = 0, sz = 0;
+    const n = count - 1;
+    for (let i = 0; i < n; i += 1) {
+      sx += points[i * 3]!;
+      sy += points[i * 3 + 1]!;
+      sz += points[i * 3 + 2]!;
+    }
+    const cx = sx / n, cy = sy / n, cz = sz / n;
+    let nx = 0, ny = 0, nz = 0;
+    for (let i = 0; i < n; i += 1) {
+      const j = (i + 1) % n;
+      const ux = points[i * 3]! - cx, uy = points[i * 3 + 1]! - cy, uz = points[i * 3 + 2]! - cz;
+      const vx = points[j * 3]! - cx, vy = points[j * 3 + 1]! - cy, vz = points[j * 3 + 2]! - cz;
+      nx += uy * vz - uz * vy;
+      ny += uz * vx - ux * vz;
+      nz += ux * vy - uy * vx;
+    }
+    const len = Math.hypot(nx, ny, nz);
+    return {
+      origin: [cx, cy, cz],
+      ...(len > 1e-6 ? { axis: [nx / len, ny / len, nz / len] as Vec3 } : {}),
+    };
+  }
+  const midIdx = Math.floor(count / 2) * 3;
+  const origin: Vec3 =
+    count === 2
+      ? [(ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5]
+      : [points[midIdx]!, points[midIdx + 1]!, points[midIdx + 2]!];
+  const dx = bx - ax, dy = by - ay, dz = bz - az;
+  const len = Math.hypot(dx, dy, dz);
+  return {
+    origin,
+    ...(len > 1e-6 ? { axis: [dx / len, dy / len, dz / len] as Vec3 } : {}),
+  };
+}
+
+function pickAlignEntityUnderPointer(event: ToolPointer, host: ToolGestureHost): AlignPick | null {
+  const s = usePluginToolStore.getState();
+  const fromPick = s.values.from as AlignPick | null | undefined;
+  const ignoreBodyId = s.pickMode?.kind === 'alignPick' && s.pickMode.inputId === 'to' && fromPick ? fromPick.bodyId : null;
+
+  // 1. Corner vertex
+  const vHit = host.vertexAt?.(event) ?? null;
+  if (vHit && vHit.body !== ignoreBodyId) {
+    return {
+      kind: 'vertex',
+      bodyId: vHit.body,
+      label: `Vertex · ${alignBodyDisplayName(vHit.body, host.solids)}`,
+      origin: [vHit.point[0], vHit.point[1], vHit.point[2]],
+    };
+  }
+
+  // 2. Solid edge (straight or circular)
+  const eHit = host.edgeAt?.(event) ?? null;
+  if (eHit && eHit.bodyId !== ignoreBodyId) {
+    const solid = host.solids.find((item) => item.bodyId === eHit.bodyId);
+    const edgeData = solid?.edges?.find((ed) => ed.edgeName === eHit.edgeName);
+    const geom = edgeData ? alignEdgeMidpointAndDir(edgeData.points) : null;
+    const origin = geom?.origin ?? eHit.point;
+    if (origin) {
+      return {
+        kind: 'edge',
+        bodyId: eHit.bodyId,
+        label: `Edge · ${alignBodyDisplayName(eHit.bodyId, host.solids)}`,
+        origin,
+        ...(geom?.axis ? { axis: geom.axis } : {}),
+        edgeName: eHit.edgeName,
+      };
+    }
+  }
+
+  // 3. Solid face (planar or cylindrical)
+  const hits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
+  const faceHit = hits.find((hit) => {
+    if (!hit.object.visible || !solidFaceUserData(hit.object.userData)) return false;
+    const bId = hit.object.userData?.bodyId as string | undefined;
+    return !ignoreBodyId || bId !== ignoreBodyId;
+  });
+  if (faceHit) {
+    const picked = faceFromHit(faceHit);
+    if (picked && (!ignoreBodyId || picked.bodyId !== ignoreBodyId)) {
+      const solid = host.solids.find((item) => item.bodyId === picked.bodyId);
+      const faceObj = solid?.faces.find(
+        (f) =>
+          (picked.pickToken && (f as { pickToken?: string }).pickToken === picked.pickToken) ||
+          (picked.faceName && (f as { faceName?: string }).faceName === picked.faceName),
+      ) as
+        | {
+            positions: Float32Array;
+            geomType?: string;
+            cylinder?: { origin: Vec3; axis: Vec3; radius: number };
+            signature?: { centroid?: Vec3 };
+          }
+        | undefined;
+
+      if (faceObj?.cylinder) {
+        const cylOrig = new THREE.Vector3(...faceObj.cylinder.origin);
+        const cylAxis = new THREE.Vector3(...faceObj.cylinder.axis).normalize();
+        const cPt = alignFaceCentroid(faceObj.positions);
+        const anchor = cPt
+          ? cylOrig.clone().addScaledVector(cylAxis, new THREE.Vector3(...cPt).sub(cylOrig).dot(cylAxis))
+          : cylOrig;
+        return {
+          kind: 'cylinder',
+          bodyId: picked.bodyId,
+          label: `Cylinder · ${alignBodyDisplayName(picked.bodyId, host.solids)}`,
+          origin: [anchor.x, anchor.y, anchor.z],
+          axis: [cylAxis.x, cylAxis.y, cylAxis.z],
+          faceName: picked.faceName,
+          pickToken: picked.pickToken,
+        };
+      }
+
+      const center =
+        faceObj?.signature?.centroid ??
+        (faceObj ? alignFaceCentroid(faceObj.positions) : null) ??
+        picked.origin;
+      const nVec = new THREE.Vector3(...picked.normal).normalize();
+      const cVec = new THREE.Vector3(...center);
+      const hitVec = new THREE.Vector3(...picked.origin);
+
+      const corners: Vec3[] = [];
+      const midpoints: Vec3[] = [];
+      const seenCorner = new Set<string>();
+      const pushCorner = (p: Vec3) => {
+        const key = `${Math.round(p[0] * 100)},${Math.round(p[1] * 100)},${Math.round(p[2] * 100)}`;
+        if (seenCorner.has(key)) return;
+        seenCorner.add(key);
+        corners.push(p);
+      };
+
+      if (solid?.edges && faceObj) {
+        let minX = Infinity, minY = Infinity, minZ = Infinity;
+        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        for (let i = 0; i + 2 < faceObj.positions.length; i += 3) {
+          const x = faceObj.positions[i]!, y = faceObj.positions[i + 1]!, z = faceObj.positions[i + 2]!;
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+          if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+        }
+        const pad = 0.25;
+        const onFace = (x: number, y: number, z: number): boolean => {
+          if (x < minX - pad || x > maxX + pad || y < minY - pad || y > maxY + pad || z < minZ - pad || z > maxZ + pad) {
+            return false;
+          }
+          const d = (x - cVec.x) * nVec.x + (y - cVec.y) * nVec.y + (z - cVec.z) * nVec.z;
+          return Math.abs(d) <= 0.15;
+        };
+        for (const ed of solid.edges) {
+          const pts = ed.points;
+          const cnt = Math.floor(pts.length / 3);
+          if (cnt < 2) continue;
+          const ax = pts[0]!, ay = pts[1]!, az = pts[2]!;
+          const bx = pts[(cnt - 1) * 3]!, by = pts[(cnt - 1) * 3 + 1]!, bz = pts[(cnt - 1) * 3 + 2]!;
+          const mx = pts[Math.floor(cnt / 2) * 3]!, my = pts[Math.floor(cnt / 2) * 3 + 1]!, mz = pts[Math.floor(cnt / 2) * 3 + 2]!;
+          if (!onFace(ax, ay, az) || !onFace(bx, by, bz) || !onFace(mx, my, mz)) continue;
+          const closed = cnt >= 8 && Math.hypot(bx - ax, by - ay, bz - az) < 0.05;
+          if (!closed) {
+            pushCorner([ax, ay, az]);
+            pushCorner([bx, by, bz]);
+            midpoints.push(
+              cnt === 2 ? [(ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5] : [mx, my, mz],
+            );
+          }
+        }
+      }
+
+      let bestOrigin: Vec3 = center;
+      let bestDist = hitVec.distanceTo(cVec);
+      for (const p of corners) {
+        const d = Math.hypot(p[0] - hitVec.x, p[1] - hitVec.y, p[2] - hitVec.z);
+        if (d < bestDist * 0.85) {
+          bestDist = d;
+          bestOrigin = p;
+        }
+      }
+      for (const p of midpoints) {
+        const d = Math.hypot(p[0] - hitVec.x, p[1] - hitVec.y, p[2] - hitVec.z);
+        if (d < bestDist * 0.85) {
+          bestDist = d;
+          bestOrigin = p;
+        }
+      }
+
+      return {
+        kind: 'face',
+        bodyId: picked.bodyId,
+        label: `Face · ${alignBodyDisplayName(picked.bodyId, host.solids)}`,
+        origin: bestOrigin,
+        axis: picked.normal,
+        faceName: picked.faceName,
+        pickToken: picked.pickToken,
+        ...(corners.length > 0 || midpoints.length > 0 ? { faceSnapPoints: { corners, midpoints } } : {}),
+      };
+    }
+  }
+
+  return null;
+}
+
 export const pluginGesture: ToolGesture = {
   preemptPointerDown: (event: ToolPointer, host: ToolGestureHost) => {
     const state = usePluginToolStore.getState();
     if (!state.active) return false;
+    const def = getActivePluginDef(state);
+
+    // Check Loft 3D twist ring gizmo BEFORE pickMode early return so dragging the twist ball
+    // works while profile picking is active and never falls through to deselect the sketch!
+    if (def?.id === 'loft' && host.loftAngleGizmo && host.dom && !event.shiftKey && state.activeLoftSectionIndex !== null) {
+      const gizmo = host.loftAngleGizmo;
+      const hitPart = gizmo.hitTestBall(
+        event.clientX,
+        event.clientY,
+        host.camera,
+        host.dom,
+        event.pointerType === 'touch' ? 12 : 0,
+      );
+      if (hitPart) {
+        const list = Array.isArray(state.values.sections) ? (state.values.sections as { twist?: string }[]) : [];
+        const sec = list[state.activeLoftSectionIndex];
+        if (sec) {
+          const startAngleDeg = Number.parseFloat(String(sec.twist ?? '0')) || 0;
+          angleDrag = {
+            inputId: 'loft-twist',
+            side: 1,
+            gizmo,
+            loftSectionIndex: state.activeLoftSectionIndex,
+            min: -360,
+            max: 360,
+            startAngleDeg,
+            lastPointerRad: pointerAngleOnRingPlane(host.raycaster.ray, gizmo),
+            accumRad: 0,
+            startX: event.clientX,
+          };
+          gizmo.setHotBall('ball1');
+          host.setCursor('grabbing');
+          grabDragArrow('plugin-loft-twist');
+          return true;
+        }
+      }
+    }
+
     if (
       state.pickMode !== null &&
       state.pickMode.kind !== 'bodies' &&
@@ -413,7 +695,40 @@ export const pluginGesture: ToolGesture = {
     ) {
       return false;
     }
-    const def = getActivePluginDef(state);
+
+    if (def?.id === 'revolve' && host.revolveAngleGizmo && host.dom && !event.shiftKey) {
+      const gizmo = host.revolveAngleGizmo;
+      const hitPart = gizmo.hitTestBall(
+        event.clientX,
+        event.clientY,
+        host.camera,
+        host.dom,
+        event.pointerType === 'touch' ? 12 : 0,
+      );
+      if (hitPart) {
+        const isTwo = state.values.span === 'two';
+        const side: 1 | 2 = isTwo && hitPart === 'ball2' ? 2 : 1;
+        const inputId = side === 2 ? 'angle2' : 'angle';
+        const raw = Number.parseFloat(String(state.values[inputId] ?? (isTwo ? '90' : '360')));
+        const startAngleDeg = Number.isFinite(raw) ? (side === 2 ? Math.max(0, raw) : raw) : (isTwo ? 90 : 360);
+        angleDrag = {
+          inputId,
+          side,
+          gizmo,
+          revolve: true,
+          min: isTwo ? 0 : -360,
+          max: 360,
+          startAngleDeg,
+          lastPointerRad: pointerAngleOnRingPlane(host.raycaster.ray, gizmo),
+          accumRad: 0,
+          startX: event.clientX,
+        };
+        gizmo.setHotBall(side === 2 ? 'ball2' : 'ball1');
+        host.setCursor('grabbing');
+        grabDragArrow(`plugin-${inputId}`);
+        return true;
+      }
+    }
 
     if (
       def?.id === 'pattern-circ' &&
@@ -435,12 +750,16 @@ export const pluginGesture: ToolGesture = {
 
     if (state.pickMode?.kind === 'axis') {
       const hit = hitPatternAxisDetailed(event, host);
-      if (!hit) {
+      if (!hit || (def?.id === 'revolve' && hit.axis.kind === 'face' && !hit.hoveredCylinderFace)) {
         usePluginToolStore.setState({
-          error: 'Pick a linear edge, planar face, cylindrical face, or sketch line as axis.',
+          error:
+            def?.id === 'revolve'
+              ? 'Pick a linear edge, sketch line, cylindrical face, or Origin axis.'
+              : 'Pick a linear edge, planar face, cylindrical face, or sketch line as axis.',
         });
         return true;
       }
+      state.setHoverAxisLine(null);
       const doc = useDocumentStore.getState().document;
       const resolved = resolvePatternAxis3d(doc, hit.axis, parameterContext(doc), 'x');
       let dir: [number, number, number] = [...resolved.direction];
@@ -634,6 +953,68 @@ export const pluginGesture: ToolGesture = {
       }
     }
 
+    if (def?.id === 'loft' && host.loftAngleGizmo && host.dom && !event.shiftKey && state.activeLoftSectionIndex !== null) {
+      const gizmo = host.loftAngleGizmo;
+      const hitPart = gizmo.hitTestBall(event.clientX, event.clientY, host.camera, host.dom);
+      if (hitPart) {
+        const list = Array.isArray(state.values.sections) ? (state.values.sections as { twist?: string }[]) : [];
+        const sec = list[state.activeLoftSectionIndex];
+        if (sec) {
+          const startAngleDeg = Number.parseFloat(String(sec.twist ?? '0')) || 0;
+          angleDrag = {
+            inputId: 'loft-twist',
+            side: 1,
+            gizmo,
+            loftSectionIndex: state.activeLoftSectionIndex,
+            min: -360,
+            max: 360,
+            startAngleDeg,
+            lastPointerRad: pointerAngleOnRingPlane(host.raycaster.ray, gizmo),
+            accumRad: 0,
+            startX: event.clientX,
+          };
+          gizmo.setHotBall('ball1');
+          host.setCursor('grabbing');
+          grabDragArrow('plugin-loft-twist');
+          return true;
+        }
+      }
+    }
+
+    if (def?.id === 'revolve' && host.revolveAngleGizmo && host.dom && !event.shiftKey) {
+      const gizmo = host.revolveAngleGizmo;
+      const hitPart = gizmo.hitTestBall(
+        event.clientX,
+        event.clientY,
+        host.camera,
+        host.dom,
+        event.pointerType === 'touch' ? 12 : 0,
+      );
+      if (hitPart) {
+        const isTwo = state.values.span === 'two';
+        const side: 1 | 2 = isTwo && hitPart === 'ball2' ? 2 : 1;
+        const inputId = side === 2 ? 'angle2' : 'angle';
+        const raw = Number.parseFloat(String(state.values[inputId] ?? (isTwo ? '90' : '360')));
+        const startAngleDeg = Number.isFinite(raw) ? (side === 2 ? Math.max(0, raw) : raw) : (isTwo ? 90 : 360);
+        angleDrag = {
+          inputId,
+          side,
+          gizmo,
+          revolve: true,
+          min: isTwo ? 0 : -360,
+          max: 360,
+          startAngleDeg,
+          lastPointerRad: pointerAngleOnRingPlane(host.raycaster.ray, gizmo),
+          accumRad: 0,
+          startX: event.clientX,
+        };
+        gizmo.setHotBall(side === 2 ? 'ball2' : 'ball1');
+        host.setCursor('grabbing');
+        grabDragArrow(`plugin-${inputId}`);
+        return true;
+      }
+    }
+
     if (
       def?.id === 'pattern-circ' &&
       host.solidPatternCircAngleGizmo &&
@@ -797,7 +1178,13 @@ export const pluginGesture: ToolGesture = {
   preemptPointerMove: (event: ToolPointer, host: ToolGestureHost) => {
     if (angleDrag) {
       const liveGizmo =
-        (angleDrag.patternCirc ? host.solidPatternCircAngleGizmo : host.pluginAngleGizmo) ??
+        (angleDrag.loftSectionIndex !== undefined
+          ? host.loftAngleGizmo
+          : angleDrag.revolve
+            ? host.revolveAngleGizmo
+            : angleDrag.patternCirc
+              ? host.solidPatternCircAngleGizmo
+              : host.pluginAngleGizmo) ??
         angleDrag.gizmo;
       angleDrag.gizmo = liveGizmo;
       const rad = pointerAngleOnRingPlane(host.raycaster.ray, liveGizmo);
@@ -811,6 +1198,50 @@ export const pluginGesture: ToolGesture = {
         deltaDeg = (angleDrag.accumRad * 180) / Math.PI;
       } else {
         deltaDeg = (event.clientX - angleDrag.startX) * 0.4;
+      }
+      if (angleDrag.loftSectionIndex !== undefined) {
+        const raw = Math.max(-360, Math.min(360, angleDrag.startAngleDeg + deltaDeg));
+        const snapped = Math.max(-360, Math.min(360, snapRotationAngle(raw, !event.altKey).angleDeg));
+        const rounded = Math.round(snapped * 100) / 100;
+        requestDragFocus('plugin-loft-twist');
+        liveGizmo.setAngleDeg(rounded);
+        liveGizmo.setHotBall('ball1');
+        usePluginToolStore.getState().setLoftSectionTwist(angleDrag.loftSectionIndex, String(rounded));
+        host.setCursor('grabbing');
+        return true;
+      }
+      if (angleDrag.revolve) {
+        const s = usePluginToolStore.getState();
+        if (s.values.span === 'two') {
+          const otherId = angleDrag.side === 1 ? 'angle2' : 'angle';
+          const otherVal = Math.max(0, Number.parseFloat(String(s.values[otherId] ?? '0')) || 0);
+          const maxAllowed = Math.max(0, 360 - otherVal);
+          const raw = angleDrag.side === 1 ? angleDrag.startAngleDeg + deltaDeg : angleDrag.startAngleDeg - deltaDeg;
+          const clampedRaw = Math.max(0, Math.min(maxAllowed, raw));
+          const snapped = Math.max(0, Math.min(maxAllowed, snapRotationAngle(clampedRaw, !event.altKey).angleDeg));
+          const rounded = Math.round(snapped * 100) / 100;
+          if (angleDrag.side === 2) {
+            requestDragFocus('plugin-angle2');
+            liveGizmo.setSecondAngleDeg(rounded);
+            liveGizmo.setHotBall('ball2');
+            s.setValue('angle2', String(rounded), 'drag');
+          } else {
+            requestDragFocus('plugin-angle');
+            liveGizmo.setAngleDeg(rounded);
+            liveGizmo.setHotBall('ball1');
+            s.setValue('angle', String(rounded), 'drag');
+          }
+        } else {
+          const raw = Math.max(-360, Math.min(360, angleDrag.startAngleDeg + deltaDeg));
+          const snapped = Math.max(-360, Math.min(360, snapRotationAngle(raw, !event.altKey).angleDeg));
+          const rounded = Math.round(snapped * 100) / 100;
+          requestDragFocus('plugin-angle');
+          liveGizmo.setAngleDeg(rounded);
+          liveGizmo.setHotBall('ball1');
+          s.setValue('angle', String(rounded), 'drag');
+        }
+        host.setCursor('grabbing');
+        return true;
       }
       const rawDeg =
         angleDrag.side === 2
@@ -1056,6 +1487,34 @@ export const pluginGesture: ToolGesture = {
       }
     }
 
+    if (def.id === 'loft' && host.loftAngleGizmo && host.dom) {
+      const hitBall = host.loftAngleGizmo.hitTestBall(
+        event.clientX,
+        event.clientY,
+        host.camera,
+        host.dom,
+      );
+      host.loftAngleGizmo.setHotBall(hitBall);
+      if (hitBall) {
+        host.setCursor('grab');
+        return true;
+      }
+    }
+
+    if (def.id === 'revolve' && host.revolveAngleGizmo && host.dom) {
+      const hitBall = host.revolveAngleGizmo.hitTestBall(
+        event.clientX,
+        event.clientY,
+        host.camera,
+        host.dom,
+      );
+      host.revolveAngleGizmo.setHotBall(hitBall);
+      if (hitBall) {
+        host.setCursor('grab');
+        return true;
+      }
+    }
+
     if (
       def.id === 'pattern-circ' &&
       host.solidPatternCircAngleGizmo &&
@@ -1122,28 +1581,52 @@ export const pluginGesture: ToolGesture = {
     if (state.pickMode?.kind === 'axis') {
       clearPrimitiveSnapIndicator();
       const hit = hitPatternAxisDetailed(event, host);
-      if (hit?.hoveredEdge) {
+      const allowPlanarFace = def.id !== 'revolve';
+      if (hit?.hoveredEdge && hit.axis.kind === 'edge') {
         state.setHoverEdge({ body: hit.hoveredEdge.bodyId, name: hit.hoveredEdge.edgeName });
+        state.setHoverAxisLine({
+          kind: 'edge',
+          bodyId: hit.hoveredEdge.bodyId,
+          edgeName: hit.hoveredEdge.edgeName,
+          start: hit.axis.start,
+          end: hit.axis.end,
+        });
+        state.setHoverDatumAxis(null);
+        host.hoverFace?.(null);
+      } else if (hit?.axis.kind === 'sketchLine') {
+        state.setHoverEdge(null);
+        state.setHoverAxisLine({
+          kind: 'sketchLine',
+          sketchId: hit.axis.sketchId,
+          lineId: hit.axis.lineId,
+          start: hit.axis.start,
+          end: hit.axis.end,
+        });
         state.setHoverDatumAxis(null);
         host.hoverFace?.(null);
       } else if (hit?.axis.kind === 'datum') {
         state.setHoverEdge(null);
+        state.setHoverAxisLine(null);
         state.setHoverDatumAxis(hit.axis.axis);
         host.hoverFace?.(null);
       } else if (hit?.hoveredCylinderFace) {
         state.setHoverEdge(null);
+        state.setHoverAxisLine(null);
         state.setHoverDatumAxis(null);
         host.hoverFace?.(hit.hoveredCylinderFace.pickToken ?? hit.hoveredCylinderFace.faceName);
-      } else if (hit?.axis.kind === 'face') {
+      } else if (allowPlanarFace && hit?.axis.kind === 'face') {
         state.setHoverEdge(null);
+        state.setHoverAxisLine(null);
         state.setHoverDatumAxis(null);
         host.hoverFace?.(hit.hoveredFaceToken ?? (hit.axis.faceName || null));
       } else {
         state.setHoverEdge(null);
+        state.setHoverAxisLine(null);
         state.setHoverDatumAxis(null);
         host.hoverFace?.(null);
       }
-      host.setCursor(hit ? 'pointer' : 'default');
+      const validHit = Boolean(hit && (allowPlanarFace || hit.axis.kind !== 'face' || hit.hoveredCylinderFace));
+      host.setCursor(validHit ? 'pointer' : 'default');
       return true;
     }
 
@@ -1400,6 +1883,59 @@ export const pluginGesture: ToolGesture = {
       return true;
     }
 
+    if (state.pickMode?.kind === 'alignPick') {
+      const pick = pickAlignEntityUnderPointer(event, host);
+      state.setHoverAlignPick(pick);
+      if (pick?.kind === 'edge' && pick.edgeName) {
+        host.hoverFace?.(null);
+        useSelectionStore.getState().hoverCurve({ kind: 'edge', bodyId: pick.bodyId, edgeName: pick.edgeName });
+      } else if ((pick?.kind === 'face' || pick?.kind === 'cylinder') && (pick.pickToken || pick.faceName)) {
+        useSelectionStore.getState().hoverCurve(null);
+        host.hoverFace?.(pick.pickToken || pick.faceName || null);
+      } else {
+        useSelectionStore.getState().hoverCurve(null);
+        host.hoverFace?.(null);
+      }
+      host.setCursor(pick ? 'pointer' : 'default');
+      return true;
+    }
+
+    if (state.pickMode?.kind === 'profile') {
+      state.setHoverPath(null);
+      const region = loopUnderPointer(host.raycaster, host.loops);
+      if (region) {
+        host.hoverFace?.(null);
+        useSelectionStore.getState().hoverRegion(region.loop.key);
+        host.setCursor('pointer');
+        return true;
+      }
+      useSelectionStore.getState().hoverRegion(null);
+      const solidHits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
+      const faceHit = solidHits.find((h) => solidFaceUserData(h.object.userData) && isHitPlanarFaceForProfile(h, host)) ?? null;
+      if (faceHit) {
+        const ud = faceHit.object.userData as { pickToken?: string; faceName?: string };
+        host.hoverFace?.(ud.pickToken || ud.faceName || null);
+        host.setCursor('pointer');
+        return true;
+      }
+      host.hoverFace?.(null);
+      host.setCursor('default');
+      return true;
+    }
+
+    if (state.pickMode?.kind === 'path') {
+      useSelectionStore.getState().hoverRegion(null);
+      const picked = pickPipePathUnderPointer(
+        host,
+        def.id === 'pattern-path'
+          ? { chainMode: state.values.tangentChain !== false ? 'tangent' : 'single' }
+          : undefined,
+      );
+      state.setHoverPath(picked);
+      host.setCursor(picked ? 'pointer' : 'default');
+      return Boolean(picked);
+    }
+
     const arrows = host.pluginArrows ?? [];
     if (arrows.length > 0) {
       const hit = arrowUnderPointer(host.raycaster, arrows, host.camera, host.pickHeight);
@@ -1418,38 +1954,6 @@ export const pluginGesture: ToolGesture = {
           return true;
         }
         host.hoverFace?.(null);
-      } else if (state.pickMode?.kind === 'profile') {
-        state.setHoverPath(null);
-        const region = loopUnderPointer(host.raycaster, host.loops);
-        if (region) {
-          host.hoverFace?.(null);
-          useSelectionStore.getState().hoverRegion(region.loop.key);
-          host.setCursor('pointer');
-          return true;
-        }
-        useSelectionStore.getState().hoverRegion(null);
-        const solidHits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
-        const faceHit = solidHits.find((h) => solidFaceUserData(h.object.userData) && isHitPlanarFaceForProfile(h, host)) ?? null;
-        if (faceHit) {
-          const ud = faceHit.object.userData as { pickToken?: string; faceName?: string };
-          host.hoverFace?.(ud.pickToken || ud.faceName || null);
-          host.setCursor('pointer');
-          return true;
-        }
-        host.hoverFace?.(null);
-        host.setCursor('default');
-        return true;
-      } else if (state.pickMode?.kind === 'path') {
-        useSelectionStore.getState().hoverRegion(null);
-        const picked = pickPipePathUnderPointer(
-          host,
-          def.id === 'pattern-path'
-            ? { chainMode: state.values.tangentChain !== false ? 'tangent' : 'single' }
-            : undefined,
-        );
-        state.setHoverPath(picked);
-        host.setCursor(picked ? 'pointer' : 'default');
-        return Boolean(picked);
       }
     }
 
@@ -1819,6 +2323,7 @@ export const pluginGesture: ToolGesture = {
               normal: [...region.loop.placement.normal] as Vec3,
             }
           : datumSweepFrame(region.loop.plane);
+        const modifying = Boolean(event.shiftKey || event.ctrlKey || event.metaKey || event.touchShift);
         state.pickProfile({
           kind: 'sketch',
           sketchId: region.loop.sketchId,
@@ -1827,7 +2332,7 @@ export const pluginGesture: ToolGesture = {
           uv: region.loop.uv,
           holes: region.loop.holes,
           label: 'Sketch Profile',
-        });
+        }, modifying);
         return true;
       }
       const solidHits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
@@ -1848,6 +2353,7 @@ export const pluginGesture: ToolGesture = {
               kind: 'face',
               bodyId: picked.bodyId,
               faceName: picked.faceName,
+              ...(picked.pickToken ? { pickToken: picked.pickToken } : {}),
               ...(ref ? { faceRef: ref } : {}),
               frame: {
                 origin: [...built.origin] as Vec3,
@@ -1874,6 +2380,16 @@ export const pluginGesture: ToolGesture = {
           : undefined,
       );
       if (picked) state.pickPath(picked);
+      return true;
+    }
+
+    if (state.pickMode.kind === 'alignPick') {
+      const pick = pickAlignEntityUnderPointer(event, host);
+      if (pick) {
+        state.pickAlign(pick);
+        host.hoverFace?.(null);
+        useSelectionStore.getState().hoverCurve(null);
+      }
       return true;
     }
 

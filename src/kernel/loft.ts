@@ -228,15 +228,122 @@ export function alignedSections(
   if (sections.some((section) => section.holes > 0)) return sections.map((section) => section.sketch);
   const loops = sections.map((section) => regionFace(section.sketch, 'Profile').wires()[0]);
   const edgesOf = loops.map((wire) => [...wire.edges()]);
+
+  // All-circle / single-curve cases use exact circle/closed-curve splitting
+  const anyMulti = edgesOf.some((e) => e.length > 1);
+  const allSingle = !anyMulti;
   let refIndex = 0;
   edgesOf.forEach((edges, index) => {
     if (edges.length > edgesOf[refIndex].length) refIndex = index;
   });
   const ref = sections[refIndex];
   const refEdges = edgesOf[refIndex];
-  // Directions of the reference corners from its centre. All circles: split each in two.
   let refDirs: Vec3[] = refEdges.map((edge) => sub(vec(edge.start), ref.center));
   if (refEdges.length === 1) refDirs = [refDirs[0], [-refDirs[0][0], -refDirs[0][1], -refDirs[0][2]]];
+
+  if (allSingle) {
+    return sections.map((section, index) => {
+      const edges = edgesOf[index];
+      const twistDeg = section.twistDeg ?? 0;
+      const dirs = refDirs.map((d) => flatten(d, section.normal));
+      if (dirs.some((d) => !d)) return section.sketch;
+      const twistRad = (twistDeg * Math.PI) / 180;
+      const want =
+        Math.abs(twistRad) > 1e-9
+          ? (dirs as Vec3[]).map((d) => rotateAboutNormal(d, section.normal, twistRad))
+          : (dirs as Vec3[]);
+      try {
+        return splitClosedCurve(smlib, edges[0], section.center, section.normal, want, circles) ?? section.sketch;
+      } catch {
+        return section.sketch;
+      }
+    });
+  }
+
+  // Multi-edge + mixed-edge-count alignment:
+  // If any two multi-edge sections have different edge counts OR any section has non-zero twist
+  // OR uneven edge lengths, compute continuous optimal arc-length start offset `s0` for each
+  // section against section 0 and split all multi-edge wires at the merged common arc-length
+  // fraction set `U` so SMLib pairs every edge 1-to-1 with ZERO twist!
+  const SAMPLE_N = 64;
+  const refProfile = buildOrientedWireInfo(edgesOf[0], sections[0].center, sections[0].normal);
+  const refUniform = sampleOrientedWireDirections(refProfile, SAMPLE_N, 0);
+
+  const offsets: number[] = sections.map((section, index) => {
+    const edges = edgesOf[index];
+    const twistDeg = section.twistDeg ?? 0;
+    const twistRad = (twistDeg * Math.PI) / 180;
+    if (edges.length <= 1) return 0;
+    if (index === 0) {
+      if (Math.abs(twistDeg) < 1e-6) return 0;
+      const flatRef = refUniform.map((d) => rotateAboutNormal(d, section.normal, twistRad));
+      return bestContinuousOffset(refProfile, flatRef);
+    }
+    const info = buildOrientedWireInfo(edges, section.center, section.normal);
+    const flatUniform = refUniform.map((d) => flatten(d, section.normal) ?? ([1, 0, 0] as Vec3));
+    const wantUniform =
+      Math.abs(twistRad) > 1e-9
+        ? flatUniform.map((d) => rotateAboutNormal(d, section.normal, twistRad))
+        : flatUniform;
+    return bestContinuousOffset(info, wantUniform);
+  });
+
+  // Check if all sections are multi-edge and need common arc-length splitting
+  const allMulti = edgesOf.every((e) => e.length > 1);
+  if (allMulti) {
+    const infos = sections.map((sec, i) => buildOrientedWireInfo(edgesOf[i], sec.center, sec.normal));
+    const sameCount = edgesOf.every((e) => e.length === edgesOf[0].length);
+    const anyTwist = sections.some((s) => Math.abs(s.twistDeg ?? 0) > 1e-6);
+    // Check if edge length distributions differ significantly (e.g. filleted rect vs hexagon)
+    let unevenDistribution = !sameCount || anyTwist;
+    if (!unevenDistribution) {
+      for (let i = 1; i < infos.length; i += 1) {
+        const shift = bestStart(edgesOf[i], sections[i].center, sections[i].normal, refUniform);
+        const f0 = infos[0].cumFrac;
+        const fi = infos[i].cumFrac;
+        const base = fi[shift];
+        for (let k = 0; k < edgesOf[0].length; k += 1) {
+          const fk = (((fi[(shift + k) % edgesOf[i].length] - base) % 1) + 1) % 1;
+          const diff = Math.min(Math.abs(fk - f0[k]), 1 - Math.abs(fk - f0[k]));
+          if (diff > 0.04) {
+            unevenDistribution = true;
+            break;
+          }
+        }
+        if (unevenDistribution) break;
+      }
+    }
+
+    if (unevenDistribution) {
+      try {
+        // Collect normalized arc-length vertex fractions from all sections (shifted by each section's s0)
+        const rawFracs: number[] = [0];
+        for (let i = 0; i < infos.length; i += 1) {
+          const s0 = offsets[i];
+          for (let k = 0; k < infos[i].edges.length; k += 1) {
+            const f = (((infos[i].cumFrac[k] - s0) % 1) + 1) % 1;
+            if (f > 1e-4 && f < 1 - 1e-4) rawFracs.push(f);
+          }
+        }
+        rawFracs.sort((a, b) => a - b);
+        const merged: number[] = [0];
+        const MIN_GAP = 0.008;
+        for (const f of rawFracs) {
+          if (f - merged[merged.length - 1] >= MIN_GAP && 1 - f >= MIN_GAP) {
+            merged.push(f);
+          }
+        }
+        if (merged.length >= 3) {
+          const rebuilt = infos.map((info, i) => splitWireAtFractions(smlib, info, offsets[i], merged));
+          if (rebuilt.every((w): w is Wire => w !== null)) {
+            return rebuilt;
+          }
+        }
+      } catch {
+        // Fall through to corner-shift fallback
+      }
+    }
+  }
 
   return sections.map((section, index) => {
     const edges = edgesOf[index];
@@ -251,13 +358,111 @@ export function alignedSections(
         : (dirs as Vec3[]);
     try {
       if (edges.length === 1) return splitClosedCurve(smlib, edges[0], section.center, section.normal, want, circles) ?? section.sketch;
-      const shift = bestStart(edges, section.center, section.normal, want, edges.length === want.length);
+      const flatUniform = refUniform.map((d) => flatten(d, section.normal) ?? ([1, 0, 0] as Vec3));
+      const wantUniform =
+        Math.abs(twistRad) > 1e-9
+          ? flatUniform.map((d) => rotateAboutNormal(d, section.normal, twistRad))
+          : flatUniform;
+      const shift = bestStart(edges, section.center, section.normal, wantUniform);
       if (shift === 0) return loops[index];
       return new smlib.Wire([...edges.slice(shift), ...edges.slice(0, shift)]);
     } catch {
       return section.sketch;
     }
   });
+}
+
+interface OrientedWireInfo {
+  edges: Edge[];
+  reversed: boolean[];
+  cumFrac: number[];
+  center: Vec3;
+  normal: Vec3;
+}
+
+function buildOrientedWireInfo(edges: Edge[], center: Vec3, normal: Vec3): OrientedWireInfo {
+  const n = edges.length;
+  const starts = edges.map((e) => vec(e.start));
+  const ends = edges.map((e) => vec(e.end));
+  const reversed: boolean[] = new Array(n).fill(false);
+  if (n >= 2) {
+    const dEE = len(sub(ends[0], starts[1]));
+    const dES = len(sub(ends[0], ends[1]));
+    const dSE = len(sub(starts[0], starts[1]));
+    const dSS = len(sub(starts[0], ends[1]));
+    reversed[0] = Math.min(dSE, dSS) < Math.min(dEE, dES);
+    let prevEnd = reversed[0] ? starts[0] : ends[0];
+    for (let i = 1; i < n; i += 1) {
+      reversed[i] = len(sub(ends[i], prevEnd)) < len(sub(starts[i], prevEnd));
+      prevEnd = reversed[i] ? starts[i] : ends[i];
+    }
+  }
+  const cumLen: number[] = [0];
+  let total = 0;
+  for (let i = 0; i < n; i += 1) {
+    const edgeLen = Math.max(1e-9, edges[i].length || len(sub(ends[i], starts[i])));
+    total += edgeLen;
+    cumLen.push(total);
+  }
+  const cumFrac = cumLen.map((v) => v / total);
+  return { edges, reversed, cumFrac, center, normal };
+}
+
+function pointOnOrientedWire(info: OrientedWireInfo, fracIn: number): Vec3 {
+  const f = ((fracIn % 1) + 1) % 1;
+  const n = info.edges.length;
+  let seg = 0;
+  while (seg + 1 < n && info.cumFrac[seg + 1] < f) seg += 1;
+  const span = info.cumFrac[seg + 1] - info.cumFrac[seg];
+  const local = span > 1e-12 ? Math.max(0, Math.min(1, (f - info.cumFrac[seg]) / span)) : 0;
+  const param = info.reversed[seg] ? 1 - local : local;
+  return vec(info.edges[seg].pointAt(param));
+}
+
+function sampleOrientedWireDirections(info: OrientedWireInfo, count: number, startOffset: number): Vec3[] {
+  const out: Vec3[] = [];
+  for (let k = 0; k < count; k += 1) {
+    const pt = pointOnOrientedWire(info, startOffset + k / count);
+    out.push(flatten(sub(pt, info.center), info.normal) ?? ([1, 0, 0] as Vec3));
+  }
+  return out;
+}
+
+function bestContinuousOffset(info: OrientedWireInfo, wantUniform: Vec3[]): number {
+  const n = wantUniform.length;
+  const dirs = sampleOrientedWireDirections(info, n, 0);
+  let bestShift = 0;
+  let bestScore = Infinity;
+  for (let shift = 0; shift < n; shift += 1) {
+    let score = 0;
+    for (let k = 0; k < n; k += 1) {
+      score += angleBetween(dirs[(k + shift) % n], wantUniform[k]);
+    }
+    if (score < bestScore - 1e-9) {
+      bestScore = score;
+      bestShift = shift;
+    }
+  }
+  return bestShift / n;
+}
+
+function splitWireAtFractions(
+  smlib: typeof import('@classcad/smlibwasm'),
+  info: OrientedWireInfo,
+  startOffset: number,
+  mergedFracs: number[],
+): Wire | null {
+  const m = mergedFracs.length;
+  if (m < 3) return null;
+  const pts: Vec3[] = mergedFracs.map((f) => pointOnOrientedWire(info, startOffset + f));
+  const newEdges: Edge[] = [];
+  for (let k = 0; k < m; k += 1) {
+    const a = pts[k];
+    const b = pts[(k + 1) % m];
+    if (len(sub(b, a)) < 1e-6) return null;
+    newEdges.push(smlib.Line(a, b));
+  }
+  return new smlib.Wire(newEdges);
 }
 
 /** Rotate a vector already perpendicular to `normal` by `rad` around `normal`. */
@@ -279,15 +484,66 @@ function angleBetween(a: Vec3, b: Vec3): number {
   return Math.acos(Math.max(-1, Math.min(1, dot(unit(a), unit(b)))));
 }
 
-/** Which corner the loop should start at. Same count: every corner lines up; else just the first. */
-function bestStart(edges: Edge[], center: Vec3, normal: Vec3, want: Vec3[], all: boolean): number {
-  const corners = edges.map((edge) => flatten(sub(vec(edge.start), center), normal) ?? ([1, 0, 0] as Vec3));
+/**
+ * Sample `count` unit directions from `center` uniformly by arc length around a closed
+ * wire's edge list (handling edges whose underlying curve orientation is reversed).
+ */
+function sampleWireDirections(edges: Edge[], center: Vec3, normal: Vec3, count: number): Vec3[] {
+  const n = edges.length;
+  if (n === 0) return [];
+  // Determine traversal direction of each edge in the loop
+  const starts = edges.map((e) => vec(e.start));
+  const ends = edges.map((e) => vec(e.end));
+  const reversed: boolean[] = new Array(n).fill(false);
+  if (n >= 2) {
+    const dEE = len(sub(ends[0], starts[1]));
+    const dES = len(sub(ends[0], ends[1]));
+    const dSE = len(sub(starts[0], starts[1]));
+    const dSS = len(sub(starts[0], ends[1]));
+    reversed[0] = Math.min(dSE, dSS) < Math.min(dEE, dES);
+    let prevEnd = reversed[0] ? starts[0] : ends[0];
+    for (let i = 1; i < n; i += 1) {
+      reversed[i] = len(sub(ends[i], prevEnd)) < len(sub(starts[i], prevEnd));
+      prevEnd = reversed[i] ? starts[i] : ends[i];
+    }
+  }
+  const cum: number[] = [0];
+  let total = 0;
+  for (let i = 0; i < n; i += 1) {
+    const edgeLen = Math.max(1e-9, edges[i].length || len(sub(ends[i], starts[i])));
+    total += edgeLen;
+    cum.push(total);
+  }
+  const out: Vec3[] = [];
+  let seg = 0;
+  for (let k = 0; k < count; k += 1) {
+    const target = (k / count) * total;
+    while (seg + 1 < n && cum[seg + 1] < target) seg += 1;
+    const segLen = cum[seg + 1] - cum[seg];
+    const frac = segLen > 1e-12 ? Math.max(0, Math.min(1, (target - cum[seg]) / segLen)) : 0;
+    const param = reversed[seg] ? 1 - frac : frac;
+    const pt = vec(edges[seg].pointAt(param));
+    out.push(flatten(sub(pt, center), normal) ?? ([1, 0, 0] as Vec3));
+  }
+  return out;
+}
+
+/**
+ * Which corner the loop should start at: pick the shift whose full-perimeter arc-length
+ * directions best match `wantUniform` (minimizing total twist even when curve counts or
+ * edge lengths differ, e.g. a filleted/chamfered rectangle lofted to a hexagon).
+ */
+function bestStart(edges: Edge[], center: Vec3, normal: Vec3, wantUniform: Vec3[]): number {
+  const sampleCount = wantUniform.length;
   let best = 0;
   let bestScore = Infinity;
-  for (let shift = 0; shift < corners.length; shift += 1) {
+  for (let shift = 0; shift < edges.length; shift += 1) {
+    const rotated = shift === 0 ? edges : [...edges.slice(shift), ...edges.slice(0, shift)];
+    const dirs = sampleWireDirections(rotated, center, normal, sampleCount);
     let score = 0;
-    const count = all ? want.length : 1;
-    for (let k = 0; k < count; k += 1) score += angleBetween(corners[(shift + k) % corners.length], want[k]);
+    for (let k = 0; k < sampleCount; k += 1) {
+      score += angleBetween(dirs[k], wantUniform[k]);
+    }
     if (score < bestScore - 1e-9) {
       bestScore = score;
       best = shift;

@@ -10,10 +10,8 @@ import { useChamferStore } from '../solid/chamferSession';
 import { useExtrudeStore } from '../solid/session';
 import { useFilletStore } from '../solid/filletSession';
 import { useHoleStore } from '../solid/holeSession';
-import { useLoftStore } from '../solid/loftSession';
 import { usePluginToolStore } from '../plugins/session';
 import { useMoveStore } from '../solid/moveSession';
-import { useRevolveStore } from '../solid/revolveSession';
 import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
 import type { ConstructionPlaneBounds } from './planes';
 import { useConstructionPlaneStore } from './constructionPlaneSession';
@@ -246,7 +244,7 @@ function publishResize(host: ToolGestureHost, drag: PlaneResizeDrag): void {
 
 function handleOwnsPointer(event: ToolPointer, host: ToolGestureHost): boolean {
   const cpActive = useConstructionPlaneStore.getState().active;
-  const revActive = useRevolveStore.getState().active;
+  const revActive = usePluginToolStore.getState().active && usePluginToolStore.getState().pluginId === 'revolve';
   const dom = host.pointerTarget ?? host.dom ?? null;
   const height = host.canvasHeight ?? host.pickHeight;
   const hitsCpHandle =
@@ -255,7 +253,8 @@ function handleOwnsPointer(event: ToolPointer, host: ToolGestureHost): boolean {
         Boolean(arrowUnderPointer(host.raycaster, host.constructionArrows ?? [], host.camera, height)) ||
         Boolean(dom && host.constructionAngleGizmo?.hitTest(event.clientX, event.clientY, host.camera, dom)))) ||
     (revActive && Boolean(dom && host.revolveAngleGizmo?.hitTestBall(event.clientX, event.clientY, host.camera, dom))) ||
-    (useLoftStore.getState().active &&
+    (usePluginToolStore.getState().active &&
+      usePluginToolStore.getState().pluginId === 'loft' &&
       Boolean(dom && host.loftAngleGizmo?.hitTestBall(event.clientX, event.clientY, host.camera, dom)));
   return Boolean(hitsCpHandle);
 }
@@ -275,7 +274,7 @@ function preemptPointerDown(event: ToolPointer, host: ToolGestureHost): boolean 
   const local = host.localPoint?.(event);
   if (!local) return false;
   const cpActive = useConstructionPlaneStore.getState().active;
-  const revActive = useRevolveStore.getState().active;
+  const revActive = usePluginToolStore.getState().active && usePluginToolStore.getState().pluginId === 'revolve';
   const onHandle = handleOwnsPointer(event, host);
   const ptHit = !cpActive && !revActive ? (host.sketchPointAt?.(event) ?? null) : null;
   if (ptHit || onHandle) return false;

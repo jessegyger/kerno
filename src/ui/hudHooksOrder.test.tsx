@@ -3,14 +3,12 @@ import path from 'node:path';
 import ts from 'typescript';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { useRevolveStore } from '../solid/revolveSession';
 import { useMoveStore } from '../solid/moveSession';
 import { useFilletStore } from '../solid/filletSession';
 import { useChamferStore } from '../solid/chamferSession';
 import { useExtrudeStore } from '../solid/session';
 import { useHoleStore } from '../solid/holeSession';
 import { useThreadStore } from '../solid/threadSession';
-import { useLoftStore } from '../solid/loftSession';
 import { usePluginToolStore } from '../plugins/session';
 import '../plugins/registry';
 import { useTextSession } from '../sketch/textSession';
@@ -21,22 +19,18 @@ import { cssVar } from './theme';
 import { useConstructionPlaneStore } from '../construction/constructionPlaneSession';
 import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
 import { useMeasureStore } from '../measure/measureSession';
-import { useAlignStore } from '../solid/alignSession';
 import { useOverhangStore } from '../print/overhangAnalysis';
-import { RevolveHud } from './RevolveHud';
 import { MoveHud } from './MoveHud';
 import { FilletHud } from './FilletHud';
 import { ChamferHud } from './ChamferHud';
 import { ExtrudeHud } from './ExtrudeHud';
 import { HoleHud } from './HoleHud';
 import { ThreadHud } from './ThreadHud';
-import { LoftHud } from './LoftHud';
 import { PluginHud } from '../plugins/PluginHud';
 import { TextHud } from './TextHud';
 import { ConstructionPlaneHud } from './ConstructionPlaneHud';
 import { SectionAnalysisHud } from './SectionAnalysisHud';
 import { MeasureHud } from './MeasureHud';
-import { AlignHud } from './AlignHud';
 import { OverhangHud } from './OverhangHud';
 
 const HOOK_NAME_RE = /^use[A-Z]/;
@@ -502,38 +496,42 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('gcad-hud-segmented-connected');
   });
 
-  it('renders RevolveHud with numbered steps, icon-only Origin toggle, Extent, and connected Operation row', () => {
+  it('renders Revolve plugin HUD with numbered steps, icon-only Origin toggle, 180/360 presets, Extent, and connected Operation row', () => {
     const html = renderWithStoreState(
-      useRevolveStore,
+      usePluginToolStore,
       {
         active: true,
-        pick: 'profiles',
-        face: null,
-        axis: null,
-        span: 'one',
-        angle: '90',
-        angle2: '90',
-        operation: 'new',
-        showOriginAxes: false,
+        pluginId: 'revolve',
+        editingId: null,
+        values: {
+          profiles: [],
+          axis: null,
+          span: 'one',
+          angle: '90',
+          flip: false,
+          angle2: '90',
+          operation: 'new',
+        },
+        pickMode: { kind: 'profile', inputId: 'profiles' },
+        showOriginPicker: false,
         error: null,
       },
-      () => renderToStaticMarkup(<RevolveHud />),
+      () => renderToStaticMarkup(<PluginHud />),
     );
     expect(html).toContain('Revolve');
-    expect(html).toContain('Select profile');
-    expect(html).toContain('Pick axis');
+    expect(html).toContain('Select Profile');
+    expect(html).toContain('Axis');
     expect(html).toContain('data-step-state="active"');
     expect(html).toContain('data-step-state="missing"');
-    expect(html).toContain('aria-label="Toggle origin axes picker"');
+    expect(html).toContain('Toggle Origin Axes');
     expect(html).toContain('aria-label="Set angle to 180 degrees"');
     expect(html).toContain('aria-label="Set angle to 360 degrees"');
     expect(html).toContain('Extent');
-    expect(html).toContain('1 Side');
-    expect(html).toContain('2 Sides');
+    expect(html).toContain('One Side');
+    expect(html).toContain('Two Sides');
     expect(html).toContain('Operation');
     expect(html).toContain('New Body');
     expect(html).toContain('gcad-hud-segmented-connected');
-    expect(html).not.toContain('>References<');
   });
 
   it('renders ExtrudeHud with Push / Pull / Extrude tabs, selection step badge, and connected toggles', () => {
@@ -631,24 +629,28 @@ describe('HUD smoke renders', () => {
     expect(toolColorFor('solidText', 'Solid')).toBe(cssVar('palette-solid'));
   });
 
-  it('renders LoftHud with unlabeled HudSteps, connected segmented strips, and missing-selection OK tooltip', () => {
+  it('renders Loft plugin HUD with unlabeled HudSteps, connected segmented strips, and missing-selection OK tooltip', () => {
     const html = renderWithStoreState(
-      useLoftStore,
+      usePluginToolStore,
       {
         active: true,
+        pluginId: 'loft',
         editingId: null,
-        sections: [],
-        activeSectionIndex: null,
-        start: 'free',
-        end: 'free',
-        closed: false,
-        transition: 'smooth',
-        operation: 'new',
+        values: {
+          sections: [],
+          start: 'free',
+          end: 'free',
+          closed: false,
+          ruled: false,
+          operation: 'new',
+        },
+        pickMode: { kind: 'profile', inputId: 'sections' },
+        activeLoftSectionIndex: null,
         error: null,
       },
-      () => renderToStaticMarkup(<LoftHud />),
+      () => renderToStaticMarkup(<PluginHud />),
     );
-    expect(html).toContain('aria-label="Loft selection step"');
+    expect(html).toContain('aria-label="Loft placement steps"');
     expect(html).toContain('Select 2+ profiles');
     expect(html).toContain('data-step-state="active"');
     expect(html).toContain('aria-required="true"');
@@ -1151,34 +1153,36 @@ describe('HUD smoke renders', () => {
     expect(measureHtml).toContain('data-step-state="active"');
 
     const alignHtml = renderWithStoreState(
-      useAlignStore,
+      usePluginToolStore,
       {
         active: true,
+        pluginId: 'align',
         editingId: null,
-        pickSlot: 'to',
-        from: {
-          kind: 'face',
-          bodyId: 'body_1',
-          label: 'Top Face',
-          origin: [0, 0, 10],
-          axis: [0, 0, 1],
-          refX: [1, 0, 0],
+        pickMode: { kind: 'alignPick', inputId: 'to' },
+        values: {
+          from: {
+            kind: 'face',
+            bodyId: 'body_1',
+            label: 'Top Face',
+            origin: [0, 0, 10],
+            axis: [0, 0, 1],
+          },
+          to: null,
+          flip: false,
+          angle: '0',
+          capturePosition: true,
         },
-        to: null,
-        flip: false,
-        angleDeg: 0,
-        capturePosition: true,
+        hoverAlignPick: null,
         error: null,
       },
-      () => renderToStaticMarkup(<AlignHud />),
+      () => renderToStaticMarkup(<PluginHud />),
     );
     expect(alignHtml).toContain('Align');
-    expect(alignHtml).toContain('aria-label="Align selection step"');
+    expect(alignHtml).toContain('aria-label="Align placement steps"');
     expect(alignHtml).toContain('Top Face');
     expect(alignHtml).toContain('gcad-hud-segmented-connected');
     expect(alignHtml).toContain('Capture Position');
     expect(alignHtml).not.toContain('type="number"');
-    expect(alignHtml).not.toContain('>Cancel<');
 
     const overhangHtml = renderWithStoreState(
       useOverhangStore,

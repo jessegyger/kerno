@@ -140,16 +140,13 @@ import { syncAssetPlaceOverlay } from './assetPlaceOverlay';
 import { syncSketchCanvasesOverlay } from './sketchCanvasOverlay';
 import { effectiveFaceBinding, featureTouchesBody, useExtrudeStore } from '../solid/session';
 import { ExtrudeProfile, loopsForProfiles } from '../solid/extrude';
-import { useRevolveStore } from '../solid/revolveSession';
 import {
   computeRevolveGizmoFrame,
   resolveRevolveAxisLine,
   revolveHitsSolid,
   revolveSweepRange,
 } from '../solid/revolveMath';
-import { isRevolveGizmoDragging } from '../solid/revolveGesture';
-import { useLoftStore } from '../solid/loftSession';
-import { isLoftGizmoDragging } from '../solid/loftGesture';
+import { isLoftGizmoDragging, isRevolveGizmoDragging } from '../plugins/pluginGesture';
 import {
   syncRevolvePreview,
   type RevolvePreviewProfile,
@@ -271,7 +268,7 @@ import {
 } from '../construction/planes';
 import { buildSectionCapAndContour, intersectUnclipped, sectionArrowBase, sectionPlaneFromSpec, type SectionPlaneSpec } from './sectionMesh';
 import { useMoveStore } from '../solid/moveSession';
-import { useAlignStore } from '../solid/alignSession';
+import { computeAlignTransform, type AlignPick } from '../solid/alignMath';
 import {
   buildAlignCornerDot,
   buildAlignMidpointTriangle,
@@ -516,11 +513,9 @@ function offsetHitIfIdle(x: number, y: number): { sketchId: string; constraintId
   }
   if (
     useExtrudeStore.getState().active ||
-    useRevolveStore.getState().active ||
     useFilletStore.getState().active ||
     useSketchPatternPathStore.getState().active ||
     useMoveStore.getState().active ||
-    useAlignStore.getState().active ||
     useMeasureStore.getState().active ||
     usePluginToolStore.getState().active ||
     useThreadStore.getState().active ||
@@ -687,22 +682,6 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const lastHoverRayMsRef = useRef(0);
   const markSceneDirtyRef = useRef<() => void>(() => {});
   const scheduleZoomRefineRef = useRef<() => void>(() => {});
-  const revolveActive = useRevolveStore((s) => s.active);
-  const revolvePick = useRevolveStore((s) => s.pick);
-  const revolveFace = useRevolveStore((s) => s.face);
-  const revolveAxis = useRevolveStore((s) => s.axis);
-  const revolveSpan = useRevolveStore((s) => s.span);
-  const revolveAngle = useRevolveStore((s) => s.angle);
-  const revolveAngle2 = useRevolveStore((s) => s.angle2);
-  const revolveOperation = useRevolveStore((s) => s.operation);
-  const revolveHoveredEdge = useRevolveStore((s) => s.hoveredEdge);
-  const revolveHoveredSketchLine = useRevolveStore((s) => s.hoveredSketchLine);
-  const revolveHoveredDatumAxis = useRevolveStore((s) => s.hoveredDatumAxis);
-  const revolveHoveredCylinderFace = useRevolveStore((s) => s.hoveredCylinderFace);
-  const revolveShowOriginAxes = useRevolveStore((s) => s.showOriginAxes);
-  const loftActive = useLoftStore((s) => s.active);
-  const loftSections = useLoftStore((s) => s.sections);
-  const loftActiveIndex = useLoftStore((s) => s.activeSectionIndex);
   const filletActive = useFilletStore((s) => s.active);
   const chamferActive = useChamferStore((s) => s.active);
   const pluginToolActive = usePluginToolStore((s) => s.active);
@@ -715,10 +694,112 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const pluginHoverBodyId = usePluginToolStore((s) => s.hoverBodyId);
   const pluginHoverEdge = usePluginToolStore((s) => s.hoverEdge);
   const pluginHoverDatumAxis = usePluginToolStore((s) => s.hoverDatumAxis);
+  const pluginHoverAxisLine = usePluginToolStore((s) => s.hoverAxisLine);
   const pluginHoverFeatureId = usePluginToolStore((s) => s.hoverFeatureId);
   const pluginHoveredTangent = usePluginToolStore((s) => s.hoveredTangentCurve);
   const pluginHelperLines = usePluginToolStore((s) => s.helperLines);
   const pluginShowOriginPicker = usePluginToolStore((s) => s.showOriginPicker);
+  const pluginActiveLoftIdx = usePluginToolStore((s) => s.activeLoftSectionIndex);
+  const loftActive = pluginToolActive && pluginToolId === 'loft';
+  const loftSections = useMemo(() => {
+    if (!loftActive) return [] as Array<{ kind: 'profile'; key: string; twist: string } | { kind: 'face'; face: { origin: [number, number, number]; normal: [number, number, number] }; twist: string }>;
+    const raw = Array.isArray(pluginToolValues.sections)
+      ? (pluginToolValues.sections as import('../plugins/types').PluginProfileValue[])
+      : [];
+    return raw.map((p) =>
+      p.kind === 'face'
+        ? {
+            kind: 'face' as const,
+            face: {
+              origin: p.frame?.origin ?? [0, 0, 0],
+              normal: p.frame?.normal ?? [0, 0, 1],
+            },
+            twist: p.twist ?? '0',
+          }
+        : {
+            kind: 'profile' as const,
+            key: p.loopKey ?? '',
+            twist: p.twist ?? '0',
+          },
+    );
+  }, [loftActive, pluginToolValues.sections]);
+  const loftActiveIndex = loftActive ? pluginActiveLoftIdx : null;
+  const revolveActive = pluginToolActive && pluginToolId === 'revolve';
+  const revolvePick: 'profiles' | 'axis' =
+    revolveActive && pluginToolPickMode?.kind === 'axis' ? 'axis' : 'profiles';
+  const revolveFace = useMemo((): import('../session/selection').PickedFace | null => {
+    if (!revolveActive) return null;
+    const list = Array.isArray(pluginToolValues.profiles)
+      ? (pluginToolValues.profiles as import('../plugins/types').PluginProfileValue[])
+      : [];
+    const f = list.find((p) => p?.kind === 'face' && p.bodyId && p.faceName);
+    if (!f) return null;
+    return {
+      bodyId: f.bodyId!,
+      faceName: f.faceName!,
+      origin: f.frame?.origin ?? [0, 0, 0],
+      normal: f.frame?.normal ?? [0, 0, 1],
+      outline: [f.uv, ...(f.holes ?? [])],
+      ...(f.faceRef ? { ref: f.faceRef } : {}),
+    };
+  }, [revolveActive, pluginToolValues.profiles]);
+  const revolveAxis = useMemo((): import('../solid/revolveMath').RevolveAxisRef | null => {
+    if (!revolveActive) return null;
+    const ax = pluginToolValues.axis as import('../plugins/types').PluginAxisValue | null | undefined;
+    if (!ax || !Array.isArray(ax.direction)) return null;
+    if (ax.kind === 'datum' && ax.datum) {
+      return { kind: 'datum', id: ax.datum === 'x' ? 'dat_axis_x' : ax.datum === 'y' ? 'dat_axis_y' : 'dat_axis_z' };
+    }
+    const o = ax.origin ?? [0, 0, 0];
+    const d = ax.direction;
+    if (ax.kind === 'sketchLine' && ax.sketchId && ax.lineId) {
+      return { kind: 'sketchLine', sketchId: ax.sketchId, lineId: ax.lineId, start: o, end: [o[0] + d[0], o[1] + d[1], o[2] + d[2]] };
+    }
+    if (ax.kind === 'face' && ax.body && ax.faceName) {
+      return { kind: 'cylinderFace', body: ax.body, faceName: ax.faceName, origin: o, dir: d };
+    }
+    return { kind: 'edge', body: ax.body ?? '', edgeName: ax.edgeName ?? '', start: o, end: [o[0] + d[0], o[1] + d[1], o[2] + d[2]] };
+  }, [revolveActive, pluginToolValues.axis]);
+  const revolveSpan: import('../solid/revolveMath').RevolveSpan =
+    pluginToolValues.span === 'two' ? 'two' : 'one';
+  const revolveAngle = String(pluginToolValues.angle ?? '90');
+  const revolveAngle2 = String(pluginToolValues.angle2 ?? '90');
+  const revolveOperation: import('../solid/revolveMath').RevolveOperation =
+    pluginToolValues.operation === 'join' ||
+    pluginToolValues.operation === 'cut' ||
+    pluginToolValues.operation === 'intersect'
+      ? pluginToolValues.operation
+      : 'new';
+  const revolveHoveredEdge = useMemo(
+    () =>
+      revolveActive && pluginHoverAxisLine?.kind === 'edge' && pluginHoverAxisLine.bodyId && pluginHoverAxisLine.edgeName
+        ? {
+            bodyId: pluginHoverAxisLine.bodyId,
+            edgeName: pluginHoverAxisLine.edgeName,
+            start: pluginHoverAxisLine.start,
+            end: pluginHoverAxisLine.end,
+          }
+        : null,
+    [revolveActive, pluginHoverAxisLine],
+  );
+  const revolveHoveredSketchLine = useMemo(
+    () =>
+      revolveActive && pluginHoverAxisLine?.kind === 'sketchLine' && pluginHoverAxisLine.sketchId && pluginHoverAxisLine.lineId
+        ? {
+            sketchId: pluginHoverAxisLine.sketchId,
+            lineId: pluginHoverAxisLine.lineId,
+            start: pluginHoverAxisLine.start,
+            end: pluginHoverAxisLine.end,
+          }
+        : null,
+    [revolveActive, pluginHoverAxisLine],
+  );
+  const revolveHoveredDatumAxis =
+    revolveActive && pluginHoverDatumAxis
+      ? (pluginHoverDatumAxis === 'x' ? 'dat_axis_x' : pluginHoverDatumAxis === 'y' ? 'dat_axis_y' : 'dat_axis_z')
+      : null;
+  const revolveHoveredCylinderFace = null as { bodyId: string; faceName: string; pickToken?: string; origin: [number, number, number]; dir: [number, number, number] } | null;
+  const revolveShowOriginAxes = revolveActive && pluginShowOriginPicker;
   const threadActive = useThreadStore((s) => s.active);
   const threadEditingId = useThreadStore((s) => s.editingId);
   const threadFace = useThreadStore((s) => s.face);
@@ -1957,7 +2038,13 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const bodiesRef = useRef(document.bodies);
   bodiesRef.current = document.bodies;
   const editSketchIds = useExtrudeStore((s) => s.editSketchIds);
-  const revolveEditSketchIds = useRevolveStore((s) => s.editSketchIds);
+  const revolveEditSketchIds = useMemo(() => {
+    if (!revolveActive) return [] as string[];
+    const list = Array.isArray(pluginToolValues.profiles)
+      ? (pluginToolValues.profiles as import('../plugins/types').PluginProfileValue[])
+      : [];
+    return [...new Set(list.map((p) => p?.sketchId).filter((id): id is string => Boolean(id)))];
+  }, [revolveActive, pluginToolValues.profiles]);
   const allEditSketchIds = useMemo(
     () => (revolveEditSketchIds.length === 0 ? editSketchIds : [...editSketchIds, ...revolveEditSketchIds]),
     [editSketchIds, revolveEditSketchIds],
@@ -2055,16 +2142,23 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const moveCopy = useMoveStore((s) => s.copy);
   const moveDragBadge = useMoveStore((s) => s.dragBadge);
   const moveHoldingTransform = useMoveStore((s) => s.holdingTransform);
-  const alignActive = useAlignStore((s) => s.active);
-  const alignPickSlot = useAlignStore((s) => s.pickSlot);
-  const alignFrom = useAlignStore((s) => s.from);
-  const alignTo = useAlignStore((s) => s.to);
-  const alignHovered = useAlignStore((s) => s.hoveredPick);
-  const alignFlip = useAlignStore((s) => s.flip);
-  const alignAngleDeg = useAlignStore((s) => s.angleDeg);
+  const alignActive = pluginToolActive && pluginToolId === 'align';
+  const alignPickSlot: 'from' | 'to' =
+    pluginToolPickMode?.kind === 'alignPick' && pluginToolPickMode.inputId === 'to' ? 'to' : 'from';
+  const alignFrom = alignActive ? ((pluginToolValues.from as AlignPick | null | undefined) ?? null) : null;
+  const alignTo = alignActive ? ((pluginToolValues.to as AlignPick | null | undefined) ?? null) : null;
+  const alignHovered = usePluginToolStore((s) => (s.active && s.pluginId === 'align' ? s.hoverAlignPick : null));
+  const alignFlip = alignActive ? Boolean(pluginToolValues.flip) : false;
+  const alignAngleDeg = alignActive ? Number.parseFloat(String(pluginToolValues.angle ?? '0')) || 0 : 0;
   const moveSnapIndicator = useMoveStore((s) => s.snapIndicator);
   const applyMoveTransformRef = useRef<() => void>(() => {});
   const applyAlignTransformRef = useRef<() => void>(() => {});
+  const alignAnimStateRef = useRef<{
+    bodyId: string | null;
+    currentMat: THREE.Matrix4;
+    goalMat: THREE.Matrix4;
+    rafId: number | null;
+  }>({ bodyId: null, currentMat: new THREE.Matrix4(), goalMat: new THREE.Matrix4(), rafId: null });
   const litLines = useMemo(() => {
     const ids = new Set<string>();
     const chosen = new Set(loopSelected);
@@ -12820,7 +12914,8 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     const keepGizmoWhilePicking =
       (pluginToolPickMode?.kind === 'bodies' && fastScene?.primitive.kind === 'scale-transform') ||
       ((pluginToolPickMode?.kind === 'faces' || pluginToolPickMode?.kind === 'edges') &&
-        fastScene?.primitive.kind === 'draft-preview');
+        fastScene?.primitive.kind === 'draft-preview') ||
+      (pluginToolPickMode?.kind === 'profile' && def.id === 'loft' && Boolean(fastScene));
     if (pluginToolPickMode !== null && !keepGizmoWhilePicking) {
       clearBoxCutMask();
       clearSphereCutMask();
@@ -15129,7 +15224,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         startAngleDeg,
         sweepAngleDeg,
       );
-      useRevolveStore.getState().nudgeOperation(cutsMaterial);
+      usePluginToolStore.getState().nudgeRevolveOperation(cutsMaterial);
     }
 
     let animRafId: number | null = null;
@@ -15640,7 +15735,8 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         applyPhysicsTransformRef.current();
         return;
       }
-      if (!moveMat && useAlignStore.getState().active) {
+      const pluginStateNow = usePluginToolStore.getState();
+      if (!moveMat && pluginStateNow.active && pluginStateNow.pluginId === 'align') {
         applyAlignTransformRef.current();
         return;
       }
@@ -15740,31 +15836,95 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       }
     };
 
-    const applyAlign = () => {
-      const transform = alignActive ? useAlignStore.getState().currentTransform() : null;
-      if (alignActive && transform) {
-        for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current, committedThreadsGroupRef.current, overhangOverlayGroupRef.current]) {
-          for (const child of container.children) {
-            const bId = child.userData?.bodyId as string | undefined;
-            if (bId === transform.bodyId) {
-              child.matrixAutoUpdate = false;
-              child.matrix.copy(transform.matrix);
-              child.matrixWorldNeedsUpdate = true;
-            } else {
-              resetObj(child);
-            }
+    const applyMatrixForBody = (bodyId: string, mat: THREE.Matrix4) => {
+      for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current, committedThreadsGroupRef.current, overhangOverlayGroupRef.current]) {
+        for (const child of container.children) {
+          const bId = child.userData?.bodyId as string | undefined;
+          if (bId === bodyId) {
+            child.matrixAutoUpdate = false;
+            child.matrix.copy(mat);
+            child.matrixWorldNeedsUpdate = true;
+          } else {
+            resetObj(child);
           }
         }
-        rebuildSectionCapsRef.current?.(new Map([[transform.bodyId, transform.matrix]]));
+      }
+      rebuildSectionCapsRef.current?.(new Map([[bodyId, mat]]));
+    };
+
+    const anim = alignAnimStateRef.current;
+
+    const applyAlign = (animate = false) => {
+      const transform =
+        alignActive && alignFrom && alignTo && alignFrom.bodyId && alignFrom.bodyId !== '__origin__'
+          ? computeAlignTransform(alignFrom, alignTo, { flip: alignFlip, angleDeg: alignAngleDeg })
+          : null;
+      if (alignActive && transform) {
+        const endMat = transform.matrix.clone();
+        const sameAsGoal =
+          anim.bodyId === transform.bodyId &&
+          anim.goalMat.elements.every((v, idx) => Math.abs(v - endMat.elements[idx]!) < 1e-4);
+        // If we are already animating toward this exact target matrix (e.g. pointer hover moved),
+        // let the in-flight animation finish uninterrupted!
+        if (sameAsGoal && anim.rafId !== null) return;
+        if (anim.rafId !== null) {
+          cancelAnimationFrame(anim.rafId);
+          anim.rafId = null;
+        }
+        const startMat =
+          anim.bodyId === transform.bodyId ? anim.currentMat.clone() : new THREE.Matrix4();
+        const sameAsCurrent = startMat.elements.every((v, idx) => Math.abs(v - endMat.elements[idx]!) < 1e-4);
+        anim.bodyId = transform.bodyId;
+        anim.goalMat.copy(endMat);
+        if (!animate || sameAsCurrent) {
+          anim.currentMat.copy(endMat);
+          applyMatrixForBody(transform.bodyId, endMat);
+        } else {
+          const p0 = new THREE.Vector3(), q0 = new THREE.Quaternion(), s0 = new THREE.Vector3();
+          const p1 = new THREE.Vector3(), q1 = new THREE.Quaternion(), s1 = new THREE.Vector3();
+          startMat.decompose(p0, q0, s0);
+          endMat.decompose(p1, q1, s1);
+          const p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
+          const cur = new THREE.Matrix4();
+          const startTime = performance.now();
+          const DURATION_MS = 210;
+          const step = (now: number) => {
+            const raw = Math.min(1, (now - startTime) / DURATION_MS);
+            const t = 1 - Math.pow(1 - raw, 3); // snappy easeOutCubic
+            p.lerpVectors(p0, p1, t);
+            q.slerpQuaternions(q0, q1, t);
+            s.lerpVectors(s0, s1, t);
+            cur.compose(p, q, s);
+            anim.currentMat.copy(cur);
+            applyMatrixForBody(transform.bodyId, cur);
+            markSceneDirtyRef.current?.();
+            if (raw < 1) {
+              anim.rafId = requestAnimationFrame(step);
+            } else {
+              anim.rafId = null;
+              anim.currentMat.copy(endMat);
+              applyMatrixForBody(transform.bodyId, endMat);
+              markSceneDirtyRef.current?.();
+            }
+          };
+          anim.rafId = requestAnimationFrame(step);
+        }
       } else if (!moveActive && !usePhysicsStore.getState().active) {
+        if (anim.rafId !== null) {
+          cancelAnimationFrame(anim.rafId);
+          anim.rafId = null;
+        }
+        anim.bodyId = null;
+        anim.currentMat.identity();
+        anim.goalMat.identity();
         for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current, committedThreadsGroupRef.current, overhangOverlayGroupRef.current]) {
           for (const child of container.children) resetObj(child);
         }
         rebuildSectionCapsRef.current?.(undefined);
       }
     };
-    applyAlignTransformRef.current = applyAlign;
-    applyAlign();
+    applyAlignTransformRef.current = () => applyAlign(false);
+    applyAlign(true);
 
     if (alignActive) {
       const cam = cameraController?.camera;
@@ -16497,12 +16657,10 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
    */
   const anyToolRunning = (): boolean =>
     useExtrudeStore.getState().active ||
-    useRevolveStore.getState().active ||
     useFilletStore.getState().active ||
     useChamferStore.getState().active ||
     useSketchPatternPathStore.getState().active ||
     useMoveStore.getState().active ||
-    useAlignStore.getState().active ||
     useMeasureStore.getState().active ||
     useSectionAnalysisStore.getState().active ||
     usePrintOrientationStore.getState().active ||
@@ -16537,7 +16695,9 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       skNow.mode === 'pick-sketch' ||
       Boolean(skNow.constraintTool);
     const aimAdditive = kind !== 'move' && !anyToolRunning() && !sketchToolActive;
-    const toolAimShift = useExtrudeStore.getState().active || useRevolveStore.getState().active;
+    const toolAimShift =
+      useExtrudeStore.getState().active ||
+      (usePluginToolStore.getState().active && usePluginToolStore.getState().pluginId === 'revolve');
     return {
       type: kind === 'down' ? 'pointerdown' : kind === 'move' ? 'pointermove' : 'pointerup',
       pointerType: 'mouse',
@@ -16869,7 +17029,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       useChamferStore.getState().active ||
       useSketchPatternPathStore.getState().active ||
       useMoveStore.getState().active ||
-    useAlignStore.getState().active ||
       useSectionAnalysisStore.getState().active ||
       usePrintOrientationStore.getState().active ||
       usePhysicsStore.getState().active ||
@@ -17052,7 +17211,8 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         if (((holdingAllowed && onFace) || touchToolDeferAllowed) && !onArrow && !onGizmo && !onVertex) {
           if (
             useTouchShiftStore.getState().held &&
-            (useExtrudeStore.getState().active || useRevolveStore.getState().active)
+            (useExtrudeStore.getState().active ||
+              (usePluginToolStore.getState().active && usePluginToolStore.getState().pluginId === 'revolve'))
           ) {
             useTouchShiftStore.getState().markUsedWhileHeld();
           }
@@ -17257,7 +17417,8 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
 
     if (
       useTouchShiftStore.getState().held &&
-      (useExtrudeStore.getState().active || useRevolveStore.getState().active)
+      (useExtrudeStore.getState().active ||
+        (usePluginToolStore.getState().active && usePluginToolStore.getState().pluginId === 'revolve'))
     ) {
       useTouchShiftStore.getState().markUsedWhileHeld();
     }
@@ -17314,7 +17475,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       }, FACE_STACK_HOLD_MS);
     }
 
-    if (!useExtrudeStore.getState().active && !useRevolveStore.getState().active && !useFilletStore.getState().active && !usePluginToolStore.getState().active && !useSketchPatternPathStore.getState().active && !useMoveStore.getState().active && !useMeasureStore.getState().active && !useTextSession.getState().active) {
+    if (!useExtrudeStore.getState().active && !useFilletStore.getState().active && !usePluginToolStore.getState().active && !useSketchPatternPathStore.getState().active && !useMoveStore.getState().active && !useMeasureStore.getState().active && !useTextSession.getState().active) {
       if (
         sketchNow.mode !== 'draw' &&
         sketchNow.mode !== 'pick-plane' &&
@@ -17900,7 +18061,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
 
     if (
       !useExtrudeStore.getState().active &&
-      !useRevolveStore.getState().active &&
       !useFilletStore.getState().active &&
       !usePluginToolStore.getState().active &&
       !useSketchPatternPathStore.getState().active &&
@@ -19298,7 +19458,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     }
     if (
       !useExtrudeStore.getState().active &&
-      !useRevolveStore.getState().active &&
+      !(usePluginToolStore.getState().active && usePluginToolStore.getState().pluginId === 'revolve') &&
       (e.currentTarget.style.cursor === 'grab' ||
         e.currentTarget.style.cursor === 'grabbing' ||
         e.currentTarget.style.cursor === 'crosshair')
@@ -19662,7 +19822,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     }
     if (
       !useExtrudeStore.getState().active &&
-      !useRevolveStore.getState().active &&
       !useFilletStore.getState().active &&
       !usePluginToolStore.getState().active &&
       !useSketchPatternPathStore.getState().active &&

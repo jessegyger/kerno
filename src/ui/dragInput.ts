@@ -8,8 +8,6 @@ import { useFilletStore } from '../solid/filletSession';
 import { useHoleStore } from '../solid/holeSession';
 import { useChamferStore } from '../solid/chamferSession';
 import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
-import { useRevolveStore } from '../solid/revolveSession';
-import { useLoftStore } from '../solid/loftSession';
 import { useConstructionPlaneStore } from '../construction/constructionPlaneSession';
 
 export type MoveDragInputId =
@@ -500,19 +498,15 @@ export function grabDragArrow(
     return;
   }
   if (tool === 'revolve-angle-1') {
-    useRevolveStore.getState().armAngle();
-    requestDragFocus('revolve-angle-1');
+    requestDragFocus('plugin-angle');
     return;
   }
   if (tool === 'revolve-angle-2') {
-    useRevolveStore.getState().armAngle2();
-    requestDragFocus('revolve-angle-2');
+    requestDragFocus('plugin-angle2');
     return;
   }
   if (tool === 'loft-twist') {
-    const idx = useLoftStore.getState().activeSectionIndex;
-    if (idx !== null) useLoftStore.getState().armTwist(idx);
-    requestDragFocus('loft-twist');
+    requestDragFocus('plugin-loft-twist');
     return;
   }
   requestDragFocus(tool);

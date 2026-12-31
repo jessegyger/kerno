@@ -14,6 +14,8 @@ import * as THREE from 'three';
 import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { buildLoftPreviewGeometry } from '../viewport/loftPreviewMesh';
+import { computeAlignTransform } from '../solid/alignMath';
 import type { DocumentModel } from '../core/document/types';
 import { angleDeg, lengthMm, parameterContext, type ExpressionInput } from '../core/expressions/parameters';
 import { SKETCH_CURVE_WIDTH, SKETCH_HIGHLIGHT_WIDTH, sketchHighlightColor } from '../sketch/style';
@@ -148,6 +150,14 @@ type FastPrimitive =
     }
   | {
       kind: 'sweep-preview';
+    }
+  | {
+      kind: 'align-transform';
+      bodyId: string;
+      matrix: number[];
+    }
+  | {
+      kind: 'revolve-preview';
     };
 
 export interface FastPluginPreviewScene {
@@ -165,7 +175,7 @@ export function fastPreviewOverlapsAnySolid(
 ): boolean {
   if (!scene || solids.length === 0) return false;
   const p = scene.primitive;
-  if (p.kind === 'scale-transform' || p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview') return false;
+  if (p.kind === 'scale-transform' || p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview' || p.kind === 'revolve-preview' || p.kind === 'align-transform') return false;
 
   // Compute oriented box / bounding extents of the primitive
   let cx: number, cy: number, cz: number;
@@ -373,7 +383,7 @@ export function fastPreviewTouchesAnySolid(
 ): boolean {
   if (!scene || solids.length === 0) return false;
   const p = scene.primitive;
-  if (p.kind === 'scale-transform' || p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview') return false;
+  if (p.kind === 'scale-transform' || p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview' || p.kind === 'revolve-preview' || p.kind === 'align-transform') return false;
   const pad = touchTol * 2;
   const expanded: FastPrimitive =
     p.kind === 'box'
@@ -476,7 +486,7 @@ function bakePrimitiveToMesh(p: FastPrimitive): { solids: THREE.BufferGeometry[]
   }
   let geo: THREE.BufferGeometry;
   const mat4 = new THREE.Matrix4();
-  if (p.kind === 'scale-transform' || p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview') throw new NeedsKernelPreviewError();
+  if (p.kind === 'scale-transform' || p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview' || p.kind === 'revolve-preview' || p.kind === 'align-transform') throw new NeedsKernelPreviewError();
   if (p.kind === 'box') {
     geo = new THREE.BoxGeometry(p.length, p.width, p.height);
     const xv = new THREE.Vector3(...p.x).normalize();
@@ -561,7 +571,7 @@ export function tryBuildFastPluginPreview(
 
   for (const inp of def.inputs) {
     const raw = values[inp.id];
-    if ((inp.type === 'plane' || inp.type === 'point' || inp.type === 'face' || inp.type === 'path' || inp.type === 'profile') && !inp.optional && !raw) {
+    if ((inp.type === 'plane' || inp.type === 'point' || inp.type === 'face' || inp.type === 'path' || inp.type === 'profile' || inp.type === 'alignPick') && !inp.optional && !raw) {
       return null;
     }
     switch (inp.type) {
@@ -767,7 +777,7 @@ export function tryBuildFastPluginPreview(
     },
     translate(shape, delta) {
       const s = unwrap(shape);
-      if (s.kind === 'scale-transform' || s.kind === 'draft-preview' || s.kind === 'pattern-rect-preview' || s.kind === 'pattern-circ-preview' || s.kind === 'pattern-path-preview' || s.kind === 'sweep-preview') throw new NeedsKernelPreviewError();
+      if (s.kind === 'scale-transform' || s.kind === 'draft-preview' || s.kind === 'pattern-rect-preview' || s.kind === 'pattern-circ-preview' || s.kind === 'pattern-path-preview' || s.kind === 'sweep-preview' || s.kind === 'revolve-preview' || s.kind === 'align-transform') throw new NeedsKernelPreviewError();
       const d = asVec3(delta, [0, 0, 0]);
       if (s.kind === 'mesh') {
         const m = bakePrimitiveToMesh(s);
@@ -1037,6 +1047,49 @@ export function tryBuildFastPluginPreview(
         shape: reg({ kind: 'sweep-preview' }),
         operation: options?.operation ?? 'new_body',
         targetBodyId: options?.targetBodyId,
+      };
+    },
+    revolve(_profiles, _axis, options) {
+      const op =
+        options?.operation === 'join' || options?.operation === 'cut' || options?.operation === 'intersect'
+          ? options.operation
+          : 'new_body';
+      return {
+        shape: reg({ kind: 'revolve-preview' }),
+        operation: op,
+        targetBodyId: options?.targetBodyId,
+      };
+    },
+    loft(sections, options) {
+      const list = Array.isArray(sections) ? sections : [];
+      if (list.length < 2) throw new NeedsKernelPreviewError();
+      const geo = buildLoftPreviewGeometry(list, options, doc, ctx);
+      if (!geo) throw new NeedsKernelPreviewError();
+      const op =
+        options?.operation === 'join' || options?.operation === 'cut' || options?.operation === 'intersect'
+          ? options.operation
+          : 'new_body';
+      return {
+        shape: reg(makeMeshPrim([geo], [])),
+        operation: op,
+        targetBodyId: options?.targetBodyId,
+      };
+    },
+    align(from, to, options) {
+      if (!from || !to) throw new Error('Align requires both From and To picks.');
+      const transform = computeAlignTransform(from, to, {
+        flip: Boolean(options?.flip),
+        angleDeg: typeof options?.angleDeg === 'number' && Number.isFinite(options.angleDeg) ? options.angleDeg : 0,
+      });
+      if (!transform) throw new Error('Unable to compute align transform.');
+      return {
+        shape: reg({
+          kind: 'align-transform',
+          bodyId: transform.bodyId,
+          matrix: transform.matrix.toArray(),
+        }),
+        operation: 'replace',
+        targetBodyId: transform.bodyId,
       };
     },
     printProfile: null,
@@ -1923,7 +1976,7 @@ export function syncPluginFastPreview(
   }
 
   const { primitive, operation } = state.scene;
-  if (primitive.kind === 'scale-transform' || primitive.kind === 'draft-preview' || primitive.kind === 'pattern-rect-preview' || primitive.kind === 'pattern-circ-preview' || primitive.kind === 'pattern-path-preview' || primitive.kind === 'sweep-preview') return;
+  if (primitive.kind === 'scale-transform' || primitive.kind === 'draft-preview' || primitive.kind === 'pattern-rect-preview' || primitive.kind === 'pattern-circ-preview' || primitive.kind === 'pattern-path-preview' || primitive.kind === 'sweep-preview' || primitive.kind === 'revolve-preview' || primitive.kind === 'align-transform') return;
   const isCut = operation === 'cut';
   const isIntersect = operation === 'intersect';
 

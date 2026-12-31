@@ -10,7 +10,6 @@ import { useExtrudeStore } from '../solid/session';
 import { useFilletStore } from '../solid/filletSession';
 import { useHoleStore } from '../solid/holeSession';
 import { useMoveStore } from '../solid/moveSession';
-import { useRevolveStore } from '../solid/revolveSession';
 import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
 
 type RenameListener = (from: string, to: string) => void;
@@ -50,8 +49,6 @@ export function retargetOpenInputs(from: string, to: string): void {
   }
   const chamfer = patch(useChamferStore.getState(), ['distance1', 'distance2'], from, to);
   if (chamfer) useChamferStore.setState(chamfer);
-  const revolve = patch(useRevolveStore.getState(), ['angle', 'angle2'], from, to);
-  if (revolve) useRevolveStore.setState(revolve);
   const move = patch(useMoveStore.getState(), ['tx', 'ty', 'tz', 'rx', 'ry', 'rz', 'editText'], from, to);
   if (move) useMoveStore.setState(move);
   const section = patch(useSectionAnalysisStore.getState(), ['offset'], from, to);

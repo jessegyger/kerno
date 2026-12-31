@@ -6,6 +6,7 @@
  *   2. `point` input -> on-plane point pick with Origin/vertex snapping & crosshair cursor
  *   3. `size` -> live 3D B-Rep preview + multi-axis 3D drag arrows (`x`, `y`, `normal`)
  */
+import * as THREE from 'three';
 import { create } from 'zustand';
 import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { useDocumentStore } from '../core/commands/store';
@@ -13,6 +14,8 @@ import { BUILTIN_DATUMS, type DocumentModel, type FeatureNode } from '../core/do
 import { datumIdForPlane, planeForDatumId, splitToolRefs, type SplitBodyToolRef } from '../solid/splitBody';
 import type { DraftPlaneSource } from '../solid/draft';
 import {
+  angleDeg as evalAngleDeg,
+  lengthMm as evalLengthMm,
   parameterContext,
   toExpression,
   toLengthExpression,
@@ -21,8 +24,23 @@ import {
 } from '../core/expressions/parameters';
 import type { TopoRef } from '../core/naming/topoRef';
 import { useKernelStore } from '../kernel/client';
+import { pickedFaceOf, regionKeysOf, useSelectionStore } from '../session/selection';
 import type { CircleMode, TangentCurve2D } from '../sketch/circle';
+import { documentLoops, interiorPoint, loopLineKey, pointInRegion } from '../sketch/loops';
+import { useSketchStore } from '../sketch/store';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
+import { lastSolidBodyId } from '../solid/extrude';
+import {
+  loftFeatureParams,
+  loftSectionRefKey,
+  storedLoftSections,
+  type LoftEndCondition,
+  type LoftSectionInput,
+} from '../solid/loft';
+import { buildMoveMatrix, computeAlignTransform, type AlignPick } from '../solid/alignMath';
+import { inferRevolveOperation, type RevolveAxisRef } from '../solid/revolveMath';
+import { datumSweepFrame } from '../solid/sweep';
+import { findSketch } from '../sketch/model';
 import { PLUGIN_PREVIEW_ID } from '../solid/filletPreview';
 import { clearHeldPrimitivePreview, holdPrimitivePreview } from '../solid/primitivePreviewHold';
 import type { PrimitivePlane } from '../solid/sphere';
@@ -92,6 +110,7 @@ export type PluginPickMode =
   | { kind: 'features'; inputId: string }
   | { kind: 'path'; inputId: string }
   | { kind: 'profile'; inputId: string }
+  | { kind: 'alignPick'; inputId: string }
   | { kind: 'helper-line'; returnPickMode: PluginPickMode; planeInputId?: string; startPoint: PluginVec3 | null }
   | null;
 
@@ -99,7 +118,7 @@ export interface PluginToolState {
   active: boolean;
   pluginId: string | null;
   editingId: string | null;
-  editingLegacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | 'solid.mirror' | 'solid.scale' | 'solid.draft' | 'solid.combine' | 'solid.patternRect' | 'solid.patternCirc' | 'solid.patternPath' | 'solid.sweep' | null;
+  editingLegacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | 'solid.mirror' | 'solid.scale' | 'solid.draft' | 'solid.combine' | 'solid.patternRect' | 'solid.patternCirc' | 'solid.patternPath' | 'solid.sweep' | 'solid.revolve' | 'solid.loft' | 'solid.align' | null;
   values: Record<string, unknown>;
   pickMode: PluginPickMode;
   circleMode: PluginCircleDrawMode;
@@ -110,6 +129,15 @@ export interface PluginToolState {
   hoverFeatureId: string | null;
   hoverEdge: { body: string; name: string } | null;
   hoverDatumAxis: 'x' | 'y' | 'z' | null;
+  hoverAxisLine: {
+    kind: 'edge' | 'sketchLine';
+    bodyId?: string;
+    edgeName?: string;
+    sketchId?: string;
+    lineId?: string;
+    start: PluginVec3;
+    end: PluginVec3;
+  } | null;
   hoveredTangentCurve: TangentCurve2D | null;
   helperLines: { a: PluginVec3; b: PluginVec3 }[];
   showOriginPicker: boolean;
@@ -117,6 +145,10 @@ export interface PluginToolState {
   renderMode: 'brep' | 'mesh';
   /** Which gizmo-bound length input is currently active (receives click-a-face distance snap). */
   activeGizmoInputId: string | null;
+  /** Active ordered section index for Loft (lights up its 3D twist ring). */
+  activeLoftSectionIndex: number | null;
+  /** Hovered Align entity (face / cylinder / edge / vertex) for reticle preview. */
+  hoverAlignPick: AlignPick | null;
   error: string | null;
 
   open: (pluginId: string) => void;
@@ -132,13 +164,24 @@ export interface PluginToolState {
   setHoverFeatureId: (featureId: string | null) => void;
   setHoverEdge: (edge: { body: string; name: string } | null) => void;
   setHoverDatumAxis: (axis: 'x' | 'y' | 'z' | null) => void;
+  setHoverAxisLine: (line: PluginToolState['hoverAxisLine']) => void;
   setHoveredTangentCurve: (curve: TangentCurve2D | null) => void;
   startPickingPath: (inputId: string) => void;
   pickPath: (path: PluginPathValue) => void;
   clearPath: (inputId: string) => void;
   startPickingProfile: (inputId: string) => void;
-  pickProfile: (profile: PluginProfileValue) => void;
+  pickProfile: (profile: PluginProfileValue, additive?: boolean) => void;
   clearProfile: (inputId: string) => void;
+  setActiveLoftSection: (index: number | null) => void;
+  moveLoftSection: (index: number, delta: -1 | 1) => void;
+  removeLoftSection: (index: number) => void;
+  setLoftSectionTwist: (index: number, twist: string) => void;
+  startPickingAlign: (inputId: string) => void;
+  pickAlign: (pick: AlignPick) => void;
+  clearAlignPick: (inputId: string) => void;
+  setHoverAlignPick: (pick: AlignPick | null) => void;
+  rotateAlign90: () => void;
+  nudgeRevolveOperation: (cutsMaterial: boolean) => void;
   startPickingPlane: (inputId: string) => void;
   pickPlane: (plane: PrimitivePlane, faceRef?: TopoRef | null, inputIdOverride?: string) => void;
   clearPlane: (inputId: string) => void;
@@ -500,8 +543,14 @@ function nextRequiredPickMode(
     if (inp.type === 'path' && !inp.optional && !values[inp.id]) {
       return { kind: 'path', inputId: inp.id };
     }
-    if (inp.type === 'profile' && !inp.optional && !values[inp.id]) {
-      return { kind: 'profile', inputId: inp.id };
+    if (inp.type === 'profile' && !inp.optional) {
+      const val = values[inp.id];
+      if (inp.multiple ? !Array.isArray(val) || val.length === 0 : !val) {
+        return { kind: 'profile', inputId: inp.id };
+      }
+    }
+    if (inp.type === 'alignPick' && !inp.optional && !values[inp.id]) {
+      return { kind: 'alignPick', inputId: inp.id };
     }
     if (inp.type === 'axis' && !inp.optional && !values[inp.id]) {
       return { kind: 'axis', inputId: inp.id };
@@ -836,12 +885,15 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
   hoverFeatureId: null,
   hoverEdge: null,
   hoverDatumAxis: null,
+  hoverAxisLine: null,
   hoveredTangentCurve: null,
   helperLines: [],
   showOriginPicker: false,
   operationChosen: false,
   renderMode: 'brep',
   activeGizmoInputId: null,
+  activeLoftSectionIndex: null,
+  hoverAlignPick: null,
   error: null,
 
   setRenderMode: (renderMode) => set({ renderMode }),
@@ -854,7 +906,101 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     clearPrimitiveHelperLines();
     activateTool('pluginTool', def.category || 'Primitives');
     const values = defaultPluginInputValues(def);
-    const pickMode = nextRequiredPickMode(def, values);
+    if (def.id === 'revolve') {
+      const doc = useDocumentStore.getState().document;
+      const loops = documentLoops(doc);
+      const skSession = useSketchStore.getState();
+      let selKeys = regionKeysOf(useSelectionStore.getState().items).filter((key) =>
+        loops.some((l) => l.key === key),
+      );
+      const skLoops =
+        skSession.mode === 'sketch' && skSession.sketchId
+          ? loops.filter((l) => l.sketchId === skSession.sketchId)
+          : [];
+      if (selKeys.length === 0 && skLoops.length === 1) {
+        useSelectionStore.getState().clickRegion(skLoops[0]!.key, false);
+        selKeys = [skLoops[0]!.key];
+      }
+      const pickedFace = selKeys.length === 0 && skLoops.length === 0 ? pickedFaceOf(useSelectionStore.getState().items) : null;
+      if (selKeys.length === 0 && !pickedFace && skLoops.length === 0 && loops.length === 1) {
+        useSelectionStore.getState().clickRegion(loops[0]!.key, false);
+        selKeys = [loops[0]!.key];
+      }
+      const seededProfiles: PluginProfileValue[] = [];
+      for (const key of selKeys) {
+        const loop = loops.find((l) => l.key === key);
+        if (!loop) continue;
+        const frame = loop.placement
+          ? {
+              origin: [...loop.placement.origin] as PluginVec3,
+              x: [...loop.placement.x] as PluginVec3,
+              y: [...loop.placement.y] as PluginVec3,
+              normal: [...loop.placement.normal] as PluginVec3,
+            }
+          : datumSweepFrame(loop.plane);
+        seededProfiles.push({
+          kind: 'sketch',
+          sketchId: loop.sketchId,
+          loopKey: loop.key,
+          frame,
+          uv: loop.uv,
+          holes: loop.holes,
+          label: 'Sketch Profile',
+        });
+      }
+      if (seededProfiles.length === 0 && pickedFace && pickedFace.outline && pickedFace.outline.length > 0 && pickedFace.outline[0]!.length >= 3) {
+        seededProfiles.push({
+          kind: 'face',
+          bodyId: pickedFace.bodyId,
+          faceName: pickedFace.faceName,
+          ...(pickedFace.ref ? { faceRef: pickedFace.ref } : {}),
+          frame: {
+            origin: [...pickedFace.origin] as PluginVec3,
+            x: [1, 0, 0],
+            y: [0, 1, 0],
+            normal: [...pickedFace.normal] as PluginVec3,
+          },
+          uv: pickedFace.outline[0]!,
+          holes: pickedFace.outline.slice(1),
+          label: 'Face',
+        });
+      }
+      values.profiles = seededProfiles;
+      const hasBody = !!lastSolidBodyId(doc);
+      values.operation = (pickedFace && hasBody) ? 'join' : 'new';
+    }
+    let activeLoftSectionIndex: number | null = null;
+    if (def.id === 'loft') {
+      const doc = useDocumentStore.getState().document;
+      const loops = documentLoops(doc);
+      const selKeys = regionKeysOf(useSelectionStore.getState().items);
+      const seeded: PluginProfileValue[] = [];
+      for (const key of selKeys) {
+        const loop = loops.find((l) => l.key === key);
+        if (!loop) continue;
+        const frame = loop.placement
+          ? {
+              origin: [...loop.placement.origin] as PluginVec3,
+              x: [...loop.placement.x] as PluginVec3,
+              y: [...loop.placement.y] as PluginVec3,
+              normal: [...loop.placement.normal] as PluginVec3,
+            }
+          : datumSweepFrame(loop.plane);
+        seeded.push({
+          kind: 'sketch',
+          sketchId: loop.sketchId,
+          loopKey: loop.key,
+          frame,
+          uv: loop.uv,
+          holes: loop.holes,
+          label: findSketch(doc, loop.sketchId)?.sketch.name ?? 'Profile',
+          twist: '0',
+        });
+      }
+      values.sections = seeded;
+      activeLoftSectionIndex = seeded.length > 0 ? seeded.length - 1 : null;
+    }
+    const pickMode = def.id === 'loft' ? { kind: 'profile' as const, inputId: 'sections' } : nextRequiredPickMode(def, values);
     const defaultGizmo = getPluginGizmoArrowInputs(def).find((i) => i.gizmo === 'normal' || i.gizmo === 'arrow') ?? getPluginGizmoArrowInputs(def)[0] ?? null;
     set({
       active: true,
@@ -867,12 +1013,14 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       hoverPoint: null,
       hoverPath: null,
       hoverEdge: null,
+      hoverAlignPick: null,
       hoveredTangentCurve: null,
       helperLines: [],
       showOriginPicker: pickMode?.kind === 'plane',
       operationChosen: false,
       renderMode: def.meshMode === 'default' ? 'mesh' : 'brep',
       activeGizmoInputId: defaultGizmo?.id ?? null,
+      activeLoftSectionIndex,
       error: null,
     });
     schedulePluginPreview();
@@ -880,7 +1028,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
 
   edit: (feature) => {
     let pluginId = typeof feature.params.pluginId === 'string' ? feature.params.pluginId : '';
-    let legacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | 'solid.mirror' | 'solid.scale' | 'solid.draft' | 'solid.combine' | 'solid.patternRect' | 'solid.patternCirc' | 'solid.patternPath' | 'solid.sweep' | null = null;
+    let legacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | 'solid.mirror' | 'solid.scale' | 'solid.draft' | 'solid.combine' | 'solid.patternRect' | 'solid.patternCirc' | 'solid.patternPath' | 'solid.sweep' | 'solid.revolve' | 'solid.loft' | 'solid.align' | null = null;
     if (!pluginId && feature.type === 'solid.box') {
       pluginId = 'box';
       legacyType = 'solid.box';
@@ -929,6 +1077,15 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     } else if (!pluginId && feature.type === 'solid.sweep') {
       pluginId = 'sweep';
       legacyType = 'solid.sweep';
+    } else if (!pluginId && feature.type === 'solid.revolve') {
+      pluginId = 'revolve';
+      legacyType = 'solid.revolve';
+    } else if (!pluginId && feature.type === 'solid.loft') {
+      pluginId = 'loft';
+      legacyType = 'solid.loft';
+    } else if (!pluginId && feature.type === 'solid.align') {
+      pluginId = 'align';
+      legacyType = 'solid.align';
     }
     if (pluginId === 'sample-box') pluginId = 'box';
     const def = pluginDefLookup(pluginId);
@@ -1461,6 +1618,186 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
                           taperAngle: String(feature.params.taperAngle ?? 0).replace(/°$/, ''),
                           operation: String(feature.params.operation ?? 'new_body'),
                         }
+                    : legacyType === 'solid.revolve'
+                      ? (() => {
+                          const docNow = useDocumentStore.getState().document;
+                          const loops = documentLoops(docNow, true);
+                          const rawProfs = Array.isArray(feature.params.profiles)
+                            ? (feature.params.profiles as Array<{ sketch?: string; lines?: string[]; at?: [number, number] }>)
+                            : [];
+                          const keys: string[] = [];
+                          const profVals: PluginProfileValue[] = [];
+                          for (const rp of rawProfs) {
+                            const want = loopLineKey(Array.isArray(rp.lines) ? rp.lines.map(String) : []);
+                            const matches = loops.filter(
+                              (l) => (l.sketchId === rp.sketch || l.sketchIds.includes(String(rp.sketch ?? ''))) && loopLineKey(l.lineIds) === want,
+                            );
+                            const inside = rp.at ? matches.filter((l) => pointInRegion(rp.at!, l)) : [];
+                            const match = inside[0] ?? matches[0];
+                            if (match && !keys.includes(match.key)) {
+                              keys.push(match.key);
+                              const frame = match.placement
+                                ? {
+                                    origin: [...match.placement.origin] as PluginVec3,
+                                    x: [...match.placement.x] as PluginVec3,
+                                    y: [...match.placement.y] as PluginVec3,
+                                    normal: [...match.placement.normal] as PluginVec3,
+                                  }
+                                : datumSweepFrame(match.plane);
+                              profVals.push({
+                                kind: 'sketch',
+                                sketchId: match.sketchId,
+                                loopKey: match.key,
+                                frame,
+                                uv: match.uv,
+                                holes: match.holes,
+                                label: 'Sketch Profile',
+                              });
+                            }
+                          }
+                          useSelectionStore.getState().setRegions(keys);
+                          const rawAxis = feature.params.axis as RevolveAxisRef | undefined;
+                          let axisVal: PluginAxisValue | null = null;
+                          if (rawAxis?.kind === 'datum') {
+                            const d = rawAxis.id === 'dat_axis_x' ? 'x' : rawAxis.id === 'dat_axis_y' ? 'y' : 'z';
+                            axisVal = {
+                              kind: 'datum',
+                              datum: d,
+                              label: d.toUpperCase(),
+                              origin: [0, 0, 0],
+                              direction: d === 'x' ? [1, 0, 0] : d === 'y' ? [0, 1, 0] : [0, 0, 1],
+                            };
+                          } else if (rawAxis?.kind === 'edge' || rawAxis?.kind === 'sketchLine') {
+                            const dx = rawAxis.end[0] - rawAxis.start[0];
+                            const dy = rawAxis.end[1] - rawAxis.start[1];
+                            const dz = rawAxis.end[2] - rawAxis.start[2];
+                            const len = Math.hypot(dx, dy, dz) || 1;
+                            axisVal = {
+                              kind: rawAxis.kind,
+                              label: rawAxis.kind === 'edge' ? 'Edge' : 'Line',
+                              origin: rawAxis.start,
+                              direction: [dx / len, dy / len, dz / len],
+                              ...(rawAxis.kind === 'edge' ? { body: rawAxis.body, edgeName: rawAxis.edgeName } : { sketchId: rawAxis.sketchId, lineId: rawAxis.lineId }),
+                            };
+                          } else if (rawAxis?.kind === 'cylinderFace') {
+                            axisVal = {
+                              kind: 'face',
+                              label: 'Cyl Axis',
+                              origin: rawAxis.origin,
+                              direction: rawAxis.dir,
+                              body: rawAxis.body,
+                              faceName: rawAxis.faceName,
+                            };
+                          }
+                          const span = feature.params.span === 'two' ? 'two' : 'one';
+                          const angleStr = exprStr(feature.params.angle, '360').replace(/\s*(deg|°)$/i, '').trim() || '360';
+                          const angle2Str = exprStr(feature.params.angle2, '90').replace(/\s*(deg|°)$/i, '').trim() || '90';
+                          const op =
+                            feature.params.operation === 'join' ||
+                            feature.params.operation === 'cut' ||
+                            feature.params.operation === 'intersect'
+                              ? feature.params.operation
+                              : 'new';
+                          return {
+                            profiles: profVals,
+                            axis: axisVal,
+                            span,
+                            angle: angleStr,
+                            flip: false,
+                            angle2: span === 'two' ? angle2Str : '90',
+                            operation: op,
+                          };
+                        })()
+                    : legacyType === 'solid.loft'
+                      ? (() => {
+                          const docNow = useDocumentStore.getState().document;
+                          const loops = documentLoops(docNow, true);
+                          const storedSecs = storedLoftSections(feature);
+                          const sections: PluginProfileValue[] = [];
+                          const regionKeys: string[] = [];
+                          storedSecs.forEach((sec, idx) => {
+                            const twist = sec.twist !== undefined ? exprStr(sec.twist, '0').replace(/\s*(deg|°)$/i, '').trim() || '0' : '0';
+                            if (sec.kind === 'face') {
+                              const stored = feature.refs[loftSectionRefKey(idx)];
+                              const ref = stored && !Array.isArray(stored) && stored.kind === 'topo' ? (stored as TopoRef) : undefined;
+                              sections.push({
+                                kind: 'face',
+                                bodyId: sec.body,
+                                faceName: sec.face,
+                                ...(ref ? { faceRef: ref } : {}),
+                                frame: {
+                                  origin: sec.origin ?? ref?.signature.centroid ?? [0, 0, 0],
+                                  x: [1, 0, 0],
+                                  y: [0, 1, 0],
+                                  normal: sec.normal ?? [0, 0, 1],
+                                },
+                                uv: [[0, 0], [1, 0], [1, 1]],
+                                label: 'Face',
+                                twist,
+                              });
+                            } else {
+                              const want = loopLineKey(sec.lines);
+                              const matches = loops.filter(
+                                (l) => (l.sketchId === sec.sketch || l.sketchIds.includes(sec.sketch)) && loopLineKey(l.lineIds) === want,
+                              );
+                              const inside = sec.at ? matches.filter((l) => pointInRegion(sec.at!, l)) : [];
+                              const match = inside[0] ?? matches[0];
+                              if (match) {
+                                regionKeys.push(match.key);
+                                const frame = match.placement
+                                  ? {
+                                      origin: [...match.placement.origin] as PluginVec3,
+                                      x: [...match.placement.x] as PluginVec3,
+                                      y: [...match.placement.y] as PluginVec3,
+                                      normal: [...match.placement.normal] as PluginVec3,
+                                    }
+                                  : datumSweepFrame(match.plane);
+                                sections.push({
+                                  kind: 'sketch',
+                                  sketchId: match.sketchId,
+                                  loopKey: match.key,
+                                  frame,
+                                  uv: match.uv,
+                                  holes: match.holes,
+                                  label: findSketch(docNow, match.sketchId)?.sketch.name ?? 'Profile',
+                                  twist,
+                                });
+                              }
+                            }
+                          });
+                          useSelectionStore.getState().setRegions(regionKeys);
+                          const op =
+                            feature.params.operation === 'join' ||
+                            feature.params.operation === 'cut' ||
+                            feature.params.operation === 'intersect'
+                              ? feature.params.operation
+                              : 'new';
+                          return {
+                            sections,
+                            start: feature.params.start === 'direction' || feature.params.start === 'tangent' ? feature.params.start : 'free',
+                            end: feature.params.end === 'direction' || feature.params.end === 'tangent' ? feature.params.end : 'free',
+                            closed: Boolean(feature.params.closed),
+                            ruled: feature.params.transition === 'ruled',
+                            operation: op,
+                          };
+                        })()
+                    : legacyType === 'solid.align'
+                      ? (() => {
+                          const savedFrom = (feature.params.from as AlignPick | undefined) ?? null;
+                          const savedTo = (feature.params.to as AlignPick | undefined) ?? null;
+                          const savedFlip = feature.params.flip === true;
+                          const savedAngle =
+                            typeof feature.params.angleDeg === 'number' && Number.isFinite(feature.params.angleDeg)
+                              ? feature.params.angleDeg
+                              : 0;
+                          return {
+                            from: savedFrom,
+                            to: savedTo,
+                            flip: savedFlip,
+                            angle: String(savedAngle),
+                            capturePosition: true,
+                          };
+                        })()
                     : hydrateValuesFromFeature(def, feature);
     const defaultGizmo = getPluginGizmoArrowInputs(def).find((i) => i.gizmo === 'normal' || i.gizmo === 'arrow') ?? getPluginGizmoArrowInputs(def)[0] ?? null;
     set({
@@ -1469,9 +1806,15 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       editingId: feature.id,
       editingLegacyType: legacyType,
       values,
-      pickMode: null,
+      pickMode:
+        def.id === 'loft'
+          ? { kind: 'profile', inputId: 'sections' }
+          : def.id === 'align'
+            ? { kind: 'alignPick', inputId: (values as Record<string, unknown>).from ? 'to' : 'from' }
+            : null,
       hoverPlane: null,
       hoverPoint: null,
+      hoverAlignPick: null,
       showOriginPicker: false,
       operationChosen: true,
       renderMode: feature.params.renderMode === 'mesh' ? 'mesh' : 'brep',
@@ -1502,6 +1845,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       hoverPoint: null,
       hoverPath: null,
       hoverEdge: null,
+      hoverAlignPick: null,
       hoveredTangentCurve: null,
       helperLines: [],
       showOriginPicker: false,
@@ -1519,6 +1863,22 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     let nextValues: Record<string, unknown> = { ...state.values, [inputId]: value };
     let nextPick = state.pickMode;
     if (def) {
+      if (def.id === 'loft' && (inputId === 'start' || inputId === 'end' || inputId === 'closed' || inputId === 'ruled')) {
+        const secs = Array.isArray(nextValues.sections) ? (nextValues.sections as PluginProfileValue[]) : [];
+        const isClosed = Boolean(nextValues.closed) && secs.length >= 3;
+        const isRuled = Boolean(nextValues.ruled);
+        const fixEnd = (val: unknown, sec: PluginProfileValue | undefined): 'free' | 'direction' | 'tangent' => {
+          if (isClosed || isRuled) return 'free';
+          if (val === 'tangent' && sec?.kind !== 'face') return 'free';
+          return val === 'direction' || val === 'tangent' ? val : 'free';
+        };
+        nextValues = {
+          ...nextValues,
+          closed: isClosed,
+          start: fixEnd(nextValues.start, secs[0]),
+          end: fixEnd(nextValues.end, secs[secs.length - 1]),
+        };
+      }
       // If a select/boolean changed visibility of placement inputs (e.g. Shell Faces ↔ Body, Mirror Bodies ↔ Faces ↔ Features),
       // clear any selection inputs that became hidden, auto-select sole body when entering body mode, and recompute pickMode cleanly.
       const changedDef = def.inputs.find((i) => i.id === inputId);
@@ -1548,6 +1908,10 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
           nextPick = { kind: 'point', inputId: 'point' };
         } else if (def.id === 'combine' && inputId === 'clearanceScope' && value === 'faces') {
           nextPick = { kind: 'faces', inputId: 'clearanceFaces' };
+        } else if (def.id === 'loft') {
+          nextPick = { kind: 'profile', inputId: 'sections' };
+        } else if (def.id === 'align') {
+          nextPick = state.pickMode ?? { kind: 'alignPick', inputId: nextValues.from ? 'to' : 'from' };
         } else {
           nextPick = nextRequiredPickMode(def, nextValues);
         }
@@ -1609,6 +1973,41 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       }
       if (def.id === 'pattern-path' && inputId === 'type' && value === 'faces') {
         nextValues = { ...nextValues, operation: 'join' };
+      }
+      if (def.id === 'revolve' && inputId === 'flip') {
+        if (nextValues.span === 'two') {
+          const a1 = String(nextValues.angle ?? '90');
+          const a2 = String(nextValues.angle2 ?? '90');
+          nextValues = { ...nextValues, angle: a2, angle2: a1, flip: false };
+        } else {
+          const trimmed = String(nextValues.angle ?? '90').trim();
+          const flipped =
+            !trimmed || trimmed === '0' || trimmed === '-0'
+              ? '-90'
+              : trimmed.startsWith('-')
+                ? trimmed.slice(1)
+                : `-${trimmed}`;
+          nextValues = { ...nextValues, angle: flipped, flip: false };
+        }
+      }
+      if (def.id === 'revolve' && inputId === 'span') {
+        const curA = Number.parseFloat(String(nextValues.angle ?? '90'));
+        const absA = Number.isFinite(curA) ? Math.abs(curA) : 90;
+        if (value === 'two') {
+          if (absA >= 359) {
+            nextValues = { ...nextValues, angle: '90', angle2: '90' };
+          } else {
+            const c1 = Math.max(0, Math.min(360, absA));
+            const a2 = Math.min(90, Math.max(15, 360 - c1));
+            nextValues = {
+              ...nextValues,
+              angle: String(Math.round(c1 * 100) / 100),
+              angle2: String(Math.round(a2 * 100) / 100),
+            };
+          }
+        } else if (absA < 1e-4) {
+          nextValues = { ...nextValues, angle: '360' };
+        }
       }
       if (def.id === 'pattern-circ' && inputId === 'diameter') {
         const newDia = parsePluginLengthMm(value);
@@ -1738,6 +2137,22 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
   setHoverFeatureId: (hoverFeatureId) => set({ hoverFeatureId }),
   setHoverEdge: (hoverEdge) => set({ hoverEdge }),
   setHoverDatumAxis: (hoverDatumAxis) => set({ hoverDatumAxis }),
+  setHoverAxisLine: (hoverAxisLine) => {
+    const prev = get().hoverAxisLine;
+    if (prev === hoverAxisLine) return;
+    if (
+      prev &&
+      hoverAxisLine &&
+      prev.kind === hoverAxisLine.kind &&
+      prev.bodyId === hoverAxisLine.bodyId &&
+      prev.edgeName === hoverAxisLine.edgeName &&
+      prev.sketchId === hoverAxisLine.sketchId &&
+      prev.lineId === hoverAxisLine.lineId
+    ) {
+      return;
+    }
+    set({ hoverAxisLine });
+  },
   setHoveredTangentCurve: (hoveredTangentCurve) => set({ hoveredTangentCurve }),
 
   toggleOriginPicker: () => {
@@ -1977,32 +2392,271 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     });
   },
 
-  pickProfile: (profile) => {
+  pickProfile: (profile, additive = false) => {
     const state = get();
     const def = getActivePluginDef(state);
     if (!def || state.pickMode?.kind !== 'profile') return;
-    const nextValues = { ...state.values, [state.pickMode.inputId]: profile };
-    const nextPick = nextRequiredPickMode(def, nextValues);
+    const inputId = state.pickMode.inputId;
+    const inpDef = def.inputs.find((i) => i.id === inputId && i.type === 'profile');
+    let nextVal: unknown = profile;
+    let keepPicking = false;
+    let nextLoftIdx = state.activeLoftSectionIndex;
+    let extraVals: Record<string, unknown> = {};
+    if (def.id === 'loft') {
+      const prev = Array.isArray(state.values[inputId])
+        ? (state.values[inputId] as PluginProfileValue[])
+        : [];
+      const doc = useDocumentStore.getState().document;
+      const sameSec = (a: PluginProfileValue, b: PluginProfileValue) => {
+        if (a.kind !== b.kind) return false;
+        if (a.kind === 'sketch') return Boolean(a.loopKey && a.loopKey === b.loopKey);
+        if (a.bodyId !== b.bodyId) return false;
+        if (a.pickToken && b.pickToken) return a.pickToken === b.pickToken;
+        return a.faceName === b.faceName;
+      };
+      const existingIdx = prev.findIndex((p) => sameSec(p, profile));
+      const labeled: PluginProfileValue = {
+        ...profile,
+        label:
+          profile.kind === 'sketch' && profile.sketchId
+            ? (findSketch(doc, profile.sketchId)?.sketch.name ?? profile.label ?? 'Profile')
+            : (profile.label ?? 'Face'),
+        twist: profile.twist ?? '0',
+      };
+      const nextList =
+        existingIdx >= 0 ? prev.filter((_, i) => i !== existingIdx) : [...prev, labeled];
+      const sel = useSelectionStore.getState();
+      sel.setRegions(nextList.filter((p) => p.kind === 'sketch' && p.loopKey).map((p) => p.loopKey!));
+      sel.setFace(null);
+      for (const p of nextList) {
+        if (p.kind === 'face' && p.bodyId && p.faceName) {
+          sel.clickFace(
+            {
+              bodyId: p.bodyId,
+              faceName: p.faceName,
+              ...(p.pickToken ? { pickToken: p.pickToken } : {}),
+              origin: p.frame?.origin ?? [0, 0, 0],
+              normal: p.frame?.normal ?? [0, 0, 1],
+              outline: [p.uv, ...(p.holes ?? [])],
+              ...(p.faceRef ? { ref: p.faceRef } : {}),
+            },
+            true,
+          );
+        }
+      }
+      nextVal = nextList;
+      keepPicking = true;
+      nextLoftIdx = nextList.length > 0 ? nextList.length - 1 : null;
+      const closed = Boolean(state.values.closed) && nextList.length >= 3;
+      const ruled = Boolean(state.values.ruled);
+      const fixEnd = (val: unknown, sec: PluginProfileValue | undefined): LoftEndCondition => {
+        if (closed || ruled) return 'free';
+        if (val === 'tangent' && sec?.kind !== 'face') return 'free';
+        return val === 'direction' || val === 'tangent' ? val : 'free';
+      };
+      const hasBody = !!lastSolidBodyId(doc);
+      extraVals = {
+        closed,
+        start: fixEnd(state.values.start, nextList[0]),
+        end: fixEnd(state.values.end, nextList[nextList.length - 1]),
+        ...(!state.operationChosen
+          ? { operation: hasBody && nextList.some((p) => p.kind === 'face') ? 'join' : 'new' }
+          : {}),
+      };
+    } else if (inpDef && inpDef.type === 'profile' && inpDef.multiple) {
+      const prev = Array.isArray(state.values[inputId])
+        ? (state.values[inputId] as PluginProfileValue[])
+        : [];
+      if (profile.kind === 'face') {
+        useSelectionStore.getState().clearRegions();
+        nextVal = [profile];
+      } else {
+        const key = profile.loopKey ?? '';
+        const prevSketches = prev.filter((p) => p.kind === 'sketch');
+        const exists = key ? prevSketches.some((p) => p.loopKey === key) : false;
+        const nextList = exists
+          ? prevSketches.filter((p) => p.loopKey !== key)
+          : additive
+            ? [...prevSketches, profile]
+            : [profile];
+        useSelectionStore.getState().setRegions(nextList.map((p) => p.loopKey).filter((k): k is string => Boolean(k)));
+        nextVal = nextList;
+        keepPicking = nextList.length === 0 || (additive && nextList.length > 0);
+      }
+    }
+    const nextValues = { ...state.values, ...extraVals, [inputId]: nextVal };
+    const nextPick = keepPicking
+      ? { kind: 'profile' as const, inputId }
+      : nextRequiredPickMode(def, nextValues);
     set({
       values: nextValues,
       pickMode: nextPick,
+      activeLoftSectionIndex: nextLoftIdx,
       hoverPath: null,
       hoverPlane: null,
       showOriginPicker: shouldAutoShowOrigin(def, nextPick),
       error: null,
     });
-    schedulePluginPreview();
+    if (def.id !== 'loft' || (Array.isArray(nextVal) && nextVal.length >= 2)) {
+      schedulePluginPreview();
+    } else {
+      useKernelStore.getState().clearPreview();
+    }
   },
 
   clearProfile: (inputId) => {
     const state = get();
+    const def = getActivePluginDef(state);
+    const inpDef = def?.inputs.find((i) => i.id === inputId && i.type === 'profile');
+    const isMulti = Boolean(inpDef && inpDef.type === 'profile' && inpDef.multiple);
+    if (isMulti) {
+      useSelectionStore.getState().clearRegions();
+      useSelectionStore.getState().setFace(null);
+    }
     set({
-      values: { ...state.values, [inputId]: null },
+      values: { ...state.values, [inputId]: isMulti ? [] : null },
       pickMode: { kind: 'profile', inputId },
+      activeLoftSectionIndex: null,
       hoverPath: null,
       error: null,
     });
     useKernelStore.getState().clearPreview();
+  },
+
+  setActiveLoftSection: (index) => set({ activeLoftSectionIndex: index }),
+
+  moveLoftSection: (index, delta) => {
+    const state = get();
+    const list = Array.isArray(state.values.sections) ? [...(state.values.sections as PluginProfileValue[])] : [];
+    const target = index + delta;
+    if (target < 0 || target >= list.length) return;
+    [list[index], list[target]] = [list[target]!, list[index]!];
+    const nextIdx =
+      state.activeLoftSectionIndex === index
+        ? target
+        : state.activeLoftSectionIndex === target
+          ? index
+          : state.activeLoftSectionIndex;
+    set({
+      values: { ...state.values, sections: list },
+      activeLoftSectionIndex: nextIdx,
+      error: null,
+    });
+    if (list.length >= 2) schedulePluginPreview();
+  },
+
+  removeLoftSection: (index) => {
+    const state = get();
+    const prev = Array.isArray(state.values.sections) ? (state.values.sections as PluginProfileValue[]) : [];
+    const nextList = prev.filter((_, i) => i !== index);
+    const sel = useSelectionStore.getState();
+    sel.setRegions(nextList.filter((p) => p.kind === 'sketch' && p.loopKey).map((p) => p.loopKey!));
+    sel.setFace(null);
+    const nextIdx =
+      nextList.length === 0
+        ? null
+        : state.activeLoftSectionIndex === index
+          ? Math.min(index, nextList.length - 1)
+          : state.activeLoftSectionIndex !== null && state.activeLoftSectionIndex > index
+            ? state.activeLoftSectionIndex - 1
+            : state.activeLoftSectionIndex;
+    set({
+      values: { ...state.values, sections: nextList, closed: Boolean(state.values.closed) && nextList.length >= 3 },
+      activeLoftSectionIndex: nextIdx,
+      error: null,
+    });
+    if (nextList.length >= 2) schedulePluginPreview();
+    else useKernelStore.getState().clearPreview();
+  },
+
+  setLoftSectionTwist: (index, twist) => {
+    const state = get();
+    const prev = Array.isArray(state.values.sections) ? (state.values.sections as PluginProfileValue[]) : [];
+    if (index < 0 || index >= prev.length) return;
+    const nextList = prev.map((p, i) => (i === index ? { ...p, twist } : p));
+    set({
+      values: { ...state.values, sections: nextList },
+      activeLoftSectionIndex: index,
+      error: null,
+    });
+    if (nextList.length >= 2) schedulePluginPreview();
+  },
+
+  startPickingAlign: (inputId) => {
+    set({
+      pickMode: { kind: 'alignPick', inputId },
+      hoverAlignPick: null,
+      showOriginPicker: false,
+      error: null,
+    });
+  },
+
+  pickAlign: (pick) => {
+    const state = get();
+    const def = getActivePluginDef(state);
+    if (!def) return;
+    const slot = state.pickMode?.kind === 'alignPick' ? state.pickMode.inputId : 'from';
+    const curFrom = state.values.from as AlignPick | null | undefined;
+    const curTo = state.values.to as AlignPick | null | undefined;
+    if (slot === 'from') {
+      if (curTo && curTo.bodyId === pick.bodyId && pick.bodyId !== '__origin__') {
+        set({
+          values: { ...state.values, from: pick, to: null },
+          pickMode: { kind: 'alignPick', inputId: 'to' },
+          error: null,
+        });
+        return;
+      }
+      set({
+        values: { ...state.values, from: pick },
+        pickMode: { kind: 'alignPick', inputId: 'to' },
+        error: null,
+      });
+      return;
+    }
+    if (curFrom && pick.bodyId === curFrom.bodyId && pick.bodyId !== '__origin__') {
+      set({ error: 'Pick a To target on a different body.' });
+      return;
+    }
+    set({
+      values: { ...state.values, to: pick },
+      pickMode: { kind: 'alignPick', inputId: 'to' },
+      error: null,
+    });
+  },
+
+  clearAlignPick: (inputId) => {
+    const state = get();
+    set({
+      values: { ...state.values, [inputId]: null },
+      pickMode: { kind: 'alignPick', inputId },
+      error: null,
+    });
+  },
+
+  setHoverAlignPick: (hoverAlignPick) => set({ hoverAlignPick }),
+
+  rotateAlign90: () => {
+    const state = get();
+    const cur = Number.parseFloat(String(state.values.angle ?? '0')) || 0;
+    const next = (((Math.round(cur) + 90) % 360) + 360) % 360;
+    set({
+      values: { ...state.values, angle: String(next) },
+      error: null,
+    });
+  },
+
+  nudgeRevolveOperation: (cutsMaterial) => {
+    const state = get();
+    if (!state.active || state.pluginId !== 'revolve' || state.operationChosen) return;
+    const doc = useDocumentStore.getState().document;
+    const hasBody = !!lastSolidBodyId(doc);
+    const profs = Array.isArray(state.values.profiles) ? (state.values.profiles as PluginProfileValue[]) : [];
+    const hasHost = profs.some((p) => p.kind === 'face' && Boolean(p.bodyId));
+    const next = inferRevolveOperation(hasBody, hasHost, cutsMaterial);
+    if (state.values.operation !== next) {
+      set({ values: { ...state.values, operation: next } });
+    }
   },
 
   startPickingPlane: (inputId) => {
@@ -2065,6 +2719,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       hoverPoint: null,
       hoverPath: null,
       hoverEdge: null,
+      hoverAlignPick: null,
       hoveredTangentCurve: null,
       helperLines: [],
       showOriginPicker: isMulti
@@ -2096,6 +2751,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       hoverPoint: null,
       hoverPath: null,
       hoverEdge: null,
+      hoverAlignPick: null,
       hoveredTangentCurve: null,
       helperLines: [],
       showOriginPicker: def?.inputs[0]?.type === 'plane' ? true : state.showOriginPicker,
@@ -3079,9 +3735,26 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     for (const inp of def.inputs) {
       if (!isPluginInputVisible(inp, state.values)) continue;
       const raw = state.values[inp.id];
-      if ((inp.type === 'face' || inp.type === 'body' || inp.type === 'point' || inp.type === 'path') && !inp.optional && !raw) {
-        set({ error: `Pick ${inp.label} first.` });
+      if ((inp.type === 'face' || inp.type === 'body' || inp.type === 'point' || inp.type === 'path' || inp.type === 'axis' || inp.type === 'alignPick') && !inp.optional && !raw) {
+        if (inp.type === 'alignPick') {
+          set({
+            error: inp.id === 'from' ? 'Select a From face, edge, or corner first.' : 'Select a To target.',
+          });
+        } else {
+          set({ error: `Pick ${inp.label} first.` });
+        }
         return false;
+      }
+      if (inp.type === 'profile' && !inp.optional) {
+        if (def.id === 'loft' && (!Array.isArray(raw) || raw.length < 2)) {
+          set({ error: 'Loft needs at least two profiles.' });
+          return false;
+        }
+        const missing = inp.multiple ? !Array.isArray(raw) || raw.length === 0 : !raw;
+        if (missing) {
+          set({ error: `Pick ${inp.label} first.` });
+          return false;
+        }
       }
       if (inp.type === 'plane' && !inp.optional && !planeInputHasValue(raw)) {
         set({ error: `Pick ${inp.label} first.` });
@@ -3600,6 +4273,186 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
           },
           meta: { source: 'ui', label: 'Edit Sweep' },
         });
+      } else if (state.editingLegacyType === 'solid.revolve') {
+        const docNow = useDocumentStore.getState().document;
+        const profList = Array.isArray(state.values.profiles)
+          ? (state.values.profiles as PluginProfileValue[])
+          : [];
+        const loops = documentLoops(docNow, true);
+        const sketchProfiles = profList
+          .filter((p) => p.kind === 'sketch' && p.loopKey)
+          .map((p) => loops.find((l) => l.key === p.loopKey))
+          .filter((l): l is NonNullable<typeof l> => Boolean(l))
+          .map((l) => ({
+            sketch: l.sketchId,
+            sketches: l.sketchIds,
+            lines: l.lineIds,
+            plane: l.plane,
+            ...(l.placement ? { placement: l.placement } : {}),
+            at: interiorPoint(l),
+          }));
+        const faceProf = sketchProfiles.length === 0 ? profList.find((p) => p.kind === 'face') : undefined;
+        const ax = state.values.axis as PluginAxisValue | null | undefined;
+        const axDir = ax?.direction ?? [0, 0, 1];
+        const axOrigin = ax?.origin ?? [0, 0, 0];
+        const axisParam: RevolveAxisRef | undefined = !ax
+          ? undefined
+          : ax.kind === 'datum' && ax.datum
+            ? { kind: 'datum', id: ax.datum === 'x' ? 'dat_axis_x' : ax.datum === 'y' ? 'dat_axis_y' : 'dat_axis_z' }
+            : ax.kind === 'sketchLine' && ax.sketchId && ax.lineId
+              ? {
+                  kind: 'sketchLine',
+                  sketchId: ax.sketchId,
+                  lineId: ax.lineId,
+                  start: axOrigin,
+                  end: [axOrigin[0] + axDir[0], axOrigin[1] + axDir[1], axOrigin[2] + axDir[2]],
+                }
+              : ax.kind === 'face' && ax.body && ax.faceName
+                ? {
+                    kind: 'cylinderFace',
+                    body: ax.body,
+                    faceName: ax.faceName,
+                    origin: axOrigin,
+                    dir: axDir,
+                  }
+                : {
+                    kind: 'edge',
+                    body: ax.body ?? '',
+                    edgeName: ax.edgeName ?? '',
+                    start: axOrigin,
+                    end: [axOrigin[0] + axDir[0], axOrigin[1] + axDir[1], axOrigin[2] + axDir[2]],
+                  };
+        const span = state.values.span === 'two' ? 'two' : 'one';
+        const op =
+          state.values.operation === 'join' ||
+          state.values.operation === 'cut' ||
+          state.values.operation === 'intersect'
+            ? state.values.operation
+            : 'new';
+        const nextRefs: FeatureNode['refs'] = {};
+        if (faceProf?.faceRef) nextRefs.face = faceProf.faceRef;
+        useDocumentStore.getState().dispatch({
+          type: 'feature.update',
+          version: 1,
+          params: {
+            id: editingId,
+            params: {
+              ...(sketchProfiles.length > 0 ? { profiles: sketchProfiles } : {}),
+              ...(faceProf
+                ? {
+                    face: {
+                      body: faceProf.bodyId,
+                      face: faceProf.faceName,
+                      origin: faceProf.frame?.origin ?? [0, 0, 0],
+                      normal: faceProf.frame?.normal ?? [0, 0, 1],
+                    },
+                  }
+                : { face: undefined }),
+              axis: axisParam,
+              angle: toExpression(`${String(state.values.angle ?? '360').replace(/\s*(deg|°)$/i, '')} deg`, 'angle'),
+              angle2: toExpression(
+                span === 'two' ? `${String(state.values.angle2 ?? '0').replace(/\s*(deg|°)$/i, '')} deg` : '0 deg',
+                'angle',
+              ),
+              span,
+              operation: op,
+            },
+            refs: nextRefs,
+          },
+          meta: { source: 'ui', label: 'Edit Revolve' },
+        });
+      } else if (state.editingLegacyType === 'solid.loft') {
+        const docNow = useDocumentStore.getState().document;
+        const loops = documentLoops(docNow, true);
+        const secList = Array.isArray(state.values.sections)
+          ? (state.values.sections as PluginProfileValue[])
+          : [];
+        const sections: LoftSectionInput[] = [];
+        for (const p of secList) {
+          const twistStr = p.twist && p.twist.trim() && p.twist.trim() !== '0' ? `${p.twist.trim().replace(/\s*(deg|°)$/i, '')} deg` : undefined;
+          if (p.kind === 'face' && p.bodyId && p.faceName) {
+            sections.push({
+              kind: 'face',
+              body: p.bodyId,
+              face: p.faceName,
+              origin: p.frame?.origin ?? [0, 0, 0],
+              normal: p.frame?.normal ?? [0, 0, 1],
+              ...(p.faceRef ? { faceRef: p.faceRef } : {}),
+              ...(twistStr ? { twist: twistStr } : {}),
+            });
+          } else if (p.kind === 'sketch' && p.loopKey) {
+            const loop = loops.find((l) => l.key === p.loopKey);
+            if (loop) {
+              sections.push({
+                kind: 'profile',
+                sketch: loop.sketchId,
+                ...(loop.sketchIds.length > 1 ? { sketches: [...loop.sketchIds] } : {}),
+                lines: [...loop.lineIds],
+                plane: loop.plane,
+                ...(loop.placement ? { placement: loop.placement } : {}),
+                at: interiorPoint(loop),
+                ...(twistStr ? { twist: twistStr } : {}),
+              });
+            }
+          }
+        }
+        const op =
+          state.values.operation === 'join' ||
+          state.values.operation === 'cut' ||
+          state.values.operation === 'intersect'
+            ? state.values.operation
+            : 'new';
+        const existingFeat = doc.features.find((f) => f.id === editingId);
+        const existingBody = typeof existingFeat?.params?.body === 'string' ? existingFeat.params.body : undefined;
+        const { params, refs } = loftFeatureParams(doc, {
+          sections,
+          start: state.values.start === 'direction' || state.values.start === 'tangent' ? state.values.start : 'free',
+          end: state.values.end === 'direction' || state.values.end === 'tangent' ? state.values.end : 'free',
+          closed: Boolean(state.values.closed) && sections.length >= 3,
+          transition: state.values.ruled ? 'ruled' : 'smooth',
+          operation: op,
+          ...(existingBody ? { body: existingBody } : {}),
+        });
+        useDocumentStore.getState().dispatch({
+          type: 'feature.update',
+          version: 1,
+          params: { id: editingId, params, refs },
+          meta: { source: 'ui', label: 'Edit Loft' },
+        });
+      } else if (state.editingLegacyType === 'solid.align') {
+        const fromPick = state.values.from as AlignPick | null | undefined;
+        const toPick = state.values.to as AlignPick | null | undefined;
+        const flip = Boolean(state.values.flip);
+        const angleVal = Number.parseFloat(String(state.values.angle ?? '0')) || 0;
+        const transform = fromPick && toPick ? computeAlignTransform(fromPick, toPick, { flip, angleDeg: angleVal }) : null;
+        if (!transform) {
+          set({ error: !fromPick ? 'Select a From face, edge, or corner first.' : 'Select a To target.' });
+          return false;
+        }
+        const cleanZero = (n: number) => (Math.abs(n) < 1e-6 ? 0 : Math.round(n * 1e6) / 1e6);
+        useDocumentStore.getState().dispatch({
+          type: 'feature.update',
+          version: 1,
+          params: {
+            id: editingId,
+            patch: {
+              body: transform.bodyId,
+              bodies: [transform.bodyId],
+              tx: `${cleanZero(transform.tx)} mm`,
+              ty: `${cleanZero(transform.ty)} mm`,
+              tz: `${cleanZero(transform.tz)} mm`,
+              rx: `${cleanZero(transform.rxDeg)} deg`,
+              ry: `${cleanZero(transform.ryDeg)} deg`,
+              rz: `${cleanZero(transform.rzDeg)} deg`,
+              pivot: transform.pivot,
+              from: fromPick,
+              to: toPick,
+              flip,
+              angleDeg: angleVal,
+            },
+          },
+          meta: { source: 'ui', label: 'Edit Align' },
+        });
       } else if (state.editingLegacyType === 'solid.box') {
         const planeVal = state.values.plane as PluginPlaneValue | null;
         const cornerVal = state.values.corner as PluginPointValue | null;
@@ -3650,20 +4503,85 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
         });
       }
     } else {
-      useDocumentStore.getState().dispatch({
-        type: 'plugin.feature',
-        version: 1,
-        params: {
-          pluginId: def.id,
-          pluginVersion: def.version ?? '1.0.0',
-          pluginName: def.name,
-          values: stored,
-          ...(state.renderMode === 'mesh' ? { renderMode: 'mesh' } : {}),
-          ...(Object.keys(faceRefs).length > 0 ? { faceRefs } : {}),
-          ...(Object.keys(facesRefs).length > 0 ? { facesRefs } : {}),
-          ...(Object.keys(edgesRefs).length > 0 ? { edgesRefs } : {}),
-        },
-      });
+      let foldedAlign = false;
+      if (def.id === 'align' && state.values.capturePosition === false && doc.features.length > 0) {
+        const fromPick = state.values.from as AlignPick | null | undefined;
+        const toPick = state.values.to as AlignPick | null | undefined;
+        const flip = Boolean(state.values.flip);
+        const angleVal = Number.parseFloat(String(state.values.angle ?? '0')) || 0;
+        const transform = fromPick && toPick ? computeAlignTransform(fromPick, toPick, { flip, angleDeg: angleVal }) : null;
+        if (transform) {
+          const tip = doc.features[doc.features.length - 1]!;
+          const tipBodies = Array.isArray(tip.params.bodies)
+            ? (tip.params.bodies as unknown[]).filter((b): b is string => typeof b === 'string' && b.length > 0)
+            : typeof tip.params.body === 'string' && tip.params.body
+              ? [tip.params.body]
+              : [];
+          if (
+            (tip.type === 'solid.move' || tip.type === 'solid.align') &&
+            !tip.suppressed &&
+            tip.params.target !== 'faces' &&
+            tip.params.copy !== true &&
+            tipBodies.length === 1 &&
+            tipBodies[0] === transform.bodyId
+          ) {
+            const prevPivot: [number, number, number] =
+              Array.isArray(tip.params.pivot) && tip.params.pivot.length === 3
+                ? [Number(tip.params.pivot[0]) || 0, Number(tip.params.pivot[1]) || 0, Number(tip.params.pivot[2]) || 0]
+                : [0, 0, 0];
+            const prevMat = buildMoveMatrix({
+              pivot: prevPivot,
+              tx: evalLengthMm((tip.params.tx as ExpressionInput | undefined) ?? '0 mm', ctx),
+              ty: evalLengthMm((tip.params.ty as ExpressionInput | undefined) ?? '0 mm', ctx),
+              tz: evalLengthMm((tip.params.tz as ExpressionInput | undefined) ?? '0 mm', ctx),
+              rxDeg: evalAngleDeg((tip.params.rx as ExpressionInput | undefined) ?? '0 deg', ctx),
+              ryDeg: evalAngleDeg((tip.params.ry as ExpressionInput | undefined) ?? '0 deg', ctx),
+              rzDeg: evalAngleDeg((tip.params.rz as ExpressionInput | undefined) ?? '0 deg', ctx),
+            });
+            const combined = new THREE.Matrix4().copy(transform.matrix).multiply(prevMat);
+            const rotOnly = new THREE.Matrix4().extractRotation(combined);
+            const euler = new THREE.Euler().setFromRotationMatrix(rotOnly, 'ZYX');
+            const pos = new THREE.Vector3().setFromMatrixPosition(combined);
+            const cleanZero = (n: number) => (Math.abs(n) < 1e-6 ? 0 : Math.round(n * 1e6) / 1e6);
+            const RAD_TO_DEG = 180 / Math.PI;
+            useDocumentStore.getState().dispatch({
+              type: 'feature.update',
+              version: 1,
+              params: {
+                id: tip.id,
+                patch: {
+                  tx: `${cleanZero(pos.x)} mm`,
+                  ty: `${cleanZero(pos.y)} mm`,
+                  tz: `${cleanZero(pos.z)} mm`,
+                  rx: `${cleanZero(euler.x * RAD_TO_DEG)} deg`,
+                  ry: `${cleanZero(euler.y * RAD_TO_DEG)} deg`,
+                  rz: `${cleanZero(euler.z * RAD_TO_DEG)} deg`,
+                  pivot: [0, 0, 0],
+                },
+              },
+              meta: { source: 'ui', label: 'Align' },
+            });
+            foldedAlign = true;
+          }
+        }
+      }
+      if (!foldedAlign) {
+        useDocumentStore.getState().dispatch({
+          type: 'plugin.feature',
+          version: 1,
+          params: {
+            pluginId: def.id,
+            pluginVersion: def.version ?? '1.0.0',
+            pluginName: def.name,
+            values: stored,
+            ...(state.renderMode === 'mesh' ? { renderMode: 'mesh' } : {}),
+            ...(Object.keys(faceRefs).length > 0 ? { faceRefs } : {}),
+            ...(Object.keys(facesRefs).length > 0 ? { facesRefs } : {}),
+            ...(Object.keys(edgesRefs).length > 0 ? { edgesRefs } : {}),
+          },
+        });
+      }
+      if (def.id === 'align') useSelectionStore.getState().clearBodies();
     }
 
     clearPrimitiveHelperLines();
@@ -3678,6 +4596,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       hoverPoint: null,
       hoverPath: null,
       hoverEdge: null,
+      hoverAlignPick: null,
       hoveredTangentCurve: null,
       helperLines: [],
       showOriginPicker: false,

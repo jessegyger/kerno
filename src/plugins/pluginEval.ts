@@ -25,6 +25,12 @@ import { BUILTIN_MIRROR_PLUGIN_ID, BUILTIN_MIRROR_PLUGIN_SOURCE } from './builti
 import { BUILTIN_PATTERN_RECT_PLUGIN_ID, BUILTIN_PATTERN_RECT_PLUGIN_SOURCE } from './builtins/patternRectPlugin';
 import { BUILTIN_PATTERN_CIRC_PLUGIN_ID, BUILTIN_PATTERN_CIRC_PLUGIN_SOURCE } from './builtins/patternCircPlugin';
 import { BUILTIN_PATTERN_PATH_PLUGIN_ID, BUILTIN_PATTERN_PATH_PLUGIN_SOURCE } from './builtins/patternPathPlugin';
+import { BUILTIN_REVOLVE_PLUGIN_ID, BUILTIN_REVOLVE_PLUGIN_SOURCE } from './builtins/revolvePlugin';
+import { BUILTIN_LOFT_PLUGIN_ID, BUILTIN_LOFT_PLUGIN_SOURCE } from './builtins/loftPlugin';
+import { BUILTIN_ALIGN_PLUGIN_ID, BUILTIN_ALIGN_PLUGIN_SOURCE } from './builtins/alignPlugin';
+import { computeAlignTransform } from '../solid/alignMath';
+import { revolveSweepRange } from '../solid/revolveMath';
+import type { LoftSectionSpec } from '../kernel/adapter';
 import { matchesPluginCondition } from './condition';
 import { BUILTIN_PIPE_PLUGIN_ID, BUILTIN_PIPE_PLUGIN_SOURCE } from './builtins/pipePlugin';
 import { BUILTIN_SCALE_PLUGIN_ID, BUILTIN_SCALE_PLUGIN_SOURCE } from './builtins/scalePlugin';
@@ -67,6 +73,9 @@ function ensureBuiltInWorkerPlugins(): void {
     { id: BUILTIN_PATTERN_RECT_PLUGIN_ID, source: BUILTIN_PATTERN_RECT_PLUGIN_SOURCE },
     { id: BUILTIN_PATTERN_CIRC_PLUGIN_ID, source: BUILTIN_PATTERN_CIRC_PLUGIN_SOURCE },
     { id: BUILTIN_PATTERN_PATH_PLUGIN_ID, source: BUILTIN_PATTERN_PATH_PLUGIN_SOURCE },
+    { id: BUILTIN_REVOLVE_PLUGIN_ID, source: BUILTIN_REVOLVE_PLUGIN_SOURCE },
+    { id: BUILTIN_LOFT_PLUGIN_ID, source: BUILTIN_LOFT_PLUGIN_SOURCE },
+    { id: BUILTIN_ALIGN_PLUGIN_ID, source: BUILTIN_ALIGN_PLUGIN_SOURCE },
     { id: BUILTIN_PIPE_PLUGIN_ID, source: BUILTIN_PIPE_PLUGIN_SOURCE },
     { id: BUILTIN_SCALE_PLUGIN_ID, source: BUILTIN_SCALE_PLUGIN_SOURCE },
     { id: BUILTIN_SHELL_PLUGIN_ID, source: BUILTIN_SHELL_PLUGIN_SOURCE },
@@ -528,14 +537,22 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
         break;
       }
       case 'profile': {
-        const profVal = raw && typeof raw === 'object' ? (raw as { uv?: unknown[] }) : null;
-        if (!profVal || !Array.isArray(profVal.uv) || profVal.uv.length < 3) {
-          if (!inp.optional && isVisible(inp)) {
+        if (inp.multiple) {
+          const list = Array.isArray(raw) ? raw.filter((p) => p && typeof p === 'object' && Array.isArray((p as { uv?: unknown[] }).uv) && (p as { uv: unknown[] }).uv.length >= 3) : [];
+          if (list.length === 0 && !inp.optional && isVisible(inp)) {
             throw new Error(`Plugin "${pluginName}" requires "${inp.label}" to be selected.`);
           }
-          evaluatedInputs[inp.id] = null;
+          evaluatedInputs[inp.id] = list;
         } else {
-          evaluatedInputs[inp.id] = profVal;
+          const profVal = raw && typeof raw === 'object' ? (raw as { uv?: unknown[] }) : null;
+          if (!profVal || !Array.isArray(profVal.uv) || profVal.uv.length < 3) {
+            if (!inp.optional && isVisible(inp)) {
+              throw new Error(`Plugin "${pluginName}" requires "${inp.label}" to be selected.`);
+            }
+            evaluatedInputs[inp.id] = null;
+          } else {
+            evaluatedInputs[inp.id] = profVal;
+          }
         }
         break;
       }
@@ -1867,6 +1884,188 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
         shape: registerShape(built),
         operation: options?.operation ?? 'new_body',
         targetBodyId: options?.targetBodyId ?? profile.bodyId ?? path.bodyId,
+      };
+    },
+
+    revolve(profilesInput, axisInput, options) {
+      const list = Array.isArray(profilesInput)
+        ? profilesInput
+        : profilesInput
+          ? [profilesInput]
+          : [];
+      if (list.length === 0) {
+        throw new Error('Revolve needs a closed profile or a planar face.');
+      }
+      if (!axisInput || !Array.isArray(axisInput.direction)) {
+        throw new Error('Revolve needs an axis.');
+      }
+      const rawDir = asVec3(axisInput.direction, [0, 0, 1]);
+      const dLen = Math.hypot(rawDir[0], rawDir[1], rawDir[2]);
+      const dir: PluginVec3 = dLen > 1e-9 ? [rawDir[0] / dLen, rawDir[1] / dLen, rawDir[2] / dLen] : [0, 0, 1];
+      const axisSpec = { origin: asVec3(axisInput.origin, [0, 0, 0]), dir };
+      const span = options?.span === 'two' ? 'two' : 'one';
+      const angleVal = Number.isFinite(options?.angle) ? (options!.angle as number) : 360;
+      const angle2Val = span === 'two' && Number.isFinite(options?.angle2) ? (options!.angle2 as number) : 0;
+      const { startAngleDeg, sweepAngleDeg } = revolveSweepRange(span, angleVal, angle2Val);
+      if (Math.abs(sweepAngleDeg) < 1e-4) {
+        throw new Error('Revolve angle must not be zero.');
+      }
+      const op =
+        options?.operation === 'join' ||
+        options?.operation === 'cut' ||
+        options?.operation === 'intersect'
+          ? options.operation
+          : 'new';
+      const pluginOp: PluginBooleanOp = op === 'new' ? 'new_body' : op;
+      const fid = nextShapeIdx === 0 ? feature.id : stampId(`rev${nextShapeIdx}`);
+      const first = list[0]!;
+      let handle: ShapeHandle | null = null;
+      if (list.length === 1 && first.kind === 'face' && first.bodyId && first.faceName) {
+        const host = bodies.find((b) => b.bodyId === first.bodyId);
+        if (host) {
+          handle = adapter.revolveNamedFace(
+            host.shape,
+            first.faceName,
+            first.frame?.origin,
+            axisSpec,
+            startAngleDeg,
+            sweepAngleDeg,
+            { featureId: fid, planeTag: 'face' },
+          );
+        }
+      }
+      if (!handle) {
+        const frame = resolveSweepProfileFrame(doc, first) ?? {
+          origin: [0, 0, 0] as PluginVec3,
+          x: [1, 0, 0] as PluginVec3,
+          y: [0, 1, 0] as PluginVec3,
+          normal: [0, 0, 1] as PluginVec3,
+        };
+        const profs = list.map((p) => ({ uv: p.uv, holes: p.holes ?? [] }));
+        const prepared =
+          op === 'cut' && bodies.length > 0
+            ? adapter.prepareCutRevolve(
+                bodies.map((b) => b.shape),
+                { origin: frame.origin, x: frame.x, normal: frame.normal },
+                profs,
+                axisSpec,
+                startAngleDeg,
+                sweepAngleDeg,
+              )
+            : profs;
+        handle = adapter.revolveProfiles(
+          { origin: frame.origin, x: frame.x, normal: frame.normal },
+          prepared,
+          axisSpec,
+          startAngleDeg,
+          sweepAngleDeg,
+          { featureId: fid, planeTag: 'plugin' },
+        );
+      }
+      const nameTable = adapter.index(handle);
+      return {
+        shape: registerShape({ shape: handle, nameTable }),
+        operation: pluginOp,
+        targetBodyId: options?.targetBodyId ?? first.bodyId,
+      };
+    },
+
+    loft(sectionsInput, options) {
+      const list = Array.isArray(sectionsInput) ? sectionsInput : [];
+      if (list.length < 2) {
+        throw new Error('Loft needs at least two profiles.');
+      }
+      const specs: LoftSectionSpec[] = list.map((sec, idx) => {
+        const label = sec.label || `Profile ${idx + 1}`;
+        let twistDeg = 0;
+        if (sec.twist !== undefined && String(sec.twist).trim()) {
+          try {
+            twistDeg = angleDeg(String(sec.twist) as ExpressionInput, ctx);
+          } catch {
+            const parsed = Number.parseFloat(String(sec.twist));
+            twistDeg = Number.isFinite(parsed) ? parsed : 0;
+          }
+        }
+        if (sec.kind === 'face' && sec.bodyId && sec.faceName) {
+          const host = bodies.find((b) => b.bodyId === sec.bodyId);
+          if (host) {
+            return {
+              kind: 'face',
+              label,
+              shape: host.shape,
+              faceName: sec.faceName,
+              ...(sec.frame?.origin ? { at: sec.frame.origin } : {}),
+              ...(twistDeg ? { twistDeg } : {}),
+            };
+          }
+        }
+        const frame = resolveSweepProfileFrame(doc, sec) ?? {
+          origin: [0, 0, 0] as PluginVec3,
+          x: [1, 0, 0] as PluginVec3,
+          y: [0, 1, 0] as PluginVec3,
+          normal: [0, 0, 1] as PluginVec3,
+        };
+        return {
+          kind: 'loop',
+          label,
+          frame: { origin: frame.origin, x: frame.x, normal: frame.normal },
+          uv: sec.uv,
+          holes: sec.holes ?? [],
+          ...(twistDeg ? { twistDeg } : {}),
+        };
+      });
+      const closed = Boolean(options?.closed) && specs.length >= 3;
+      const ruled = options?.transition === 'ruled';
+      const start = options?.start === 'direction' || options?.start === 'tangent' ? options.start : 'free';
+      const end = options?.end === 'direction' || options?.end === 'tangent' ? options.end : 'free';
+      const op =
+        options?.operation === 'join' ||
+        options?.operation === 'cut' ||
+        options?.operation === 'intersect'
+          ? options.operation
+          : 'new';
+      const pluginOp: PluginBooleanOp = op === 'new' ? 'new_body' : op;
+      const fid = nextShapeIdx === 0 ? feature.id : stampId(`lft${nextShapeIdx}`);
+      const handle = adapter.loftSections(specs, {
+        start,
+        end,
+        closed,
+        ruled,
+        featureId: fid,
+      });
+      const nameTable = adapter.index(handle);
+      return {
+        shape: registerShape({ shape: handle, nameTable }),
+        operation: pluginOp,
+        targetBodyId: options?.targetBodyId,
+      };
+    },
+
+    align(from, to, options) {
+      if (!from || !to) {
+        throw new Error(!from ? 'Select a From face, edge, or corner first.' : 'Select a To target.');
+      }
+      const transform = computeAlignTransform(from, to, {
+        flip: Boolean(options?.flip),
+        angleDeg: typeof options?.angleDeg === 'number' && Number.isFinite(options.angleDeg) ? options.angleDeg : 0,
+      });
+      if (!transform) throw new Error('Unable to compute align transform.');
+      const host = bodies.find((b) => b.bodyId === transform.bodyId);
+      if (!host) throw new Error(`Target body '${transform.bodyId}' was not found.`);
+      const built = adapter.transformBody(host.shape, {
+        tx: transform.tx,
+        ty: transform.ty,
+        tz: transform.tz,
+        rxDeg: transform.rxDeg,
+        ryDeg: transform.ryDeg,
+        rzDeg: transform.rzDeg,
+        pivot: transform.pivot,
+        copy: false,
+      });
+      return {
+        shape: registerShape({ shape: built.shape, nameTable: built.nameTable }),
+        operation: 'replace',
+        targetBodyId: transform.bodyId,
       };
     },
 
