@@ -1856,7 +1856,7 @@ export const BugReportWindow: React.FC = () => {
                       {!user && CLOUD_SYNC_BUILD_ENABLED && myReports.length === 0 ? (
                         <button
                           type="button"
-                          onClick={() => openAuthModal('signin')}
+                          onClick={() => openAuthModal()}
                           style={secondaryBtnStyle()}
                         >
                           <LogIn size={11.5} />
@@ -2491,7 +2491,7 @@ export const BugReportWindow: React.FC = () => {
                         {CLOUD_SYNC_BUILD_ENABLED ? (
                           <button
                             type="button"
-                            onClick={() => openAuthModal('signin')}
+                            onClick={() => openAuthModal()}
                             style={{
                               display: 'inline-flex',
                               alignItems: 'center',
