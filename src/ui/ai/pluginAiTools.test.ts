@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import '../../core/commands/coreCommands';
+import '../../plugins/command';
+import { useDocumentStore } from '../../core/commands/store';
+import { createNewDocument } from '../../core/document/types';
 import { usePluginStore } from '../../plugins/registry';
 import { exportAiTools, runCadTool } from './aiTools';
 
@@ -141,5 +145,40 @@ describe('AI / MCP plugin management tools', () => {
     const resetRes = await runCadTool({ name: 'plugin.reset', args: { id: 'box' } });
     expect(resetRes.ok).toBe(true);
     expect(usePluginStore.getState().records.find((r) => r.id === 'box')?.name).toBe('Box');
+  });
+
+  it('allows body.rename and body.delete on plugin.feature bodies created without explicit params.body', () => {
+    const store = useDocumentStore.getState();
+    store.reset(createNewDocument('Plugin Body Test'));
+    const featId = 'feat_plugin_body_test';
+    store.dispatch({
+      type: 'plugin.feature',
+      version: 1,
+      params: {
+        id: featId,
+        pluginId: 'box',
+        pluginName: 'Box',
+        values: { length: '20', width: '20', height: '10', operation: 'new_body' },
+      },
+    });
+
+    const bodyId = `body_${featId}`;
+    useDocumentStore.getState().dispatch({
+      type: 'body.rename',
+      version: 1,
+      params: { id: bodyId, name: 'My Grille' },
+    });
+    expect(useDocumentStore.getState().document.bodies[bodyId]?.name).toBe('My Grille');
+
+    useDocumentStore.getState().dispatch({
+      type: 'body.delete',
+      version: 1,
+      params: { id: bodyId },
+    });
+    expect(
+      useDocumentStore
+        .getState()
+        .document.features.some((f) => f.type === 'solid.removeBody' && f.params.body === bodyId),
+    ).toBe(true);
   });
 });

@@ -295,6 +295,7 @@ function referencedBodyIds(features: FeatureNode[]): Set<string> {
   const ids = new Set<string>();
   for (const feature of features) {
     if (feature.type === 'solid.box') ids.add('body_main');
+    if (feature.type === 'plugin.feature') ids.add(`body_${feature.id}`);
     const body = feature.params.body;
     if (typeof body === 'string' && body) ids.add(body);
     const copyBody = feature.params.copyBody;
