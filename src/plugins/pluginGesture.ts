@@ -10,15 +10,19 @@ import * as THREE from 'three';
 import type { AngleGizmoHandle } from '../construction/angleGizmo';
 import { formatUserLength } from '../core/expressions/units';
 import { completeTopoRef, signatureFromOrigin } from '../core/naming/topoRef';
+import { useSelectionStore } from '../session/selection';
 import { fitThreeTangentCircle, fitTwoTangentCircle, type CircleMode } from '../sketch/circle';
 import type { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
+import { placementOnFace } from '../sketch/placement';
 import { useDocumentStore } from '../core/commands/store';
 import { parameterContext } from '../core/expressions/parameters';
-import { defaultOrthogonalDir, defaultThirdOrthogonalDir } from '../kernel/pattern';
+import { defaultOrthogonalDir, defaultThirdOrthogonalDir, pathPolylineLength, type Vec3 } from '../kernel/pattern';
 import { snapRotationAngle } from '../solid/moveSnap';
 import { hitPatternAxisDetailed, hitPatternPoint3d, snapPatternPoint3d } from '../solid/patternAxisPick';
-import { resolvePatternAxis3d } from '../solid/patternShared';
+import { evalPatternCount, resolvePatternAxis3d } from '../solid/patternShared';
 import { closestRatioOnPipePath, pickPipePathUnderPointer } from '../solid/pathPick';
+import { datumSweepFrame, resolveSweepProfileFrame, type SweepProfileSpec } from '../solid/sweep';
+import { alignSweepPolylinePoints } from '../solid/sweepAlign';
 import { pickBestPlaneUnderPointer, rayPointOnPlane, screenAlong } from '../solid/primitivePick';
 import {
   clearPrimitiveSnapIndicator,
@@ -27,7 +31,10 @@ import {
   setPrimitiveSnapIndicator,
 } from '../solid/primitiveSnap';
 import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
-import { arrowUnderPointer, dragDistance, faceFromHit } from '../viewport/pointerMath';
+import { isPlanarFace } from '../viewport/facePullMesh';
+import { arrowUnderPointer, dragDistance, faceFromHit, outlineOnFace, solidFaceUserData } from '../viewport/pointerMath';
+import { loopUnderPointer } from '../viewport/regionPointer';
+import { intersectUnclipped } from '../viewport/sectionMesh';
 import {
   activePluginGizmoFrame,
   activePluginPlane,
@@ -90,7 +97,58 @@ export function solidPatternCircWheelDegrees(
 
 let activeDrag: PluginArrowDrag | null = null;
 let angleDrag: PluginAngleDrag | null = null;
+let patternPathDrag: {
+  points: Vec3[];
+  closed: boolean;
+  totalLength: number;
+  startS: number;
+  flip: boolean;
+  lastSpan: number;
+} | null = null;
+let sweepDistDrag = false;
 let footprintDrag: { startX: number; startY: number; dragged: boolean; pointerId?: number } | null = null;
+
+function isHitPlanarFaceForProfile(hit: THREE.Intersection, host: ToolGestureHost): boolean {
+  const bodyId = hit.object.userData?.bodyId as string | undefined;
+  const faceName = hit.object.userData?.faceName as string | undefined;
+  const pickToken = hit.object.userData?.pickToken as string | undefined;
+  const geomType = hit.object.userData?.geomType as string | undefined;
+  if (geomType === 'plane') return true;
+  const solid = host.solids.find((s) => s.bodyId === bodyId);
+  const face = solid?.faces.find((f) => {
+    const tf = f as { pickToken?: string; faceName?: string };
+    return pickToken && tf.pickToken ? tf.pickToken === pickToken : tf.faceName === faceName;
+  });
+  if (!face) return geomType === 'plane' || geomType === undefined;
+  return isPlanarFace(face as Parameters<typeof isPlanarFace>[0]);
+}
+
+function closestArcLengthOnPath(ray: THREE.Ray, points: Vec3[], closed: boolean): number | null {
+  if (points.length < 2) return null;
+  const count = closed ? points.length : points.length - 1;
+  const va = new THREE.Vector3();
+  const vb = new THREE.Vector3();
+  const cRay = new THREE.Vector3();
+  const cSeg = new THREE.Vector3();
+  let bestSq = Infinity;
+  let bestS = 0;
+  let acc = 0;
+  for (let i = 0; i < count; i += 1) {
+    const a = points[i]!;
+    const b = points[(i + 1) % points.length]!;
+    const segLen = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    if (segLen < 1e-6) continue;
+    va.set(a[0], a[1], a[2]);
+    vb.set(b[0], b[1], b[2]);
+    const sq = ray.distanceSqToSegment(va, vb, cRay, cSeg);
+    if (sq < bestSq) {
+      bestSq = sq;
+      bestS = acc + Math.max(0, Math.min(segLen, cSeg.distanceTo(va)));
+    }
+    acc += segLen;
+  }
+  return Number.isFinite(bestSq) ? bestS : null;
+}
 
 function pointerAngleOnRingPlane(ray: THREE.Ray, gizmo: AngleGizmoHandle): number | null {
   const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(gizmo.normal, gizmo.origin);
@@ -526,6 +584,56 @@ export const pluginGesture: ToolGesture = {
       }
     }
 
+    if (def?.id === 'sweep' && host.sweepArrows?.length && !event.shiftKey && state.values.profile && state.values.path) {
+      const hit = arrowUnderPointer(host.raycaster, host.sweepArrows, host.camera, host.pickHeight);
+      if (hit) {
+        sweepDistDrag = true;
+        host.markArrow(host.sweepArrows, hit);
+        host.setCursor('grabbing');
+        grabDragArrow('plugin-distance');
+        return true;
+      }
+    }
+
+    if (def?.id === 'pattern-path' && host.solidPatternRectArrows?.length && !event.shiftKey) {
+      const pathVal = state.values.path as { points?: Vec3[]; closed?: boolean } | null | undefined;
+      if (pathVal?.points && pathVal.points.length >= 2) {
+        const patHit = arrowUnderPointer(
+          host.raycaster,
+          host.solidPatternRectArrows,
+          host.camera,
+          host.pickHeight,
+        );
+        if (patHit) {
+          const totalLength = pathPolylineLength(pathVal.points, Boolean(pathVal.closed));
+          if (totalLength > 1e-5) {
+            grabDragArrow('plugin-distance');
+            const initDist = parsePluginLengthMm(state.values.distance) ?? 0;
+            const doc = useDocumentStore.getState().document;
+            const ctx = parameterContext(doc);
+            const count = evalPatternCount(String(state.values.count ?? '4'), ctx, 4);
+            const initSpan =
+              state.values.spacingType === 'spacing' && count > 1
+                ? Math.max(0, initDist) * (count - 1)
+                : Math.max(0, initDist);
+            const rawStart = Number(state.values.startPoint ?? 0);
+            const startPoint = Number.isFinite(rawStart) ? Math.max(0, Math.min(1, rawStart)) : 0;
+            patternPathDrag = {
+              points: pathVal.points,
+              closed: Boolean(pathVal.closed),
+              totalLength,
+              startS: startPoint * totalLength,
+              flip: Boolean(state.values.flip),
+              lastSpan: initSpan,
+            };
+            host.markArrow(host.solidPatternRectArrows, patHit);
+            host.setCursor('grabbing');
+            return true;
+          }
+        }
+      }
+    }
+
     if (
       def?.id === 'pattern-circ' &&
       host.solidPatternCircAngleGizmo &&
@@ -735,6 +843,86 @@ export const pluginGesture: ToolGesture = {
       usePluginToolStore.getState().setValue(angleDrag.inputId, String(clean), 'drag');
       return true;
     }
+    if (sweepDistDrag) {
+      const st = usePluginToolStore.getState();
+      const pathVal = st.values.path as { points?: Vec3[]; closed?: boolean } | null | undefined;
+      const profVal = st.values.profile as SweepProfileSpec | null | undefined;
+      if (pathVal?.points && pathVal.points.length >= 2) {
+        const frame = profVal ? resolveSweepProfileFrame(useDocumentStore.getState().document, profVal) : undefined;
+        const aligned =
+          frame && profVal
+            ? alignSweepPolylinePoints(pathVal.points, Boolean(pathVal.closed), profVal.uv, frame)
+            : { points: pathVal.points, closed: Boolean(pathVal.closed) };
+        const total = pathPolylineLength(aligned.points, aligned.closed);
+        const s = closestArcLengthOnPath(host.raycaster.ray, aligned.points, aligned.closed);
+        if (s !== null && total > 1e-6) {
+          const ratio = Math.max(0.05, Math.min(1, Math.round((s / total) * 1000) / 1000));
+          requestDragFocus('plugin-distance');
+          st.setValue('distance', ratio, 'drag');
+        }
+      }
+      host.setCursor('grabbing');
+      return true;
+    }
+    if (patternPathDrag) {
+      const s = closestArcLengthOnPath(host.raycaster.ray, patternPathDrag.points, patternPathDrag.closed);
+      if (s !== null) {
+        const L = patternPathDrag.totalLength;
+        let maxSpan: number;
+        let span: number;
+        if (patternPathDrag.closed) {
+          maxSpan = L;
+          let wrapped = patternPathDrag.flip
+            ? (((patternPathDrag.startS - s) % L) + L) % L
+            : (((s - patternPathDrag.startS) % L) + L) % L;
+          if (patternPathDrag.lastSpan > L * 0.7 && wrapped < L * 0.25) {
+            wrapped = L;
+          } else if (patternPathDrag.lastSpan < L * 0.25 && wrapped > L * 0.75) {
+            wrapped = 0;
+          }
+          span = wrapped;
+        } else {
+          maxSpan = patternPathDrag.flip ? patternPathDrag.startS : Math.max(0, L - patternPathDrag.startS);
+          const raw = patternPathDrag.flip ? patternPathDrag.startS - s : s - patternPathDrag.startS;
+          span = Math.max(0, Math.min(maxSpan, raw));
+        }
+
+        const endSnapTol = Math.min(1.2, maxSpan * 0.005);
+        const halfSpan = maxSpan * 0.5;
+        const halfSnapTol = Math.min(1.0, maxSpan * 0.005);
+        let snappedSpan: number;
+        let exactEnd = false;
+        if (maxSpan > 1e-4 && Math.abs(span - maxSpan) <= endSnapTol) {
+          snappedSpan = maxSpan;
+          exactEnd = true;
+        } else if (span <= Math.min(0.6, endSnapTol)) {
+          snappedSpan = 0;
+          exactEnd = true;
+        } else if (patternPathDrag.closed && Math.abs(span - halfSpan) <= halfSnapTol) {
+          snappedSpan = halfSpan;
+          exactEnd = true;
+        } else {
+          snappedSpan = Math.min(maxSpan, Math.round(span * 2) / 2);
+        }
+        patternPathDrag.lastSpan = snappedSpan;
+
+        const st = usePluginToolStore.getState();
+        const doc = useDocumentStore.getState().document;
+        const ctx = parameterContext(doc);
+        const count = evalPatternCount(String(st.values.count ?? '4'), ctx, 4);
+        const rawDist =
+          st.values.spacingType === 'spacing' && count > 1
+            ? snappedSpan / (count - 1)
+            : snappedSpan;
+        const finalDist = exactEnd
+          ? Math.round(rawDist * 100) / 100
+          : Math.round(Math.max(0, rawDist) * 2) / 2;
+        requestDragFocus('plugin-distance');
+        st.setValue('distance', formatUserLength(finalDist), 'drag');
+      }
+      host.setCursor('grabbing');
+      return true;
+    }
     if (!activeDrag) return false;
     if (
       (activeDrag.gizmo === 'path-start' || activeDrag.gizmo === 'path-end') &&
@@ -814,6 +1002,18 @@ export const pluginGesture: ToolGesture = {
   },
 
   preemptPointerUp: (_event: ToolPointer, host: ToolGestureHost) => {
+    if (sweepDistDrag) {
+      sweepDistDrag = false;
+      host.setCursor('default');
+      requestDragFocus('plugin-distance');
+      return true;
+    }
+    if (patternPathDrag) {
+      patternPathDrag = null;
+      host.setCursor('default');
+      requestDragFocus('plugin-distance');
+      return true;
+    }
     if (angleDrag) {
       const id = `plugin-${angleDrag.inputId}` as const;
       angleDrag = null;
@@ -875,7 +1075,18 @@ export const pluginGesture: ToolGesture = {
       }
     }
 
-    if (def.id === 'pattern-rect' && host.solidPatternRectArrows?.length) {
+    if (def.id === 'sweep' && host.sweepArrows?.length && state.values.profile && state.values.path) {
+      const sweepHover = arrowUnderPointer(host.raycaster, host.sweepArrows, host.camera, host.pickHeight);
+      host.markArrow(host.sweepArrows, sweepHover);
+      if (sweepHover) {
+        state.setHoverPath(null);
+        host.hoverFace?.(null);
+        host.setCursor('grab');
+        return true;
+      }
+    }
+
+    if ((def.id === 'pattern-rect' || def.id === 'pattern-path') && host.solidPatternRectArrows?.length) {
       const patHover = arrowUnderPointer(
         host.raycaster,
         host.solidPatternRectArrows,
@@ -1207,8 +1418,35 @@ export const pluginGesture: ToolGesture = {
           return true;
         }
         host.hoverFace?.(null);
+      } else if (state.pickMode?.kind === 'profile') {
+        state.setHoverPath(null);
+        const region = loopUnderPointer(host.raycaster, host.loops);
+        if (region) {
+          host.hoverFace?.(null);
+          useSelectionStore.getState().hoverRegion(region.loop.key);
+          host.setCursor('pointer');
+          return true;
+        }
+        useSelectionStore.getState().hoverRegion(null);
+        const solidHits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
+        const faceHit = solidHits.find((h) => solidFaceUserData(h.object.userData) && isHitPlanarFaceForProfile(h, host)) ?? null;
+        if (faceHit) {
+          const ud = faceHit.object.userData as { pickToken?: string; faceName?: string };
+          host.hoverFace?.(ud.pickToken || ud.faceName || null);
+          host.setCursor('pointer');
+          return true;
+        }
+        host.hoverFace?.(null);
+        host.setCursor('default');
+        return true;
       } else if (state.pickMode?.kind === 'path') {
-        const picked = pickPipePathUnderPointer(host);
+        useSelectionStore.getState().hoverRegion(null);
+        const picked = pickPipePathUnderPointer(
+          host,
+          def.id === 'pattern-path'
+            ? { chainMode: state.values.tangentChain !== false ? 'tangent' : 'single' }
+            : undefined,
+        );
         state.setHoverPath(picked);
         host.setCursor(picked ? 'pointer' : 'default');
         return Boolean(picked);
@@ -1236,8 +1474,9 @@ export const pluginGesture: ToolGesture = {
       const hit = pickAnySolidFaceUnderPointer(host);
       if (hit) {
         state.toggleBody(state.pickMode.inputId, bodyValueForSolidId(hit.bodyId));
+        return true;
       }
-      return true;
+      return false;
     }
     const featuresInput = def.inputs.find((i) => i.type === 'features' && isPluginInputVisible(i, state.values));
     if (
@@ -1566,8 +1805,74 @@ export const pluginGesture: ToolGesture = {
       return true;
     }
 
+    if (state.pickMode.kind === 'profile') {
+      const region = loopUnderPointer(host.raycaster, host.loops);
+      if (region) {
+        host.hoverFace?.(null);
+        useSelectionStore.getState().hoverRegion(null);
+        useSelectionStore.getState().clickRegion(region.loop.key, false);
+        const frame = region.loop.placement
+          ? {
+              origin: [...region.loop.placement.origin] as Vec3,
+              x: [...region.loop.placement.x] as Vec3,
+              y: [...region.loop.placement.y] as Vec3,
+              normal: [...region.loop.placement.normal] as Vec3,
+            }
+          : datumSweepFrame(region.loop.plane);
+        state.pickProfile({
+          kind: 'sketch',
+          sketchId: region.loop.sketchId,
+          loopKey: region.loop.key,
+          frame,
+          uv: region.loop.uv,
+          holes: region.loop.holes,
+          label: 'Sketch Profile',
+        });
+        return true;
+      }
+      const solidHits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
+      const faceHit = solidHits.find((h) => solidFaceUserData(h.object.userData) && isHitPlanarFaceForProfile(h, host)) ?? null;
+      if (faceHit) {
+        const picked = faceFromHit(faceHit);
+        if (picked) {
+          const outline = outlineOnFace(faceHit, picked.origin, picked.normal);
+          if (outline && outline.length > 0 && outline[0].length >= 3) {
+            const solid = host.solids.find((s) => s.bodyId === picked.bodyId);
+            const entry = solid?.nameTable?.faces.get(picked.faceName);
+            const ref = entry
+              ? { kind: 'topo' as const, body: picked.bodyId, name: entry.name, signature: entry.signature, policy: 'best' as const }
+              : undefined;
+            const built = placementOnFace(picked.origin, picked.normal).placement;
+            host.hoverFace?.(null);
+            state.pickProfile({
+              kind: 'face',
+              bodyId: picked.bodyId,
+              faceName: picked.faceName,
+              ...(ref ? { faceRef: ref } : {}),
+              frame: {
+                origin: [...built.origin] as Vec3,
+                x: [...built.x] as Vec3,
+                y: [...built.y] as Vec3,
+                normal: [...built.normal] as Vec3,
+              },
+              uv: outline[0],
+              holes: outline.slice(1),
+              label: 'Planar Face',
+            });
+            return true;
+          }
+        }
+      }
+      return true;
+    }
+
     if (state.pickMode.kind === 'path') {
-      const picked = pickPipePathUnderPointer(host);
+      const picked = pickPipePathUnderPointer(
+        host,
+        def.id === 'pattern-path'
+          ? { chainMode: state.values.tangentChain !== false ? 'tangent' : 'single' }
+          : undefined,
+      );
       if (picked) state.pickPath(picked);
       return true;
     }

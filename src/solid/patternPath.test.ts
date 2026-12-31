@@ -8,8 +8,9 @@ import { computePathPatternTransforms, pathPolylineLength, type Vec3 } from '../
 import { regenerateDocument } from '../kernel/regen';
 import { sketchTools, toolForFeature } from '../sketch/registry';
 import './patternPath';
-import { usePatternPathStore } from './patternPathSession';
-import './patternPathTool';
+import '../plugins/registry';
+import { usePluginStore } from '../plugins/registry';
+import { usePluginToolStore } from '../plugins/session';
 
 function boxDoc(): DocumentModel {
   const doc = createNewDocument();
@@ -32,11 +33,12 @@ describe('solid pattern along path', () => {
   beforeAll(async () => {
     adapter = new SMLibKernelAdapter();
     await adapter.init();
+    await usePluginStore.getState().initPlugins();
   });
 
   beforeEach(() => {
     useDocumentStore.getState().reset(boxDoc());
-    usePatternPathStore.getState().close();
+    usePluginToolStore.getState().close();
   });
 
   it('registers patternPath3d in the Solid section and maps solid.patternPath', () => {
@@ -187,12 +189,13 @@ describe('solid pattern along path', () => {
     }
 
     // Edit session round-trip
-    usePatternPathStore.getState().edit(feat!);
-    expect(usePatternPathStore.getState().active).toBe(true);
-    expect(usePatternPathStore.getState().editingId).toBe(feat!.id);
-    expect(usePatternPathStore.getState().count).toBe('3');
-    expect(usePatternPathStore.getState().orientation).toBe('pathDirection');
-    usePatternPathStore.getState().close();
-    expect(usePatternPathStore.getState().active).toBe(false);
+    usePluginToolStore.getState().edit(feat!);
+    expect(usePluginToolStore.getState().active).toBe(true);
+    expect(usePluginToolStore.getState().pluginId).toBe('pattern-path');
+    expect(usePluginToolStore.getState().editingId).toBe(feat!.id);
+    expect(usePluginToolStore.getState().values.count).toBe(3);
+    expect(usePluginToolStore.getState().values.orientation).toBe('pathDirection');
+    usePluginToolStore.getState().close();
+    expect(usePluginToolStore.getState().active).toBe(false);
   });
 });

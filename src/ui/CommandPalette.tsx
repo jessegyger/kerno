@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Puzzle } from 'lucide-react';
 import { sketchTools, toolFamily, type ToolFamily } from '../sketch/registry';
 import { useSketchStore } from '../sketch/store';
 import { ConstraintsMark, PrimitivesMark, SketchMark, SolidMark } from './marks';
@@ -64,7 +65,7 @@ function sectionColor(section: string, toolId?: string): string {
   return cssVar('palette-sketch');
 }
 
-function FamilyBadge({ family }: { family: ToolFamily }) {
+function FamilyBadge({ family, color }: { family: ToolFamily; color?: string }) {
   const t = useT();
   const label =
     family === 'solid'
@@ -74,6 +75,15 @@ function FamilyBadge({ family }: { family: ToolFamily }) {
         : family === 'constraints'
           ? t('palette.family.constraints')
           : t('palette.family.sketch');
+  const tint =
+    color ??
+    (family === 'solid'
+      ? cssVar('palette-solid')
+      : family === 'primitives'
+        ? cssVar('palette-primitives')
+        : family === 'constraints'
+          ? cssVar('palette-constraints')
+          : cssVar('palette-sketch'));
   return (
     <span
       title={label}
@@ -82,19 +92,23 @@ function FamilyBadge({ family }: { family: ToolFamily }) {
         display: 'inline-flex',
         alignItems: 'center',
         justifyContent: 'center',
+        width: 22,
+        height: 22,
+        borderRadius: 6,
         flex: 'none',
-        color: family === 'primitives' ? cssVar('palette-primitives') : cssVar('text-faint'),
-        opacity: 0.85,
+        color: tint,
+        background: `color-mix(in srgb, ${tint} 15%, transparent)`,
+        border: `1px solid color-mix(in srgb, ${tint} 36%, transparent)`,
       }}
     >
       {family === 'solid' ? (
-        <SolidMark size={12} />
+        <SolidMark size={14} />
       ) : family === 'primitives' ? (
-        <PrimitivesMark size={12} />
+        <PrimitivesMark size={14} />
       ) : family === 'constraints' ? (
-        <ConstraintsMark size={12} />
+        <ConstraintsMark size={14} />
       ) : (
-        <SketchMark size={12} />
+        <SketchMark size={14} />
       )}
     </span>
   );
@@ -136,6 +150,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
       section: tSection(tool.section),
       rawSection: tool.section,
       family: toolFamily(tool) as ToolFamily | null,
+      pluginId: tool.pluginId,
       icon: tool.icon,
       shortcut: effectiveToolShortcut(tool, keybindings),
       keys: [
@@ -151,6 +166,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
       section: tSection(action.section),
       rawSection: action.section,
       family: null as ToolFamily | null,
+      pluginId: undefined as string | undefined,
       icon: action.icon ?? null,
       shortcut: '',
       keys: [
@@ -290,13 +306,28 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
                     {tool.label}
                   </span>
                 </span>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flex: 'none' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flex: 'none' }}>
                   {tool.shortcut ? (
                     <span style={{ color: isActive ? cssVar('text-faint') : cssVar('text-muted'), fontSize: 10 }}>
                       {tool.shortcut}
                     </span>
                   ) : null}
-                  {tool.family ? <FamilyBadge family={tool.family} /> : null}
+                  {tool.pluginId ? (
+                    <span
+                      title="Built with Kerno Plugin"
+                      aria-label="Plugin"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        color: cssVar('palette-plugins'),
+                        opacity: 0.85,
+                      }}
+                    >
+                      <Puzzle size={11} strokeWidth={2} />
+                    </span>
+                  ) : null}
+                  {tool.family ? <FamilyBadge family={tool.family} color={color} /> : null}
                 </span>
               </button>
             );

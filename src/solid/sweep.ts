@@ -111,6 +111,22 @@ export function resolveSweepProfileFrame(
   return undefined;
 }
 
+export function parseSweepDistance(text: string): number {
+  const n = Number.parseFloat(text.trim());
+  if (!Number.isFinite(n)) return 1;
+  return Math.max(0.01, Math.min(1, n));
+}
+
+export function parseSweepTwistDeg(text: string): number {
+  const n = Number.parseFloat(text.trim().replace(/°$/, ''));
+  return Number.isFinite(n) ? n : 0;
+}
+
+export function parseSweepTaperDeg(text: string): number {
+  const n = Number.parseFloat(text.trim().replace(/°$/, ''));
+  return Number.isFinite(n) ? Math.max(-60, Math.min(60, n)) : 0;
+}
+
 const SweepSchema = z.object({
   id: z.string().optional(),
   name: z.string().optional(),

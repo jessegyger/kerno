@@ -24,15 +24,18 @@ import { BUILTIN_DRAFT_PLUGIN_ID, BUILTIN_DRAFT_PLUGIN_SOURCE } from './builtins
 import { BUILTIN_MIRROR_PLUGIN_ID, BUILTIN_MIRROR_PLUGIN_SOURCE } from './builtins/mirrorPlugin';
 import { BUILTIN_PATTERN_RECT_PLUGIN_ID, BUILTIN_PATTERN_RECT_PLUGIN_SOURCE } from './builtins/patternRectPlugin';
 import { BUILTIN_PATTERN_CIRC_PLUGIN_ID, BUILTIN_PATTERN_CIRC_PLUGIN_SOURCE } from './builtins/patternCircPlugin';
+import { BUILTIN_PATTERN_PATH_PLUGIN_ID, BUILTIN_PATTERN_PATH_PLUGIN_SOURCE } from './builtins/patternPathPlugin';
 import { matchesPluginCondition } from './condition';
 import { BUILTIN_PIPE_PLUGIN_ID, BUILTIN_PIPE_PLUGIN_SOURCE } from './builtins/pipePlugin';
 import { BUILTIN_SCALE_PLUGIN_ID, BUILTIN_SCALE_PLUGIN_SOURCE } from './builtins/scalePlugin';
 import { BUILTIN_SHELL_PLUGIN_ID, BUILTIN_SHELL_PLUGIN_SOURCE } from './builtins/shellPlugin';
 import { BUILTIN_SPLIT_BODY_PLUGIN_ID, BUILTIN_SPLIT_BODY_PLUGIN_SOURCE } from './builtins/splitBodyPlugin';
 import { BUILTIN_SPHERE_PLUGIN_ID, BUILTIN_SPHERE_PLUGIN_SOURCE } from './builtins/spherePlugin';
+import { BUILTIN_SWEEP_PLUGIN_ID, BUILTIN_SWEEP_PLUGIN_SOURCE } from './builtins/sweepPlugin';
 import { BUILTIN_TORUS_PLUGIN_ID, BUILTIN_TORUS_PLUGIN_SOURCE } from './builtins/torusPlugin';
+import { resolveSweepProfileFrame } from '../solid/sweep';
 import type { MirrorFaceRefSpec, MirrorPlaneSpec } from '../kernel/mirror';
-import { computeCircPatternAnglesDeg, computeRectPatternTranslations, defaultOrthogonalDir, defaultThirdOrthogonalDir, type PatternFaceRefSpec } from '../kernel/pattern';
+import { computeCircPatternAnglesDeg, computePathPatternTransforms, computeRectPatternTranslations, defaultOrthogonalDir, defaultThirdOrthogonalDir, type PatternFaceRefSpec } from '../kernel/pattern';
 import { resolveSketchChains3d } from '../solid/splitBodyEval';
 import type {
   KernoPluginDef,
@@ -63,11 +66,13 @@ function ensureBuiltInWorkerPlugins(): void {
     { id: BUILTIN_MIRROR_PLUGIN_ID, source: BUILTIN_MIRROR_PLUGIN_SOURCE },
     { id: BUILTIN_PATTERN_RECT_PLUGIN_ID, source: BUILTIN_PATTERN_RECT_PLUGIN_SOURCE },
     { id: BUILTIN_PATTERN_CIRC_PLUGIN_ID, source: BUILTIN_PATTERN_CIRC_PLUGIN_SOURCE },
+    { id: BUILTIN_PATTERN_PATH_PLUGIN_ID, source: BUILTIN_PATTERN_PATH_PLUGIN_SOURCE },
     { id: BUILTIN_PIPE_PLUGIN_ID, source: BUILTIN_PIPE_PLUGIN_SOURCE },
     { id: BUILTIN_SCALE_PLUGIN_ID, source: BUILTIN_SCALE_PLUGIN_SOURCE },
     { id: BUILTIN_SHELL_PLUGIN_ID, source: BUILTIN_SHELL_PLUGIN_SOURCE },
     { id: BUILTIN_SPLIT_BODY_PLUGIN_ID, source: BUILTIN_SPLIT_BODY_PLUGIN_SOURCE },
     { id: BUILTIN_SPHERE_PLUGIN_ID, source: BUILTIN_SPHERE_PLUGIN_SOURCE },
+    { id: BUILTIN_SWEEP_PLUGIN_ID, source: BUILTIN_SWEEP_PLUGIN_SOURCE },
     { id: BUILTIN_TORUS_PLUGIN_ID, source: BUILTIN_TORUS_PLUGIN_SOURCE },
   ];
   for (const item of builtIns) {
@@ -519,6 +524,18 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
           evaluatedInputs[inp.id] = null;
         } else {
           evaluatedInputs[inp.id] = pathVal;
+        }
+        break;
+      }
+      case 'profile': {
+        const profVal = raw && typeof raw === 'object' ? (raw as { uv?: unknown[] }) : null;
+        if (!profVal || !Array.isArray(profVal.uv) || profVal.uv.length < 3) {
+          if (!inp.optional && isVisible(inp)) {
+            throw new Error(`Plugin "${pluginName}" requires "${inp.label}" to be selected.`);
+          }
+          evaluatedInputs[inp.id] = null;
+        } else {
+          evaluatedInputs[inp.id] = profVal;
         }
         break;
       }
@@ -1676,6 +1693,180 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
           shape: registerShape({ shape: b.shape, nameTable: b.nameTable }),
           wasSplit: touchedSet.has(b.id),
         })),
+      };
+    },
+
+    patternPath(targets, options) {
+      const path = options?.path;
+      if (!path || !Array.isArray(path.points) || path.points.length < 2) {
+        throw new Error('Pattern along path requires a valid path.');
+      }
+      const count = Math.max(2, Math.min(100, Math.round(Number(options?.count ?? 4) || 4)));
+      const distance = Number(options?.distance ?? 0);
+      const spacingType = options?.spacingType === 'spacing' ? 'spacing' : 'extent';
+      const directionType = options?.directionType === 'symmetric' ? 'symmetric' : 'oneSide';
+      const orientation =
+        options?.orientation === 'pathDirection'
+          ? 'pathDirection'
+          : options?.orientation === 'keepOrientation'
+            ? 'keepOrientation'
+            : 'identical';
+      const rawStart = Number(options?.startPoint ?? 0);
+      const startPoint = Number.isFinite(rawStart) ? Math.max(0, Math.min(1, rawStart)) : 0;
+      const flip = Boolean(options?.flip);
+      const operation = options?.operation === 'join' ? 'join' : 'newBody';
+      const outputIds = feature.outputs?.bodies ?? [];
+
+      const allBodies = bodies.map((b) => ({ id: b.bodyId, shape: b.shape }));
+      const allBodyIds = bodies.map((b) => b.bodyId);
+
+      // Compute source object center for 'keepOrientation' so copies keep their offset relative to the path frame without rotating.
+      let objectCenter: PluginVec3 | undefined;
+      if (orientation === 'keepOrientation') {
+        if (targets.type === 'faces') {
+          const faceList = Array.isArray(targets.faces) ? targets.faces : [];
+          if (faceList.length > 0) {
+            let sx = 0;
+            let sy = 0;
+            let sz = 0;
+            for (const f of faceList) {
+              const o = asVec3(f?.origin, [0, 0, 0]);
+              sx += o[0];
+              sy += o[1];
+              sz += o[2];
+            }
+            objectCenter = [sx / faceList.length, sy / faceList.length, sz / faceList.length];
+          }
+        } else {
+          const bodyVals = Array.isArray(targets.bodies) ? targets.bodies : [];
+          const sourceIds = bodyVals.map((b) => b?.bodyId).filter((id): id is string => Boolean(id));
+          let minX = Infinity;
+          let minY = Infinity;
+          let minZ = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          let maxZ = -Infinity;
+          for (const b of bodies) {
+            if (!sourceIds.includes(b.bodyId)) continue;
+            for (const ent of b.nameTable.faces.values()) {
+              const bb = ent.signature.bbox;
+              if (bb[0] < minX) minX = bb[0];
+              if (bb[1] < minY) minY = bb[1];
+              if (bb[2] < minZ) minZ = bb[2];
+              if (bb[3] > maxX) maxX = bb[3];
+              if (bb[4] > maxY) maxY = bb[4];
+              if (bb[5] > maxZ) maxZ = bb[5];
+            }
+          }
+          if (Number.isFinite(minX)) {
+            objectCenter = [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5];
+          }
+        }
+      }
+
+      const transforms = computePathPatternTransforms({
+        points: path.points,
+        closed: Boolean(path.closed),
+        count,
+        distance: Number.isFinite(distance) ? distance : 0,
+        spacingType,
+        directionType,
+        orientation,
+        ...(objectCenter ? { objectCenter } : {}),
+        startPoint,
+        flip,
+      });
+
+      if (targets.type === 'faces') {
+        const faceList = Array.isArray(targets.faces) ? targets.faces : [];
+        if (faceList.length === 0) {
+          throw new Error('Pattern along path faces needs at least one selected face.');
+        }
+        const byBody = new Map<string, PatternFaceRefSpec[]>();
+        for (const f of faceList) {
+          if (!f?.bodyId) continue;
+          const list = byBody.get(f.bodyId) ?? [];
+          list.push({ faceName: f.faceName ?? '', at: asVec3(f.origin, [0, 0, 0]) });
+          byBody.set(f.bodyId, list);
+        }
+        const faceGroups = [...byBody.entries()].map(([bodyId, faces]) => ({ bodyId, faces }));
+        const res = adapter.patternPathFaces({
+          featureId: feature.id,
+          operation,
+          faceGroups,
+          allBodies,
+          transforms,
+          outputIds,
+        });
+        const touchedSet = new Set(res.touched);
+        return {
+          operation: 'replaceBodies',
+          replacedTargetIds: allBodyIds,
+          outputBodies: res.bodies.map((b) => ({
+            bodyId: b.id,
+            shape: registerShape({ shape: b.shape, nameTable: b.nameTable }),
+            wasSplit: touchedSet.has(b.id),
+          })),
+        };
+      }
+
+      const bodyVals = Array.isArray(targets.bodies) ? targets.bodies : [];
+      const sourceIds = bodyVals.map((b) => b?.bodyId).filter((id): id is string => Boolean(id));
+      const sources = sourceIds
+        .map((id) => bodies.find((b) => b.bodyId === id))
+        .filter((b): b is BuiltBody => Boolean(b))
+        .map((b) => ({ id: b.bodyId, shape: b.shape }));
+      if (sources.length === 0) {
+        throw new Error('Pattern along path needs at least one body.');
+      }
+      const res = adapter.patternPathBodies({
+        featureId: feature.id,
+        operation,
+        sources,
+        allBodies,
+        transforms,
+        outputIds,
+      });
+      const touchedSet = new Set(res.touched);
+      return {
+        operation: 'replaceBodies',
+        replacedTargetIds: allBodyIds,
+        outputBodies: res.bodies.map((b) => ({
+          bodyId: b.id,
+          shape: registerShape({ shape: b.shape, nameTable: b.nameTable }),
+          wasSplit: touchedSet.has(b.id),
+        })),
+      };
+    },
+
+    sweep(profile, path, options) {
+      if (!profile || !Array.isArray(profile.uv) || profile.uv.length < 3) {
+        throw new Error('Sweep requires a closed profile.');
+      }
+      if (!path || !Array.isArray(path.segments) || path.segments.length === 0) {
+        throw new Error('Sweep requires a path.');
+      }
+      const rawDist = Number(options?.distance ?? 1);
+      const distance = Number.isFinite(rawDist) ? Math.max(0.01, Math.min(1, rawDist)) : 1;
+      const rawTwist = Number(options?.twist ?? 0);
+      const twistDeg = Number.isFinite(rawTwist) ? rawTwist : 0;
+      const rawTaper = Number(options?.taperAngle ?? 0);
+      const taperDeg = Number.isFinite(rawTaper) ? Math.max(-60, Math.min(60, rawTaper)) : 0;
+      const profileFrame = resolveSweepProfileFrame(doc, profile);
+      const built = adapter.createSweep(
+        nextShapeIdx === 0 ? feature.id : stampId(`swp${nextShapeIdx}`),
+        profile.uv,
+        profile.holes ?? [],
+        path.segments,
+        distance,
+        twistDeg,
+        taperDeg,
+        profileFrame,
+      );
+      return {
+        shape: registerShape(built),
+        operation: options?.operation ?? 'new_body',
+        targetBodyId: options?.targetBodyId ?? profile.bodyId ?? path.bodyId,
       };
     },
 

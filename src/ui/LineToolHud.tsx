@@ -908,14 +908,19 @@ export function LineToolHud() {
         ) : patternMode === 'first' ? (
           <AdaptiveRectAxes gridStyle={axisStackStyle}>
             <AdaptiveRectAxisRow title={t('hudB.pattern.axis1')}>
-              <AdaptivePill on={patternPick === 'axis1Start' || patternPick === 'axis1End'} stretch={false}>
+              <AdaptivePill on={patternPick === 'axis1Start' || patternPick === 'axis1End' || Boolean(patternAxis1Start && patternAxis1End)} stretch={false}>
                 <button
                   type="button"
+                  title="Click to pick or re-pick Axis 1 start & end points"
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={() =>
-                    setPatternPick(patternAxis1Start && !patternAxis1End ? 'axis1End' : 'axis1Start')
-                  }
-                  style={mirrorPillHit(patternPick === 'axis1Start' || patternPick === 'axis1End')}
+                  onClick={() => {
+                    if (patternAxis1Start && patternAxis1End) {
+                      clearPatternAxis1();
+                    } else {
+                      setPatternPick(patternAxis1Start && !patternAxis1End ? 'axis1End' : 'axis1Start');
+                    }
+                  }}
+                  style={mirrorPillHit(patternPick === 'axis1Start' || patternPick === 'axis1End' || Boolean(patternAxis1Start && patternAxis1End))}
                 >
                   {first1Label}
                 </button>
@@ -969,14 +974,19 @@ export function LineToolHud() {
             </AdaptiveRectAxisRow>
 
             <AdaptiveRectAxisRow title={t('hudB.pattern.axis2')}>
-              <AdaptivePill on={patternPick === 'axis2Start' || patternPick === 'axis2End'} stretch={false}>
+              <AdaptivePill on={patternPick === 'axis2Start' || patternPick === 'axis2End' || Boolean(patternAxis2Start && patternAxis2End)} stretch={false}>
                 <button
                   type="button"
+                  title="Click to pick or re-pick Axis 2 start & end points"
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={() =>
-                    setPatternPick(patternAxis2Start && !patternAxis2End ? 'axis2End' : 'axis2Start')
-                  }
-                  style={mirrorPillHit(patternPick === 'axis2Start' || patternPick === 'axis2End')}
+                  onClick={() => {
+                    if (patternAxis2Start && patternAxis2End) {
+                      clearPatternAxis2();
+                    } else {
+                      setPatternPick(patternAxis2Start && !patternAxis2End ? 'axis2End' : 'axis2Start');
+                    }
+                  }}
+                  style={mirrorPillHit(patternPick === 'axis2Start' || patternPick === 'axis2End' || Boolean(patternAxis2Start && patternAxis2End))}
                 >
                   {first2Label}
                 </button>
@@ -1034,14 +1044,19 @@ export function LineToolHud() {
         ) : (
           <AdaptiveRectAxes gridStyle={axisStackStyle}>
             <AdaptiveRectAxisRow title={t('hudB.pattern.axis1')}>
-              <AdaptivePill on={patternPick === 'axis1Start' || patternPick === 'axis1End'} stretch={false}>
+              <AdaptivePill on={patternPick === 'axis1Start' || patternPick === 'axis1End' || Boolean(patternAxis1Start && patternAxis1End)} stretch={false}>
                 <button
                   type="button"
+                  title="Click to pick or re-pick Axis 1 start & end points"
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={() =>
-                    setPatternPick(patternAxis1Start && !patternAxis1End ? 'axis1End' : 'axis1Start')
-                  }
-                  style={mirrorPillHit(patternPick === 'axis1Start' || patternPick === 'axis1End')}
+                  onClick={() => {
+                    if (patternAxis1Start && patternAxis1End) {
+                      clearPatternAxis1();
+                    } else {
+                      setPatternPick(patternAxis1Start && !patternAxis1End ? 'axis1End' : 'axis1Start');
+                    }
+                  }}
+                  style={mirrorPillHit(patternPick === 'axis1Start' || patternPick === 'axis1End' || Boolean(patternAxis1Start && patternAxis1End))}
                 >
                   {axis1Label}
                 </button>
@@ -1087,14 +1102,19 @@ export function LineToolHud() {
             </AdaptiveRectAxisRow>
 
             <AdaptiveRectAxisRow title={t('hudB.pattern.axis2')}>
-              <AdaptivePill on={patternPick === 'axis2Start' || patternPick === 'axis2End'} stretch={false}>
+              <AdaptivePill on={patternPick === 'axis2Start' || patternPick === 'axis2End' || Boolean(patternAxis2Start && patternAxis2End)} stretch={false}>
                 <button
                   type="button"
+                  title="Click to pick or re-pick Axis 2 start & end points"
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={() =>
-                    setPatternPick(patternAxis2Start && !patternAxis2End ? 'axis2End' : 'axis2Start')
-                  }
-                  style={mirrorPillHit(patternPick === 'axis2Start' || patternPick === 'axis2End')}
+                  onClick={() => {
+                    if (patternAxis2Start && patternAxis2End) {
+                      clearPatternAxis2();
+                    } else {
+                      setPatternPick(patternAxis2Start && !patternAxis2End ? 'axis2End' : 'axis2Start');
+                    }
+                  }}
+                  style={mirrorPillHit(patternPick === 'axis2Start' || patternPick === 'axis2End' || Boolean(patternAxis2Start && patternAxis2End))}
                 >
                   {axis2Label}
                 </button>

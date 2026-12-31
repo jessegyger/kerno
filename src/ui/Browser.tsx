@@ -50,7 +50,6 @@ import { bodyIdsOf, curvesOf, featureIdOf, featureIdsOf, pickedFaceOf, useSelect
 import '../solid/move';
 import { useMoveStore } from '../solid/moveSession';
 import { bodyValueForSolidId, getActivePluginDef, usePluginToolStore } from '../plugins/session';
-import { usePatternPathStore } from '../solid/patternPathSession';
 import { useSketchPatternPathStore } from '../sketch/patternPathSession';
 import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
 import { useConstructionPlaneStore } from '../construction/constructionPlaneSession';
@@ -452,13 +451,22 @@ export function Browser() {
     pluginToggleBody('bodies', bodyValueForSolidId(bodyId));
   };
   const patCircSetHoveredBody = pluginSetHoverBodyId;
-  const patPathActive = usePatternPathStore((s) => s.active);
-  const patPathType = usePatternPathStore((s) => s.type);
-  const patPathBodyIds = usePatternPathStore((s) => s.bodyIds);
-  const patPathHoveredBodyId = usePatternPathStore((s) => s.hoveredBodyId);
-  const patPathHoveredFace = usePatternPathStore((s) => s.hoveredFace);
-  const patPathToggleBodyPick = usePatternPathStore((s) => s.toggleBodyPick);
-  const patPathSetHoveredBody = usePatternPathStore((s) => s.setHoveredBody);
+  const patPathActive = pluginToolActive && pluginToolId === 'pattern-path';
+  const patPathType: 'bodies' | 'faces' = patPathActive && pluginToolValues.type === 'faces' ? 'faces' : 'bodies';
+  const patPathBodyIds = useMemo(() => {
+    if (!patPathActive) return [] as string[];
+    const list = Array.isArray(pluginToolValues.bodies)
+      ? (pluginToolValues.bodies as { bodyId?: string }[])
+      : [];
+    return list.map((b) => b?.bodyId ?? '').filter(Boolean);
+  }, [patPathActive, pluginToolValues.bodies]);
+  const patPathHoveredBodyId = patPathActive ? pluginHoverBodyId : null;
+  const patPathHoveredFace = null as { bodyId: string; faceName: string } | null;
+  const patPathToggleBodyPick = (bodyId: string) => {
+    if (!patPathActive) return;
+    pluginToggleBody('bodies', bodyValueForSolidId(bodyId));
+  };
+  const patPathSetHoveredBody = pluginSetHoverBodyId;
   const docId = document.id;
   const [open, setOpen] = useState<BrowserOpenState>(() => loadBrowserOpenState(docId));
   const prevDocIdRef = useRef<string | undefined>(docId);

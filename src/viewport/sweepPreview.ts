@@ -213,19 +213,80 @@ function buildSweepGeometry(
     return ring;
   };
 
-  // Emit per-segment quads with split rings at sharp corners so 90° miters shade crisply.
+  // Emit quads sharing vertices across smooth path joints (for silky-smooth shading with zero
+  // diagonal facet seams), while splitting rings only at true sharp corners (> ~18 deg).
+  const SMOOTH_COS = 0.95; // ~18 deg
+  const isSharpVertex = (vIdx: number): boolean => {
+    if (!closed && (vIdx === 0 || vIdx === n - 1)) return true;
+    const eIn = (vIdx - 1 + segCount) % segCount;
+    const eOut = vIdx % segCount;
+    return edgeDirs[eIn].dot(edgeDirs[eOut]) < SMOOTH_COS;
+  };
+
+  // Precompute smooth vertex frames for non-sharp joints by averaging incoming/outgoing RMF frames
+  const evalSmoothRing = (vIdx: number, frac: number): THREE.Vector3[] => {
+    const eIn = (vIdx - 1 + segCount) % segCount;
+    const eOut = vIdx % segCount;
+    const sc = 1 + (endScale - 1) * frac;
+    const tw = frac * twistRad;
+    const cosT = Math.cos(tw) * sc;
+    const sinT = Math.sin(tw) * sc;
+    const p = pts[vIdx];
+    const tAvg = edgeDirs[eIn].clone().add(edgeDirs[eOut]);
+    if (tAvg.lengthSq() < 1e-8) return evalRing(vIdx, eOut, frac);
+    tAvg.normalize();
+    const nAvg = edgeN[eIn].clone().add(edgeN[eOut]);
+    nAvg.addScaledVector(tAvg, -nAvg.dot(tAvg));
+    if (nAvg.lengthSq() < 1e-8) return evalRing(vIdx, eOut, frac);
+    nAvg.normalize();
+    const bAvg = new THREE.Vector3().crossVectors(tAvg, nAvg).normalize();
+    const ring: THREE.Vector3[] = [];
+    for (let j = 0; j < m; j += 1) {
+      const pu = prof[j][0] * cosT - prof[j][1] * sinT;
+      const pv = prof[j][0] * sinT + prof[j][1] * cosT;
+      ring.push(
+        new THREE.Vector3(
+          p.x + nAvg.x * pu + bAvg.x * pv,
+          p.y + nAvg.y * pu + bAvg.y * pv,
+          p.z + nAvg.z * pu + bAvg.z * pv,
+        ),
+      );
+    }
+    return ring;
+  };
+
   const positions: number[] = [];
   const indices: number[] = [];
+  const sharedRingBase = new Map<number, number>();
+  const pushRing = (ring: THREE.Vector3[]): number => {
+    const base = positions.length / 3;
+    for (const v of ring) positions.push(v.x, v.y, v.z);
+    return base;
+  };
 
   for (let e = 0; e < segCount; e += 1) {
     const vStart = e;
     const vEnd = (e + 1) % n;
-    const ringA = evalRing(vStart, e, cumFrac[e]);
-    const ringB = evalRing(vEnd, e, cumFrac[e + 1]);
-    const baseA = positions.length / 3;
-    for (const v of ringA) positions.push(v.x, v.y, v.z);
-    const baseB = positions.length / 3;
-    for (const v of ringB) positions.push(v.x, v.y, v.z);
+    let baseA: number;
+    if (!isSharpVertex(vStart) && sharedRingBase.has(vStart)) {
+      baseA = sharedRingBase.get(vStart)!;
+    } else if (!isSharpVertex(vStart)) {
+      baseA = pushRing(evalSmoothRing(vStart, cumFrac[e]));
+      sharedRingBase.set(vStart, baseA);
+    } else {
+      baseA = pushRing(evalRing(vStart, e, cumFrac[e]));
+    }
+
+    let baseB: number;
+    if (!isSharpVertex(vEnd) && sharedRingBase.has(vEnd)) {
+      baseB = sharedRingBase.get(vEnd)!;
+    } else if (!isSharpVertex(vEnd)) {
+      baseB = pushRing(evalSmoothRing(vEnd, cumFrac[e + 1]));
+      sharedRingBase.set(vEnd, baseB);
+    } else {
+      baseB = pushRing(evalRing(vEnd, e, cumFrac[e + 1]));
+    }
+
     for (let j = 0; j < m; j += 1) {
       const jNext = (j + 1) % m;
       indices.push(baseA + j, baseA + jNext, baseB + jNext, baseA + j, baseB + jNext, baseB + j);

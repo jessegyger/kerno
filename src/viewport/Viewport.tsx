@@ -197,9 +197,8 @@ import {
   parseSweepDistance,
   parseSweepTaperDeg,
   parseSweepTwistDeg,
-  useSweepStore,
-} from '../solid/sweepSession';
-import { resolveSweepProfileFrame } from '../solid/sweep';
+  resolveSweepProfileFrame,
+} from '../solid/sweep';
 import { alignSweepPolylinePoints } from '../solid/sweepAlign';
 import { isPrimitivePreviewHeld } from '../solid/primitivePreviewHold';
 import { holeFaceAxes, useHoleStore } from '../solid/holeSession';
@@ -207,7 +206,6 @@ import { buildHoleDragMesh, warmupHoleDragPreview } from '../kernel/holeDragPrev
 import { HOLE_THROUGH_PAST_MM, drillPointAngleOf, holePreset, holeToolSpec, throughHoleDepth } from '../solid/holePresets';
 import { PLUGIN_PREVIEW_ID } from '../solid/filletPreview';
 import { solidPatternCircWheelDegrees } from '../plugins/pluginGesture';
-import { usePatternPathStore } from '../solid/patternPathSession';
 import { evalPatternCount, resolvePatternAxis3d } from '../solid/patternShared';
 import {
   computeCircPatternAnglesDeg,
@@ -520,7 +518,6 @@ function offsetHitIfIdle(x: number, y: number): { sketchId: string; constraintId
     useExtrudeStore.getState().active ||
     useRevolveStore.getState().active ||
     useFilletStore.getState().active ||
-    usePatternPathStore.getState().active ||
     useSketchPatternPathStore.getState().active ||
     useMoveStore.getState().active ||
     useAlignStore.getState().active ||
@@ -750,15 +747,20 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const threadPickingCutBody = useThreadStore((s) => s.pickingCutBody);
   const threadHoveredCutBodyId = useThreadStore((s) => s.hoveredCutBodyId);
   const threadXray = useThreadStore((s) => s.xray);
-  const sweepActive = useSweepStore((s) => s.active);
-  const sweepPick = useSweepStore((s) => s.pick);
-  const sweepProfile = useSweepStore((s) => s.profile);
-  const sweepPath = useSweepStore((s) => s.path);
-  const sweepHoverPath = useSweepStore((s) => s.hoverPath);
-  const sweepDistance = useSweepStore((s) => s.distance);
-  const sweepTwist = useSweepStore((s) => s.twist);
-  const sweepTaperAngle = useSweepStore((s) => s.taperAngle);
-  const sweepOperation = useSweepStore((s) => s.operation);
+  const sweepActive = pluginToolActive && pluginToolId === 'sweep';
+  const sweepPick: 'profile' | 'path' =
+    sweepActive && pluginToolPickMode?.kind === 'path' ? 'path' : 'profile';
+  const sweepProfile = sweepActive
+    ? ((pluginToolValues.profile as import('../solid/sweep').SweepProfileSpec | null | undefined) ?? null)
+    : null;
+  const sweepPath = sweepActive
+    ? ((pluginToolValues.path as import('../solid/pipe').PipePathSpec | null | undefined) ?? null)
+    : null;
+  const sweepHoverPath = sweepActive ? pluginHoverPath : null;
+  const sweepDistance = String(pluginToolValues.distance ?? '1');
+  const sweepTwist = String(pluginToolValues.twist ?? '0');
+  const sweepTaperAngle = String(pluginToolValues.taperAngle ?? '0');
+  const sweepOperation = (pluginToolValues.operation as import('../solid/sphere').PrimitiveOperation | undefined) ?? 'new_body';
   const holeActive = useHoleStore((s) => s.active);
   const holeArrow = useHoleStore((s) => s.arrow);
   const holeDiameterArrow = useHoleStore((s) => s.diameterArrow);
@@ -1179,21 +1181,58 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     [patCircActive, pluginHoverEdge],
   );
   const patCircHoveredCylinderFace = null as import('../solid/patternShared').PatternHoveredFace | null;
-  const patPathActive = usePatternPathStore((s) => s.active);
-  const patPathType = usePatternPathStore((s) => s.type);
-  const patPathBodyIds = usePatternPathStore((s) => s.bodyIds);
-  const patPathFaces = usePatternPathStore((s) => s.faces);
-  const patPathPath = usePatternPathStore((s) => s.path);
-  const patPathHoveredPath = usePatternPathStore((s) => s.hoveredPath);
-  const patPathHoveredBodyId = usePatternPathStore((s) => s.hoveredBodyId);
-  const patPathHoveredFace = usePatternPathStore((s) => s.hoveredFace);
-  const patPathCount = usePatternPathStore((s) => s.count);
-  const patPathDistance = usePatternPathStore((s) => s.distance);
-  const patPathSpacing = usePatternPathStore((s) => s.spacingType);
-  const patPathDirection = usePatternPathStore((s) => s.directionType);
-  const patPathOrientation = usePatternPathStore((s) => s.orientation);
-  const patPathStartPoint = usePatternPathStore((s) => s.startPoint);
-  const patPathFlip = usePatternPathStore((s) => s.flip);
+  const patPathActive = pluginToolActive && pluginToolId === 'pattern-path';
+  const patPathType: 'bodies' | 'faces' = patPathActive && pluginToolValues.type === 'faces' ? 'faces' : 'bodies';
+  const patPathBodyIds = useMemo(() => {
+    if (!patPathActive) return [] as string[];
+    const list = Array.isArray(pluginToolValues.bodies)
+      ? (pluginToolValues.bodies as { bodyId?: string }[])
+      : [];
+    return list.map((b) => b?.bodyId ?? '').filter(Boolean);
+  }, [patPathActive, pluginToolValues.bodies]);
+  const patPathFaces = useMemo((): import('../solid/patternShared').PatternFaceSelection[] => {
+    if (!patPathActive || patPathType !== 'faces') return [];
+    const list = Array.isArray(pluginToolValues.faces)
+      ? (pluginToolValues.faces as import('../plugins/types').PluginFaceValue[])
+      : [];
+    return list.map((f) => ({
+      bodyId: f.bodyId,
+      faceName: f.faceName,
+      at: f.origin,
+      normal: f.normal,
+      ...(f.pickToken ? { pickToken: f.pickToken } : {}),
+    }));
+  }, [patPathActive, patPathType, pluginToolValues.faces]);
+  const patPathPath = useMemo((): import('../solid/patternPath').PatternPathRef | null => {
+    if (!patPathActive) return null;
+    const raw = pluginToolValues.path as import('../plugins/types').PluginPathValue | null | undefined;
+    return raw && Array.isArray(raw.points) && raw.points.length >= 2 ? raw : null;
+  }, [patPathActive, pluginToolValues.path]);
+  const patPathHoveredPath = useMemo((): import('../solid/patternPath').PatternPathRef | null => {
+    if (!patPathActive || !pluginHoverPath || !Array.isArray(pluginHoverPath.points) || pluginHoverPath.points.length < 2) {
+      return null;
+    }
+    return pluginHoverPath;
+  }, [patPathActive, pluginHoverPath]);
+  const patPathHoveredBodyId = patPathActive ? pluginHoverBodyId : null;
+  const patPathHoveredFace = null as import('../solid/patternShared').PatternHoveredFace | null;
+  const patPathCount = String(pluginToolValues.count ?? '4');
+  const patPathDistance = String(pluginToolValues.distance ?? '0');
+  const patPathSpacing: 'extent' | 'spacing' =
+    pluginToolValues.spacingType === 'spacing' ? 'spacing' : 'extent';
+  const patPathDirection: 'oneSide' | 'symmetric' =
+    pluginToolValues.directionType === 'symmetric' ? 'symmetric' : 'oneSide';
+  const patPathOrientation: 'pathDirection' | 'keepOrientation' | 'identical' =
+    pluginToolValues.orientation === 'pathDirection'
+      ? 'pathDirection'
+      : pluginToolValues.orientation === 'keepOrientation'
+        ? 'keepOrientation'
+        : 'identical';
+  const patPathStartPoint = (() => {
+    const n = Number(pluginToolValues.startPoint ?? 0);
+    return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
+  })();
+  const patPathFlip = Boolean(pluginToolValues.flip);
   const skPatPathActive = useSketchPatternPathStore((s) => s.active);
   const skPatPathSketchId = useSketchPatternPathStore((s) => s.sketchId);
   const skPatPathObjectIds = useSketchPatternPathStore((s) => s.objectIds);
@@ -10641,32 +10680,36 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         });
         syncSolidPathPatternPreview(previewGroup, solids, patPathBodyIds, transforms, accentHex);
       } else if (patPathType === 'faces' && patPathFaces.length > 0 && patPathPath && patPathPath.points.length >= 2) {
-        let sx = 0;
-        let sy = 0;
-        let sz = 0;
-        for (const f of patPathFaces) {
-          sx += f.at[0];
-          sy += f.at[1];
-          sz += f.at[2];
+        if (previewSolids && previewSolids.length > 0) {
+          clearSolidPatternGroup(previewGroup);
+        } else {
+          let sx = 0;
+          let sy = 0;
+          let sz = 0;
+          for (const f of patPathFaces) {
+            sx += f.at[0];
+            sy += f.at[1];
+            sz += f.at[2];
+          }
+          const faceCenter: [number, number, number] = [
+            sx / patPathFaces.length,
+            sy / patPathFaces.length,
+            sz / patPathFaces.length,
+          ];
+          const transforms = computePathPatternTransforms({
+            points: patPathPath.points,
+            closed: Boolean(patPathPath.closed),
+            count,
+            distance: distMm,
+            spacingType: patPathSpacing,
+            directionType: patPathDirection,
+            orientation: patPathOrientation,
+            objectCenter: faceCenter,
+            startPoint: patPathStartPoint,
+            flip: patPathFlip,
+          });
+          syncSolidPathFacePatternPreview(previewGroup, solids, patPathFaces, transforms, accentHex);
         }
-        const faceCenter: [number, number, number] = [
-          sx / patPathFaces.length,
-          sy / patPathFaces.length,
-          sz / patPathFaces.length,
-        ];
-        const transforms = computePathPatternTransforms({
-          points: patPathPath.points,
-          closed: Boolean(patPathPath.closed),
-          count,
-          distance: distMm,
-          spacingType: patPathSpacing,
-          directionType: patPathDirection,
-          orientation: patPathOrientation,
-          objectCenter: faceCenter,
-          startPoint: patPathStartPoint,
-          flip: patPathFlip,
-        });
-        syncSolidPathFacePatternPreview(previewGroup, solids, patPathFaces, transforms, accentHex);
       } else {
         clearSolidPatternGroup(previewGroup);
       }
@@ -16457,7 +16500,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     useRevolveStore.getState().active ||
     useFilletStore.getState().active ||
     useChamferStore.getState().active ||
-    usePatternPathStore.getState().active ||
     useSketchPatternPathStore.getState().active ||
     useMoveStore.getState().active ||
     useAlignStore.getState().active ||
@@ -16825,7 +16867,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       useExtrudeStore.getState().active ||
       useFilletStore.getState().active ||
       useChamferStore.getState().active ||
-      usePatternPathStore.getState().active ||
       useSketchPatternPathStore.getState().active ||
       useMoveStore.getState().active ||
     useAlignStore.getState().active ||
@@ -17273,7 +17314,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       }, FACE_STACK_HOLD_MS);
     }
 
-    if (!useExtrudeStore.getState().active && !useRevolveStore.getState().active && !useFilletStore.getState().active && !usePluginToolStore.getState().active && !usePatternPathStore.getState().active && !useSketchPatternPathStore.getState().active && !useMoveStore.getState().active && !useMeasureStore.getState().active && !useTextSession.getState().active) {
+    if (!useExtrudeStore.getState().active && !useRevolveStore.getState().active && !useFilletStore.getState().active && !usePluginToolStore.getState().active && !useSketchPatternPathStore.getState().active && !useMoveStore.getState().active && !useMeasureStore.getState().active && !useTextSession.getState().active) {
       if (
         sketchNow.mode !== 'draw' &&
         sketchNow.mode !== 'pick-plane' &&
@@ -17463,11 +17504,10 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     const skPatPathObj =
       useSketchPatternPathStore.getState().active &&
       useSketchPatternPathStore.getState().pick === 'objects';
-    const patPathBodyObj =
-      usePatternPathStore.getState().active &&
-      usePatternPathStore.getState().pick === 'objects' &&
-      usePatternPathStore.getState().type === 'bodies';
-    if (skPatPathObj || patPathBodyObj) {
+    const pluginBodiesObj =
+      usePluginToolStore.getState().active &&
+      usePluginToolStore.getState().pickMode?.kind === 'bodies';
+    if (skPatPathObj || pluginBodiesObj) {
       pressRef.current = {
         x: e.clientX,
         y: e.clientY,
@@ -17863,7 +17903,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       !useRevolveStore.getState().active &&
       !useFilletStore.getState().active &&
       !usePluginToolStore.getState().active &&
-      !usePatternPathStore.getState().active &&
       !useSketchPatternPathStore.getState().active &&
       !useMoveStore.getState().active &&
       !useMeasureStore.getState().active &&
@@ -18340,8 +18379,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     const modifierClick = (press.shift || press.ctrl || press.meta) && pressTravel <= MODIFIER_CLICK_SLOP_PX;
     const mirrorOwnsPointer =
       (useSketchStore.getState().mode === 'draw' && useSketchStore.getState().tool === 'mirror') ||
-      useSketchPatternPathStore.getState().active ||
-      usePatternPathStore.getState().active;
+      useSketchPatternPathStore.getState().active;
     if (press.orbit && !modifierClick) return;
     if (modifierClick) {
       if (!mirrorOwnsPointer) selectAt(e);
@@ -18475,11 +18513,9 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
           }
           return;
         }
-        const patPathNow = usePatternPathStore.getState();
-        if (patPathNow.active) {
-          if (patPathNow.pick === 'objects' && patPathNow.type === 'bodies') {
-            patPathNow.setBodyIds(bodyHits, bodyAdditive);
-          }
+        const pluginNow = usePluginToolStore.getState();
+        if (pluginNow.active && pluginNow.pickMode?.kind === 'bodies') {
+          pluginNow.setBodies(pluginNow.pickMode.inputId, bodyHits, bodyAdditive);
           return;
         }
         if (acceptModel && bodyHits.length > 0) {
@@ -18516,7 +18552,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     const sketchNow = useSketchStore.getState();
     if (
       useSketchPatternPathStore.getState().active ||
-      usePatternPathStore.getState().active ||
       (sketchNow.mode === 'draw' &&
         (sketchNow.tool === 'sketchMove' ||
           sketchNow.tool === 'patternRect' ||
@@ -19321,17 +19356,18 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         // Shift and Ctrl clicks add a face. A few pixels of jitter is still that click.
         const slop = modifier ? MODIFIER_CLICK_SLOP_PX : 8;
         if (Math.hypot(dx, dy) > slop || press.moved) {
+          const pluginBodiesMarquee =
+            usePluginToolStore.getState().active &&
+            usePluginToolStore.getState().pickMode?.kind === 'bodies';
           const mirrorMarquee =
             (useSketchStore.getState().mode === 'draw' &&
               useSketchStore.getState().tool === 'mirror' &&
               useSketchStore.getState().mirrorPick === 'objects') ||
             (useSketchPatternPathStore.getState().active &&
               useSketchPatternPathStore.getState().pick === 'objects') ||
-            (usePatternPathStore.getState().active &&
-              usePatternPathStore.getState().pick === 'objects' &&
-              usePatternPathStore.getState().type === 'bodies');
+            pluginBodiesMarquee;
           if ((e.shiftKey || press.shift) && !mirrorMarquee && !press.moved) press.orbit = true;
-          else if (!press.orbit && !press.sketchEntity && !useFilletStore.getState().active && !useChamferStore.getState().active && !usePluginToolStore.getState().active) {
+          else if (!press.orbit && !press.sketchEntity && !useFilletStore.getState().active && !useChamferStore.getState().active && (!usePluginToolStore.getState().active || pluginBodiesMarquee)) {
             // A press that began on a line or a node never becomes a marquee.
             press.moved = true;
             const rect = rendererRef.current.domElement.getBoundingClientRect();
@@ -19373,7 +19409,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       }
     }
 
-    if (useSketchPatternPathStore.getState().active || usePatternPathStore.getState().active) {
+    if (useSketchPatternPathStore.getState().active) {
       useSelectionStore.getState().hoverCurve(null);
       useSelectionStore.getState().hoverRegion(null);
       setHoveredFace(null);
@@ -19629,7 +19665,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       !useRevolveStore.getState().active &&
       !useFilletStore.getState().active &&
       !usePluginToolStore.getState().active &&
-      !usePatternPathStore.getState().active &&
       !useSketchPatternPathStore.getState().active &&
       !useMoveStore.getState().active &&
       sketchNow.sketchId &&

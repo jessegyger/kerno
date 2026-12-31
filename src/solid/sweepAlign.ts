@@ -287,7 +287,64 @@ export function alignSweepPathSegments(
   }
 
   let ordered = segs.slice();
-  if (best && isClosed && ordered.length >= 2) {
+  if (isClosed && ordered.length === 1 && ordered[0]!.kind === 'spline' && ordered[0]!.points.length >= 3) {
+    // Rotate a single closed spline so points[0] sits right where the spline crosses the
+    // profile's plane closest to the profile (matching alignSweepPolylinePoints). Without this,
+    // points[0] can sit on the far side of the loop, placing `anchor` 100+ mm away from the
+    // profile and causing SMLib to self-intersect with "profile may be too large for the path's corners"!
+    const rawPts = ordered[0]!.points.slice();
+    if (rawPts.length > 3 && dist3(rawPts[0]!, rawPts[rawPts.length - 1]!) < 1e-2) {
+      rawPts.pop();
+    }
+    const m = rawPts.length;
+    let bestPtIdx = 0;
+    let bestCrossPt: Vec3 | null = null;
+    let bestCand: PathCandidate | null = null;
+    for (let i = 0; i < m; i += 1) {
+      const a = rawPts[i]!;
+      const b = rawPts[(i + 1) % m]!;
+      const dA = dot3(sub3(a, frame.origin), n);
+      const dB = dot3(sub3(b, frame.origin), n);
+      const tDir = norm3(sub3(b, a));
+      const nonCoplanar = Math.abs(dot3(tDir, n)) > 0.1;
+      if (nonCoplanar && dA * dB < 0) {
+        const t = Math.abs(dA) / (Math.abs(dA) + Math.abs(dB));
+        const pt = lerp3(a, b, t);
+        const cand: PathCandidate = {
+          segIdx: i,
+          atEnd: false,
+          interiorT: t,
+          point: pt,
+          nonCoplanar: true,
+          planeDist: 0,
+          profDist: dist3(pt, profCenter),
+        };
+        if (isBetterCandidate(cand, bestCand)) {
+          bestCand = cand;
+          bestPtIdx = i;
+          bestCrossPt = pt;
+        }
+      }
+      const candV: PathCandidate = {
+        segIdx: i,
+        atEnd: false,
+        interiorT: null,
+        point: a,
+        nonCoplanar,
+        planeDist: Math.abs(dA),
+        profDist: dist3(a, profCenter),
+      };
+      if (isBetterCandidate(candV, bestCand)) {
+        bestCand = candV;
+        bestPtIdx = i;
+        bestCrossPt = null;
+      }
+    }
+    const rotated = bestCrossPt
+      ? [bestCrossPt, ...rawPts.slice(bestPtIdx + 1), ...rawPts.slice(0, bestPtIdx + 1)]
+      : [...rawPts.slice(bestPtIdx), ...rawPts.slice(0, bestPtIdx)];
+    ordered = [{ kind: 'spline', points: rotated, closed: true }];
+  } else if (best && isClosed && ordered.length >= 2) {
     const idx = best.segIdx;
     const seg = ordered[idx];
     if (best.interiorT !== null && seg.kind === 'line') {

@@ -17,7 +17,7 @@ import type { DocumentModel } from '../core/document/types';
  * `src/kernel/`) changes the geometry an existing design rebuilds to, without a Kernos
  * version bump, and add a `GEOMETRY_CHANGES` entry with the new epoch.
  */
-export const GEOMETRY_EPOCH = 18;
+export const GEOMETRY_EPOCH = 19;
 
 /** One release that changes the geometry some designs rebuild to. */
 export interface GeometryChange {
@@ -66,6 +66,7 @@ export const GEOMETRY_CHANGES: readonly GeometryChange[] = [
   { epoch: 16, features: ['solid.box', 'solid.cylinder', 'solid.sphere', 'solid.torus', 'solid.pipe', 'solid.coil', 'plugin.feature'], note: 'Merge split coplanar and coaxial faces cleanly on primitive and plugin Join operations' },
   { epoch: 17, features: ['solid.box', 'solid.cylinder', 'solid.sphere', 'solid.torus', 'solid.pipe', 'solid.coil', 'plugin.feature'], note: 'Merge Float32-snapped coplanar faces and keep face-placed primitives anchored to the clicked face' },
   { epoch: 18, features: ['solid.box', 'solid.cylinder', 'solid.sphere', 'solid.torus', 'solid.pipe', 'solid.coil', 'plugin.feature'], note: 'Heal sub-micron Float32 coplanar split faces cleanly via trim-and-lift' },
+  { epoch: 19, features: ['solid.sweep', 'plugin.feature'], note: 'Align closed single-spline sweep paths to profile plane and simplify dense tessellated spline edges' },
 ];
 
 /** Installed Kernos (`@classcad/smlibwasm`) version, e.g. `0.6.79`. */

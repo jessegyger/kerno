@@ -6,9 +6,10 @@
  * ▲/▼ numeric steppers, checkboxes, segmented buttons, and drag-to-type 3D arrow binding.
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, FlipHorizontal2 } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
 import { formatUserLength } from '../core/expressions/units';
+import { pathPolylineLength } from '../kernel/pattern';
 import { profileMaterials } from '../print/printProfiles';
 import { checkBedFit, orientedSolidSpans, resolveToolPrintContext } from '../print/printToolMath';
 import { useKernelStore } from '../kernel/client';
@@ -42,7 +43,7 @@ import { QuickPlaneButton, launchQuickPlane, resolveQuickPrimitivePlane } from '
 import { VariableOfferInput } from '../ui/VariableOfferInput';
 import { bindDraggedInput } from '../ui/dragInput';
 import type { HudCategory } from '../ui/hudStyles';
-import { hudCommitBtnStyle, hudUnitStyle } from '../ui/hudStyles';
+import { hudAccent, hudCommitBtnStyle, hudUnitStyle } from '../ui/hudStyles';
 import { LengthUnitLabel } from '../ui/UnitLabel';
 import { cssVar } from '../ui/theme';
 import {
@@ -65,6 +66,7 @@ import type {
   PluginPlaneValue,
   PluginPointPairValue,
   PluginPointValue,
+  PluginProfileValue,
 } from './types';
 
 function roundStepValue(val: number, step: number): number {
@@ -361,8 +363,8 @@ function PluginHudBody({
     const scene = tryBuildFastPluginPreview(def, values, doc);
     if (scene) {
       const p = scene.primitive;
-      if (p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview') {
-        if (p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview') return null;
+      if (p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview') {
+        if (p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview') return null;
         const baseSolid = solids.find((s) => s.bodyId === p.bodyId);
         if (!baseSolid) return null;
         const bodyCtx = resolveToolPrintContext(doc, p.bodyId) ?? ctx;
@@ -488,7 +490,9 @@ function PluginHudBody({
       if (
         ((inp.type === 'length' || inp.type === 'angle' || inp.type === 'number') && inp.gizmo) ||
         (def.id === 'pattern-rect' && (inp.id === 'distance1' || inp.id === 'distance2' || inp.id === 'distance3')) ||
-        (def.id === 'pattern-circ' && inp.id === 'angle')
+        (def.id === 'pattern-circ' && inp.id === 'angle') ||
+        (def.id === 'pattern-path' && inp.id === 'distance') ||
+        (def.id === 'sweep' && inp.id === 'distance')
       ) {
         unsubs.push(
           bindDraggedInput(`plugin-${inp.id}`, () => inputRefs.current[inp.id] ?? null),
@@ -519,7 +523,7 @@ function PluginHudBody({
   const placementInputs = def.inputs.filter(
     (i) =>
       !hasExplicitSection(i) &&
-      (i.type === 'plane' || i.type === 'point' || i.type === 'pointPair' || i.type === 'axis' || i.type === 'path' || i.type === 'faces' || i.type === 'edges' || i.type === 'body' || i.type === 'bodies' || i.type === 'features') &&
+      (i.type === 'plane' || i.type === 'point' || i.type === 'pointPair' || i.type === 'axis' || i.type === 'path' || i.type === 'profile' || i.type === 'faces' || i.type === 'edges' || i.type === 'body' || i.type === 'bodies' || i.type === 'features') &&
       isInputVisible(i),
   );
   const explicitSectionInputs = def.inputs.filter(
@@ -544,6 +548,7 @@ function PluginHudBody({
       i.type !== 'pointPair' &&
       i.type !== 'axis' &&
       i.type !== 'path' &&
+      i.type !== 'profile' &&
       i.type !== 'faces' &&
       i.type !== 'edges' &&
       i.type !== 'body' &&
@@ -716,9 +721,13 @@ function PluginHudBody({
         if (inp.hideLabel) {
           return <React.Fragment key={inp.id}>{inputBox}</React.Fragment>;
         }
+        const fieldLabel =
+          def.id === 'pattern-path' && inp.id === 'distance'
+            ? (values.spacingType === 'spacing' ? 'Spacing' : 'Distance')
+            : inp.label;
         return (
           <React.Fragment key={inp.id}>
-            <HudField label={inp.label}>{inputBox}</HudField>
+            <HudField label={fieldLabel}>{inputBox}</HudField>
             {clearancePresets ? (
               <HudSegmented connected ariaLabel="Clearance presets">
                 {clearancePresets.map(([label, mm, tip]) => {
@@ -833,6 +842,46 @@ function PluginHudBody({
           return (
             <HudField key={inp.id} label={inp.label}>
               {stepper}
+            </HudField>
+          );
+        }
+        if (inp.presentation === 'slider') {
+          const minV = inp.min ?? 0;
+          const maxV = inp.max ?? 1;
+          const stepV = inp.step ?? 0.005;
+          const pct = Math.round(((safeNum - minV) / Math.max(1e-6, maxV - minV)) * 100);
+          return (
+            <HudField key={inp.id} label={inp.label}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  width: isVertical ? '100%' : 120,
+                }}
+              >
+                <input
+                  type="range"
+                  min={minV}
+                  max={maxV}
+                  step={stepV}
+                  value={safeNum}
+                  aria-label={inp.label}
+                  onChange={(e) => setValue(inp.id, Number(e.target.value))}
+                  style={{ flex: 1, accentColor: hudAccent(hudCategory), cursor: 'pointer' }}
+                />
+                <span
+                  style={{
+                    fontSize: 11,
+                    color: cssVar('text-muted'),
+                    minWidth: 32,
+                    textAlign: 'right',
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  {pct}%
+                </span>
+              </div>
             </HudField>
           );
         }
@@ -1082,9 +1131,11 @@ function PluginHudBody({
 
       case 'boolean': {
         const checked = Boolean(values[inp.id] ?? inp.default);
+        const isPathFlip = def.id === 'pattern-path' && inp.id === 'flip';
         const isCompactToggle =
           (def.id === 'pattern-circ' && inp.id === 'flip') ||
-          (def.id === 'pattern-rect' && inp.id === 'showAxis3');
+          (def.id === 'pattern-rect' && inp.id === 'showAxis3') ||
+          isPathFlip;
         const btnLabel =
           def.id === 'pattern-circ' && inp.id === 'flip'
             ? (checked ? 'CW' : 'CCW')
@@ -1106,18 +1157,22 @@ function PluginHudBody({
                   ? checked
                     ? 'Remove 3rd axis'
                     : 'Add 3rd axis (3D grid)'
-                  : inp.description
+                  : isPathFlip
+                    ? 'Reverse path direction'
+                    : inp.description
               }
               style={adaptiveModeBtnStyle(hudCategory, checked, layout, {
                 height: 26,
                 ...(def.id === 'pattern-rect' && inp.id === 'showAxis3'
                   ? { width: 26, padding: 0, fontSize: 15, fontWeight: 600, flexShrink: 0 }
-                  : inlineCompact
-                    ? { padding: '0 9px', flexShrink: 0 }
-                    : { width: '100%' }),
+                  : isPathFlip
+                    ? { width: isVertical ? 30 : 26, height: isVertical ? 30 : 26, padding: 0, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }
+                    : inlineCompact
+                      ? { padding: '0 9px', flexShrink: 0 }
+                      : { width: '100%' }),
               })}
             >
-              {btnLabel}
+              {isPathFlip ? <FlipHorizontal2 size={14} /> : btnLabel}
             </button>
           );
         }
@@ -1695,27 +1750,78 @@ function PluginHudBody({
                     </span>
                   );
                 }
+                if (inp.type === 'profile') {
+                  const profVal = values[inp.id] as PluginProfileValue | null | undefined;
+                  const has = Boolean(profVal);
+                  const isActive = pickMode?.kind === 'profile' && pickMode.inputId === inp.id;
+                  const profText = profVal ? (profVal.label || 'Profile') : `Select ${inp.label}`;
+                  return (
+                    <span
+                      key={inp.id}
+                      data-step-state={has ? 'done' : isActive ? 'active' : 'missing'}
+                      style={hudStepSegmentStateStyle(hudCategory, isActive, has, idx > 0, isVertical)}
+                    >
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => usePluginToolStore.getState().startPickingProfile(inp.id)}
+                        aria-pressed={isActive}
+                        style={hudStepHitStateBtnStyle(hudCategory, isActive, has)}
+                      >
+                        <HudStepBadge step={idx + 1} active={isActive} done={has} />
+                        <span style={hudStepTextStyle}>{profText}</span>
+                      </button>
+                      {has ? (
+                        <button
+                          type="button"
+                          aria-label={`Clear ${inp.label}`}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            usePluginToolStore.getState().clearProfile(inp.id);
+                          }}
+                          style={clearStepBtnStyle}
+                        >
+                          ×
+                        </button>
+                      ) : null}
+                    </span>
+                  );
+                }
                 if (inp.type === 'path') {
                   const pathVal = values[inp.id] as PluginPathValue | null | undefined;
                   const has = Boolean(pathVal);
                   const isActive = pickMode?.kind === 'path' && pickMode.inputId === inp.id;
-                  const pathText = pathVal
-                    ? pathVal.kind === 'edge'
-                      ? 'Edge'
-                      : 'Sketch'
+                  const pathText = has
+                    ? (() => {
+                        const kindLabel =
+                          pathVal!.kind === 'sketch'
+                            ? pathVal!.itemIds && pathVal!.itemIds.length > 1
+                              ? `${pathVal!.itemIds.length} curves`
+                              : 'Sketch'
+                            : pathVal!.edgeNames && pathVal!.edgeNames.length > 1
+                              ? `${pathVal!.edgeNames.length} edges`
+                              : 'Edge';
+                        if (def.id === 'pattern-path' && Array.isArray(pathVal!.points) && pathVal!.points.length >= 2) {
+                          const len = Math.round(pathPolylineLength(pathVal!.points, Boolean(pathVal!.closed)) * 10) / 10;
+                          return `${kindLabel} · ${len}mm`;
+                        }
+                        return kindLabel;
+                      })()
                     : `Pick ${inp.label}`;
                   return (
                     <span
                       key={inp.id}
-                      data-step-state={has ? 'done' : 'active'}
-                      style={hudStepSegmentStateStyle('primitives', isActive, has, idx > 0, isVertical)}
+                      data-step-state={has ? 'done' : isActive ? 'active' : 'missing'}
+                      style={hudStepSegmentStateStyle(hudCategory, isActive, has, idx > 0, isVertical)}
                     >
                       <button
                         type="button"
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => startPickingPath(inp.id)}
                         aria-pressed={isActive}
-                        style={hudStepHitStateBtnStyle('primitives', isActive, has)}
+                        style={hudStepHitStateBtnStyle(hudCategory, isActive, has)}
                       >
                         <HudStepBadge step={idx + 1} active={isActive} done={has} />
                         <span style={hudStepTextStyle}>{pathText}</span>
@@ -1725,7 +1831,11 @@ function PluginHudBody({
                           type="button"
                           aria-label={`Clear ${inp.label}`}
                           onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => clearPath(inp.id)}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            clearPath(inp.id);
+                          }}
                           style={clearStepBtnStyle}
                         >
                           ×

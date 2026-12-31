@@ -6,9 +6,11 @@
  */
 import type { TopoRef } from '../core/naming/topoRef';
 import type { PipePathSpec } from '../solid/pipe';
+import type { SweepProfileSpec } from '../solid/sweep';
 
 export type PluginVec3 = [number, number, number];
 export type PluginPathValue = PipePathSpec;
+export type PluginProfileValue = SweepProfileSpec;
 
 export interface PluginVisibleWhen {
   inputId?: string;
@@ -154,6 +156,10 @@ export interface PluginAngleInputDef {
   step?: number;
   /** Bind this angle parameter to a live 3D circular angle turner dial (`'angle2'` binds to the 2nd ball). */
   gizmo?: 'angle' | 'angle2';
+  /** Optional named HUD section. */
+  section?: string;
+  /** Optional inline row key inside a section. */
+  row?: string;
   visibleWhen?: PluginVisibleWhen;
   description?: string;
 }
@@ -169,8 +175,8 @@ export interface PluginNumberInputDef {
   integer?: boolean;
   /** Optional 3D drag gizmo binding (e.g. `'path-start'` / `'path-end'` for 0..1 path trim ratios). */
   gizmo?: PluginGizmoAxis;
-  /** Optional compact HUD presentation (`'stepper'` renders Kerno's `- N +` `HudQtyStepper`). */
-  presentation?: 'default' | 'stepper';
+  /** Optional compact HUD presentation (`'stepper'` renders Kerno's `- N +` `HudQtyStepper`; `'slider'` renders a 0..100% range slider). */
+  presentation?: 'default' | 'stepper' | 'slider';
   /** Optional named HUD section (renders inputs in declared section order). */
   section?: string;
   /** Optional inline row key inside a section (groups inputs side-by-side on one row). */
@@ -199,6 +205,10 @@ export interface PluginBooleanInputDef {
   default: boolean;
   /** Optional HUD presentation (`'checkbox'` default, or `'button'` for a full-width toggle button like Mirror Half). */
   presentation?: 'checkbox' | 'button';
+  /** Optional named HUD section. */
+  section?: string;
+  /** Optional inline row key inside a section. */
+  row?: string;
   visibleWhen?: PluginVisibleWhen;
   description?: string;
 }
@@ -359,6 +369,15 @@ export interface PluginPathInputDef {
   description?: string;
 }
 
+export interface PluginProfileInputDef {
+  id: string;
+  label: string;
+  type: 'profile';
+  optional?: boolean;
+  visibleWhen?: PluginVisibleWhen;
+  description?: string;
+}
+
 export type PluginInputDef =
   | PluginLengthInputDef
   | PluginAngleInputDef
@@ -376,7 +395,8 @@ export type PluginInputDef =
   | PluginPointInputDef
   | PluginPointPairInputDef
   | PluginAxisInputDef
-  | PluginPathInputDef;
+  | PluginPathInputDef
+  | PluginProfileInputDef;
 
 export interface PluginShapeHandle {
   readonly __pluginShape: true;
@@ -665,6 +685,37 @@ export interface PluginBuildApi {
       angle?: number;
       flip?: boolean;
       operation?: 'newBody' | 'join';
+    },
+  ): PluginBuildOutput;
+  /** Pattern existing solid bodies or faces along a 2D/3D path polyline. */
+  patternPath(
+    targets: {
+      type: 'bodies' | 'faces';
+      bodies?: readonly PluginBodyValue[] | null;
+      faces?: readonly PluginFaceValue[] | null;
+    },
+    options?: {
+      path?: { points: PluginVec3[]; closed?: boolean } | null;
+      count?: number;
+      distance?: number;
+      spacingType?: 'extent' | 'spacing';
+      directionType?: 'oneSide' | 'symmetric';
+      orientation?: 'pathDirection' | 'keepOrientation' | 'identical';
+      startPoint?: number;
+      flip?: boolean;
+      operation?: 'newBody' | 'join';
+    },
+  ): PluginBuildOutput;
+  /** Sweep a closed sketch profile or planar face along a 3D path. */
+  sweep(
+    profile: PluginProfileValue,
+    path: PluginPathValue,
+    options?: {
+      distance?: number;
+      twist?: number;
+      taperAngle?: number;
+      operation?: PluginBooleanOp;
+      targetBodyId?: string;
     },
   ): PluginBuildOutput;
   /** Active design Print Profile info (or `null` if none assigned). */

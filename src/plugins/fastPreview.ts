@@ -141,6 +141,13 @@ type FastPrimitive =
   | {
       kind: 'pattern-circ-preview';
       bodyIds: string[];
+    }
+  | {
+      kind: 'pattern-path-preview';
+      bodyIds: string[];
+    }
+  | {
+      kind: 'sweep-preview';
     };
 
 export interface FastPluginPreviewScene {
@@ -158,7 +165,7 @@ export function fastPreviewOverlapsAnySolid(
 ): boolean {
   if (!scene || solids.length === 0) return false;
   const p = scene.primitive;
-  if (p.kind === 'scale-transform' || p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview') return false;
+  if (p.kind === 'scale-transform' || p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview') return false;
 
   // Compute oriented box / bounding extents of the primitive
   let cx: number, cy: number, cz: number;
@@ -366,7 +373,7 @@ export function fastPreviewTouchesAnySolid(
 ): boolean {
   if (!scene || solids.length === 0) return false;
   const p = scene.primitive;
-  if (p.kind === 'scale-transform' || p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview') return false;
+  if (p.kind === 'scale-transform' || p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview') return false;
   const pad = touchTol * 2;
   const expanded: FastPrimitive =
     p.kind === 'box'
@@ -469,7 +476,7 @@ function bakePrimitiveToMesh(p: FastPrimitive): { solids: THREE.BufferGeometry[]
   }
   let geo: THREE.BufferGeometry;
   const mat4 = new THREE.Matrix4();
-  if (p.kind === 'scale-transform' || p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview') throw new NeedsKernelPreviewError();
+  if (p.kind === 'scale-transform' || p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview') throw new NeedsKernelPreviewError();
   if (p.kind === 'box') {
     geo = new THREE.BoxGeometry(p.length, p.width, p.height);
     const xv = new THREE.Vector3(...p.x).normalize();
@@ -554,7 +561,7 @@ export function tryBuildFastPluginPreview(
 
   for (const inp of def.inputs) {
     const raw = values[inp.id];
-    if ((inp.type === 'plane' || inp.type === 'point' || inp.type === 'face' || inp.type === 'path') && !inp.optional && !raw) {
+    if ((inp.type === 'plane' || inp.type === 'point' || inp.type === 'face' || inp.type === 'path' || inp.type === 'profile') && !inp.optional && !raw) {
       return null;
     }
     switch (inp.type) {
@@ -760,7 +767,7 @@ export function tryBuildFastPluginPreview(
     },
     translate(shape, delta) {
       const s = unwrap(shape);
-      if (s.kind === 'scale-transform' || s.kind === 'draft-preview' || s.kind === 'pattern-rect-preview' || s.kind === 'pattern-circ-preview') throw new NeedsKernelPreviewError();
+      if (s.kind === 'scale-transform' || s.kind === 'draft-preview' || s.kind === 'pattern-rect-preview' || s.kind === 'pattern-circ-preview' || s.kind === 'pattern-path-preview' || s.kind === 'sweep-preview') throw new NeedsKernelPreviewError();
       const d = asVec3(delta, [0, 0, 0]);
       if (s.kind === 'mesh') {
         const m = bakePrimitiveToMesh(s);
@@ -1013,6 +1020,23 @@ export function tryBuildFastPluginPreview(
       return {
         shape: reg({ kind: 'pattern-circ-preview', bodyIds }),
         operation: 'replaceBodies',
+      };
+    },
+    patternPath(targets) {
+      if (targets?.type === 'faces') throw new NeedsKernelPreviewError();
+      const bodyIds = Array.isArray(targets?.bodies)
+        ? targets.bodies.map((b) => b?.bodyId ?? '').filter(Boolean)
+        : [];
+      return {
+        shape: reg({ kind: 'pattern-path-preview', bodyIds }),
+        operation: 'replaceBodies',
+      };
+    },
+    sweep(_profile, _path, options) {
+      return {
+        shape: reg({ kind: 'sweep-preview' }),
+        operation: options?.operation ?? 'new_body',
+        targetBodyId: options?.targetBodyId,
       };
     },
     printProfile: null,
@@ -1899,7 +1923,7 @@ export function syncPluginFastPreview(
   }
 
   const { primitive, operation } = state.scene;
-  if (primitive.kind === 'scale-transform' || primitive.kind === 'draft-preview' || primitive.kind === 'pattern-rect-preview' || primitive.kind === 'pattern-circ-preview') return;
+  if (primitive.kind === 'scale-transform' || primitive.kind === 'draft-preview' || primitive.kind === 'pattern-rect-preview' || primitive.kind === 'pattern-circ-preview' || primitive.kind === 'pattern-path-preview' || primitive.kind === 'sweep-preview') return;
   const isCut = operation === 'cut';
   const isIntersect = operation === 'intersect';
 

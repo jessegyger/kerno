@@ -20,11 +20,13 @@ import { BUILTIN_DRAFT_PLUGIN_ID, BUILTIN_DRAFT_PLUGIN_SOURCE } from './builtins
 import { BUILTIN_MIRROR_PLUGIN_ID, BUILTIN_MIRROR_PLUGIN_SOURCE } from './builtins/mirrorPlugin';
 import { BUILTIN_PATTERN_RECT_PLUGIN_ID, BUILTIN_PATTERN_RECT_PLUGIN_SOURCE } from './builtins/patternRectPlugin';
 import { BUILTIN_PATTERN_CIRC_PLUGIN_ID, BUILTIN_PATTERN_CIRC_PLUGIN_SOURCE } from './builtins/patternCircPlugin';
+import { BUILTIN_PATTERN_PATH_PLUGIN_ID, BUILTIN_PATTERN_PATH_PLUGIN_SOURCE } from './builtins/patternPathPlugin';
 import { BUILTIN_PIPE_PLUGIN_ID, BUILTIN_PIPE_PLUGIN_SOURCE } from './builtins/pipePlugin';
 import { BUILTIN_SCALE_PLUGIN_ID, BUILTIN_SCALE_PLUGIN_SOURCE } from './builtins/scalePlugin';
 import { BUILTIN_SHELL_PLUGIN_ID, BUILTIN_SHELL_PLUGIN_SOURCE } from './builtins/shellPlugin';
 import { BUILTIN_SPLIT_BODY_PLUGIN_ID, BUILTIN_SPLIT_BODY_PLUGIN_SOURCE } from './builtins/splitBodyPlugin';
 import { BUILTIN_SPHERE_PLUGIN_ID, BUILTIN_SPHERE_PLUGIN_SOURCE } from './builtins/spherePlugin';
+import { BUILTIN_SWEEP_PLUGIN_ID, BUILTIN_SWEEP_PLUGIN_SOURCE } from './builtins/sweepPlugin';
 import { BUILTIN_TORUS_PLUGIN_ID, BUILTIN_TORUS_PLUGIN_SOURCE } from './builtins/torusPlugin';
 import { setPluginDefLookup, usePluginToolStore } from './session';
 import { loadStoredPlugins, saveStoredPlugins } from './storage';
@@ -256,11 +258,13 @@ const BUILTIN_PRIMITIVE_IDS = new Set([
   BUILTIN_MIRROR_PLUGIN_ID,
   BUILTIN_PATTERN_RECT_PLUGIN_ID,
   BUILTIN_PATTERN_CIRC_PLUGIN_ID,
+  BUILTIN_PATTERN_PATH_PLUGIN_ID,
   BUILTIN_PIPE_PLUGIN_ID,
   BUILTIN_SCALE_PLUGIN_ID,
   BUILTIN_SHELL_PLUGIN_ID,
   BUILTIN_SPLIT_BODY_PLUGIN_ID,
   BUILTIN_SPHERE_PLUGIN_ID,
+  BUILTIN_SWEEP_PLUGIN_ID,
   BUILTIN_TORUS_PLUGIN_ID,
 ]);
 
@@ -274,6 +278,7 @@ function toolIdForPlugin(pluginId: string): string {
   if (pluginId === BUILTIN_MIRROR_PLUGIN_ID) return 'mirror3d';
   if (pluginId === BUILTIN_PATTERN_RECT_PLUGIN_ID) return 'patternRect3d';
   if (pluginId === BUILTIN_PATTERN_CIRC_PLUGIN_ID) return 'patternCirc3d';
+  if (pluginId === BUILTIN_PATTERN_PATH_PLUGIN_ID) return 'patternPath3d';
   if (BUILTIN_PRIMITIVE_IDS.has(pluginId)) return pluginId;
   return `plugin:${pluginId}`;
 }
@@ -370,6 +375,21 @@ export function defaultIconSvgForPlugin(pluginId: string): string {
   <path d="M1.45 10.1 L3.6 8.95 L5.75 10.1 L5.75 12.35 L3.6 13.5 L1.45 12.35 Z" fill="currentColor" fill-opacity="0.1" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/>
 </svg>`;
   }
+  if (pluginId === BUILTIN_PATTERN_PATH_PLUGIN_ID) {
+    return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+  <path d="M2.2 13.0 C4.0 8.5 7.2 7.5 13.6 3.0" stroke="currentColor" stroke-width="1.1" stroke-dasharray="1.8 1.4" opacity="0.7"/>
+  <path d="M1.4 10.8 L3.3 9.8 L5.2 10.8 L5.2 12.8 L3.3 13.8 L1.4 12.8 Z" fill="currentColor" fill-opacity="0.3" stroke="currentColor" stroke-width="0.95" stroke-linejoin="round"/>
+  <path d="M6.1 6.8 L8.0 5.8 L9.9 6.8 L9.9 8.8 L8.0 9.8 L6.1 8.8 Z" fill="currentColor" fill-opacity="0.1" stroke="currentColor" stroke-width="0.95" stroke-linejoin="round"/>
+  <path d="M10.6 3.1 L12.5 2.1 L14.4 3.1 L14.4 5.1 L12.5 6.1 L10.6 5.1 Z" fill="currentColor" fill-opacity="0.1" stroke="currentColor" stroke-width="0.95" stroke-linejoin="round"/>
+</svg>`;
+  }
+  if (pluginId === BUILTIN_SWEEP_PLUGIN_ID) {
+    return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+  <path d="M3 13 C3 8 6 4 13 3" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+  <rect x="1.8" y="10.8" width="3.6" height="3.2" rx="0.6" fill="currentColor" fill-opacity="0.25" stroke="currentColor" stroke-width="1.2"/>
+  <rect x="10.8" y="1.6" width="3.4" height="3.0" rx="0.6" fill="currentColor" fill-opacity="0.25" stroke="currentColor" stroke-width="1.2"/>
+</svg>`;
+  }
   return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
   <path d="M8 2 13.5 5.1v5.8L8 14 2.5 10.9V5.1L8 2Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
   <path d="M2.5 5.1 8 8.2l5.5-3.1M8 8.2V14" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"/>
@@ -396,7 +416,9 @@ export function iconForPlugin(pluginId: string, iconSvg?: string): React.ReactEl
     pluginId === BUILTIN_DRAFT_PLUGIN_ID ||
     pluginId === BUILTIN_COMBINE_PLUGIN_ID ||
     pluginId === BUILTIN_PATTERN_RECT_PLUGIN_ID ||
-    pluginId === BUILTIN_PATTERN_CIRC_PLUGIN_ID
+    pluginId === BUILTIN_PATTERN_CIRC_PLUGIN_ID ||
+    pluginId === BUILTIN_PATTERN_PATH_PLUGIN_ID ||
+    pluginId === BUILTIN_SWEEP_PLUGIN_ID
   ) {
     return React.createElement('span', {
       style: { display: 'inline-flex', width: 18, height: 18, alignItems: 'center', justifyContent: 'center' },
@@ -415,11 +437,13 @@ const DEFAULT_BUILTIN_SOURCES: Record<string, string> = {
   [BUILTIN_MIRROR_PLUGIN_ID]: BUILTIN_MIRROR_PLUGIN_SOURCE,
   [BUILTIN_PATTERN_RECT_PLUGIN_ID]: BUILTIN_PATTERN_RECT_PLUGIN_SOURCE,
   [BUILTIN_PATTERN_CIRC_PLUGIN_ID]: BUILTIN_PATTERN_CIRC_PLUGIN_SOURCE,
+  [BUILTIN_PATTERN_PATH_PLUGIN_ID]: BUILTIN_PATTERN_PATH_PLUGIN_SOURCE,
   [BUILTIN_PIPE_PLUGIN_ID]: BUILTIN_PIPE_PLUGIN_SOURCE,
   [BUILTIN_SCALE_PLUGIN_ID]: BUILTIN_SCALE_PLUGIN_SOURCE,
   [BUILTIN_SHELL_PLUGIN_ID]: BUILTIN_SHELL_PLUGIN_SOURCE,
   [BUILTIN_SPLIT_BODY_PLUGIN_ID]: BUILTIN_SPLIT_BODY_PLUGIN_SOURCE,
   [BUILTIN_SPHERE_PLUGIN_ID]: BUILTIN_SPHERE_PLUGIN_SOURCE,
+  [BUILTIN_SWEEP_PLUGIN_ID]: BUILTIN_SWEEP_PLUGIN_SOURCE,
   [BUILTIN_TORUS_PLUGIN_ID]: BUILTIN_TORUS_PLUGIN_SOURCE,
 };
 
@@ -437,11 +461,13 @@ function featureTypeForPlugin(pluginId: string): string {
   if (pluginId === BUILTIN_MIRROR_PLUGIN_ID) return 'solid.mirror';
   if (pluginId === BUILTIN_PATTERN_RECT_PLUGIN_ID) return 'solid.patternRect';
   if (pluginId === BUILTIN_PATTERN_CIRC_PLUGIN_ID) return 'solid.patternCirc';
+  if (pluginId === BUILTIN_PATTERN_PATH_PLUGIN_ID) return 'solid.patternPath';
   if (pluginId === BUILTIN_PIPE_PLUGIN_ID) return 'solid.pipe';
   if (pluginId === BUILTIN_SCALE_PLUGIN_ID) return 'solid.scale';
   if (pluginId === BUILTIN_SHELL_PLUGIN_ID) return 'solid.shell';
   if (pluginId === BUILTIN_SPLIT_BODY_PLUGIN_ID) return 'solid.splitBody';
   if (pluginId === BUILTIN_SPHERE_PLUGIN_ID) return 'solid.sphere';
+  if (pluginId === BUILTIN_SWEEP_PLUGIN_ID) return 'solid.sweep';
   if (pluginId === BUILTIN_TORUS_PLUGIN_ID) return 'solid.torus';
   return 'plugin.feature';
 }
@@ -456,11 +482,13 @@ function buildDefaultRecords(): StoredPluginRecord[] {
     { source: BUILTIN_MIRROR_PLUGIN_SOURCE, fileName: 'mirror.plugin.js' },
     { source: BUILTIN_PATTERN_RECT_PLUGIN_SOURCE, fileName: 'pattern-rect.plugin.js' },
     { source: BUILTIN_PATTERN_CIRC_PLUGIN_SOURCE, fileName: 'pattern-circ.plugin.js' },
+    { source: BUILTIN_PATTERN_PATH_PLUGIN_SOURCE, fileName: 'pattern-path.plugin.js' },
     { source: BUILTIN_PIPE_PLUGIN_SOURCE, fileName: 'pipe.plugin.js' },
     { source: BUILTIN_SCALE_PLUGIN_SOURCE, fileName: 'scale.plugin.js' },
     { source: BUILTIN_SHELL_PLUGIN_SOURCE, fileName: 'shell.plugin.js' },
     { source: BUILTIN_SPLIT_BODY_PLUGIN_SOURCE, fileName: 'split-body.plugin.js' },
     { source: BUILTIN_SPHERE_PLUGIN_SOURCE, fileName: 'sphere.plugin.js' },
+    { source: BUILTIN_SWEEP_PLUGIN_SOURCE, fileName: 'sweep.plugin.js' },
     { source: BUILTIN_TORUS_PLUGIN_SOURCE, fileName: 'torus.plugin.js' },
   ];
   const now = new Date().toISOString();
@@ -574,6 +602,8 @@ function syncRegisteredToolsAndWorker(records: readonly StoredPluginRecord[]): v
             ? BUILTIN_PATTERN_RECT_PLUGIN_ID
             : tid === 'patternCirc3d'
               ? BUILTIN_PATTERN_CIRC_PLUGIN_ID
+              : tid === 'patternPath3d'
+                ? BUILTIN_PATTERN_PATH_PLUGIN_ID
             : BUILTIN_PRIMITIVE_IDS.has(tid)
               ? tid
               : tid.replace(/^plugin:/, '');

@@ -5,14 +5,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { useRevolveStore } from '../solid/revolveSession';
 import { useMoveStore } from '../solid/moveSession';
-import { usePatternPathStore } from '../solid/patternPathSession';
 import { useFilletStore } from '../solid/filletSession';
 import { useChamferStore } from '../solid/chamferSession';
 import { useExtrudeStore } from '../solid/session';
 import { useHoleStore } from '../solid/holeSession';
 import { useThreadStore } from '../solid/threadSession';
 import { useLoftStore } from '../solid/loftSession';
-import { useSweepStore } from '../solid/sweepSession';
 import { usePluginToolStore } from '../plugins/session';
 import '../plugins/registry';
 import { useTextSession } from '../sketch/textSession';
@@ -27,14 +25,12 @@ import { useAlignStore } from '../solid/alignSession';
 import { useOverhangStore } from '../print/overhangAnalysis';
 import { RevolveHud } from './RevolveHud';
 import { MoveHud } from './MoveHud';
-import { PatternPathHud } from './PatternPathHud';
 import { FilletHud } from './FilletHud';
 import { ChamferHud } from './ChamferHud';
 import { ExtrudeHud } from './ExtrudeHud';
 import { HoleHud } from './HoleHud';
 import { ThreadHud } from './ThreadHud';
 import { LoftHud } from './LoftHud';
-import { SweepHud } from './SweepHud';
 import { PluginHud } from '../plugins/PluginHud';
 import { TextHud } from './TextHud';
 import { ConstructionPlaneHud } from './ConstructionPlaneHud';
@@ -336,33 +332,36 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('gcad-hud-segmented-connected');
   });
 
-  it('renders PatternPathHud with folder tabs, numbered steps, Tangent Chain checkbox, and connected toggles', () => {
+  it('renders Pattern Along Path plugin HUD with folder tabs, numbered steps, Tangent Chain checkbox, and connected toggles', () => {
     const html = renderWithStoreState(
-      usePatternPathStore,
+      usePluginToolStore,
       {
         active: true,
-        type: 'bodies',
-        pick: 'path',
-        operation: 'newBody',
-        bodyIds: ['body_1'],
-        faces: [],
-        path: null,
-        tangentChain: true,
-        count: '4',
-        distance: '0',
-        spacingType: 'extent',
-        directionType: 'oneSide',
-        orientation: 'pathDirection',
-        startPoint: 0,
-        flip: false,
+        pluginId: 'pattern-path',
+        values: {
+          type: 'bodies',
+          bodies: [{ bodyId: 'body_1', origin: [0, 0, 0], normal: [0, 0, 1], x: [1, 0, 0], y: [0, 1, 0] }],
+          faces: [],
+          path: null,
+          tangentChain: true,
+          count: 4,
+          distance: '0',
+          spacingType: 'extent',
+          directionType: 'oneSide',
+          orientation: 'pathDirection',
+          startPoint: 0,
+          flip: false,
+          operation: 'newBody',
+        },
+        pickMode: { kind: 'path', inputId: 'path' },
         error: null,
       },
-      () => renderToStaticMarkup(<PatternPathHud />),
+      () => renderToStaticMarkup(<PluginHud />),
     );
-    expect(html).toContain('Path Pattern');
+    expect(html).toContain('Pattern Along Path');
     expect(html).toContain('role="tablist"');
-    expect(html).toContain('Bodies (1)');
-    expect(html).toContain('Pick path');
+    expect(html).toContain('1 body');
+    expect(html).toContain('Pick Path');
     expect(html).toContain('data-step-state="done"');
     expect(html).toContain('data-step-state="active"');
     expect(html).toContain('Tangent Chain');
@@ -658,51 +657,54 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('>OK<');
   });
 
-  it('renders SweepHud with 2-step HudSteps, connected Operation strip, and missing-selection OK tooltip', () => {
+  it('renders Sweep plugin HUD with 2-step HudSteps, connected Operation strip, and clear controls', () => {
     const html = renderWithStoreState(
-      useSweepStore,
+      usePluginToolStore,
       {
         active: true,
+        pluginId: 'sweep',
         editingId: null,
-        pick: 'profile',
-        profile: null,
-        path: null,
-        distance: '1',
-        twist: '0',
-        taperAngle: '0',
-        operation: 'new_body',
+        values: {
+          profile: null,
+          path: null,
+          distance: 1,
+          twist: '0',
+          taperAngle: '0',
+          operation: 'new_body',
+        },
+        pickMode: { kind: 'profile', inputId: 'profile' },
         error: null,
       },
-      () => renderToStaticMarkup(<SweepHud />),
+      () => renderToStaticMarkup(<PluginHud />),
     );
-    expect(html).toContain('aria-label="Sweep selection step"');
-    expect(html).toContain('Select profile');
-    expect(html).toContain('Select path');
+    expect(html).toContain('Select Profile');
+    expect(html).toContain('Pick Path');
     expect(html).toContain('data-step-state="active"');
     expect(html).toContain('data-step-state="missing"');
-    expect(html).toContain('Select a profile first');
-    expect(html).not.toContain('>Selection<');
 
     const readyHtml = renderWithStoreState(
-      useSweepStore,
+      usePluginToolStore,
       {
         active: true,
+        pluginId: 'sweep',
         editingId: null,
-        pick: 'path',
-        profile: { kind: 'region', sketchId: 'sk1', regionKey: 'r1', label: 'Circle' } as never,
-        path: { kind: 'edge', bodyId: 'b1', edgeNames: ['e1'] } as never,
-        distance: '1',
-        twist: '0',
-        taperAngle: '0',
-        operation: 'new_body',
+        values: {
+          profile: { kind: 'sketch', sketchId: 'sk1', loopKey: 'r1', uv: [[0, 0], [1, 0], [1, 1]], label: 'Circle' },
+          path: { kind: 'edge', bodyId: 'b1', edgeNames: ['e1'], segments: [], points: [] },
+          distance: 1,
+          twist: '0',
+          taperAngle: '0',
+          operation: 'new_body',
+        },
+        pickMode: null,
         error: null,
       },
-      () => renderToStaticMarkup(<SweepHud />),
+      () => renderToStaticMarkup(<PluginHud />),
     );
     expect(readyHtml).toContain('data-step-state="done"');
     expect(readyHtml).toContain('gcad-hud-segmented-connected');
-    expect(readyHtml).toContain('aria-label="Clear profile"');
-    expect(readyHtml).toContain('aria-label="Clear path"');
+    expect(readyHtml).toContain('aria-label="Clear Profile"');
+    expect(readyHtml).toContain('aria-label="Clear Path"');
   });
 
   it('renders Pipe plugin HUD with HudSteps, connected shape/operation strips, and HudCheckbox for Hollow', () => {

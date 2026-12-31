@@ -4641,15 +4641,54 @@ export class SMLibKernelAdapter {
         }
       } else if (seg.kind === 'spline') {
         if (seg.points.length >= 2) {
-          const pts = seg.points;
+          // Clean duplicate adjacent points & duplicate closing endpoint (tessellated solid edges
+          // often repeat pts[0] at the end and carry 80–200+ dense vertices, which causes SMLib
+          // spline sweeps to create degenerate micro-spans or hang for 30+ seconds).
+          const rawPts: [number, number, number][] = [];
+          for (const p of seg.points) {
+            if (rawPts.length === 0 || dist3(rawPts[rawPts.length - 1]!, p) > 1e-3) {
+              rawPts.push(p);
+            }
+          }
+          let isClosedSpline = Boolean(seg.closed);
+          if (rawPts.length > 2 && dist3(rawPts[0]!, rawPts[rawPts.length - 1]!) < 1e-2) {
+            rawPts.pop();
+            isClosedSpline = true;
+          }
+          // Downsample overly dense tessellated polylines (> 24 pts) to ~18 arc-length points
+          let pts = rawPts;
+          if (rawPts.length > 24) {
+            const targetCount = isClosedSpline ? 18 : 16;
+            const segCnt = isClosedSpline ? rawPts.length : rawPts.length - 1;
+            const cum: number[] = [0];
+            let tot = 0;
+            for (let i = 0; i < segCnt; i += 1) {
+              tot += dist3(rawPts[i]!, rawPts[(i + 1) % rawPts.length]!);
+              cum.push(tot);
+            }
+            if (tot > 1e-4) {
+              const resampled: [number, number, number][] = [];
+              const sampleN = isClosedSpline ? targetCount : targetCount + 1;
+              let cursor = 0;
+              for (let k = 0; k < sampleN; k += 1) {
+                const targetS = isClosedSpline ? (k / targetCount) * tot : (k / targetCount) * tot;
+                while (cursor < segCnt - 1 && cum[cursor + 1]! < targetS) cursor += 1;
+                const s0 = cum[cursor]!;
+                const s1 = cum[cursor + 1]!;
+                const t = s1 > s0 + 1e-9 ? Math.max(0, Math.min(1, (targetS - s0) / (s1 - s0))) : 0;
+                resampled.push(lerp3(rawPts[cursor]!, rawPts[(cursor + 1) % rawPts.length]!, t));
+              }
+              pts = resampled;
+            }
+          }
           if (Number.isFinite(remaining)) {
-            const out: [number, number, number][] = [pts[0]];
+            const out: [number, number, number][] = [pts[0]!];
             let acc = 0;
-            const cnt = seg.closed ? pts.length : pts.length - 1;
+            const cnt = isClosedSpline ? pts.length : pts.length - 1;
             let trimmed = false;
             for (let i = 0; i < cnt; i += 1) {
-              const a = pts[i];
-              const b = pts[(i + 1) % pts.length];
+              const a = pts[i]!;
+              const b = pts[(i + 1) % pts.length]!;
               const d = dist3(a, b);
               if (d < 1e-6) continue;
               if (acc + d >= remaining) {
@@ -4664,16 +4703,16 @@ export class SMLibKernelAdapter {
             if (out.length >= 2) {
               edges.push(
                 out.length === 2
-                  ? this.smlib.Line(out[0], out[1])
-                  : this.smlib.Spline(...out, { closed: trimmed ? false : Boolean(seg.closed) }),
+                  ? this.smlib.Line(out[0]!, out[1]!)
+                  : this.smlib.Spline(...out, { closed: trimmed ? false : isClosedSpline }),
               );
             }
             remaining = trimmed ? 0 : remaining - acc;
           } else {
             edges.push(
               pts.length === 2
-                ? this.smlib.Line(pts[0], pts[1])
-                : this.smlib.Spline(...pts, { closed: Boolean(seg.closed) }),
+                ? this.smlib.Line(pts[0]!, pts[1]!)
+                : this.smlib.Spline(...pts, { closed: isClosedSpline }),
             );
           }
         }
@@ -4734,20 +4773,100 @@ export class SMLibKernelAdapter {
     const hasOpts = Object.keys(sweepOpts).length > 0;
 
     let part: SmlibPart;
-    try {
-      part = this.smlib.sweep(profileSketch, pathObj, hasOpts ? sweepOpts : undefined);
-    } catch (primaryErr) {
-      // On tight curved splines where SMLib's strict analytical sweep rejects curvature,
-      // fall back to Z-up frame and then the multi-station skinning sweep (0.01° twist).
-      if (Math.abs(twist) <= 1e-4) {
-        try {
-          part = this.smlib.sweep(profileSketch, pathObj, { ...sweepOpts, up: [0, 0, 1] });
-        } catch {
+    const pathIsClosed = Boolean(
+      (pathObj as { isClosed?: boolean }).isClosed ||
+      (effectiveSegments.length === 1 &&
+        ((effectiveSegments[0]?.kind === 'spline' && effectiveSegments[0].closed) ||
+          effectiveSegments[0]?.kind === 'circle')),
+    );
+    const trySingleCurveSweep = (targetPath: typeof pathObj, isClosed = pathIsClosed): SmlibPart => {
+      try {
+        return this.smlib!.sweep(profileSketch, targetPath, hasOpts ? sweepOpts : undefined);
+      } catch (err) {
+        if (Math.abs(twist) <= 1e-4) {
           try {
-            part = this.smlib.sweep(profileSketch, pathObj, { ...sweepOpts, twist: 0.01 });
+            return this.smlib!.sweep(profileSketch, targetPath, { ...sweepOpts, up: [0, 0, 1] });
           } catch {
+            // Never apply non-zero twist to a closed loop (it breaks start/end closure!)
+            if (!isClosed) {
+              try {
+                return this.smlib!.sweep(profileSketch, targetPath, { ...sweepOpts, twist: 0.01 });
+              } catch {
+                // fall through
+              }
+            }
+          }
+        }
+        throw err;
+      }
+    };
+
+    try {
+      // On multi-edge Wires (e.g. Line + Spline + Line), try primary sweep once; if SMLib's
+      // wire-junction closure fails, skip slow redundant retries on the broken Wire and go
+      // straight to a compact unified Spline (<= ~20 points) so sweep + downstream Join stay fast!
+      part =
+        edges.length > 1
+          ? this.smlib.sweep(profileSketch, pathObj, hasOpts ? sweepOpts : undefined)
+          : trySingleCurveSweep(pathObj, pathIsClosed);
+    } catch (primaryErr) {
+      if (edges.length > 1) {
+        try {
+          const sampled: [number, number, number][] = [];
+          const pushPt = (p: [number, number, number]) => {
+            if (sampled.length === 0 || dist3(sampled[sampled.length - 1]!, p) > 0.5) {
+              sampled.push(p);
+            }
+          };
+          for (let ei = 0; ei < edges.length; ei += 1) {
+            const edge = edges[ei]!;
+            const seg = effectiveSegments[ei];
+            const isStraight = seg?.kind === 'line';
+            const len = Number(edge.length) || 1;
+            const steps = isStraight
+              ? len > 30
+                ? 2
+                : 1
+              : Math.max(6, Math.min(12, Math.ceil(len / 12)));
+            for (let k = 0; k <= steps; k += 1) {
+              const pt = edge.pointAt(k / steps);
+              pushPt([pt.x, pt.y, pt.z]);
+            }
+          }
+          const isClosedLoop = sampled.length > 3 && dist3(sampled[0]!, sampled[sampled.length - 1]!) < 0.5;
+          if (isClosedLoop) sampled.pop();
+          if (sampled.length >= 3) {
+            const unified = this.smlib.Spline(...sampled, { closed: isClosedLoop });
+            part = trySingleCurveSweep(unified, isClosedLoop);
+          } else {
             throw primaryErr;
           }
+        } catch {
+          part = trySingleCurveSweep(pathObj, pathIsClosed);
+        }
+      } else if (pathIsClosed && edges.length === 1) {
+        // Closed single-edge spline/curve that fails analytical closed sweep (e.g. concave dimple):
+        // split into two open spline halves with tiny overlap at both ends, sweep each open half,
+        // and fuse them into a clean closed solid!
+        try {
+          const closedEdge = edges[0]!;
+          const sampleHalf = (t0: number, t1: number, steps = 14): [number, number, number][] => {
+            const pts: [number, number, number][] = [];
+            for (let k = 0; k <= steps; k += 1) {
+              const rawT = t0 + (t1 - t0) * (k / steps);
+              const t = ((rawT % 1) + 1) % 1;
+              const p = closedEdge.pointAt(t);
+              pts.push([p.x, p.y, p.z]);
+            }
+            return pts;
+          };
+          const halfA = this.smlib.Spline(...sampleHalf(0, 0.52), { closed: false });
+          const halfB = this.smlib.Spline(...sampleHalf(0.48, 1.02), { closed: false });
+          const partA = trySingleCurveSweep(halfA, false);
+          const partB = trySingleCurveSweep(halfB, false);
+          part = partA.fuse(partB);
+        } catch {
+          throw primaryErr;
         }
       } else {
         throw primaryErr;

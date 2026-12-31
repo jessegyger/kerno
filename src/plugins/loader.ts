@@ -28,6 +28,7 @@ const VALID_INPUT_TYPES = new Set([
   'pointPair',
   'axis',
   'path',
+  'profile',
 ]);
 
 /**
@@ -202,6 +203,7 @@ export function defaultPluginInputValues(def: KernoPluginDef): Record<string, un
       case 'point':
       case 'pointPair':
       case 'path':
+      case 'profile':
         out[inp.id] = null;
         break;
       case 'axis': {

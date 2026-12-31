@@ -32,10 +32,8 @@ import { FilletHud } from './ui/FilletHud';
 import { ChamferHud } from './ui/ChamferHud';
 import { PluginHud } from './plugins/PluginHud';
 import { usePluginStore } from './plugins/registry';
-import { SweepHud } from './ui/SweepHud';
 import { HoleHud } from './ui/HoleHud';
 import { ThreadHud } from './ui/ThreadHud';
-import { PatternPathHud } from './ui/PatternPathHud';
 import { SketchPatternPathHud } from './ui/SketchPatternPathHud';
 import { MoveHud } from './ui/MoveHud';
 import { AlignHud } from './ui/AlignHud';
@@ -111,7 +109,6 @@ import './solid/loftTool';
 import './solid/filletTool';
 import './solid/chamferTool';
 import './solid/holeTool';
-import './solid/patternPathTool';
 import './sketch/patternPathTool';
 import './solid/moveTool';
 import './solid/alignTool';
@@ -763,10 +760,8 @@ export const App: React.FC = () => {
       <FilletHud />
       <ChamferHud />
       <PluginHud />
-      <SweepHud />
       <HoleHud />
       <ThreadHud />
-      <PatternPathHud />
       <SketchPatternPathHud />
       <MoveHud />
       <AlignHud />
