@@ -1536,13 +1536,13 @@ export function HudSection({
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'stretch',
-          gap: 7,
-          paddingTop: !title && divided ? 8 : 3,
+          gap: 5,
+          paddingTop: !title && divided ? 6 : 0,
           borderTop: !title && divided ? `1px solid ${cssVar('border')}` : 'none',
         }}
       >
         {title ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2, marginBottom: 1 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 0, marginBottom: 0 }}>
             <span
               style={{
                 fontSize: 9.5,

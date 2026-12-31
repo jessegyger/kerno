@@ -186,6 +186,7 @@ export function syncSolidPatternOverlay(
     points?: {
       start?: Vec3 | null;
       end?: Vec3 | null;
+      liveEnd?: boolean;
     }[];
     accentHex: number;
   },
@@ -233,7 +234,7 @@ export function syncSolidPatternOverlay(
 
   for (const pair of points ?? []) {
     if (pair.start) addDot(pair.start, 0.9, accentHex);
-    if (pair.end) addDot(pair.end, 0.9, accentHex);
+    if (pair.end && !pair.liveEnd) addDot(pair.end, 0.9, accentHex);
     if (pair.start && pair.end) {
       const geom = new THREE.BufferGeometry().setFromPoints([
         new THREE.Vector3(...pair.start),

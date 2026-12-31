@@ -29,6 +29,27 @@ export interface PatternFaceTarget {
   signature?: GeomSignature;
 }
 
+export interface PatternFaceSelection {
+  bodyId: string;
+  faceName: string;
+  pickToken?: string;
+  at: Vec3;
+  normal: Vec3;
+  signature?: GeomSignature;
+}
+
+export interface PatternHoveredFace {
+  bodyId: string;
+  faceName: string;
+  pickToken?: string;
+  at: Vec3;
+}
+
+export interface PatternHoveredEdge {
+  bodyId: string;
+  edgeName: string;
+}
+
 export const PatternAxisSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('datum'),

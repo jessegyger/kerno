@@ -12,7 +12,12 @@ import { formatUserLength } from '../core/expressions/units';
 import { completeTopoRef, signatureFromOrigin } from '../core/naming/topoRef';
 import { fitThreeTangentCircle, fitTwoTangentCircle, type CircleMode } from '../sketch/circle';
 import type { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
+import { useDocumentStore } from '../core/commands/store';
+import { parameterContext } from '../core/expressions/parameters';
+import { defaultOrthogonalDir } from '../kernel/pattern';
 import { snapRotationAngle } from '../solid/moveSnap';
+import { hitPatternAxisDetailed, hitPatternPoint3d, snapPatternPoint3d } from '../solid/patternAxisPick';
+import { resolvePatternAxis3d } from '../solid/patternShared';
 import { closestRatioOnPipePath, pickPipePathUnderPointer } from '../solid/pathPick';
 import { pickBestPlaneUnderPointer, rayPointOnPlane, screenAlong } from '../solid/primitivePick';
 import {
@@ -306,6 +311,23 @@ function pickAnySolidFaceUnderPointer(host: ToolGestureHost): {
   return null;
 }
 
+function fallbackPointPairEnd(
+  host: ToolGestureHost,
+  start: [number, number, number],
+): [number, number, number] | null {
+  const origin = new THREE.Vector3(start[0], start[1], start[2]);
+  const zNormal = new THREE.Vector3(0, 0, 1);
+  const rayDir = host.raycaster.ray.direction;
+  const normal =
+    Math.abs(rayDir.dot(zNormal)) > 0.12
+      ? zNormal
+      : host.camera.getWorldDirection(new THREE.Vector3()).negate().normalize();
+  const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, origin);
+  const hit = new THREE.Vector3();
+  if (!host.raycaster.ray.intersectPlane(plane, hit)) return null;
+  return [hit.x, hit.y, hit.z];
+}
+
 export const pluginGesture: ToolGesture = {
   preemptPointerDown: (event: ToolPointer, host: ToolGestureHost) => {
     const state = usePluginToolStore.getState();
@@ -314,13 +336,158 @@ export const pluginGesture: ToolGesture = {
       state.pickMode !== null &&
       state.pickMode.kind !== 'bodies' &&
       state.pickMode.kind !== 'faces' &&
-      state.pickMode.kind !== 'edges'
+      state.pickMode.kind !== 'edges' &&
+      state.pickMode.kind !== 'pointPair' &&
+      state.pickMode.kind !== 'axis'
     ) {
       return false;
     }
     const def = getActivePluginDef(state);
 
+    if (state.pickMode?.kind === 'axis') {
+      const hit = hitPatternAxisDetailed(event, host);
+      if (!hit) {
+        usePluginToolStore.setState({
+          error: 'Pick a linear edge, planar face, cylindrical face, or sketch line as axis.',
+        });
+        return true;
+      }
+      const doc = useDocumentStore.getState().document;
+      const resolved = resolvePatternAxis3d(doc, hit.axis, parameterContext(doc), 'x');
+      let dir: [number, number, number] = [...resolved.direction];
+      if (hit.axis.kind === 'edge' || hit.axis.kind === 'sketchLine') {
+        const a = new THREE.Vector3(...hit.axis.start);
+        const b = new THREE.Vector3(...hit.axis.end);
+        const ab = b.clone().sub(a);
+        const edgeLen = ab.length();
+        if (edgeLen > 1e-4) {
+          const u = ab.clone().divideScalar(edgeLen);
+          // Reference point: selected body center if available, otherwise click point on the edge
+          let refPt: THREE.Vector3 | null = null;
+          const rawBodies = Array.isArray(state.values.bodies)
+            ? (state.values.bodies as Array<{ bodyId?: string }>)
+            : [];
+          const pickedIds = new Set(rawBodies.map((x) => x?.bodyId).filter(Boolean));
+          if (pickedIds.size > 0 && host.solids?.length) {
+            const box = new THREE.Box3();
+            let hasPts = false;
+            for (const s of host.solids) {
+              if (!pickedIds.has(s.bodyId)) continue;
+              for (const f of s.faces) {
+                for (let i = 0; i + 2 < f.positions.length; i += 3) {
+                  box.expandByPoint(new THREE.Vector3(f.positions[i]!, f.positions[i + 1]!, f.positions[i + 2]!));
+                  hasPts = true;
+                }
+              }
+            }
+            if (hasPts) refPt = box.getCenter(new THREE.Vector3());
+          }
+          if (!refPt) {
+            const segPt = new THREE.Vector3();
+            host.raycaster.ray.distanceSqToSegment(a, b, undefined, segPt);
+            refPt = segPt;
+          }
+          const t = refPt.clone().sub(a).dot(u);
+          const distToB = edgeLen - t;
+          const distToA = t;
+          if (distToA > distToB + 1e-3) {
+            dir = [-u.x, -u.y, -u.z];
+          } else {
+            dir = [u.x, u.y, u.z];
+          }
+        }
+      }
+      // If the user has already dragged this axis in a direction, keep the newly picked
+      // axis in the same half-space so adjusting the angle never flips copies 180° backwards.
+      if (def?.id === 'pattern-rect') {
+        const isAxis2 = state.pickMode.inputId === 'axis2Dir';
+        const distVal = parsePluginLengthMm(state.values[isAxis2 ? 'distance2' : 'distance1']) ?? 0;
+        if (Math.abs(distVal) > 1e-4) {
+          const ax1Obj = state.values.axis1Dir as { direction?: [number, number, number] } | null | undefined;
+          const ax1Dir: [number, number, number] = ax1Obj?.direction ?? [1, 0, 0];
+          const ax2Obj = state.values.axis2Dir as { direction?: [number, number, number] } | null | undefined;
+          const prevBaseDir: [number, number, number] = isAxis2
+            ? (ax2Obj?.direction ?? defaultOrthogonalDir(ax1Dir))
+            : ax1Dir;
+          const dot = dir[0] * prevBaseDir[0] + dir[1] * prevBaseDir[1] + dir[2] * prevBaseDir[2];
+          if (dot < -0.1) {
+            dir = [-dir[0], -dir[1], -dir[2]];
+          }
+        }
+      }
+      const label =
+        hit.axis.kind === 'edge'
+          ? 'Edge'
+          : hit.axis.kind === 'face'
+            ? 'Face'
+            : hit.axis.kind === 'sketchLine'
+              ? 'Line'
+              : hit.axis.axis.toUpperCase();
+      state.pickAxis({
+        kind: hit.axis.kind,
+        ...(hit.axis.kind === 'datum' ? { datum: hit.axis.axis } : {}),
+        label,
+        origin: resolved.origin,
+        direction: dir,
+        ...(hit.axis.kind === 'edge' ? { body: hit.axis.body, edgeName: hit.axis.edgeName } : {}),
+        ...(hit.axis.kind === 'face' ? { body: hit.axis.body, faceName: hit.axis.faceName } : {}),
+        ...(hit.axis.kind === 'sketchLine' ? { sketchId: hit.axis.sketchId, lineId: hit.axis.lineId } : {}),
+      });
+      return true;
+    }
+
+    if (state.pickMode?.kind === 'pointPair') {
+      let pt = hitPatternPoint3d(event, host);
+      if (!pt && state.pickMode.stage === 'end') {
+        const cur = state.values[state.pickMode.inputId] as { start?: [number, number, number] | null } | null | undefined;
+        if (cur?.start) pt = fallbackPointPairEnd(host, cur.start);
+      }
+      if (pt) state.pickPointPair(pt);
+      return true;
+    }
+
     // 1. Check 3D circular angle turner dial first (if active plugin has an angle gizmo)
+    if (def?.id === 'pattern-rect' && host.solidPatternRectArrows?.length && !event.shiftKey) {
+      const patHit = arrowUnderPointer(
+        host.raycaster,
+        host.solidPatternRectArrows,
+        host.camera,
+        host.pickHeight,
+      );
+      if (patHit) {
+        const inputId = patHit.side === 2 ? 'distance2' : 'distance1';
+        const raw = parsePluginLengthMm(state.values[inputId]) ?? 0;
+        const startVal = raw;
+        const positiveAxis = patHit.direction
+          .clone()
+          .multiplyScalar(raw < 0 ? -1 : 1)
+          .normalize();
+        const along = screenAlong(patHit, host);
+        const grabAlong = dragDistance(host.raycaster.ray, patHit.origin, positiveAxis, host.camera);
+        activeDrag = {
+          inputId,
+          gizmo: 'pattern-rect-dist',
+          valueType: 'length',
+          min: undefined,
+          sign: 1,
+          scale: 1,
+          origin: patHit.origin.clone(),
+          direction: positiveAxis,
+          x: event.clientX,
+          y: event.clientY,
+          startVal,
+          grabAlong,
+          screenX: along.screenX,
+          screenY: along.screenY,
+          wpp: along.wpp,
+        };
+        host.markArrow(host.solidPatternRectArrows, patHit);
+        host.setCursor('grabbing');
+        grabDragArrow(`plugin-${inputId}`);
+        return true;
+      }
+    }
+
     const angleInput = getPluginAngleGizmoInput(def, state.values);
     const angle2Input = getPluginSecondAngleGizmoInput(def, state.values);
     const angleGizmo = host.pluginAngleGizmo;
@@ -511,6 +678,16 @@ export const pluginGesture: ToolGesture = {
       const dy = event.clientY - activeDrag.y;
       delta = (dx * activeDrag.screenX + dy * activeDrag.screenY) * activeDrag.wpp;
     }
+    if (activeDrag.gizmo === 'pattern-rect-dist') {
+      let nextDist = Math.round((activeDrag.startVal + delta) * 10) / 10;
+      if (activeDrag.min !== undefined) nextDist = Math.max(activeDrag.min, nextDist);
+      usePluginToolStore.getState().setValue(
+        activeDrag.inputId,
+        String(Object.is(nextDist, -0) ? 0 : nextDist),
+        'drag',
+      );
+      return true;
+    }
     if (activeDrag.gizmo === 'scale-distance') {
       const nextDelta = Math.round((activeDrag.startVal + delta) * 2) / 2;
       usePluginToolStore.getState().setValue(activeDrag.inputId, formatExactLength(nextDelta), 'drag');
@@ -583,6 +760,20 @@ export const pluginGesture: ToolGesture = {
       }
     }
 
+    if (def.id === 'pattern-rect' && host.solidPatternRectArrows?.length) {
+      const patHover = arrowUnderPointer(
+        host.raycaster,
+        host.solidPatternRectArrows,
+        host.camera,
+        host.pickHeight,
+      );
+      host.markArrow(host.solidPatternRectArrows, patHover);
+      if (patHover) {
+        host.setCursor('grab');
+        return true;
+      }
+    }
+
     if (state.pickMode?.kind === 'plane') {
       const planeInputId = state.pickMode.inputId;
       const planeDef = def.inputs.find(
@@ -602,6 +793,45 @@ export const pluginGesture: ToolGesture = {
       return true;
     }
 
+    if (state.pickMode?.kind === 'axis') {
+      const hit = hitPatternAxisDetailed(event, host);
+      if (hit?.hoveredEdge) {
+        state.setHoverEdge({ body: hit.hoveredEdge.bodyId, name: hit.hoveredEdge.edgeName });
+        host.hoverFace?.(null);
+      } else if (hit?.hoveredCylinderFace) {
+        state.setHoverEdge(null);
+        host.hoverFace?.(hit.hoveredCylinderFace.pickToken ?? `${hit.hoveredCylinderFace.bodyId}:${hit.hoveredCylinderFace.faceName}`);
+      } else if (hit?.axis.kind === 'face') {
+        state.setHoverEdge(null);
+        host.hoverFace?.(`${hit.axis.body}:${hit.axis.faceName}`);
+      } else {
+        state.setHoverEdge(null);
+        host.hoverFace?.(null);
+      }
+      host.setCursor(hit ? 'pointer' : 'default');
+      return true;
+    }
+
+    if (state.pickMode?.kind === 'pointPair') {
+      host.hoverFace?.(null);
+      const snap = snapPatternPoint3d(event, host);
+      if (snap) {
+        setPrimitiveSnapIndicator({ kind: snap.kind, point: snap.point });
+      } else {
+        clearPrimitiveSnapIndicator();
+      }
+      let livePt = snap ? snap.point : hitPatternPoint3d(event, host);
+      if (!livePt && state.pickMode.stage === 'end') {
+        const cur = state.values[state.pickMode.inputId] as { start?: [number, number, number] | null } | null | undefined;
+        if (cur?.start) livePt = fallbackPointPairEnd(host, cur.start);
+      }
+      state.setHoverPoint(
+        livePt ? { point: livePt, uv: [livePt[0], livePt[1]], snappedOrigin: false } : null,
+      );
+      host.setCursor(livePt ? 'default' : 'default');
+      return true;
+    }
+
     if (state.pickMode?.kind === 'point' || state.pickMode?.kind === 'helper-line') {
       const plane = activePluginPlane(def, state.values, state.pickMode.planeInputId);
       host.hoverFace?.(null);
@@ -613,19 +843,19 @@ export const pluginGesture: ToolGesture = {
             const picked = hit ? pickPrimitiveTangentCurveOnPlane(hit, plane, host.camera, host.viewHeight) : null;
             state.setHoveredTangentCurve(picked?.curve ?? null);
             state.setHoverPoint(null);
-            host.setCursor(picked ? 'pointer' : 'crosshair');
+            host.setCursor(picked ? 'pointer' : 'default');
             return true;
           }
         }
         state.setHoveredTangentCurve(null);
         const pt = rayPointOnPlane(host, plane);
         state.setHoverPoint(pt);
-        host.setCursor(pt ? 'crosshair' : 'default');
+        host.setCursor(pt ? 'default' : 'default');
       } else if (state.pickMode.kind === 'point' && !state.pickMode.planeInputId) {
         state.setHoveredTangentCurve(null);
         const pt = pickFreeSpace3DPoint(host);
         state.setHoverPoint(pt);
-        host.setCursor(pt ? 'crosshair' : 'default');
+        host.setCursor(pt ? 'default' : 'default');
       } else {
         state.setHoveredTangentCurve(null);
         state.setHoverPoint(null);
@@ -659,7 +889,7 @@ export const pluginGesture: ToolGesture = {
             const hit = rayHitOnPlane(host, plane);
             const picked = hit ? pickPrimitiveTangentCurveOnPlane(hit, plane, host.camera, host.viewHeight) : null;
             state.setHoveredTangentCurve(picked?.curve ?? null);
-            host.setCursor(picked ? 'pointer' : 'crosshair');
+            host.setCursor(picked ? 'pointer' : 'default');
             return true;
           }
         } else if (state.circleMode === 'threeTangent') {
@@ -680,7 +910,7 @@ export const pluginGesture: ToolGesture = {
               });
             }
           }
-          host.setCursor(picked ? 'pointer' : 'crosshair');
+          host.setCursor(picked ? 'pointer' : 'default');
           return true;
         } else {
           const pt = rayPointOnPlane(host, plane);
@@ -691,7 +921,7 @@ export const pluginGesture: ToolGesture = {
           }
         }
       }
-      host.setCursor('crosshair');
+      host.setCursor('default');
       return true;
     }
 
@@ -711,7 +941,7 @@ export const pluginGesture: ToolGesture = {
           state.previewFootprint(len, wid);
         }
       }
-      host.setCursor('crosshair');
+      host.setCursor('default');
       return true;
     }
 
@@ -719,7 +949,7 @@ export const pluginGesture: ToolGesture = {
       const hit = pickAnySolidFaceUnderPointer(host);
       state.setHoverBodyId(hit?.bodyId ?? null);
       host.hoverFace?.(null);
-      host.setCursor(hit ? 'pointer' : 'crosshair');
+      host.setCursor(hit ? 'pointer' : 'default');
       return true;
     }
 
@@ -728,7 +958,7 @@ export const pluginGesture: ToolGesture = {
       const ownerFeat = hit?.faceName && hit.faceName.includes('/') ? hit.faceName.split('/')[0]! : null;
       state.setHoverFeatureId(ownerFeat);
       host.hoverFace?.(null);
-      host.setCursor(ownerFeat ? 'pointer' : 'crosshair');
+      host.setCursor(ownerFeat ? 'pointer' : 'default');
       return true;
     }
 
@@ -741,14 +971,14 @@ export const pluginGesture: ToolGesture = {
             : [];
           const allowed = toolList.some((t) => t?.bodyId === hit.bodyId);
           host.hoverFace?.(allowed ? hit.pickKey : null);
-          host.setCursor(allowed ? 'pointer' : 'crosshair');
+          host.setCursor(allowed ? 'pointer' : 'default');
           return true;
         }
         host.hoverFace?.(hit.pickKey);
         host.setCursor('pointer');
       } else {
         host.hoverFace?.(null);
-        host.setCursor('crosshair');
+        host.setCursor('default');
       }
       return true;
     }
@@ -761,7 +991,7 @@ export const pluginGesture: ToolGesture = {
         host.setCursor('pointer');
       } else {
         state.setHoverEdge(null);
-        host.setCursor('crosshair');
+        host.setCursor('default');
       }
       return true;
     }
@@ -1238,7 +1468,7 @@ export const pluginGesture: ToolGesture = {
         }
       }
     }
-    host.setCursor('crosshair');
+    host.setCursor('default');
     return true;
   },
 

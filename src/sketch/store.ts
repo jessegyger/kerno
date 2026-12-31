@@ -534,6 +534,8 @@ interface SketchState {
   setPatternCount2: (count: number) => void;
   setPatternDist2: (value: string, source?: 'drag' | 'type') => void;
   pickPatternPoint: (pick: PatternPointPick) => void;
+  pickPatternDirectionAxis: (slot: 1 | 2, dir: [number, number]) => void;
+  clearPatternDirectionAxis: (slot: 1 | 2) => void;
   clearPatternAxis1: () => void;
   clearPatternAxis2: () => void;
   confirmPatternRect: () => boolean;
@@ -2500,6 +2502,72 @@ export const useSketchStore = create<SketchState>((set, get) => ({
         },
         patternPick: 'objects',
       });
+    }
+  },
+  pickPatternDirectionAxis: (slot, dir) => {
+    const state = get();
+    const len = Math.hypot(dir[0], dir[1]);
+    if (len < 1e-6) return;
+    let u: [number, number] = [dir[0] / len, dir[1] / len];
+    const currentDirs = activePatternDistanceDirs(state.patternEditDirs, state.patternAxisSwap);
+    const prevBase = slot === 1 ? currentDirs.dir1 : currentDirs.dir2;
+    const rawDist = slot === 1 ? state.patternDist1 : state.patternDist2;
+    const distNum = Number.parseFloat(String(rawDist || '0').replace(/mm$/i, ''));
+    // Preserve half-space if this axis is already dragged so adjusting angle never flips copies 180°
+    if (Number.isFinite(distNum) && Math.abs(distNum) > 1e-4) {
+      const dot = u[0] * prevBase[0] + u[1] * prevBase[1];
+      if (dot < -0.1) u = [-u[0], -u[1]];
+    }
+    if (slot === 1) {
+      const dir2: [number, number] = state.patternAxis2Dir ?? [-u[1], u[0]];
+      set({
+        patternAxis1Dir: u,
+        patternEditDirs: { dir1: u, dir2 },
+        patternArrowOrdered: true,
+        patternPick: 'objects',
+      });
+    } else {
+      const dir1: [number, number] = state.patternAxis1Dir ?? currentDirs.dir1;
+      set({
+        patternAxis2Dir: u,
+        patternEditDirs: { dir1, dir2: u },
+        patternArrowOrdered: true,
+        patternPick: 'objects',
+      });
+    }
+  },
+  clearPatternDirectionAxis: (slot) => {
+    const state = get();
+    if (slot === 1) {
+      if (state.patternAxis2Dir) {
+        const base = activePatternDistanceDirs(null, state.patternAxisSwap);
+        set({
+          patternAxis1Dir: null,
+          patternEditDirs: { dir1: base.dir1, dir2: state.patternAxis2Dir },
+          patternPick: 'objects',
+        });
+      } else {
+        set({
+          patternAxis1Dir: null,
+          patternEditDirs: null,
+          patternPick: 'objects',
+        });
+      }
+    } else {
+      if (state.patternAxis1Dir) {
+        const d1 = state.patternAxis1Dir;
+        set({
+          patternAxis2Dir: null,
+          patternEditDirs: { dir1: d1, dir2: [-d1[1], d1[0]] },
+          patternPick: 'objects',
+        });
+      } else {
+        set({
+          patternAxis2Dir: null,
+          patternEditDirs: null,
+          patternPick: 'objects',
+        });
+      }
     }
   },
   clearPatternAxis1: () =>

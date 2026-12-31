@@ -14,7 +14,6 @@ import { useLoftStore } from '../solid/loftSession';
 import { usePluginToolStore } from '../plugins/session';
 import { usePatternCircStore } from '../solid/patternCircSession';
 import { usePatternPathStore } from '../solid/patternPathSession';
-import { usePatternRectStore } from '../solid/patternRectSession';
 import { useMoveStore } from '../solid/moveSession';
 import { useRevolveStore } from '../solid/revolveSession';
 import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
@@ -85,7 +84,6 @@ function planeEdgeAllowed(): boolean {
     useFilletStore.getState().active ||
     useChamferStore.getState().active ||
     usePluginToolStore.getState().active ||
-    usePatternRectStore.getState().active ||
     usePatternCircStore.getState().active ||
     usePatternPathStore.getState().active ||
     useMoveStore.getState().active ||

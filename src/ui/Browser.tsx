@@ -53,7 +53,6 @@ import { bodyValueForSolidId, getActivePluginDef, usePluginToolStore } from '../
 import { usePatternCircStore } from '../solid/patternCircSession';
 import { usePatternPathStore } from '../solid/patternPathSession';
 import { useSketchPatternPathStore } from '../sketch/patternPathSession';
-import { usePatternRectStore } from '../solid/patternRectSession';
 import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
 import { useConstructionPlaneStore } from '../construction/constructionPlaneSession';
 import type { FeatureNode, SectionAnalysis } from '../core/document/types';
@@ -421,13 +420,22 @@ export function Browser() {
     }
   };
   const combineSetHoveredBody = pluginSetHoverBodyId;
-  const patRectActive = usePatternRectStore((s) => s.active);
-  const patRectType = usePatternRectStore((s) => s.type);
-  const patRectBodyIds = usePatternRectStore((s) => s.bodyIds);
-  const patRectHoveredBodyId = usePatternRectStore((s) => s.hoveredBodyId);
-  const patRectHoveredFace = usePatternRectStore((s) => s.hoveredFace);
-  const patRectToggleBodyPick = usePatternRectStore((s) => s.toggleBodyPick);
-  const patRectSetHoveredBody = usePatternRectStore((s) => s.setHoveredBody);
+  const patRectActive = pluginToolActive && pluginToolId === 'pattern-rect';
+  const patRectType: 'bodies' | 'faces' = pluginToolValues.type === 'faces' ? 'faces' : 'bodies';
+  const patRectBodyIds = useMemo(() => {
+    if (!patRectActive) return [] as string[];
+    const list = Array.isArray(pluginToolValues.bodies)
+      ? (pluginToolValues.bodies as Array<{ bodyId?: string }>)
+      : [];
+    return list.map((b) => b?.bodyId ?? '').filter(Boolean);
+  }, [patRectActive, pluginToolValues.bodies]);
+  const patRectHoveredBodyId = patRectActive ? pluginHoverBodyId : null;
+  const patRectHoveredFace = null as { bodyId: string; faceName: string } | null;
+  const patRectToggleBodyPick = (bodyId: string) => {
+    if (!patRectActive) return;
+    pluginToggleBody('bodies', bodyValueForSolidId(bodyId));
+  };
+  const patRectSetHoveredBody = pluginSetHoverBodyId;
   const patCircActive = usePatternCircStore((s) => s.active);
   const patCircType = usePatternCircStore((s) => s.type);
   const patCircBodyIds = usePatternCircStore((s) => s.bodyIds);

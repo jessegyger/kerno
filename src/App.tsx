@@ -35,7 +35,6 @@ import { usePluginStore } from './plugins/registry';
 import { SweepHud } from './ui/SweepHud';
 import { HoleHud } from './ui/HoleHud';
 import { ThreadHud } from './ui/ThreadHud';
-import { PatternRectHud } from './ui/PatternRectHud';
 import { PatternCircHud } from './ui/PatternCircHud';
 import { PatternPathHud } from './ui/PatternPathHud';
 import { SketchPatternPathHud } from './ui/SketchPatternPathHud';
@@ -113,7 +112,6 @@ import './solid/loftTool';
 import './solid/filletTool';
 import './solid/chamferTool';
 import './solid/holeTool';
-import './solid/patternRectTool';
 import './solid/patternCircTool';
 import './solid/patternPathTool';
 import './sketch/patternPathTool';
@@ -770,7 +768,6 @@ export const App: React.FC = () => {
       <SweepHud />
       <HoleHud />
       <ThreadHud />
-      <PatternRectHud />
       <PatternCircHud />
       <PatternPathHud />
       <SketchPatternPathHud />

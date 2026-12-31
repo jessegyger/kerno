@@ -16,14 +16,14 @@ import {
   type MoveSnapPoint,
   type MoveSnapTargets,
 } from './moveSnap';
-import type { PatternFaceSelection } from './patternRectSession';
+import type { PatternFaceSelection } from './patternShared';
 import type { PatternAxisRef } from './patternShared';
 
 export type Vec3 = [number, number, number];
 
 export interface PatternPointSnapHit {
   point: Vec3;
-  kind: 'endpoint' | 'midpoint' | 'center';
+  kind: 'endpoint' | 'midpoint' | 'center' | 'onCurve';
   label?: string;
 }
 
@@ -525,12 +525,52 @@ export function snapPatternPoint3d(
     targets,
     { snapEnabled: true, maxPx },
   );
-  if (!hit || !hit.snapped || !hit.kind) return null;
-  return {
-    point: hit.point,
-    kind: hit.kind,
-    label: hit.label,
-  };
+  if (hit && hit.snapped && hit.kind) {
+    return {
+      point: hit.point,
+      kind: hit.kind,
+      label: hit.label,
+    };
+  }
+
+  // Snap onto hovered solid edge (green X / onCurve)
+  const edgeRef = host.edgeAt?.(event) ?? null;
+  if (edgeRef) {
+    const solid = host.solids.find((s) => s.bodyId === edgeRef.bodyId);
+    const edge = solid?.edges?.find((e) => e.edgeName === edgeRef.edgeName);
+    if (edge && edge.points.length >= 6) {
+      let bestDistSq = Infinity;
+      const bestPt = new THREE.Vector3();
+      const segPt = new THREE.Vector3();
+      for (let i = 0; i + 5 < edge.points.length; i += 3) {
+        const a = new THREE.Vector3(edge.points[i]!, edge.points[i + 1]!, edge.points[i + 2]!);
+        const b = new THREE.Vector3(edge.points[i + 3]!, edge.points[i + 4]!, edge.points[i + 5]!);
+        const dSq = host.raycaster.ray.distanceSqToSegment(a, b, undefined, segPt);
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestPt.copy(segPt);
+        }
+      }
+      if (Number.isFinite(bestDistSq)) {
+        return { point: [bestPt.x, bestPt.y, bestPt.z], kind: 'onCurve', label: 'On Edge' };
+      }
+    }
+  }
+
+  // Snap onto hovered sketch line (green X / onCurve)
+  const sketchHit = host.sketchCurveAt?.(event) ?? null;
+  if (sketchHit) {
+    const axis = sketchCurveAxis(sketchHit.sketchId, sketchHit.lineId);
+    if (axis && axis.kind === 'sketchLine') {
+      const a = new THREE.Vector3(...axis.start);
+      const b = new THREE.Vector3(...axis.end);
+      const segPt = new THREE.Vector3();
+      host.raycaster.ray.distanceSqToSegment(a, b, undefined, segPt);
+      return { point: [segPt.x, segPt.y, segPt.z], kind: 'onCurve', label: 'On Line' };
+    }
+  }
+
+  return null;
 }
 
 /**

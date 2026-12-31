@@ -21,6 +21,8 @@ export type PatternMode = 'distance' | 'points' | 'first';
 export type PatternStepType = 'total' | 'spacing';
 export type PatternPickMode =
   | 'objects'
+  | 'axis1Dir'
+  | 'axis2Dir'
   | 'axis1Start'
   | 'axis1End'
   | 'axis2Start'

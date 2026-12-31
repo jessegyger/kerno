@@ -18,7 +18,7 @@ export const BUILTIN_SPLIT_BODY_PLUGIN_SOURCE = `export default {
   inputs: [
     { id: 'bodies', label: 'Bodies', type: 'bodies' },
     { id: 'plane', label: 'Plane', type: 'plane', multiple: true, allowSketchCurve: true, allowCurvedFaces: true, overlay: 'cut' },
-    { id: 'extendTool', label: 'Extend Splitting Tool', type: 'boolean', default: true },
+    { id: 'extendTool', label: 'Extend Tool', type: 'boolean', default: true },
   ],
   build(inputs, api) {
     return api.splitBody(inputs.bodies, inputs.plane, {

@@ -6,9 +6,10 @@ import {
   computeRectPatternTranslations,
 } from '../kernel/pattern';
 import { sketchTools, toolForFeature } from '../sketch/registry';
-import './patternRectTool';
+import './patternRect';
 import './patternCircTool';
-import { usePatternRectStore } from './patternRectSession';
+import '../plugins/registry';
+import { usePluginToolStore } from '../plugins/session';
 import { usePatternCircStore } from './patternCircSession';
 
 describe('solid pattern math', () => {
@@ -78,7 +79,7 @@ describe('solid pattern math', () => {
 
 describe('solid pattern tool registration & sessions', () => {
   beforeEach(() => {
-    usePatternRectStore.getState().close();
+    usePluginToolStore.getState().close();
     usePatternCircStore.getState().close();
     useDocumentStore.setState({ document: createNewDocument() });
   });
@@ -126,14 +127,16 @@ describe('solid pattern tool registration & sessions', () => {
     // 3 * 2 - 1 = 5 new bodies
     expect(feat?.outputs?.bodies).toHaveLength(5);
 
-    const store = usePatternRectStore.getState();
-    store.edit(feat!);
-    expect(usePatternRectStore.getState().active).toBe(true);
-    expect(usePatternRectStore.getState().editingId).toBe(feat!.id);
-    expect(usePatternRectStore.getState().count1).toBe('3');
-    expect(usePatternRectStore.getState().count2).toBe('2');
-    usePatternRectStore.getState().close();
-    expect(usePatternRectStore.getState().active).toBe(false);
+    const edit = toolForFeature('solid.patternRect')?.edit;
+    expect(edit).toBeTypeOf('function');
+    edit!(feat!);
+    expect(usePluginToolStore.getState().active).toBe(true);
+    expect(usePluginToolStore.getState().pluginId).toBe('pattern-rect');
+    expect(usePluginToolStore.getState().editingId).toBe(feat!.id);
+    expect(usePluginToolStore.getState().values.count1).toBe(3);
+    expect(usePluginToolStore.getState().values.count2).toBe(2);
+    usePluginToolStore.getState().close();
+    expect(usePluginToolStore.getState().active).toBe(false);
   });
 
   it('commits and edits a solid.patternCirc feature', () => {

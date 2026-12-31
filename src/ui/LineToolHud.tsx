@@ -226,6 +226,9 @@ export function LineToolHud() {
   const setPatternDist2 = useSketchStore((s) => s.setPatternDist2);
   const clearPatternAxis1 = useSketchStore((s) => s.clearPatternAxis1);
   const clearPatternAxis2 = useSketchStore((s) => s.clearPatternAxis2);
+  const patternAxis1Dir = useSketchStore((s) => s.patternAxis1Dir);
+  const patternAxis2Dir = useSketchStore((s) => s.patternAxis2Dir);
+  const clearPatternDirectionAxis = useSketchStore((s) => s.clearPatternDirectionAxis);
   const confirmPatternRect = useSketchStore((s) => s.confirmPatternRect);
   const patternCircObjectIds = useSketchStore((s) => s.patternCircObjectIds);
   const patternCircSolidEdges = useSketchStore((s) => s.patternCircSolidEdges);
@@ -776,6 +779,34 @@ export function LineToolHud() {
             <AdaptiveRectAxes gridStyle={axisStackStyle}>
               <AdaptiveRectAxisRow title={t('hudB.pattern.axis1')}>
                 <HorizontalOnlyAxisLabel style={axisLabelStyle}>{t('hudB.pattern.axis1')}</HorizontalOnlyAxisLabel>
+                <AdaptivePill on={patternPick === 'axis1Dir' || Boolean(patternAxis1Dir)} stretch={false}>
+                  <button
+                    type="button"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => setPatternPick(patternPick === 'axis1Dir' ? 'objects' : 'axis1Dir')}
+                    style={mirrorPillHit(patternPick === 'axis1Dir' || Boolean(patternAxis1Dir))}
+                  >
+                    {patternPick === 'axis1Dir'
+                      ? 'Pick line…'
+                      : patternAxis1Dir
+                        ? 'Axis 1 set'
+                        : 'Pick Axis 1'}
+                  </button>
+                  {patternAxis1Dir ? (
+                    <button
+                      type="button"
+                      aria-label="Reset Axis 1 direction"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        clearPatternDirectionAxis(1);
+                      }}
+                      style={mirrorClearBtn}
+                    >
+                      ×
+                    </button>
+                  ) : null}
+                </AdaptivePill>
                 <QtyNumberField
                   title={t('hudB.pattern.axis1Qty')}
                   ariaLabel={t('hudB.pattern.axis1Qty')}
@@ -802,6 +833,34 @@ export function LineToolHud() {
 
               <AdaptiveRectAxisRow title={t('hudB.pattern.axis2')}>
                 <HorizontalOnlyAxisLabel style={axisLabelStyle}>{t('hudB.pattern.axis2')}</HorizontalOnlyAxisLabel>
+                <AdaptivePill on={patternPick === 'axis2Dir' || Boolean(patternAxis2Dir)} stretch={false}>
+                  <button
+                    type="button"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => setPatternPick(patternPick === 'axis2Dir' ? 'objects' : 'axis2Dir')}
+                    style={mirrorPillHit(patternPick === 'axis2Dir' || Boolean(patternAxis2Dir))}
+                  >
+                    {patternPick === 'axis2Dir'
+                      ? 'Pick line…'
+                      : patternAxis2Dir
+                        ? 'Axis 2 set'
+                        : 'Axis 2 (90°)'}
+                  </button>
+                  {patternAxis2Dir ? (
+                    <button
+                      type="button"
+                      aria-label="Reset Axis 2 to 90°"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        clearPatternDirectionAxis(2);
+                      }}
+                      style={mirrorClearBtn}
+                    >
+                      ×
+                    </button>
+                  ) : null}
+                </AdaptivePill>
                 {showAxis2Qty ? (
                   <QtyNumberField
                     title={t('hudB.pattern.axis2Qty')}

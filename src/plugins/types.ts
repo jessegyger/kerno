@@ -11,10 +11,24 @@ export type PluginVec3 = [number, number, number];
 export type PluginPathValue = PipePathSpec;
 
 export interface PluginVisibleWhen {
-  inputId: string;
+  inputId?: string;
   equals?: string | boolean | number;
+  /** Show when the referenced input does NOT equal this value. */
+  notEquals?: string | boolean | number;
   /** Show when the referenced input has a non-empty / truthy value (e.g. an optional face was picked). */
   truthy?: boolean;
+  /** Show when a numeric/length input evaluates to a non-zero number. */
+  nonZero?: boolean;
+  /** Show when a numeric input is strictly greater than this value. */
+  gt?: number;
+  /** Show when a pointPair input has both `start` and `end` picked. */
+  filled?: boolean;
+  /** Logical OR over sub-conditions. */
+  any?: PluginVisibleWhen[];
+  /** Logical AND over sub-conditions. */
+  all?: PluginVisibleWhen[];
+  /** Invert the matched result. */
+  not?: boolean;
 }
 
 export type PluginBooleanOp = 'new_body' | 'join' | 'cut' | 'intersect' | 'replace' | 'replaceBodies';
@@ -65,6 +79,24 @@ export interface PluginPointValue {
   uv: [number, number];
 }
 
+export interface PluginPointPairValue {
+  start: PluginVec3 | null;
+  end: PluginVec3 | null;
+}
+
+export interface PluginAxisValue {
+  kind: 'datum' | 'edge' | 'face' | 'sketchLine';
+  datum?: 'x' | 'y' | 'z';
+  label?: string;
+  origin: PluginVec3;
+  direction: PluginVec3;
+  body?: string;
+  edgeName?: string;
+  faceName?: string;
+  sketchId?: string;
+  lineId?: string;
+}
+
 export type PluginGizmoAxis =
   | 'arrow'
   | 'x'
@@ -97,7 +129,14 @@ export interface PluginLengthInputDef {
   presets?: 'clearance';
   /** Bind this length parameter to a live 3D drag arrow along the active frame's axis. */
   gizmo?: PluginGizmoAxis;
+  /** Optional named HUD section (renders inputs in declared section order). */
+  section?: string;
+  /** Optional inline row key inside a section (groups inputs side-by-side on one row). */
+  row?: string;
+  /** Hide the left-hand label when placed inside a compact section row. */
+  hideLabel?: boolean;
   visibleWhen?: PluginVisibleWhen;
+  disabledWhen?: PluginVisibleWhen;
   description?: string;
 }
 
@@ -126,7 +165,16 @@ export interface PluginNumberInputDef {
   integer?: boolean;
   /** Optional 3D drag gizmo binding (e.g. `'path-start'` / `'path-end'` for 0..1 path trim ratios). */
   gizmo?: PluginGizmoAxis;
+  /** Optional compact HUD presentation (`'stepper'` renders Kerno's `- N +` `HudQtyStepper`). */
+  presentation?: 'default' | 'stepper';
+  /** Optional named HUD section (renders inputs in declared section order). */
+  section?: string;
+  /** Optional inline row key inside a section (groups inputs side-by-side on one row). */
+  row?: string;
+  /** Hide the left-hand label when placed inside a compact section row. */
+  hideLabel?: boolean;
   visibleWhen?: PluginVisibleWhen;
+  disabledWhen?: PluginVisibleWhen;
   description?: string;
 }
 
@@ -159,6 +207,10 @@ export interface PluginSelectInputDef {
   options: readonly { value: string; label: string }[];
   /** Optional HUD presentation (`'tabs'` renders top-level folder tabs via `HudTabs`; default `'segmented'`). */
   presentation?: 'tabs' | 'segmented';
+  /** Optional named HUD section (renders inputs in declared section order). */
+  section?: string;
+  /** Optional inline row key inside a section. */
+  row?: string;
   visibleWhen?: PluginVisibleWhen;
   description?: string;
 }
@@ -253,6 +305,45 @@ export interface PluginPointInputDef {
   /** Optional 2D marquee footprint drag after picking this point (rectangle `{ x, y }` or circle `{ diameter }`). */
   footprint?: { x: string; y: string } | { diameter: string };
   optional?: boolean;
+  visibleWhen?: PluginVisibleWhen;
+  description?: string;
+}
+
+export interface PluginPointPairInputDef {
+  id: string;
+  label: string;
+  type: 'pointPair';
+  /** Label shown while waiting for the first point (default: 'Pick start'). */
+  startLabel?: string;
+  /** Label shown while waiting for the second point (default: 'Pick end'). */
+  endLabel?: string;
+  /** Label shown once both points are set (default: '<label> set'). */
+  doneLabel?: string;
+  /** Optional explicit step badge number. */
+  stepNumber?: number;
+  /** Optional named HUD section (renders the single 2-click step pill inside that section). */
+  section?: string;
+  optional?: boolean;
+  visibleWhen?: PluginVisibleWhen;
+  description?: string;
+}
+
+export interface PluginAxisInputDef {
+  id: string;
+  label: string;
+  type: 'axis';
+  /** Default datum axis (`'x'`, `'y'`, or `'z'`). */
+  defaultDatum?: 'x' | 'y' | 'z';
+  /** Optional explicit step badge number when rendered inside a section. */
+  stepNumber?: number;
+  /** Show the icon-only Origin X/Y/Z toggle button next to this axis step. */
+  showOriginToggle?: boolean;
+  /** Optional named HUD section. */
+  section?: string;
+  /** Optional inline row key inside a section. */
+  row?: string;
+  optional?: boolean;
+  visibleWhen?: PluginVisibleWhen;
   description?: string;
 }
 
@@ -279,6 +370,8 @@ export type PluginInputDef =
   | PluginFeaturesInputDef
   | PluginPlaneInputDef
   | PluginPointInputDef
+  | PluginPointPairInputDef
+  | PluginAxisInputDef
   | PluginPathInputDef;
 
 export interface PluginShapeHandle {
@@ -523,6 +616,29 @@ export interface PluginBuildApi {
       clearance?: number;
       clearanceScope?: 'all' | 'faces';
       clearanceFaces?: readonly PluginFaceValue[] | null;
+    },
+  ): PluginBuildOutput;
+  /** Pattern existing solid bodies or faces in a 1D or 2D rectangular grid. */
+  patternRect(
+    targets: {
+      type: 'bodies' | 'faces';
+      bodies?: readonly PluginBodyValue[] | null;
+      faces?: readonly PluginFaceValue[] | null;
+    },
+    options?: {
+      axis1?: PluginVec3;
+      axis2?: PluginVec3;
+      count1?: number;
+      distance1?: number;
+      spacingType1?: 'spacing' | 'extent';
+      directionType1?: 'oneSide' | 'symmetric';
+      count2?: number;
+      distance2?: number;
+      spacingType2?: 'spacing' | 'extent';
+      directionType2?: 'oneSide' | 'symmetric';
+      betweenPoints1?: { start: PluginVec3; end: PluginVec3 };
+      betweenPoints2?: { start: PluginVec3; end: PluginVec3 };
+      operation?: 'newBody' | 'join';
     },
   ): PluginBuildOutput;
   /** Active design Print Profile info (or `null` if none assigned). */

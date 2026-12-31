@@ -25,6 +25,8 @@ const VALID_INPUT_TYPES = new Set([
   'features',
   'plane',
   'point',
+  'pointPair',
+  'axis',
   'path',
 ]);
 
@@ -198,9 +200,20 @@ export function defaultPluginInputValues(def: KernoPluginDef): Record<string, un
       case 'body':
       case 'plane':
       case 'point':
+      case 'pointPair':
       case 'path':
         out[inp.id] = null;
         break;
+      case 'axis': {
+        const d = inp.defaultDatum;
+        if (d === 'x' || d === 'y' || d === 'z') {
+          const dir: [number, number, number] = d === 'x' ? [1, 0, 0] : d === 'y' ? [0, 1, 0] : [0, 0, 1];
+          out[inp.id] = { kind: 'datum', datum: d, label: d.toUpperCase(), origin: [0, 0, 0], direction: dir };
+        } else {
+          out[inp.id] = null;
+        }
+        break;
+      }
       case 'faces':
       case 'edges':
       case 'bodies':

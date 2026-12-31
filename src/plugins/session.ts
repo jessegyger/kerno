@@ -31,6 +31,7 @@ import { clearPrimitiveHelperLines, setPrimitiveHelperLines } from '../solid/pri
 import { formatUserLength } from '../core/expressions/units';
 import { requestDragFocus } from '../ui/dragInput';
 import './command';
+import { matchesPluginCondition } from './condition';
 import {
   fastPreviewOverlapsAnySolid,
   fastPreviewTouchesAnySolid,
@@ -40,6 +41,7 @@ import { defaultPluginInputValues } from './loader';
 import type {
   KernoPluginDef,
   PluginAngleInputDef,
+  PluginAxisValue,
   PluginBodyValue,
   PluginEdgeValue,
   PluginFaceValue,
@@ -47,6 +49,7 @@ import type {
   PluginNumberInputDef,
   PluginPathValue,
   PluginPlaneValue,
+  PluginPointPairValue,
   PluginPointValue,
   PluginVec3,
 } from './types';
@@ -69,6 +72,8 @@ export type PluginCircleDrawMode = CircleMode;
 export type PluginPickMode =
   | { kind: 'plane'; inputId: string }
   | { kind: 'point'; inputId: string; planeInputId?: string }
+  | { kind: 'pointPair'; inputId: string; stage: 'start' | 'end' }
+  | { kind: 'axis'; inputId: string }
   | { kind: 'footprint'; pointInputId: string; planeInputId?: string; xInputId: string; yInputId: string }
   | {
       kind: 'circle-footprint';
@@ -92,7 +97,7 @@ export interface PluginToolState {
   active: boolean;
   pluginId: string | null;
   editingId: string | null;
-  editingLegacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | 'solid.mirror' | 'solid.scale' | 'solid.draft' | 'solid.combine' | null;
+  editingLegacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | 'solid.mirror' | 'solid.scale' | 'solid.draft' | 'solid.combine' | 'solid.patternRect' | null;
   values: Record<string, unknown>;
   pickMode: PluginPickMode;
   circleMode: PluginCircleDrawMode;
@@ -140,6 +145,13 @@ export interface PluginToolState {
   ) => void;
   startPickingPoint: (inputId: string, planeInputId?: string) => void;
   pickPoint: (uv: [number, number], point: PluginVec3) => void;
+  startPickingPointPair: (inputId: string) => void;
+  pickPointPair: (point: PluginVec3) => void;
+  clearPointPair: (inputId: string) => void;
+  startPickingAxis: (inputId: string) => void;
+  pickAxis: (axis: PluginAxisValue) => void;
+  setDatumAxis: (inputId: string, datum: 'x' | 'y' | 'z') => void;
+  clearAxis: (inputId: string) => void;
   previewFootprint: (xMm: number, yMm: number) => void;
   confirmFootprint: (xMm?: number, yMm?: number) => void;
   previewCircleFootprint: (diameterMm: number, centerOverride?: { point: PluginVec3; uv: [number, number] }) => void;
@@ -295,9 +307,7 @@ export function isPluginInputVisible(
   values: Record<string, unknown>,
 ): boolean {
   if ('visibleWhen' in inp && inp.visibleWhen) {
-    const val = values[inp.visibleWhen.inputId];
-    if (inp.visibleWhen.truthy) return Boolean(val);
-    return val === inp.visibleWhen.equals;
+    return matchesPluginCondition(inp.visibleWhen, values);
   }
   return true;
 }
@@ -851,7 +861,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
 
   edit: (feature) => {
     let pluginId = typeof feature.params.pluginId === 'string' ? feature.params.pluginId : '';
-    let legacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | 'solid.mirror' | 'solid.scale' | 'solid.draft' | 'solid.combine' | null = null;
+    let legacyType: 'solid.box' | 'solid.sphere' | 'solid.cylinder' | 'solid.torus' | 'solid.coil' | 'solid.pipe' | 'solid.shell' | 'solid.splitBody' | 'solid.mirror' | 'solid.scale' | 'solid.draft' | 'solid.combine' | 'solid.patternRect' | null = null;
     if (!pluginId && feature.type === 'solid.box') {
       pluginId = 'box';
       legacyType = 'solid.box';
@@ -888,6 +898,9 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
     } else if (!pluginId && feature.type === 'solid.combine') {
       pluginId = 'combine';
       legacyType = 'solid.combine';
+    } else if (!pluginId && feature.type === 'solid.patternRect') {
+      pluginId = 'pattern-rect';
+      legacyType = 'solid.patternRect';
     }
     if (pluginId === 'sample-box') pluginId = 'box';
     const def = pluginDefLookup(pluginId);
@@ -1291,6 +1304,41 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
                             clearanceFaces,
                           };
                         })()
+                    : legacyType === 'solid.patternRect'
+                      ? (() => {
+                          const rawBodies = Array.isArray(feature.params.bodies)
+                            ? (feature.params.bodies as string[]).filter((s) => typeof s === 'string' && s)
+                            : [];
+                          const rawFaces = feature.refs?.faces;
+                          const faceList = Array.isArray(rawFaces) ? rawFaces : rawFaces ? [rawFaces] : [];
+                          const faces: PluginFaceValue[] = faceList
+                            .filter((r): r is TopoRef => Boolean(r && r.kind === 'topo'))
+                            .map((r) => ({
+                              bodyId: r.body,
+                              faceName: r.name,
+                              origin: [r.signature.centroid[0], r.signature.centroid[1], r.signature.centroid[2]],
+                              normal: r.signature.frame.length >= 6 ? [r.signature.frame[3]!, r.signature.frame[4]!, r.signature.frame[5]!] : [0, 0, 1],
+                              x: [1, 0, 0],
+                              y: [0, 1, 0],
+                              faceRef: r,
+                            }));
+                          const c1 = Math.max(1, Math.round(Number(exprStr(feature.params.count1, '3')) || 3));
+                          const c2 = Math.max(1, Math.round(Number(exprStr(feature.params.count2, '1')) || 1));
+                          return {
+                            type: feature.params.type === 'faces' ? 'faces' : 'bodies',
+                            bodies: rawBodies.map((bid) => bodyValueForSolidId(bid)),
+                            faces,
+                            mode: 'distance',
+                            stepType: feature.params.spacingType1 === 'spacing' ? 'spacing' : 'total',
+                            count1: c1,
+                            distance1: exprStr(feature.params.distance1, '30').replace(/\s*mm$/i, ''),
+                            count2: c2,
+                            distance2: exprStr(feature.params.distance2, '0').replace(/\s*mm$/i, ''),
+                            axis1: null,
+                            axis2: null,
+                            operation: feature.params.operation === 'join' ? 'join' : 'newBody',
+                          };
+                        })()
                     : hydrateValuesFromFeature(def, feature);
     const defaultGizmo = getPluginGizmoArrowInputs(def).find((i) => i.gizmo === 'normal' || i.gizmo === 'arrow') ?? getPluginGizmoArrowInputs(def)[0] ?? null;
     set({
@@ -1383,7 +1431,25 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
         }
       }
 
-      // Keep Scale `deltaDistance` and `factor` / `sx` / `sy` / `sz` synchronized when `refFace` is picked.
+      if (def.id === 'pattern-rect' && inputId === 'mode') {
+        const hasObjs =
+          nextValues.type === 'faces'
+            ? Array.isArray(nextValues.faces) && nextValues.faces.length > 0
+            : Array.isArray(nextValues.bodies) && nextValues.bodies.length > 0;
+        const a1 = nextValues.axis1 as PluginPointPairValue | null | undefined;
+        if (value !== 'distance' && hasObjs && !(a1?.start && a1?.end)) {
+          nextPick = { kind: 'pointPair', inputId: 'axis1', stage: a1?.start ? 'end' : 'start' };
+        } else if (value === 'distance' && nextPick?.kind === 'pointPair') {
+          nextPick = null;
+        }
+      }
+      if (def.id === 'pattern-rect' && inputId === 'distance2') {
+        const d2 = parsePluginLengthMm(value) ?? 0;
+        const c2 = Number(nextValues.count2 ?? 1);
+        if (Math.abs(d2) > 1e-4 && (!Number.isFinite(c2) || c2 < 2)) {
+          nextValues = { ...nextValues, count2: 2 };
+        }
+      }
       const refFaceVal = nextValues.refFace as PluginFaceValue | null | undefined;
       if (refFaceVal && Array.isArray(refFaceVal.origin) && Array.isArray(refFaceVal.normal)) {
         const boxAnchor = pluginScaleBodiesBoxAndAnchor(nextValues, useKernelStore.getState().solids);
@@ -1449,7 +1515,18 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
   setHoveredTangentCurve: (hoveredTangentCurve) => set({ hoveredTangentCurve }),
 
   toggleOriginPicker: () => {
-    set((s) => ({ showOriginPicker: !s.showOriginPicker }));
+    set((s) => {
+      const nextShow = !s.showOriginPicker;
+      if (nextShow) {
+        const def = getActivePluginDef(s);
+        const axisInp = def?.inputs.find((i) => i.type === 'axis' && isPluginInputVisible(i, s.values));
+        const hasPlane = def?.inputs.some((i) => i.type === 'plane' && isPluginInputVisible(i, s.values));
+        if (axisInp && !hasPlane) {
+          return { showOriginPicker: true, pickMode: { kind: 'axis', inputId: axisInp.id } };
+        }
+      }
+      return { showOriginPicker: nextShow };
+    });
   },
 
   cyclePickStep: () => {
@@ -1464,6 +1541,7 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       else if (inp.type === 'body') steps.push({ kind: 'body', inputId: inp.id });
       else if (inp.type === 'features') steps.push({ kind: 'features', inputId: inp.id });
       else if (inp.type === 'faces') steps.push({ kind: 'faces', inputId: inp.id, sameBody: inp.sameBody });
+      else if (inp.type === 'axis') steps.push({ kind: 'axis', inputId: inp.id });
       else if (inp.type === 'edges') steps.push({ kind: 'edges', inputId: inp.id });
       else if (inp.type === 'face') steps.push({ kind: 'face', inputId: inp.id });
       else if (inp.type === 'plane') steps.push({ kind: 'plane', inputId: inp.id });
@@ -1709,6 +1787,192 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       showOriginPicker: false,
       error: null,
     });
+  },
+
+  startPickingPointPair: (inputId) => {
+    const cur = get().values[inputId] as PluginPointPairValue | null | undefined;
+    const stage: 'start' | 'end' = cur?.start && !cur?.end ? 'end' : 'start';
+    set({
+      pickMode: { kind: 'pointPair', inputId, stage },
+      hoverPlane: null,
+      hoverPoint: null,
+      showOriginPicker: false,
+      error: null,
+    });
+  },
+
+  pickPointPair: (point) => {
+    const state = get();
+    const def = getActivePluginDef(state);
+    if (!def || state.pickMode?.kind !== 'pointPair') return;
+    const { inputId, stage } = state.pickMode;
+    const cur = state.values[inputId] as PluginPointPairValue | null | undefined;
+    if (stage === 'start') {
+      const nextVal: PluginPointPairValue = { start: point, end: null };
+      set({
+        values: { ...state.values, [inputId]: nextVal },
+        pickMode: { kind: 'pointPair', inputId, stage: 'end' },
+        hoverPoint: null,
+        error: null,
+      });
+      schedulePluginPreview();
+      return;
+    }
+    const start = cur?.start ?? point;
+    const nextVal: PluginPointPairValue = { start, end: point };
+    const nextValues: Record<string, unknown> = { ...state.values, [inputId]: nextVal };
+    if (def.id === 'pattern-rect') {
+      const dx = point[0] - start[0];
+      const dy = point[1] - start[1];
+      const dz = point[2] - start[2];
+      const len = Math.hypot(dx, dy, dz);
+      let effectiveDist = len;
+      if (nextValues.mode === 'points' && len > 1e-4) {
+        // Compute exact symmetric-margin Between Points distance from selected body/face vertices
+        const u: PluginVec3 = [dx / len, dy / len, dz / len];
+        const solids = useKernelStore.getState().solids;
+        let min = Infinity;
+        let max = -Infinity;
+        const scan = (positions: Float32Array) => {
+          for (let i = 0; i + 2 < positions.length; i += 3) {
+            const t =
+              (positions[i]! - start[0]) * u[0] +
+              (positions[i + 1]! - start[1]) * u[1] +
+              (positions[i + 2]! - start[2]) * u[2];
+            if (t < min) min = t;
+            if (t > max) max = t;
+          }
+        };
+        if (nextValues.type === 'faces') {
+          const faceList = Array.isArray(nextValues.faces) ? (nextValues.faces as PluginFaceValue[]) : [];
+          for (const f of faceList) {
+            const solid = solids.find((s) => s.bodyId === f.bodyId);
+            const face = solid?.faces.find((sf) => sf.faceName === f.faceName);
+            if (face) scan(face.positions);
+          }
+        } else {
+          const bodyList = Array.isArray(nextValues.bodies) ? (nextValues.bodies as PluginBodyValue[]) : [];
+          const picked = new Set(bodyList.map((b) => b.bodyId));
+          for (const solid of solids) {
+            if (!picked.has(solid.bodyId)) continue;
+            for (const face of solid.faces) scan(face.positions);
+          }
+        }
+        if (Number.isFinite(min) && Number.isFinite(max)) {
+          const span = Math.max(0, max - min);
+          if (min >= -0.5 && max <= len + 0.5) {
+            const deltaLast = len - min - max;
+            if (Math.abs(deltaLast) > 1e-3) effectiveDist = deltaLast;
+          } else if (len > span + 1e-3) {
+            effectiveDist = len - span;
+          }
+        }
+      }
+      const fmtDist = String(Math.round(effectiveDist * 100) / 100);
+      if (inputId === 'axis2') {
+        const c2 = Number(nextValues.count2 ?? 1);
+        if (!Number.isFinite(c2) || c2 < 2) nextValues.count2 = 2;
+        if (len > 1e-4) nextValues.distance2 = fmtDist;
+      } else if (inputId === 'axis1') {
+        if (len > 1e-4) nextValues.distance1 = fmtDist;
+      }
+    }
+    let nextPickMode: PluginPickMode = null;
+    if (def.id === 'pattern-rect' && inputId === 'axis1') {
+      const a2 = nextValues.axis2 as PluginPointPairValue | null | undefined;
+      if (!(a2?.start && a2?.end)) {
+        nextPickMode = { kind: 'pointPair', inputId: 'axis2', stage: 'start' };
+      }
+    }
+    set({
+      values: nextValues,
+      pickMode: nextPickMode,
+      hoverPoint: null,
+      error: null,
+    });
+    schedulePluginPreview();
+  },
+
+  clearPointPair: (inputId) => {
+    const state = get();
+    const def = getActivePluginDef(state);
+    const nextValues: Record<string, unknown> = { ...state.values, [inputId]: null };
+    if (def?.id === 'pattern-rect' && inputId === 'axis2') {
+      nextValues.count2 = 1;
+      nextValues.distance2 = '0';
+    }
+    set({
+      values: nextValues,
+      pickMode: { kind: 'pointPair', inputId, stage: 'start' },
+      hoverPoint: null,
+      error: null,
+    });
+    schedulePluginPreview();
+  },
+
+  startPickingAxis: (inputId) => {
+    set({
+      pickMode: { kind: 'axis', inputId },
+      hoverPlane: null,
+      hoverPoint: null,
+      hoverEdge: null,
+      showOriginPicker: false,
+      error: null,
+    });
+  },
+
+  pickAxis: (axis) => {
+    const state = get();
+    const def = getActivePluginDef(state);
+    if (!def || state.pickMode?.kind !== 'axis') return;
+    const inputId = state.pickMode.inputId;
+    const nextValues: Record<string, unknown> = { ...state.values, [inputId]: axis };
+    if (def.id === 'pattern-rect') {
+      if (inputId === 'axis1Dir') nextValues.axis1 = null;
+      if (inputId === 'axis2Dir') {
+        nextValues.axis2 = null;
+        const c2 = Number(nextValues.count2 ?? 1);
+        if (!Number.isFinite(c2) || c2 < 2) nextValues.count2 = 2;
+      }
+    }
+    set({
+      values: nextValues,
+      pickMode: null,
+      hoverEdge: null,
+      showOriginPicker: false,
+      error: null,
+    });
+    schedulePluginPreview();
+  },
+
+  setDatumAxis: (inputId, datum) => {
+    const state = get();
+    const def = getActivePluginDef(state);
+    const dir: PluginVec3 = datum === 'x' ? [1, 0, 0] : datum === 'y' ? [0, 1, 0] : [0, 0, 1];
+    const axis: PluginAxisValue = { kind: 'datum', datum, label: datum.toUpperCase(), origin: [0, 0, 0], direction: dir };
+    const nextValues: Record<string, unknown> = { ...state.values, [inputId]: axis };
+    if (def?.id === 'pattern-rect') {
+      if (inputId === 'axis1Dir') nextValues.axis1 = null;
+      if (inputId === 'axis2Dir') nextValues.axis2 = null;
+    }
+    set({
+      values: nextValues,
+      pickMode: state.pickMode?.kind === 'axis' && state.pickMode.inputId === inputId ? null : state.pickMode,
+      hoverEdge: null,
+      error: null,
+    });
+    schedulePluginPreview();
+  },
+
+  clearAxis: (inputId) => {
+    const state = get();
+    set({
+      values: { ...state.values, [inputId]: null },
+      pickMode: inputId === 'axis2Dir' ? null : { kind: 'axis', inputId },
+      hoverEdge: null,
+      error: null,
+    });
+    schedulePluginPreview();
   },
 
   pickPoint: (uv, point) => {
@@ -2753,6 +3017,41 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
                     clearanceScope,
                   }
                 : {}),
+            },
+            refs,
+          },
+        });
+      } else if (state.editingLegacyType === 'solid.patternRect') {
+        const rawBodies = Array.isArray(state.values.bodies)
+          ? (state.values.bodies as PluginBodyValue[]).map((b) => b.bodyId).filter(Boolean)
+          : [];
+        const faceList = Array.isArray(state.values.faces)
+          ? (state.values.faces as PluginFaceValue[])
+          : [];
+        const mode = String(state.values.mode ?? 'distance');
+        const spacingType = mode === 'points' ? 'extent' : mode === 'first' ? 'spacing' : state.values.stepType === 'spacing' ? 'spacing' : 'extent';
+        const refs: Record<string, TopoRef | TopoRef[]> = {};
+        if (state.values.type === 'faces' && faceList.length > 0) {
+          refs.faces = faceList.map((f) => f.faceRef).filter((r): r is TopoRef => Boolean(r));
+        }
+        useDocumentStore.getState().dispatch({
+          type: 'feature.update',
+          version: 1,
+          params: {
+            id: editingId,
+            params: {
+              type: state.values.type === 'faces' ? 'faces' : 'bodies',
+              bodies: rawBodies,
+              faces: faceList.map((f) => ({ body: f.bodyId, faceName: f.faceName, at: f.origin })),
+              count1: String(Math.max(1, Math.round(Number(state.values.count1) || 1))),
+              distance1: `${String(state.values.distance1 ?? '30').replace(/\s*mm$/i, '')} mm`,
+              spacingType1: spacingType,
+              directionType1: 'oneSide',
+              count2: String(Math.max(1, Math.round(Number(state.values.count2) || 1))),
+              distance2: `${String(state.values.distance2 ?? '0').replace(/\s*mm$/i, '')} mm`,
+              spacingType2: spacingType,
+              directionType2: 'oneSide',
+              operation: state.values.operation === 'join' ? 'join' : 'newBody',
             },
             refs,
           },

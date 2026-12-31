@@ -22,7 +22,7 @@ import type {
   PatternFaceSelection,
   PatternHoveredEdge,
   PatternHoveredFace,
-} from './patternRectSession';
+} from './patternShared';
 import { evalPatternCount, stripAxisSignature } from './patternShared';
 
 export type PatternCircPickStep = 'objects' | 'axis';

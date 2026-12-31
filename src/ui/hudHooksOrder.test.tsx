@@ -5,7 +5,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { useRevolveStore } from '../solid/revolveSession';
 import { useMoveStore } from '../solid/moveSession';
-import { usePatternRectStore } from '../solid/patternRectSession';
 import { usePatternCircStore } from '../solid/patternCircSession';
 import { usePatternPathStore } from '../solid/patternPathSession';
 import { useFilletStore } from '../solid/filletSession';
@@ -29,7 +28,6 @@ import { useAlignStore } from '../solid/alignSession';
 import { useOverhangStore } from '../print/overhangAnalysis';
 import { RevolveHud } from './RevolveHud';
 import { MoveHud } from './MoveHud';
-import { PatternRectHud } from './PatternRectHud';
 import { PatternCircHud } from './PatternCircHud';
 import { PatternPathHud } from './PatternPathHud';
 import { FilletHud } from './FilletHud';
@@ -262,31 +260,36 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('Pick Faces');
   });
 
-  it('renders PatternRectHud with folder tabs, selection step badge, Mode/Step/Operation connected toggles', () => {
+  it('renders built-in Rectangular Pattern plugin HUD with folder tabs, selection step badge, Mode/Step/Operation connected toggles', () => {
     const html = renderWithStoreState(
-      usePatternRectStore,
+      usePluginToolStore,
       {
         active: true,
-        mode: 'distance',
-        stepType: 'total',
-        type: 'bodies',
-        pick: 'objects',
-        operation: 'newBody',
-        bodyIds: [],
-        faces: [],
-        count1: '3',
-        distance1: '20',
-        count2: '1',
-        distance2: '0',
+        pluginId: 'pattern-rect',
+        editingId: null,
+        values: {
+          type: 'bodies',
+          bodies: [{ bodyId: 'body_1', origin: [0, 0, 0], normal: [0, 0, 1], x: [1, 0, 0], y: [0, 1, 0] }],
+          faces: [],
+          mode: 'distance',
+          count1: 3,
+          distance1: '20',
+          count2: 1,
+          distance2: '0',
+          stepType: 'total',
+          operation: 'newBody',
+        },
+        pickMode: null,
+        activeGizmoInputId: null,
         error: null,
       },
-      () => renderToStaticMarkup(<PatternRectHud />),
+      () => renderToStaticMarkup(<PluginHud />),
     );
-    expect(html).toContain('Rect Pattern');
+    expect(html).toContain('Rectangular Pattern');
     expect(html).toContain('role="tablist"');
-    expect(html).toContain('Select bodies');
-    expect(html).toContain('data-step-state="active"');
-    expect(html).toContain('aria-required="true"');
+    expect(html).toContain('Bodies');
+    expect(html).toContain('Faces');
+    expect(html).toContain('data-step-state="done"');
     expect(html).toContain('Mode');
     expect(html).toContain('Distance');
     expect(html).toContain('Between Points');

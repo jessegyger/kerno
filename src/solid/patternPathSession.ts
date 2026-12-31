@@ -21,7 +21,7 @@ import {
   type PatternPathRef,
 } from './patternPath';
 import { patternPathPreviewDocument } from './patternPathPreview';
-import type { PatternFaceSelection, PatternHoveredFace } from './patternRectSession';
+import type { PatternFaceSelection, PatternHoveredFace } from './patternShared';
 import { evalPatternCount } from './patternShared';
 
 export type PatternPathPickStep = 'objects' | 'path';

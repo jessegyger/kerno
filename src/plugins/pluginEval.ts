@@ -22,6 +22,8 @@ import { BUILTIN_COMBINE_PLUGIN_ID, BUILTIN_COMBINE_PLUGIN_SOURCE } from './buil
 import { BUILTIN_CYLINDER_PLUGIN_ID, BUILTIN_CYLINDER_PLUGIN_SOURCE } from './builtins/cylinderPlugin';
 import { BUILTIN_DRAFT_PLUGIN_ID, BUILTIN_DRAFT_PLUGIN_SOURCE } from './builtins/draftPlugin';
 import { BUILTIN_MIRROR_PLUGIN_ID, BUILTIN_MIRROR_PLUGIN_SOURCE } from './builtins/mirrorPlugin';
+import { BUILTIN_PATTERN_RECT_PLUGIN_ID, BUILTIN_PATTERN_RECT_PLUGIN_SOURCE } from './builtins/patternRectPlugin';
+import { matchesPluginCondition } from './condition';
 import { BUILTIN_PIPE_PLUGIN_ID, BUILTIN_PIPE_PLUGIN_SOURCE } from './builtins/pipePlugin';
 import { BUILTIN_SCALE_PLUGIN_ID, BUILTIN_SCALE_PLUGIN_SOURCE } from './builtins/scalePlugin';
 import { BUILTIN_SHELL_PLUGIN_ID, BUILTIN_SHELL_PLUGIN_SOURCE } from './builtins/shellPlugin';
@@ -29,6 +31,7 @@ import { BUILTIN_SPLIT_BODY_PLUGIN_ID, BUILTIN_SPLIT_BODY_PLUGIN_SOURCE } from '
 import { BUILTIN_SPHERE_PLUGIN_ID, BUILTIN_SPHERE_PLUGIN_SOURCE } from './builtins/spherePlugin';
 import { BUILTIN_TORUS_PLUGIN_ID, BUILTIN_TORUS_PLUGIN_SOURCE } from './builtins/torusPlugin';
 import type { MirrorFaceRefSpec, MirrorPlaneSpec } from '../kernel/mirror';
+import { computeRectPatternTranslations, defaultOrthogonalDir, type PatternFaceRefSpec } from '../kernel/pattern';
 import { resolveSketchChains3d } from '../solid/splitBodyEval';
 import type {
   KernoPluginDef,
@@ -57,6 +60,7 @@ function ensureBuiltInWorkerPlugins(): void {
     { id: BUILTIN_CYLINDER_PLUGIN_ID, source: BUILTIN_CYLINDER_PLUGIN_SOURCE },
     { id: BUILTIN_DRAFT_PLUGIN_ID, source: BUILTIN_DRAFT_PLUGIN_SOURCE },
     { id: BUILTIN_MIRROR_PLUGIN_ID, source: BUILTIN_MIRROR_PLUGIN_SOURCE },
+    { id: BUILTIN_PATTERN_RECT_PLUGIN_ID, source: BUILTIN_PATTERN_RECT_PLUGIN_SOURCE },
     { id: BUILTIN_PIPE_PLUGIN_ID, source: BUILTIN_PIPE_PLUGIN_SOURCE },
     { id: BUILTIN_SCALE_PLUGIN_ID, source: BUILTIN_SCALE_PLUGIN_SOURCE },
     { id: BUILTIN_SHELL_PLUGIN_ID, source: BUILTIN_SHELL_PLUGIN_SOURCE },
@@ -244,9 +248,7 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
 
   const isVisible = (inp: KernoPluginDef['inputs'][number]): boolean => {
     if ('visibleWhen' in inp && inp.visibleWhen) {
-      const val = evaluatedInputs[inp.visibleWhen.inputId];
-      if (inp.visibleWhen.truthy) return Boolean(val);
-      return val === inp.visibleWhen.equals;
+      return matchesPluginCondition(inp.visibleWhen, evaluatedInputs);
     }
     return true;
   };
@@ -466,6 +468,44 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
           point = storedWorld ?? [0, 0, 0];
         }
         evaluatedInputs[inp.id] = { point, uv } satisfies PluginPointValue;
+        break;
+      }
+      case 'pointPair': {
+        const stored = raw && typeof raw === 'object' ? (raw as { start?: unknown; end?: unknown }) : null;
+        if (!stored || !Array.isArray(stored.start) || !Array.isArray(stored.end)) {
+          if (!inp.optional && isVisible(inp)) {
+            throw new Error(`Pick start and end points for "${inp.label}".`);
+          }
+          evaluatedInputs[inp.id] = null;
+          break;
+        }
+        evaluatedInputs[inp.id] = {
+          start: asVec3(stored.start, [0, 0, 0]),
+          end: asVec3(stored.end, [0, 0, 0]),
+        };
+        break;
+      }
+      case 'axis': {
+        const stored = raw && typeof raw === 'object' ? (raw as { origin?: unknown; direction?: unknown; kind?: string; datum?: string }) : null;
+        if (!stored || !Array.isArray(stored.direction)) {
+          if (inp.defaultDatum) {
+            const d = inp.defaultDatum;
+            const dir: PluginVec3 = d === 'x' ? [1, 0, 0] : d === 'y' ? [0, 1, 0] : [0, 0, 1];
+            evaluatedInputs[inp.id] = { kind: 'datum', datum: d, origin: [0, 0, 0], direction: dir };
+          } else if (!inp.optional && isVisible(inp)) {
+            throw new Error(`Select an axis for "${inp.label}".`);
+          } else {
+            evaluatedInputs[inp.id] = null;
+          }
+          break;
+        }
+        const dir = asVec3(stored.direction, [1, 0, 0]);
+        const len = Math.hypot(dir[0], dir[1], dir[2]);
+        evaluatedInputs[inp.id] = {
+          ...stored,
+          origin: asVec3(stored.origin, [0, 0, 0]),
+          direction: len > 1e-9 ? [dir[0] / len, dir[1] / len, dir[2] / len] : [1, 0, 0],
+        };
         break;
       }
       case 'path': {
@@ -1446,6 +1486,98 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
         operation: 'replaceBodies',
         replacedTargetIds: keepTools ? [targetBody.bodyId] : [targetBody.bodyId, ...toolIds],
         outputBodies,
+      };
+    },
+
+    patternRect(targets, options) {
+      const dir1 = asVec3(options?.axis1, [1, 0, 0]);
+      const dir2 = options?.axis2 ? asVec3(options.axis2, [0, 1, 0]) : defaultOrthogonalDir(dir1);
+      const count1 = Math.max(1, Math.min(100, Math.round(Number(options?.count1 ?? 3) || 1)));
+      const count2 = Math.max(1, Math.min(100, Math.round(Number(options?.count2 ?? 1) || 1)));
+      const distance1 = Number(options?.distance1 ?? 30) || 0;
+      const distance2 = Number(options?.distance2 ?? 0) || 0;
+      const spacingType1 = options?.spacingType1 === 'extent' ? 'extent' : 'spacing';
+      const spacingType2 = options?.spacingType2 === 'extent' ? 'extent' : 'spacing';
+      const directionType1 = options?.directionType1 === 'symmetric' ? 'symmetric' : 'oneSide';
+      const directionType2 = options?.directionType2 === 'symmetric' ? 'symmetric' : 'oneSide';
+      const operation = options?.operation === 'join' ? 'join' : 'newBody';
+      const outputIds = feature.outputs?.bodies ?? [];
+
+      const translations = computeRectPatternTranslations({
+        dir1,
+        count1,
+        distance1,
+        spacingType1,
+        directionType1,
+        dir2,
+        count2,
+        distance2,
+        spacingType2,
+        directionType2,
+      });
+
+      const allBodies = bodies.map((b) => ({ id: b.bodyId, shape: b.shape }));
+      const allBodyIds = bodies.map((b) => b.bodyId);
+
+      if (targets.type === 'faces') {
+        const faceList = Array.isArray(targets.faces) ? targets.faces : [];
+        if (faceList.length === 0) {
+          throw new Error('Rectangular pattern faces needs at least one selected face.');
+        }
+        const byBody = new Map<string, PatternFaceRefSpec[]>();
+        for (const f of faceList) {
+          if (!f?.bodyId) continue;
+          const list = byBody.get(f.bodyId) ?? [];
+          list.push({ faceName: f.faceName ?? '', at: asVec3(f.origin, [0, 0, 0]) });
+          byBody.set(f.bodyId, list);
+        }
+        const faceGroups = [...byBody.entries()].map(([bodyId, faces]) => ({ bodyId, faces }));
+        const res = adapter.patternRectFaces({
+          featureId: feature.id,
+          operation,
+          faceGroups,
+          allBodies,
+          translations,
+          outputIds,
+        });
+        const touchedSet = new Set(res.touched);
+        return {
+          operation: 'replaceBodies',
+          replacedTargetIds: allBodyIds,
+          outputBodies: res.bodies.map((b) => ({
+            bodyId: b.id,
+            shape: registerShape({ shape: b.shape, nameTable: b.nameTable }),
+            wasSplit: touchedSet.has(b.id),
+          })),
+        };
+      }
+
+      const bodyVals = Array.isArray(targets.bodies) ? targets.bodies : [];
+      const sourceIds = bodyVals.map((b) => b?.bodyId).filter((id): id is string => Boolean(id));
+      const sources = sourceIds
+        .map((id) => bodies.find((b) => b.bodyId === id))
+        .filter((b): b is BuiltBody => Boolean(b))
+        .map((b) => ({ id: b.bodyId, shape: b.shape }));
+      if (sources.length === 0) {
+        throw new Error('Rectangular pattern needs at least one body.');
+      }
+      const res = adapter.patternRectBodies({
+        featureId: feature.id,
+        operation,
+        sources,
+        allBodies,
+        translations,
+        outputIds,
+      });
+      const touchedSet = new Set(res.touched);
+      return {
+        operation: 'replaceBodies',
+        replacedTargetIds: allBodyIds,
+        outputBodies: res.bodies.map((b) => ({
+          bodyId: b.id,
+          shape: registerShape({ shape: b.shape, nameTable: b.nameTable }),
+          wasSplit: touchedSet.has(b.id),
+        })),
       };
     },
 

@@ -8,8 +8,8 @@ import { fromPlaneUv, rayPointOnPlane, toPlaneUv, worldUnitsPerPixel } from '../
 import { arrowUnderPointer, dragDistance } from '../viewport/pointerMath';
 import type { ToolGestureHost, ToolPointer } from './gesture';
 import { solidEdgeOnSketchPlane } from './hostEdgePick';
-import { sketchById } from './model';
-import { findBetweenPointAnchor, type PatternPointPick } from './patternRect';
+import { lineUv, sketchById } from './model';
+import { computePatternSelectionOrigin, findBetweenPointAnchor, type PatternPointPick } from './patternRect';
 import { registerSketchTool } from './registry';
 import { buildInferenceGuides, formatSketchMm, maybeTrackSketch, type SnapKind, type Uv } from './snaps';
 import { type PlaneId, type Pt, useSketchStore } from './store';
@@ -149,9 +149,9 @@ function patternRectPointerDown(event: ToolPointer, host: ToolGestureHost): bool
     return false;
   }
 
-  // 1. Distance arrows take priority
+  // 1. Distance arrows take priority (Distance mode only)
   if (
-    (sketchState.patternMode === 'distance' || sketchState.patternMode === 'first') &&
+    sketchState.patternMode === 'distance' &&
     host.sketchEditArrows?.length &&
     !event.shiftKey
   ) {
@@ -167,13 +167,8 @@ function patternRectPointerDown(event: ToolPointer, host: ToolGestureHost): bool
       const raw = axisIndex === 1
         ? parseDist(after.patternDist1)
         : parseDist(after.patternDist2);
-      // First Point already carries its direction in the picked vector, so the
-      // arrow points where the copies go and the drag measures distance only.
-      const isFirst = sketchState.patternMode === 'first';
-      const value = isFirst ? Math.abs(raw) : raw;
-      const positiveAxis = isFirst
-        ? arrow.direction.clone().normalize()
-        : arrow.direction.clone().multiplyScalar(raw < 0 ? -1 : 1).normalize();
+      const value = raw;
+      const positiveAxis = arrow.direction.clone().multiplyScalar(raw < 0 ? -1 : 1).normalize();
       const screen = screenAlong(arrow.origin, positiveAxis, host);
       grabDragArrow(axisIndex === 1 ? 'sketch-pattern-d1' : 'sketch-pattern-d2');
       drag = {
@@ -191,6 +186,54 @@ function patternRectPointerDown(event: ToolPointer, host: ToolGestureHost): bool
       host.setCursor('grabbing');
       return true;
     }
+  }
+
+  // 1b. Direction axis picking in Distance mode (sketch line or straight solid edge)
+  if (
+    sketchState.patternMode === 'distance' &&
+    (sketchState.patternPick === 'axis1Dir' || sketchState.patternPick === 'axis2Dir') &&
+    sketchState.sketchId
+  ) {
+    const slot: 1 | 2 = sketchState.patternPick === 'axis2Dir' ? 2 : 1;
+    const doc = useDocumentStore.getState().document;
+    const sk = sketchById(doc, sketchState.sketchId);
+    const ctx = parameterContext(doc);
+    let seg: { a: [number, number]; b: [number, number] } | null = null;
+    const curveHit = host.sketchCurveAt?.(event) ?? null;
+    if (curveHit && curveHit.sketchId === sketchState.sketchId && sk) {
+      const line = sk.lines.find((l) => l.id === curveHit.lineId);
+      if (line) {
+        const pts = lineUv(line, ctx);
+        seg = { a: pts.start, b: pts.end };
+      }
+    }
+    if (!seg) {
+      const solidEdge = solidEdgeOnSketchPlane(event, host, sketchState.sketchId, { straightOnly: true });
+      if (solidEdge && solidEdge.geom.kind === 'line') {
+        seg = { a: solidEdge.geom.a, b: solidEdge.geom.b };
+      }
+    }
+    if (seg) {
+      const dx = seg.b[0] - seg.a[0];
+      const dy = seg.b[1] - seg.a[1];
+      const len = Math.hypot(dx, dy);
+      if (len > 1e-6) {
+        let ux = dx / len;
+        let uy = dy / len;
+        // Point along the longer span from the selected objects' origin
+        if (sk && sketchState.patternObjectIds.length > 0) {
+          const orig = computePatternSelectionOrigin(sk, sketchState.patternObjectIds, ctx);
+          const t = (orig[0] - seg.a[0]) * ux + (orig[1] - seg.a[1]) * uy;
+          if (t > len - t + 1e-3) {
+            ux = -ux;
+            uy = -uy;
+          }
+        }
+        sketchState.pickPatternDirectionAxis(slot, [ux, uy]);
+        useSelectionStore.getState().hoverCurve(null);
+      }
+    }
+    return true;
   }
 
   // 2. Point / line picking for Axis 1 & Axis 2 in Between Points and First Point mode
@@ -270,9 +313,9 @@ function patternRectPointerMove(event: ToolPointer, host: ToolGestureHost): bool
 
   useSelectionStore.getState().hoverRegion(null);
 
-  // Distance arrow hover
+  // Distance arrow hover (Distance mode only)
   if (
-    (sketchState.patternMode === 'distance' || sketchState.patternMode === 'first') &&
+    sketchState.patternMode === 'distance' &&
     host.sketchEditArrows?.length
   ) {
     const arrow = arrowUnderPointer(host.raycaster, host.sketchEditArrows, host.camera, host.pickHeight);
@@ -282,6 +325,40 @@ function patternRectPointerMove(event: ToolPointer, host: ToolGestureHost): bool
       host.setCursor('grab');
       return true;
     }
+  }
+
+  // Distance mode: direction axis hover (sketch line or straight solid edge)
+  if (
+    sketchState.patternMode === 'distance' &&
+    (sketchState.patternPick === 'axis1Dir' || sketchState.patternPick === 'axis2Dir') &&
+    sketchState.sketchId
+  ) {
+    const curveHit = host.sketchCurveAt?.(event) ?? null;
+    if (curveHit && curveHit.sketchId === sketchState.sketchId) {
+      const sk = sketchById(useDocumentStore.getState().document, sketchState.sketchId);
+      if (sk?.lines.some((l) => l.id === curveHit.lineId)) {
+        useSelectionStore.getState().hoverCurve({
+          kind: 'line',
+          sketchId: curveHit.sketchId,
+          lineId: curveHit.lineId,
+        });
+        host.setCursor('pointer');
+        return true;
+      }
+    }
+    const solidEdge = solidEdgeOnSketchPlane(event, host, sketchState.sketchId, { straightOnly: true });
+    if (solidEdge) {
+      useSelectionStore.getState().hoverCurve({
+        kind: 'edge',
+        bodyId: solidEdge.bodyId,
+        edgeName: solidEdge.edgeName,
+      });
+      host.setCursor('pointer');
+      return true;
+    }
+    useSelectionStore.getState().hoverCurve(null);
+    host.setCursor('default');
+    return true;
   }
 
   // Between Points / First Point: point / parallel-line hover + live snap cursor & guides
@@ -337,7 +414,7 @@ function patternRectPointerMove(event: ToolPointer, host: ToolGestureHost): bool
       sketchState.setCursor(null);
       useSelectionStore.getState().hoverCurve(null);
     }
-    host.setCursor('crosshair');
+    host.setCursor('default');
     return true;
   }
 
