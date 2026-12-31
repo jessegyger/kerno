@@ -8,6 +8,9 @@ import { globalObservationRegistry, globalQueryRegistry } from '../../core/comma
 import { globalCommandRegistry } from '../../core/commands/registry';
 import { useDocumentStore } from '../../core/commands/store';
 import { useKernelStore } from '../../kernel/client';
+import { compilePluginSource } from '../../plugins/loader';
+import { isBuiltInModified, usePluginStore } from '../../plugins/registry';
+import { KERNO_PLUGIN_AI_SPEC } from '../../plugins/templates';
 import { useDesignStore } from '../../session/designStore';
 import {
   captureAiViewport,
@@ -249,6 +252,124 @@ export const CHAT_WAIT_MESSAGE_TOOL: ChatTool = {
   },
 };
 
+export const PLUGIN_API_DOCS_TOOL: ChatTool = {
+  name: 'plugin.api_docs',
+  description:
+    'Returns the Kerno single-file `.js` plugin authoring specification, including schema fields, input types, 3D gizmos, and all `api.*` geometry builders. Call this before writing a new plugin with plugin.save.',
+  parameters: {
+    type: 'object',
+    properties: {},
+    additionalProperties: false,
+  },
+};
+
+export const PLUGIN_LIST_TOOL: ChatTool = {
+  name: 'plugin.list',
+  description:
+    'Lists installed Kerno plugins (built-in and user-created), including id, name, version, category, enabled state, modified status, and declared input schemas.',
+  parameters: {
+    type: 'object',
+    properties: {
+      includeBuiltIns: {
+        type: 'boolean',
+        description: 'Include built-in Kerno plugins in the list (defaults to true). Set false to list only user-created plugins.',
+      },
+    },
+    additionalProperties: false,
+  },
+};
+
+export const PLUGIN_GET_TOOL: ChatTool = {
+  name: 'plugin.get',
+  description:
+    'Reads the full `.js` source code and metadata of an installed Kerno plugin by id so you can inspect, edit, or fork it.',
+  parameters: {
+    type: 'object',
+    properties: {
+      id: {
+        type: 'string',
+        description: 'Plugin id from plugin.list (e.g. "split-body" or "my-custom-gear").',
+      },
+    },
+    required: ['id'],
+    additionalProperties: false,
+  },
+};
+
+export const PLUGIN_SAVE_TOOL: ChatTool = {
+  name: 'plugin.save',
+  description:
+    'Compiles, validates, and installs (or updates in-place if the `id` already exists) a single-file `.js` Kerno plugin. Returns compile/validation errors if invalid so you can fix and retry. Once installed, the plugin appears immediately in the toolbar, S-menu, and Plugins window, and can be executed via `plugin.feature`.',
+  parameters: {
+    type: 'object',
+    properties: {
+      source: {
+        type: 'string',
+        description: 'Complete single-file JavaScript plugin source using `export default { id, name, version, category, inputs, build(inputs, api) { ... } }`.',
+      },
+      fileName: {
+        type: 'string',
+        description: 'Optional display filename (e.g. "my-gear.plugin.js").',
+      },
+    },
+    required: ['source'],
+    additionalProperties: false,
+  },
+};
+
+export const PLUGIN_TOGGLE_TOOL: ChatTool = {
+  name: 'plugin.toggle',
+  description: 'Enables or disables an installed Kerno plugin by id.',
+  parameters: {
+    type: 'object',
+    properties: {
+      id: {
+        type: 'string',
+        description: 'Plugin id from plugin.list.',
+      },
+      enabled: {
+        type: 'boolean',
+        description: 'True to enable the plugin, false to disable it.',
+      },
+    },
+    required: ['id', 'enabled'],
+    additionalProperties: false,
+  },
+};
+
+export const PLUGIN_DELETE_TOOL: ChatTool = {
+  name: 'plugin.delete',
+  description:
+    'Deletes a user-installed Kerno plugin by id. Built-in plugins cannot be deleted (use plugin.toggle to disable or plugin.reset to restore defaults).',
+  parameters: {
+    type: 'object',
+    properties: {
+      id: {
+        type: 'string',
+        description: 'User plugin id from plugin.list.',
+      },
+    },
+    required: ['id'],
+    additionalProperties: false,
+  },
+};
+
+export const PLUGIN_RESET_TOOL: ChatTool = {
+  name: 'plugin.reset',
+  description: 'Resets a modified built-in Kerno plugin back to its shipped default source code.',
+  parameters: {
+    type: 'object',
+    properties: {
+      id: {
+        type: 'string',
+        description: 'Built-in plugin id from plugin.list.',
+      },
+    },
+    required: ['id'],
+    additionalProperties: false,
+  },
+};
+
 export function exportAiTools(opts: { includeViewportScreenshot?: boolean; includeMcpChatTools?: boolean } = {}): ChatTool[] {
   return [
     ...globalCommandRegistry
@@ -265,6 +386,13 @@ export function exportAiTools(opts: { includeViewportScreenshot?: boolean; inclu
     DESIGN_NEW_TOOL,
     DESIGN_RENAME_TOOL,
     DESIGN_SWITCH_TOOL,
+    PLUGIN_API_DOCS_TOOL,
+    PLUGIN_LIST_TOOL,
+    PLUGIN_GET_TOOL,
+    PLUGIN_SAVE_TOOL,
+    PLUGIN_TOGGLE_TOOL,
+    PLUGIN_DELETE_TOOL,
+    PLUGIN_RESET_TOOL,
     VIEWPORT_CAMERA_TOOL,
     ...(opts.includeViewportScreenshot !== false ? [VIEWPORT_SCREENSHOT_TOOL] : []),
     ...(opts.includeMcpChatTools ? [CHAT_REPLY_TOOL, CHAT_WAIT_MESSAGE_TOOL] : []),
@@ -408,6 +536,169 @@ export async function runCadTool(opts: {
     return {
       ok: true,
       output: `Switched to design "${found.name}" (${found.id}).`,
+      mutates: false,
+    };
+  }
+
+  if (name === 'plugin.api_docs') {
+    return {
+      ok: true,
+      output: KERNO_PLUGIN_AI_SPEC,
+      mutates: false,
+    };
+  }
+
+  if (name === 'plugin.list') {
+    const includeBuiltIns = obj.includeBuiltIns !== false;
+    const store = usePluginStore.getState();
+    const list = store.records
+      .filter((r) => includeBuiltIns || !r.builtIn)
+      .map((r) => {
+        let inputs: Array<{ id: string; label: string; type: string; default?: unknown; optional?: boolean }> = [];
+        try {
+          const def = compilePluginSource(r.source);
+          inputs = def.inputs.map((inp) => ({
+            id: inp.id,
+            label: inp.label,
+            type: inp.type,
+            ...('default' in inp ? { default: inp.default } : {}),
+            ...('optional' in inp && inp.optional ? { optional: true } : {}),
+          }));
+        } catch {
+          // Keep metadata visible even if a user-edited plugin has a syntax error
+        }
+        return {
+          id: r.id,
+          name: r.name,
+          version: r.version,
+          category: r.category,
+          description: r.description,
+          enabled: r.enabled,
+          builtIn: Boolean(r.builtIn),
+          modified: isBuiltInModified(r),
+          fileName: r.fileName,
+          inputs,
+        };
+      });
+    return {
+      ok: true,
+      output: clipOutput(JSON.stringify({ count: list.length, plugins: list })),
+      mutates: false,
+    };
+  }
+
+  if (name === 'plugin.get') {
+    const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+    if (!id) return { ok: false, output: 'A non-empty plugin `id` is required.', mutates: false };
+    const rec = usePluginStore.getState().records.find((r) => r.id === id);
+    if (!rec) {
+      return {
+        ok: false,
+        output: `No plugin with id '${id}'. Call plugin.list to see installed plugins.`,
+        mutates: false,
+      };
+    }
+    const payload = JSON.stringify({
+      id: rec.id,
+      name: rec.name,
+      version: rec.version,
+      category: rec.category,
+      description: rec.description,
+      enabled: rec.enabled,
+      builtIn: Boolean(rec.builtIn),
+      modified: isBuiltInModified(rec),
+      fileName: rec.fileName,
+      source: rec.source,
+    });
+    return {
+      ok: true,
+      output: payload.length > 24000 ? `${payload.slice(0, 24000)}…` : payload,
+      mutates: false,
+    };
+  }
+
+  if (name === 'plugin.save') {
+    if (signal?.aborted) return { ok: false, output: STOPPED_TEXT, mutates: false, stopped: true };
+    const source = typeof obj.source === 'string' ? obj.source : '';
+    const fileName = typeof obj.fileName === 'string' && obj.fileName.trim() ? obj.fileName.trim() : undefined;
+    if (!source.trim()) {
+      return { ok: false, output: 'Plugin `source` must be a non-empty JavaScript string.', mutates: false };
+    }
+    onActivity?.('Installing plugin…');
+    try {
+      const store = usePluginStore.getState();
+      const previewDef = compilePluginSource(source);
+      const existed = store.records.some((r) => r.id === previewDef.id);
+      const saved = store.installFromSource(source, fileName);
+      return {
+        ok: true,
+        output: `${existed ? 'Updated' : 'Installed'} plugin "${saved.name}" (id: "${saved.id}", v${saved.version}, category: ${saved.category}, ${previewDef.inputs.length} inputs). It is now live in the toolbar, S-menu, and Plugins window, and can be tested in the model via plugin.feature with { pluginId: "${saved.id}", values: { ... } }.`,
+        mutates: false,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        output: err instanceof Error ? err.message : 'Failed to compile/install plugin.',
+        mutates: false,
+      };
+    }
+  }
+
+  if (name === 'plugin.toggle') {
+    const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+    if (!id || typeof obj.enabled !== 'boolean') {
+      return { ok: false, output: 'Both `id` (string) and `enabled` (boolean) are required.', mutates: false };
+    }
+    const store = usePluginStore.getState();
+    const rec = store.records.find((r) => r.id === id);
+    if (!rec) {
+      return { ok: false, output: `No plugin with id '${id}'. Call plugin.list to see installed plugins.`, mutates: false };
+    }
+    store.togglePlugin(id, obj.enabled);
+    return {
+      ok: true,
+      output: `${obj.enabled ? 'Enabled' : 'Disabled'} plugin "${rec.name}" (${id}).`,
+      mutates: false,
+    };
+  }
+
+  if (name === 'plugin.delete') {
+    const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+    if (!id) return { ok: false, output: 'A non-empty plugin `id` is required.', mutates: false };
+    const store = usePluginStore.getState();
+    const rec = store.records.find((r) => r.id === id);
+    if (!rec) {
+      return { ok: false, output: `No plugin with id '${id}'. Call plugin.list to see installed plugins.`, mutates: false };
+    }
+    if (rec.builtIn) {
+      return {
+        ok: false,
+        output: `Plugin "${rec.name}" (${id}) is a built-in plugin and cannot be deleted. Use plugin.toggle to disable it or plugin.reset to restore defaults.`,
+        mutates: false,
+      };
+    }
+    store.removePlugin(id);
+    return {
+      ok: true,
+      output: `Deleted user plugin "${rec.name}" (${id}).`,
+      mutates: false,
+    };
+  }
+
+  if (name === 'plugin.reset') {
+    const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+    if (!id) return { ok: false, output: 'A non-empty plugin `id` is required.', mutates: false };
+    const restored = usePluginStore.getState().resetBuiltInPlugin(id);
+    if (!restored) {
+      return {
+        ok: false,
+        output: `No built-in plugin with id '${id}' to reset. Call plugin.list to see built-in plugins.`,
+        mutates: false,
+      };
+    }
+    return {
+      ok: true,
+      output: `Reset built-in plugin "${restored.name}" (${restored.id}, v${restored.version}) to its shipped default.`,
       mutates: false,
     };
   }

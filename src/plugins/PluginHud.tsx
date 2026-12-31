@@ -361,8 +361,8 @@ function PluginHudBody({
     const scene = tryBuildFastPluginPreview(def, values, doc);
     if (scene) {
       const p = scene.primitive;
-      if (p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview') {
-        if (p.kind === 'pattern-rect-preview') return null;
+      if (p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview') {
+        if (p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview') return null;
         const baseSolid = solids.find((s) => s.bodyId === p.bodyId);
         if (!baseSolid) return null;
         const bodyCtx = resolveToolPrintContext(doc, p.bodyId) ?? ctx;
@@ -487,7 +487,8 @@ function PluginHudBody({
     for (const inp of def.inputs) {
       if (
         ((inp.type === 'length' || inp.type === 'angle' || inp.type === 'number') && inp.gizmo) ||
-        (def.id === 'pattern-rect' && (inp.id === 'distance1' || inp.id === 'distance2'))
+        (def.id === 'pattern-rect' && (inp.id === 'distance1' || inp.id === 'distance2' || inp.id === 'distance3')) ||
+        (def.id === 'pattern-circ' && inp.id === 'angle')
       ) {
         unsubs.push(
           bindDraggedInput(`plugin-${inp.id}`, () => inputRefs.current[inp.id] ?? null),
@@ -897,6 +898,43 @@ function PluginHudBody({
           </HudSteps>
         );
         if (!inp.showOriginToggle) {
+          if (def.id === 'pattern-rect' && inp.id === 'axis2Dir') {
+            const hasAxis3 = Boolean(values.showAxis3);
+            return (
+              <div key={inp.id} style={{ display: 'flex', alignItems: 'center', gap: 5, width: isVertical ? '100%' : 'auto', minWidth: 0 }}>
+                <div style={{ flex: 1, minWidth: 0 }}>{stepEl}</div>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setValue('showAxis3', !hasAxis3)}
+                  aria-label={hasAxis3 ? 'Remove 3rd axis' : 'Add 3rd axis'}
+                  aria-pressed={hasAxis3}
+                  title={hasAxis3 ? 'Remove 3rd axis' : 'Add 3rd axis (3D grid)'}
+                  style={{
+                    width: isVertical ? 30 : 26,
+                    height: isVertical ? 30 : 26,
+                    padding: 0,
+                    flexShrink: 0,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    borderRadius: 6,
+                    border: `1px solid ${hasAxis3 ? cssVar(`palette-${hudCategory}`) : cssVar('border')}`,
+                    background: hasAxis3
+                      ? `color-mix(in srgb, ${cssVar(`palette-${hudCategory}`)} 16%, transparent)`
+                      : cssVar('section-bg'),
+                    color: hasAxis3 ? cssVar(`palette-${hudCategory}`) : cssVar('text-muted'),
+                    fontSize: 15,
+                    fontWeight: 600,
+                    lineHeight: 1,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {hasAxis3 ? '−' : '+'}
+                </button>
+              </div>
+            );
+          }
           return <React.Fragment key={inp.id}>{stepEl}</React.Fragment>;
         }
         return (
@@ -949,7 +987,7 @@ function PluginHudBody({
               : done
                 ? (inp.doneLabel ?? `${inp.label} set`)
                 : inp.label;
-        return (
+        const ppStepEl = (
           <HudSteps key={inp.id} ariaLabel={inp.label}>
             <span
               data-step-state={done ? 'done' : isActive ? 'active' : 'missing'}
@@ -983,6 +1021,44 @@ function PluginHudBody({
             </span>
           </HudSteps>
         );
+        if (def.id === 'pattern-rect' && inp.id === 'axis2') {
+          const hasAxis3 = Boolean(values.showAxis3);
+          return (
+            <div key={inp.id} style={{ display: 'flex', alignItems: 'center', gap: 5, width: isVertical ? '100%' : 'auto', minWidth: 0 }}>
+              <div style={{ flex: 1, minWidth: 0 }}>{ppStepEl}</div>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setValue('showAxis3', !hasAxis3)}
+                aria-label={hasAxis3 ? 'Remove 3rd axis' : 'Add 3rd axis'}
+                aria-pressed={hasAxis3}
+                title={hasAxis3 ? 'Remove 3rd axis' : 'Add 3rd axis (3D grid)'}
+                style={{
+                  width: isVertical ? 30 : 26,
+                  height: isVertical ? 30 : 26,
+                  padding: 0,
+                  flexShrink: 0,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  borderRadius: 6,
+                  border: `1px solid ${hasAxis3 ? cssVar(`palette-${hudCategory}`) : cssVar('border')}`,
+                  background: hasAxis3
+                    ? `color-mix(in srgb, ${cssVar(`palette-${hudCategory}`)} 16%, transparent)`
+                    : cssVar('section-bg'),
+                  color: hasAxis3 ? cssVar(`palette-${hudCategory}`) : cssVar('text-muted'),
+                  fontSize: 15,
+                  fontWeight: 600,
+                  lineHeight: 1,
+                  cursor: 'pointer',
+                }}
+              >
+                {hasAxis3 ? '−' : '+'}
+              </button>
+            </div>
+          );
+        }
+        return ppStepEl;
       }
 
       case 'text': {
@@ -1006,21 +1082,42 @@ function PluginHudBody({
 
       case 'boolean': {
         const checked = Boolean(values[inp.id] ?? inp.default);
+        const isCompactToggle =
+          (def.id === 'pattern-circ' && inp.id === 'flip') ||
+          (def.id === 'pattern-rect' && inp.id === 'showAxis3');
+        const btnLabel =
+          def.id === 'pattern-circ' && inp.id === 'flip'
+            ? (checked ? 'CW' : 'CCW')
+            : def.id === 'pattern-rect' && inp.id === 'showAxis3'
+              ? (checked ? '−' : '+')
+              : inp.label;
         if (inp.presentation === 'button') {
+          const inlineCompact = !isVertical || isCompactToggle;
           return (
             <button
               key={inp.id}
               type="button"
               aria-pressed={checked}
+              aria-label={inp.label}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setValue(inp.id, !checked)}
-              title={inp.description}
+              title={
+                def.id === 'pattern-rect' && inp.id === 'showAxis3'
+                  ? checked
+                    ? 'Remove 3rd axis'
+                    : 'Add 3rd axis (3D grid)'
+                  : inp.description
+              }
               style={adaptiveModeBtnStyle(hudCategory, checked, layout, {
                 height: 26,
-                ...(isVertical ? { width: '100%' } : { padding: '0 10px', flexShrink: 0 }),
+                ...(def.id === 'pattern-rect' && inp.id === 'showAxis3'
+                  ? { width: 26, padding: 0, fontSize: 15, fontWeight: 600, flexShrink: 0 }
+                  : inlineCompact
+                    ? { padding: '0 9px', flexShrink: 0 }
+                    : { width: '100%' }),
               })}
             >
-              {inp.label}
+              {btnLabel}
             </button>
           );
         }
@@ -1271,6 +1368,7 @@ function PluginHudBody({
                       display: 'inline-flex',
                       alignItems: 'center',
                       width: '100%',
+                      minHeight: 28,
                       borderRadius: 6,
                       border: `1px solid ${cssVar('border')}`,
                       overflow: 'hidden',
@@ -1337,13 +1435,16 @@ function PluginHudBody({
                     <span
                       key={inp.id}
                       data-step-state={has ? 'done' : 'active'}
-                      style={hudStepSegmentStateStyle(
-                        hudCategory,
-                        isActive,
-                        has,
-                        idx > 0,
-                        isVertical,
-                      )}
+                      style={{
+                        ...hudStepSegmentStateStyle(
+                          hudCategory,
+                          isActive,
+                          has,
+                          segBorder,
+                          isVertical,
+                        ),
+                        ...wrapStyle,
+                      }}
                     >
                       <button
                         type="button"
@@ -1645,7 +1746,10 @@ function PluginHudBody({
                   <span
                     key={inp.id}
                     data-step-state={has ? 'done' : isActive ? 'active' : 'missing'}
-                    style={hudStepSegmentStateStyle(hudCategory, isActive, has, idx > 0, isVertical)}
+                    style={{
+                      ...hudStepSegmentStateStyle(hudCategory, isActive, has, segBorder, isVertical),
+                      ...wrapStyle,
+                    }}
                   >
                     <button
                       type="button"

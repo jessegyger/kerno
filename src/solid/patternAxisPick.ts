@@ -31,6 +31,7 @@ export interface PatternAxisHitResult {
   axis: PatternAxisRef;
   hoveredEdge?: { bodyId: string; edgeName: string };
   hoveredCylinderFace?: { bodyId: string; faceName: string; pickToken?: string };
+  hoveredFaceToken?: string;
 }
 
 export function patternPickGroup(host: ToolGestureHost): THREE.Object3D | null {
@@ -384,6 +385,7 @@ export function hitPatternAxisDetailed(
             normal: face.normal,
             ...(face.signature ? { signature: face.signature } : {}),
           },
+          hoveredFaceToken: face.pickToken || face.faceName || undefined,
         };
       }
     }

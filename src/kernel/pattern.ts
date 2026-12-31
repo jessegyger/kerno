@@ -96,6 +96,18 @@ export function defaultOrthogonalDir(dir: Vec3): Vec3 {
   return [cx / len, cy / len, cz / len];
 }
 
+/** Picks a clean unit vector orthogonal to both `dir1` and `dir2` (cross product). */
+export function defaultThirdOrthogonalDir(dir1: Vec3, dir2: Vec3): Vec3 {
+  const u1 = normalizeVec3(dir1, [1, 0, 0]);
+  const u2 = normalizeVec3(dir2, defaultOrthogonalDir(u1));
+  const cx = u1[1] * u2[2] - u1[2] * u2[1];
+  const cy = u1[2] * u2[0] - u1[0] * u2[2];
+  const cz = u1[0] * u2[1] - u1[1] * u2[0];
+  const len = Math.hypot(cx, cy, cz);
+  if (len < 1e-6) return defaultOrthogonalDir(u1);
+  return [cx / len, cy / len, cz / len];
+}
+
 function axisOffsets1D(
   count: number,
   distance: number,
@@ -134,15 +146,23 @@ export interface RectPatternMathInput {
   distance2?: number;
   spacingType2?: RectPatternSpacing;
   directionType2?: RectPatternDirection;
+  dir3?: Vec3;
+  count3?: number;
+  distance3?: number;
+  spacingType3?: RectPatternSpacing;
+  directionType3?: RectPatternDirection;
 }
 
 /**
- * Computes all copy translation vectors [dx, dy, dz] for a 3D rectangular pattern.
+ * Computes all copy translation vectors [dx, dy, dz] for a 1D, 2D, or 3D rectangular pattern.
  * Skips the original instance at [0, 0, 0].
  */
 export function computeRectPatternTranslations(input: RectPatternMathInput): Vec3[] {
   const u1 = normalizeVec3(input.dir1, [1, 0, 0]);
   const u2 = input.dir2 ? normalizeVec3(input.dir2, defaultOrthogonalDir(u1)) : defaultOrthogonalDir(u1);
+  const u3 = input.dir3
+    ? normalizeVec3(input.dir3, defaultThirdOrthogonalDir(u1, u2))
+    : defaultThirdOrthogonalDir(u1, u2);
   const off1 = axisOffsets1D(input.count1, input.distance1, input.spacingType1, input.directionType1);
   const off2 = axisOffsets1D(
     input.count2 ?? 1,
@@ -150,18 +170,27 @@ export function computeRectPatternTranslations(input: RectPatternMathInput): Vec
     input.spacingType2 ?? 'spacing',
     input.directionType2 ?? 'oneSide',
   );
+  const off3 = axisOffsets1D(
+    input.count3 ?? 1,
+    input.distance3 ?? 0,
+    input.spacingType3 ?? 'spacing',
+    input.directionType3 ?? 'oneSide',
+  );
 
   const out: Vec3[] = [];
   for (let i = 0; i < off1.length; i += 1) {
     for (let j = 0; j < off2.length; j += 1) {
-      if (i === 0 && j === 0) continue;
-      const s1 = off1[i];
-      const s2 = off2[j];
-      const dx = round6(s1 * u1[0] + s2 * u2[0]);
-      const dy = round6(s1 * u1[1] + s2 * u2[1]);
-      const dz = round6(s1 * u1[2] + s2 * u2[2]);
-      if (Math.hypot(dx, dy, dz) < 1e-6) continue;
-      out.push([dx, dy, dz]);
+      for (let k = 0; k < off3.length; k += 1) {
+        if (i === 0 && j === 0 && k === 0) continue;
+        const s1 = off1[i];
+        const s2 = off2[j];
+        const s3 = off3[k];
+        const dx = round6(s1 * u1[0] + s2 * u2[0] + s3 * u3[0]);
+        const dy = round6(s1 * u1[1] + s2 * u2[1] + s3 * u3[1]);
+        const dz = round6(s1 * u1[2] + s2 * u2[2] + s3 * u3[2]);
+        if (Math.hypot(dx, dy, dz) < 1e-6) continue;
+        out.push([dx, dy, dz]);
+      }
     }
   }
   return out;
@@ -916,15 +945,20 @@ function applyPatternedFaces(
         : null;
 
       if (options.operation === 'newBody') {
-        const outPart = copyAdded ?? copyRemoved;
-        if (outPart) {
+        if (copyAdded) {
           const outId = options.outputIds?.[flatIdx] || `body_${options.featureId}_${flatIdx}`;
           const existingIdx = working.findIndex((b) => b.id === outId);
-          if (existingIdx >= 0) working[existingIdx] = { id: outId, part: outPart };
-          else working.push({ id: outId, part: outPart });
+          if (existingIdx >= 0) working[existingIdx] = { id: outId, part: copyAdded };
+          else working.push({ id: outId, part: copyAdded });
           if (!touched.includes(outId)) touched.push(outId);
+          flatIdx += 1;
         }
-        flatIdx += 1;
+        // Holes, pockets, and cutouts (`copyRemoved`) must always cut into the host body
+        // rather than creating floating solid plugs inside the part.
+        if (copyRemoved) {
+          current = mergeSmoothSplits(current.cut(copyRemoved));
+          hostModified = true;
+        }
         return;
       }
 

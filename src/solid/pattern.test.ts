@@ -7,10 +7,9 @@ import {
 } from '../kernel/pattern';
 import { sketchTools, toolForFeature } from '../sketch/registry';
 import './patternRect';
-import './patternCircTool';
+import './patternCirc';
 import '../plugins/registry';
 import { usePluginToolStore } from '../plugins/session';
-import { usePatternCircStore } from './patternCircSession';
 
 describe('solid pattern math', () => {
   it('computes 1D and 2D rectangular pattern translations (spacing vs extent, symmetric)', () => {
@@ -80,7 +79,6 @@ describe('solid pattern math', () => {
 describe('solid pattern tool registration & sessions', () => {
   beforeEach(() => {
     usePluginToolStore.getState().close();
-    usePatternCircStore.getState().close();
     useDocumentStore.setState({ document: createNewDocument() });
   });
 
@@ -159,12 +157,14 @@ describe('solid pattern tool registration & sessions', () => {
     // 6 - 1 = 5 new bodies
     expect(feat?.outputs?.bodies).toHaveLength(5);
 
-    const store = usePatternCircStore.getState();
-    store.edit(feat!);
-    expect(usePatternCircStore.getState().active).toBe(true);
-    expect(usePatternCircStore.getState().editingId).toBe(feat!.id);
-    expect(usePatternCircStore.getState().count).toBe('6');
-    usePatternCircStore.getState().close();
-    expect(usePatternCircStore.getState().active).toBe(false);
+    const edit = toolForFeature('solid.patternCirc')?.edit;
+    expect(edit).toBeTypeOf('function');
+    edit!(feat!);
+    expect(usePluginToolStore.getState().active).toBe(true);
+    expect(usePluginToolStore.getState().pluginId).toBe('pattern-circ');
+    expect(usePluginToolStore.getState().editingId).toBe(feat!.id);
+    expect(usePluginToolStore.getState().values.count).toBe(6);
+    usePluginToolStore.getState().close();
+    expect(usePluginToolStore.getState().active).toBe(false);
   });
 });

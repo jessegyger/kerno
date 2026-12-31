@@ -23,6 +23,8 @@ export interface PluginVisibleWhen {
   gt?: number;
   /** Show when a pointPair input has both `start` and `end` picked. */
   filled?: boolean;
+  /** Show when an axis input was picked as a planar face (requiring a Center point). */
+  planarFace?: boolean;
   /** Logical OR over sub-conditions. */
   any?: PluginVisibleWhen[];
   /** Logical AND over sub-conditions. */
@@ -87,6 +89,8 @@ export interface PluginPointPairValue {
 export interface PluginAxisValue {
   kind: 'datum' | 'edge' | 'face' | 'sketchLine';
   datum?: 'x' | 'y' | 'z';
+  /** True when `kind === 'face'` and the picked face is planar (not cylindrical), so it defines a rotation plane rather than a fixed axis origin. */
+  isPlanarFace?: boolean;
   label?: string;
   origin: PluginVec3;
   direction: PluginVec3;
@@ -636,8 +640,30 @@ export interface PluginBuildApi {
       distance2?: number;
       spacingType2?: 'spacing' | 'extent';
       directionType2?: 'oneSide' | 'symmetric';
+      axis3?: PluginVec3;
+      count3?: number;
+      distance3?: number;
+      spacingType3?: 'spacing' | 'extent';
+      directionType3?: 'oneSide' | 'symmetric';
       betweenPoints1?: { start: PluginVec3; end: PluginVec3 };
       betweenPoints2?: { start: PluginVec3; end: PluginVec3 };
+      operation?: 'newBody' | 'join';
+    },
+  ): PluginBuildOutput;
+  /** Pattern existing solid bodies or faces radially around a 3D axis. */
+  patternCirc(
+    targets: {
+      type: 'bodies' | 'faces';
+      bodies?: readonly PluginBodyValue[] | null;
+      faces?: readonly PluginFaceValue[] | null;
+    },
+    options?: {
+      axisOrigin?: PluginVec3;
+      axisDirection?: PluginVec3;
+      count?: number;
+      patternType?: 'full' | 'partial' | 'symmetric';
+      angle?: number;
+      flip?: boolean;
       operation?: 'newBody' | 'join';
     },
   ): PluginBuildOutput;

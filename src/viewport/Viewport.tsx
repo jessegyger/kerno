@@ -206,8 +206,7 @@ import { holeFaceAxes, useHoleStore } from '../solid/holeSession';
 import { buildHoleDragMesh, warmupHoleDragPreview } from '../kernel/holeDragPreview';
 import { HOLE_THROUGH_PAST_MM, drillPointAngleOf, holePreset, holeToolSpec, throughHoleDepth } from '../solid/holePresets';
 import { PLUGIN_PREVIEW_ID } from '../solid/filletPreview';
-import { usePatternCircStore } from '../solid/patternCircSession';
-import { solidPatternCircWheelDegrees } from '../solid/patternCircGesture';
+import { solidPatternCircWheelDegrees } from '../plugins/pluginGesture';
 import { usePatternPathStore } from '../solid/patternPathSession';
 import { evalPatternCount, resolvePatternAxis3d } from '../solid/patternShared';
 import {
@@ -215,6 +214,7 @@ import {
   computePathPatternTransforms,
   computeRectPatternTranslations,
   defaultOrthogonalDir,
+  defaultThirdOrthogonalDir,
   pathPolylineLength,
   samplePathPointAndTangent,
 } from '../kernel/pattern';
@@ -520,7 +520,6 @@ function offsetHitIfIdle(x: number, y: number): { sketchId: string; constraintId
     useExtrudeStore.getState().active ||
     useRevolveStore.getState().active ||
     useFilletStore.getState().active ||
-    usePatternCircStore.getState().active ||
     usePatternPathStore.getState().active ||
     useSketchPatternPathStore.getState().active ||
     useMoveStore.getState().active ||
@@ -718,6 +717,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const pluginHoverPath = usePluginToolStore((s) => s.hoverPath);
   const pluginHoverBodyId = usePluginToolStore((s) => s.hoverBodyId);
   const pluginHoverEdge = usePluginToolStore((s) => s.hoverEdge);
+  const pluginHoverDatumAxis = usePluginToolStore((s) => s.hoverDatumAxis);
   const pluginHoverFeatureId = usePluginToolStore((s) => s.hoverFeatureId);
   const pluginHoveredTangent = usePluginToolStore((s) => s.hoveredTangentCurve);
   const pluginHelperLines = usePluginToolStore((s) => s.helperLines);
@@ -1022,6 +1022,73 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     : patRectMode === 'points' && !patRectAxis2End
       ? '0'
       : String(pluginToolValues.distance2 ?? '0');
+  const patRectShowAxis3 = patRectActive && Boolean(pluginToolValues.showAxis3);
+  const patRectAxis3Start = useMemo(() => {
+    const p = pluginToolValues.axis3 as { start?: [number, number, number] | null } | null | undefined;
+    return patRectShowAxis3 && p?.start ? p.start : null;
+  }, [patRectShowAxis3, pluginToolValues.axis3]);
+  const patRectAxis3End = useMemo(() => {
+    const p = pluginToolValues.axis3 as { end?: [number, number, number] | null } | null | undefined;
+    if (!patRectShowAxis3) return null;
+    if (p?.end) return p.end;
+    if (
+      patRectMode !== 'distance' &&
+      patRectAxis3Start &&
+      pluginToolPickMode?.kind === 'pointPair' &&
+      pluginToolPickMode.inputId === 'axis3' &&
+      pluginToolPickMode.stage === 'end' &&
+      pluginHoverPoint?.point
+    ) {
+      return pluginHoverPoint.point;
+    }
+    return null;
+  }, [patRectShowAxis3, patRectMode, patRectAxis3Start, pluginToolValues.axis3, pluginToolPickMode, pluginHoverPoint]);
+  const patRectAxis3 = useMemo((): import('../solid/patternShared').PatternAxisRef | null => {
+    if (!patRectShowAxis3) return null;
+    if (patRectMode !== 'distance' && patRectAxis3Start && patRectAxis3End) {
+      const dx = patRectAxis3End[0] - patRectAxis3Start[0];
+      const dy = patRectAxis3End[1] - patRectAxis3Start[1];
+      const dz = patRectAxis3End[2] - patRectAxis3Start[2];
+      const len = Math.hypot(dx, dy, dz);
+      if (len > 1e-6) {
+        return { kind: 'edge', body: '', edgeName: '', start: patRectAxis3Start, end: patRectAxis3End };
+      }
+    }
+    const dirVal = pluginToolValues.axis3Dir as {
+      kind?: string;
+      datum?: 'x' | 'y' | 'z';
+      origin?: [number, number, number];
+      direction?: [number, number, number];
+    } | null | undefined;
+    if (dirVal?.kind === 'datum' && dirVal.datum) {
+      return { kind: 'datum', axis: dirVal.datum };
+    }
+    if (dirVal?.direction && dirVal.direction.length >= 3) {
+      const o = dirVal.origin ?? [0, 0, 0];
+      const d = dirVal.direction;
+      return { kind: 'edge', body: '', edgeName: '', start: o, end: [o[0] + d[0], o[1] + d[1], o[2] + d[2]] };
+    }
+    return null;
+  }, [patRectShowAxis3, patRectMode, patRectAxis3Start, patRectAxis3End, pluginToolValues.axis3Dir]);
+  const patRectDraggingAxis3End =
+    patRectShowAxis3 &&
+    patRectMode !== 'distance' &&
+    pluginToolPickMode?.kind === 'pointPair' &&
+    pluginToolPickMode.inputId === 'axis3' &&
+    pluginToolPickMode.stage === 'end' &&
+    Boolean(patRectAxis3Start && patRectAxis3End);
+  const patRectCount3 = !patRectShowAxis3
+    ? '1'
+    : patRectDraggingAxis3End
+      ? String(Math.max(2, Number(pluginToolValues.count3 ?? 1) || 1))
+      : String(pluginToolValues.count3 ?? '1');
+  const patRectDist3 = !patRectShowAxis3
+    ? '0'
+    : patRectDraggingAxis3End
+      ? (patRectLivePointDist(patRectAxis3Start, patRectAxis3End) ?? String(pluginToolValues.distance3 ?? '0'))
+      : patRectMode === 'points' && !patRectAxis3End
+        ? '0'
+        : String(pluginToolValues.distance3 ?? '0');
   const patRectSp2: 'spacing' | 'extent' = patRectSp1;
   const patRectDir2 = 'oneSide' as const;
   const patRectHoveredBodyId = patRectActive ? pluginHoverBodyId : null;
@@ -1031,20 +1098,87 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       patRectActive && pluginHoverEdge ? { bodyId: pluginHoverEdge.body, edgeName: pluginHoverEdge.name } : null,
     [patRectActive, pluginHoverEdge],
   );
-  const patCircActive = usePatternCircStore((s) => s.active);
-  const patCircType = usePatternCircStore((s) => s.type);
-  const patCircBodyIds = usePatternCircStore((s) => s.bodyIds);
-  const patCircFaces = usePatternCircStore((s) => s.faces);
-  const patCircAxis = usePatternCircStore((s) => s.axis);
-  const patCircCount = usePatternCircStore((s) => s.count);
-  const patCircPatternType = usePatternCircStore((s) => s.patternType);
-  const patCircAngle = usePatternCircStore((s) => s.angle);
-  const patCircFlip = usePatternCircStore((s) => s.flip);
-  const patCircShowOriginAxes = usePatternCircStore((s) => s.showOriginAxes);
-  const patCircHoveredBodyId = usePatternCircStore((s) => s.hoveredBodyId);
-  const patCircHoveredFace = usePatternCircStore((s) => s.hoveredFace);
-  const patCircHoveredEdge = usePatternCircStore((s) => s.hoveredEdge);
-  const patCircHoveredCylinderFace = usePatternCircStore((s) => s.hoveredCylinderFace);
+  const patCircActive = pluginToolActive && pluginToolId === 'pattern-circ';
+  const patCircType: 'bodies' | 'faces' =
+    patCircActive && pluginToolValues.type === 'faces' ? 'faces' : 'bodies';
+  const patCircBodyIds = useMemo(() => {
+    if (!patCircActive) return [] as string[];
+    const list = Array.isArray(pluginToolValues.bodies)
+      ? (pluginToolValues.bodies as Array<{ bodyId?: string }>)
+      : [];
+    return list.map((b) => b?.bodyId ?? '').filter(Boolean);
+  }, [patCircActive, pluginToolValues.bodies]);
+  const patCircFaces = useMemo((): import('../solid/patternShared').PatternFaceSelection[] => {
+    if (!patCircActive) return [];
+    const list = Array.isArray(pluginToolValues.faces)
+      ? (pluginToolValues.faces as Array<{
+          bodyId?: string;
+          faceName?: string;
+          pickToken?: string;
+          origin?: [number, number, number];
+          normal?: [number, number, number];
+        }>)
+      : [];
+    return list
+      .filter((f) => Boolean(f?.bodyId))
+      .map((f) => ({
+        bodyId: f.bodyId!,
+        faceName: f.faceName ?? '',
+        ...(f.pickToken ? { pickToken: f.pickToken } : {}),
+        at: f.origin ?? ([0, 0, 0] as [number, number, number]),
+        normal: f.normal ?? ([0, 0, 1] as [number, number, number]),
+      }));
+  }, [patCircActive, pluginToolValues.faces]);
+  const patCircAxis = useMemo((): import('../solid/patternShared').PatternAxisRef | null => {
+    if (!patCircActive) return null;
+    const ax = pluginToolValues.axis as {
+      kind?: string;
+      datum?: 'x' | 'y' | 'z';
+      isPlanarFace?: boolean;
+      origin?: [number, number, number];
+      direction?: [number, number, number];
+      body?: string;
+      edgeName?: string;
+    } | null | undefined;
+    if (!ax || !Array.isArray(ax.direction)) return null;
+    if (ax.kind === 'datum' && ax.datum) {
+      return { kind: 'datum', axis: ax.datum };
+    }
+    const ctr = pluginToolValues.center as { point?: [number, number, number] } | null | undefined;
+    const liveOrigin: [number, number, number] | null = ax.isPlanarFace
+      ? ctr?.point ??
+        (pluginToolPickMode?.kind === 'point' && pluginToolPickMode.inputId === 'center' && pluginHoverPoint?.point
+          ? pluginHoverPoint.point
+          : null)
+      : (ax.origin ?? [0, 0, 0]);
+    if (!liveOrigin) return null;
+    const d = ax.direction;
+    return {
+      kind: 'edge',
+      body: ax.body ?? '',
+      edgeName: ax.edgeName ?? '',
+      start: liveOrigin,
+      end: [liveOrigin[0] + d[0], liveOrigin[1] + d[1], liveOrigin[2] + d[2]],
+    };
+  }, [patCircActive, pluginToolValues.axis, pluginToolValues.center, pluginToolPickMode, pluginHoverPoint]);
+  const patCircCount = String(pluginToolValues.count ?? '4');
+  const patCircPatternType: 'full' | 'partial' | 'symmetric' =
+    pluginToolValues.patternType === 'partial'
+      ? 'partial'
+      : pluginToolValues.patternType === 'symmetric'
+        ? 'symmetric'
+        : 'full';
+  const patCircAngle = String(pluginToolValues.angle ?? '180');
+  const patCircFlip = Boolean(pluginToolValues.flip);
+  const patCircShowOriginAxes = patCircActive && pluginShowOriginPicker;
+  const patCircHoveredBodyId = patCircActive ? pluginHoverBodyId : null;
+  const patCircHoveredFace = null as import('../solid/patternShared').PatternHoveredFace | null;
+  const patCircHoveredEdge = useMemo(
+    (): import('../solid/patternShared').PatternHoveredEdge | null =>
+      patCircActive && pluginHoverEdge ? { bodyId: pluginHoverEdge.body, edgeName: pluginHoverEdge.name } : null,
+    [patCircActive, pluginHoverEdge],
+  );
+  const patCircHoveredCylinderFace = null as import('../solid/patternShared').PatternHoveredFace | null;
   const patPathActive = usePatternPathStore((s) => s.active);
   const patPathType = usePatternPathStore((s) => s.type);
   const patPathBodyIds = usePatternPathStore((s) => s.bodyIds);
@@ -3157,9 +3291,13 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
         }
       }
       if (constructionAxisGroupRef.current.visible) {
-        const dist = Math.max(camera.position.distanceTo(controller.target), 1);
-        const span = Math.max(30, Math.min(160, dist * 0.22));
-        constructionAxisGroupRef.current.scale.setScalar(span);
+        if (originRef.current?.visible) {
+          constructionAxisGroupRef.current.scale.copy(originRef.current.scale);
+        } else {
+          const dist = Math.max(camera.position.length(), 1);
+          const wpp = worldUnitsPerPixel(camera, container.clientHeight, dist);
+          constructionAxisGroupRef.current.scale.setScalar(Math.max(wpp * 84, 1e-4));
+        }
       }
       if (gridRef.current?.group.visible) {
         gridRef.current.update(camera, controller.target, container.clientHeight);
@@ -4687,14 +4825,19 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
               : useAppearanceStore.getState().currentSpec()
             : undefined;
 
+        const pluginPickingAxisOrFace =
+          pluginToolActive &&
+          (pluginToolPickMode?.kind === 'axis' ||
+            pluginToolPickMode?.kind === 'face' ||
+            pluginToolPickMode?.kind === 'faces' ||
+            pluginToolPickMode?.kind === 'plane');
         const toolOwnsFaceHover =
           (constructionActive && constructionTool !== 'tangent') ||
           measureActive ||
           sectionActive ||
           printOrientActive ||
           combineActive ||
-          patRectActive ||
-          patCircActive ||
+          ((patRectActive || patCircActive) && !pluginPickingAxisOrFace) ||
           patPathActive ||
           (appearanceActive && appearanceTargetMode === 'body');
         const hasHover = hoveredFace != null && !toolOwnsFaceHover;
@@ -5159,14 +5302,19 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
           isAppearanceFaceMode &&
           appearanceHoverKeySet !== null &&
           appearanceHoverKeySet.has(appFaceKey);
+        const pluginPickingAxisOrFace =
+          pluginToolActive &&
+          (pluginToolPickMode?.kind === 'axis' ||
+            pluginToolPickMode?.kind === 'face' ||
+            pluginToolPickMode?.kind === 'faces' ||
+            pluginToolPickMode?.kind === 'plane');
         const toolOwnsFaceHover =
           (constructionActive && constructionTool !== 'tangent') ||
           measureActive ||
           sectionActive ||
           printOrientActive ||
           combineActive ||
-          patRectActive ||
-          patCircActive ||
+          ((patRectActive || patCircActive) && !pluginPickingAxisOrFace) ||
           patPathActive ||
           (appearanceActive && appearanceTargetMode === 'body');
         const isHovered =
@@ -5271,7 +5419,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
                     ...baseStyle,
                     color: isHovered ? '#fecaca' : '#a83c3c',
                   }
-              : pluginPickedBody && isHovered
+              : (pluginPickedBody || isMirrorBody) && isHovered
                 ? {
                     ...baseStyle,
                     color: '#93c5fd',
@@ -8137,10 +8285,18 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
               pluginPathVal.bodyId === solid.bodyId &&
               (pluginPathVal.edgeName === edge.edgeName ||
                 Boolean(pluginPathVal.edgeNames?.includes(edge.edgeName)))));
+        const isPatHoveredEdge =
+          (patCircActive &&
+            patCircHoveredEdge?.bodyId === solid.bodyId &&
+            patCircHoveredEdge?.edgeName === edge.edgeName) ||
+          (patRectActive &&
+            patRectHoveredEdge?.bodyId === solid.bodyId &&
+            patRectHoveredEdge?.edgeName === edge.edgeName);
         const isHoveredEdge =
-          !engaged &&
-          curveHover?.kind === 'edge' &&
-          sameCurve(curveHover, { kind: 'edge', bodyId: solid.bodyId, edgeName: edge.edgeName });
+          isPatHoveredEdge ||
+          (!engaged &&
+            curveHover?.kind === 'edge' &&
+            sameCurve(curveHover, { kind: 'edge', bodyId: solid.bodyId, edgeName: edge.edgeName }));
         if (isHoveredEdge) {
           hoveredEdgeDrawn = true;
           hoverEdgeGroups.add(edgeGroups[index]);
@@ -8257,17 +8413,20 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
           return;
         }
 
+        const isPatHoverEdge = (patCircActive || patRectActive) && hoverEdgeGroups.has(gIdx);
         const edgeColor = measureSel1Groups.has(gIdx)
           ? '#38bdf8'
           : measureSel2Groups.has(gIdx)
             ? '#2dd4bf'
             : measureHoverGroups.has(gIdx)
               ? '#7dd3fc'
-              : sketchHighlightColor();
+              : isPatHoverEdge
+                ? '#e0f2fe'
+                : sketchHighlightColor();
         const geo = new LineGeometry();
         geo.setPositions(Array.from(edgePts));
         const isFeatureLitEdge = featureLit.edges.has(edge.edgeName);
-        const isExtrudeHoverEdge = extrudeActive && hoverEdgeGroups.has(gIdx);
+        const isExtrudeHoverEdge = (extrudeActive || patCircActive || patRectActive) && hoverEdgeGroups.has(gIdx);
         const edgeStyle = modelEdgeStyle({
           through: throughEdges || isFeatureLitEdge || isExtrudeHoverEdge,
           hot: true,
@@ -10194,6 +10353,14 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       clearSolidPatternGroup(overlayGroup);
       clearArrows();
       disposeWheel();
+      if (!revolveActive) {
+        const axisGroup = constructionAxisGroupRef.current;
+        while (axisGroup.children.length > 0) {
+          const obj = axisGroup.children[0]!;
+          axisGroup.remove(obj);
+        }
+        axisGroup.visible = false;
+      }
       return;
     }
 
@@ -10206,10 +10373,15 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       const dir2Vec = patRectAxis2
         ? resolvePatternAxis3d(document, patRectAxis2, ctx, 'y').direction
         : defaultOrthogonalDir(ax1.direction);
+      const dir3Vec = patRectAxis3
+        ? resolvePatternAxis3d(document, patRectAxis3, ctx, 'z').direction
+        : defaultThirdOrthogonalDir(ax1.direction, dir2Vec);
       const c1 = evalPatternCount(patRectCount1, ctx, 3);
       const c2 = evalPatternCount(patRectCount2, ctx, 1);
+      const c3 = patRectShowAxis3 ? evalPatternCount(patRectCount3, ctx, 1) : 1;
       let d1 = 0;
       let d2 = 0;
+      let d3 = 0;
       try {
         d1 = lengthMm(patRectDist1 || '0', ctx);
       } catch {
@@ -10219,6 +10391,13 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         d2 = lengthMm(patRectDist2 || '0', ctx);
       } catch {
         d2 = Number(patRectDist2) || 0;
+      }
+      if (patRectShowAxis3) {
+        try {
+          d3 = lengthMm(patRectDist3 || '0', ctx);
+        } catch {
+          d3 = Number(patRectDist3) || 0;
+        }
       }
 
       if (patRectType === 'bodies' && patRectBodyIds.length > 0) {
@@ -10233,6 +10412,11 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
           distance2: d2,
           spacingType2: patRectSp2,
           directionType2: patRectDir2,
+          dir3: dir3Vec,
+          count3: c3,
+          distance3: d3,
+          spacingType3: patRectSp2,
+          directionType3: patRectDir2,
         });
         syncSolidRectPatternPreview(previewGroup, solids, patRectBodyIds, translations, accentHex);
       } else {
@@ -10244,11 +10428,14 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         points: [
           { start: patRectAxis1Start, end: patRectAxis1End, liveEnd: patRectDraggingAxis1End },
           { start: patRectAxis2Start, end: patRectAxis2End, liveEnd: patRectDraggingAxis2End },
+          ...(patRectShowAxis3
+            ? [{ start: patRectAxis3Start, end: patRectAxis3End, liveEnd: patRectDraggingAxis3End }]
+            : []),
         ],
         accentHex,
       });
 
-      // 3D drag arrows on selected body center in Distance & First Point modes
+      // 3D drag arrows on selected body center in Distance mode
       const hasObjects = patRectType === 'bodies' ? patRectBodyIds.length > 0 : patRectFaces.length > 0;
       const bodyList =
         patRectType === 'bodies'
@@ -10260,6 +10447,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       if (hasObjects && patRectMode === 'distance') {
         const u1 = new THREE.Vector3(...ax1.direction).normalize();
         const u2 = new THREE.Vector3(...dir2Vec).normalize();
+        const u3 = new THREE.Vector3(...dir3Vec).normalize();
         const normal = u1.clone().cross(u2);
         if (normal.lengthSq() < 1e-6) normal.set(0, 0, 1);
         else normal.normalize();
@@ -10280,6 +10468,16 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
           travel: Math.abs(d2),
           convex: false,
         });
+        if (patRectShowAxis3) {
+          arrowSpecs.push({
+            id: 3,
+            origin: center.clone(),
+            direction: u3.clone().multiplyScalar(d3 < 0 ? -1 : 1),
+            normal: u1,
+            travel: Math.abs(d3),
+            convex: false,
+          });
+        }
       }
 
       if (arrowSpecs.length > 0) {
@@ -10313,39 +10511,53 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
           key: 'x' | 'y' | 'z';
         }[] = [
           { id: 'dat_axis_x', dir: [1, 0, 0], color: '#ef4444', key: 'x' },
-          { id: 'dat_axis_y', dir: [0, 1, 0], color: '#22c55e', key: 'y' },
+          { id: 'dat_axis_y', dir: [0, -1, 0], color: '#22c55e', key: 'y' },
           { id: 'dat_axis_z', dir: [0, 0, 1], color: '#3b82f6', key: 'z' },
         ];
         for (const spec of axisSpecs) {
           const isSelected = patRectAxis1.kind === 'datum' && patRectAxis1.axis === spec.key;
+          const isHoveredAx = pluginHoverDatumAxis === spec.key;
           const dVec = new THREE.Vector3(...spec.dir);
-          const hitGeo = new THREE.CylinderGeometry(0.055, 0.055, 2.2, 8);
+          // Unit-space geometry aligned with the 3 Origin planes (+X, -Y, +Z)
+          const hitGeo = new THREE.CylinderGeometry(0.06, 0.06, 1.2, 8);
           const hitMat = new THREE.MeshBasicMaterial({
-            color: spec.color,
+            color: isHoveredAx ? '#ffffff' : spec.color,
             transparent: true,
-            opacity: isSelected ? 0.55 : 0.18,
+            opacity: isHoveredAx ? 0.5 : isSelected ? 0.35 : 0.1,
             depthWrite: false,
           });
           const hitMesh = new THREE.Mesh(hitGeo, hitMat);
+          hitMesh.position.copy(dVec.clone().multiplyScalar(0.6));
           hitMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dVec);
-          hitMesh.scale.set(22, 65, 22);
           hitMesh.userData = { datumAxisId: spec.id };
           hitMesh.renderOrder = 60;
           axisGroup.add(hitMesh);
 
           const lineGeo = new THREE.BufferGeometry().setFromPoints([
-            dVec.clone().multiplyScalar(-90),
-            dVec.clone().multiplyScalar(90),
+            new THREE.Vector3(0, 0, 0),
+            dVec.clone().multiplyScalar(1.12),
           ]);
           const lineMat = new THREE.LineBasicMaterial({
-            color: spec.color,
+            color: isHoveredAx ? '#ffffff' : spec.color,
             depthTest: false,
             transparent: true,
-            opacity: isSelected ? 1 : 0.85,
+            opacity: isHoveredAx || isSelected ? 1 : 0.9,
           });
           const line = new THREE.Line(lineGeo, lineMat);
           line.renderOrder = 61;
           axisGroup.add(line);
+
+          const tipGeo = new THREE.ConeGeometry(0.055, 0.16, 10);
+          const tipMat = new THREE.MeshBasicMaterial({
+            color: isHoveredAx ? '#ffffff' : spec.color,
+            depthTest: false,
+          });
+          const tip = new THREE.Mesh(tipGeo, tipMat);
+          tip.position.copy(dVec.clone().multiplyScalar(1.05));
+          tip.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dVec);
+          tip.userData = { datumAxisId: spec.id };
+          tip.renderOrder = 62;
+          axisGroup.add(tip);
         }
       } else if (!revolveActive) {
         while (axisGroup.children.length > 0) {
@@ -10551,39 +10763,53 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         key: 'x' | 'y' | 'z';
       }[] = [
         { id: 'dat_axis_x', dir: [1, 0, 0], color: '#ef4444', key: 'x' },
-        { id: 'dat_axis_y', dir: [0, 1, 0], color: '#22c55e', key: 'y' },
+        { id: 'dat_axis_y', dir: [0, -1, 0], color: '#22c55e', key: 'y' },
         { id: 'dat_axis_z', dir: [0, 0, 1], color: '#3b82f6', key: 'z' },
       ];
       for (const spec of axisSpecs) {
         const isSelected = patCircAxis?.kind === 'datum' && patCircAxis.axis === spec.key;
+        const isHoveredAx = pluginHoverDatumAxis === spec.key;
         const dVec = new THREE.Vector3(...spec.dir);
-        const hitGeo = new THREE.CylinderGeometry(0.055, 0.055, 2.2, 8);
+        // Unit-space geometry aligned with the 3 Origin planes (+X, -Y, +Z)
+        const hitGeo = new THREE.CylinderGeometry(0.06, 0.06, 1.2, 8);
         const hitMat = new THREE.MeshBasicMaterial({
-          color: spec.color,
+          color: isHoveredAx ? '#ffffff' : spec.color,
           transparent: true,
-          opacity: isSelected ? 0.55 : 0.18,
+          opacity: isHoveredAx ? 0.5 : isSelected ? 0.35 : 0.1,
           depthWrite: false,
         });
         const hitMesh = new THREE.Mesh(hitGeo, hitMat);
+        hitMesh.position.copy(dVec.clone().multiplyScalar(0.6));
         hitMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dVec);
-        hitMesh.scale.set(22, 65, 22);
         hitMesh.userData = { datumAxisId: spec.id };
         hitMesh.renderOrder = 60;
         axisGroup.add(hitMesh);
 
         const lineGeo = new THREE.BufferGeometry().setFromPoints([
-          dVec.clone().multiplyScalar(-90),
-          dVec.clone().multiplyScalar(90),
+          new THREE.Vector3(0, 0, 0),
+          dVec.clone().multiplyScalar(1.12),
         ]);
         const lineMat = new THREE.LineBasicMaterial({
-          color: spec.color,
+          color: isHoveredAx ? '#ffffff' : spec.color,
           depthTest: false,
           transparent: true,
-          opacity: isSelected ? 1 : 0.85,
+          opacity: isHoveredAx || isSelected ? 1 : 0.9,
         });
         const line = new THREE.Line(lineGeo, lineMat);
         line.renderOrder = 61;
         axisGroup.add(line);
+
+        const tipGeo = new THREE.ConeGeometry(0.055, 0.16, 10);
+        const tipMat = new THREE.MeshBasicMaterial({
+          color: isHoveredAx ? '#ffffff' : spec.color,
+          depthTest: false,
+        });
+        const tip = new THREE.Mesh(tipGeo, tipMat);
+        tip.position.copy(dVec.clone().multiplyScalar(1.05));
+        tip.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dVec);
+        tip.userData = { datumAxisId: spec.id };
+        tip.renderOrder = 62;
+        axisGroup.add(tip);
       }
     } else if (!revolveActive) {
       while (axisGroup.children.length > 0) {
@@ -10612,7 +10838,14 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     patRectAxis1End,
     patRectAxis2Start,
     patRectAxis2End,
+    patRectShowAxis3,
+    patRectAxis3,
+    patRectCount3,
+    patRectDist3,
+    patRectAxis3Start,
+    patRectAxis3End,
     pluginShowOriginPicker,
+    pluginHoverDatumAxis,
     patCircActive,
     patCircType,
     patCircBodyIds,
@@ -16224,7 +16457,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     useRevolveStore.getState().active ||
     useFilletStore.getState().active ||
     useChamferStore.getState().active ||
-    usePatternCircStore.getState().active ||
     usePatternPathStore.getState().active ||
     useSketchPatternPathStore.getState().active ||
     useMoveStore.getState().active ||
@@ -16593,7 +16825,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       useExtrudeStore.getState().active ||
       useFilletStore.getState().active ||
       useChamferStore.getState().active ||
-      usePatternCircStore.getState().active ||
       usePatternPathStore.getState().active ||
       useSketchPatternPathStore.getState().active ||
       useMoveStore.getState().active ||
@@ -17042,7 +17273,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       }, FACE_STACK_HOLD_MS);
     }
 
-    if (!useExtrudeStore.getState().active && !useRevolveStore.getState().active && !useFilletStore.getState().active && !usePluginToolStore.getState().active && !usePatternCircStore.getState().active && !usePatternPathStore.getState().active && !useSketchPatternPathStore.getState().active && !useMoveStore.getState().active && !useMeasureStore.getState().active && !useTextSession.getState().active) {
+    if (!useExtrudeStore.getState().active && !useRevolveStore.getState().active && !useFilletStore.getState().active && !usePluginToolStore.getState().active && !usePatternPathStore.getState().active && !useSketchPatternPathStore.getState().active && !useMoveStore.getState().active && !useMeasureStore.getState().active && !useTextSession.getState().active) {
       if (
         sketchNow.mode !== 'draw' &&
         sketchNow.mode !== 'pick-plane' &&
@@ -17632,7 +17863,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       !useRevolveStore.getState().active &&
       !useFilletStore.getState().active &&
       !usePluginToolStore.getState().active &&
-      !usePatternCircStore.getState().active &&
       !usePatternPathStore.getState().active &&
       !useSketchPatternPathStore.getState().active &&
       !useMoveStore.getState().active &&
@@ -18013,6 +18243,10 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     if (cameraController) {
       const upRay = pointerRay(e) ?? new THREE.Raycaster();
       if (runToolPointer('preemptPointerUp', toolPointer(e), gestureHost(upRay, e.currentTarget, e))) {
+        setMarquee(null);
+        lassoRef.current = null;
+        setLasso(null);
+        pressRef.current = null;
         return;
       }
     }
@@ -18097,11 +18331,11 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     const press = pressRef.current;
     pressRef.current = null;
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
-    if (!press) return;
     setMarquee(null);
     const activeLasso = lassoRef.current;
     lassoRef.current = null;
     setLasso(null);
+    if (!press) return;
     const pressTravel = Math.hypot(e.clientX - press.x, e.clientY - press.y);
     const modifierClick = (press.shift || press.ctrl || press.meta) && pressTravel <= MODIFIER_CLICK_SLOP_PX;
     const mirrorOwnsPointer =
@@ -19071,6 +19305,9 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     }
 
     const press = pressRef.current;
+    if (!press && (e.buttons & 1) === 0 && marquee !== null) {
+      setMarquee(null);
+    }
     if (press && rendererRef.current) {
       if ((e.buttons & 1) === 0) {
         pressRef.current = null;
@@ -19094,7 +19331,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
               usePatternPathStore.getState().pick === 'objects' &&
               usePatternPathStore.getState().type === 'bodies');
           if ((e.shiftKey || press.shift) && !mirrorMarquee && !press.moved) press.orbit = true;
-          else if (!press.orbit && !press.sketchEntity && !useFilletStore.getState().active && !useChamferStore.getState().active) {
+          else if (!press.orbit && !press.sketchEntity && !useFilletStore.getState().active && !useChamferStore.getState().active && !usePluginToolStore.getState().active) {
             // A press that began on a line or a node never becomes a marquee.
             press.moved = true;
             const rect = rendererRef.current.domElement.getBoundingClientRect();
@@ -19392,7 +19629,6 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       !useRevolveStore.getState().active &&
       !useFilletStore.getState().active &&
       !usePluginToolStore.getState().active &&
-      !usePatternCircStore.getState().active &&
       !usePatternPathStore.getState().active &&
       !useSketchPatternPathStore.getState().active &&
       !useMoveStore.getState().active &&

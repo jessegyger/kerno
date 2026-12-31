@@ -171,6 +171,75 @@ export const BUILTIN_PATTERN_RECT_PLUGIN_SOURCE = `export default {
       visibleWhen: { inputId: 'mode', notEquals: 'points' },
     },
     {
+      id: 'showAxis3',
+      label: '+ Axis 3',
+      type: 'boolean',
+      default: false,
+      visibleWhen: { inputId: 'mode', equals: '__hidden__' },
+    },
+    {
+      id: 'axis3Dir',
+      label: 'Axis 3 (90°)',
+      type: 'axis',
+      section: 'Axis 3',
+      stepNumber: 4,
+      optional: true,
+      visibleWhen: {
+        all: [
+          { inputId: 'showAxis3', equals: true },
+          { inputId: 'mode', equals: 'distance' },
+        ],
+      },
+      description: 'Optional custom direction for Axis 3 (defaults to 90° from Axis 1 × Axis 2)',
+    },
+    {
+      id: 'axis3',
+      label: 'Pick Axis 3',
+      type: 'pointPair',
+      section: 'Axis 3',
+      stepNumber: 4,
+      startLabel: 'Pick start',
+      endLabel: 'Pick end',
+      doneLabel: 'Axis 3 set',
+      optional: true,
+      visibleWhen: {
+        all: [
+          { inputId: 'showAxis3', equals: true },
+          { inputId: 'mode', notEquals: 'distance' },
+        ],
+      },
+    },
+    {
+      id: 'count3',
+      label: 'Axis 3 Qty',
+      type: 'number',
+      presentation: 'stepper',
+      section: 'Axis 3',
+      row: 'axis3',
+      hideLabel: true,
+      default: 1,
+      min: 1,
+      max: 100,
+      step: 1,
+      integer: true,
+      visibleWhen: { all: [{ inputId: 'showAxis3', equals: true }] },
+    },
+    {
+      id: 'distance3',
+      label: 'Axis 3 Dist',
+      type: 'length',
+      section: 'Axis 3',
+      row: 'axis3',
+      hideLabel: true,
+      default: '0',
+      visibleWhen: {
+        all: [
+          { inputId: 'showAxis3', equals: true },
+          { inputId: 'mode', notEquals: 'points' },
+        ],
+      },
+    },
+    {
       id: 'stepType',
       label: 'Step',
       type: 'select',
@@ -228,8 +297,24 @@ export const BUILTIN_PATTERN_RECT_PLUGIN_SOURCE = `export default {
       }
     }
 
+    let axis3 = (inputs.axis3Dir && Array.isArray(inputs.axis3Dir.direction))
+      ? inputs.axis3Dir.direction
+      : undefined;
+    let dist3 = inputs.showAxis3 ? (Number(inputs.distance3) || 0) : 0;
+    if (inputs.showAxis3 && mode !== 'distance' && inputs.axis3 && inputs.axis3.start && inputs.axis3.end) {
+      const a = inputs.axis3.start;
+      const b = inputs.axis3.end;
+      const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+      const len = Math.hypot(dx, dy, dz);
+      if (len > 1e-6) {
+        axis3 = [dx / len, dy / len, dz / len];
+        if (!(Math.abs(dist3) > 1e-6)) dist3 = len;
+      }
+    }
+
     const count1 = Math.max(1, Math.min(100, Math.round(Number(inputs.count1) || 1)));
     const count2 = Math.max(1, Math.min(100, Math.round(Number(inputs.count2) || 1)));
+    const count3 = inputs.showAxis3 ? Math.max(1, Math.min(100, Math.round(Number(inputs.count3) || 1))) : 1;
 
     return api.patternRect(
       {
@@ -248,6 +333,11 @@ export const BUILTIN_PATTERN_RECT_PLUGIN_SOURCE = `export default {
         distance2: dist2,
         spacingType2: spacingType,
         directionType2: 'oneSide',
+        axis3,
+        count3,
+        distance3: dist3,
+        spacingType3: spacingType,
+        directionType3: 'oneSide',
         operation: inputs.operation === 'join' ? 'join' : 'newBody',
       },
     );

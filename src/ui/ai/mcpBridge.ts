@@ -228,6 +228,13 @@ function friendlyMcpActivity(commandName: string): string {
   if (commandName === 'design.new') return 'MCP: Opening new design tab…';
   if (commandName === 'design.rename') return 'MCP: Renaming design…';
   if (commandName === 'design.switch') return 'MCP: Switching design tab…';
+  if (commandName === 'plugin.api_docs') return 'MCP: Reading plugin API docs…';
+  if (commandName === 'plugin.list') return 'MCP: Listing plugins…';
+  if (commandName === 'plugin.get') return 'MCP: Reading plugin source…';
+  if (commandName === 'plugin.save') return 'MCP: Installing plugin…';
+  if (commandName === 'plugin.toggle') return 'MCP: Toggling plugin…';
+  if (commandName === 'plugin.delete') return 'MCP: Deleting plugin…';
+  if (commandName === 'plugin.reset') return 'MCP: Resetting built-in plugin…';
   if (commandName === 'chat.reply') return 'MCP: Replying…';
   const handler = globalCommandRegistry.get(commandName);
   const label = activityLabel(handler?.description, commandName);

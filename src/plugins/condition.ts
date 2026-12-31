@@ -36,6 +36,11 @@ export function matchesPluginCondition(
     } else if (cond.filled !== undefined) {
       const filled = isFilledValue(v);
       result = cond.filled ? filled : !filled;
+    } else if (cond.planarFace !== undefined) {
+      const isPlanar = Boolean(
+        v && typeof v === 'object' && (v as { isPlanarFace?: boolean }).isPlanarFace === true,
+      );
+      result = cond.planarFace ? isPlanar : !isPlanar;
     } else if (cond.nonZero !== undefined) {
       const n = numericValue(v);
       const nz = Number.isFinite(n) && Math.abs(n) > 1e-6;

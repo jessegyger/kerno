@@ -23,6 +23,7 @@ import { BUILTIN_CYLINDER_PLUGIN_ID, BUILTIN_CYLINDER_PLUGIN_SOURCE } from './bu
 import { BUILTIN_DRAFT_PLUGIN_ID, BUILTIN_DRAFT_PLUGIN_SOURCE } from './builtins/draftPlugin';
 import { BUILTIN_MIRROR_PLUGIN_ID, BUILTIN_MIRROR_PLUGIN_SOURCE } from './builtins/mirrorPlugin';
 import { BUILTIN_PATTERN_RECT_PLUGIN_ID, BUILTIN_PATTERN_RECT_PLUGIN_SOURCE } from './builtins/patternRectPlugin';
+import { BUILTIN_PATTERN_CIRC_PLUGIN_ID, BUILTIN_PATTERN_CIRC_PLUGIN_SOURCE } from './builtins/patternCircPlugin';
 import { matchesPluginCondition } from './condition';
 import { BUILTIN_PIPE_PLUGIN_ID, BUILTIN_PIPE_PLUGIN_SOURCE } from './builtins/pipePlugin';
 import { BUILTIN_SCALE_PLUGIN_ID, BUILTIN_SCALE_PLUGIN_SOURCE } from './builtins/scalePlugin';
@@ -31,7 +32,7 @@ import { BUILTIN_SPLIT_BODY_PLUGIN_ID, BUILTIN_SPLIT_BODY_PLUGIN_SOURCE } from '
 import { BUILTIN_SPHERE_PLUGIN_ID, BUILTIN_SPHERE_PLUGIN_SOURCE } from './builtins/spherePlugin';
 import { BUILTIN_TORUS_PLUGIN_ID, BUILTIN_TORUS_PLUGIN_SOURCE } from './builtins/torusPlugin';
 import type { MirrorFaceRefSpec, MirrorPlaneSpec } from '../kernel/mirror';
-import { computeRectPatternTranslations, defaultOrthogonalDir, type PatternFaceRefSpec } from '../kernel/pattern';
+import { computeCircPatternAnglesDeg, computeRectPatternTranslations, defaultOrthogonalDir, defaultThirdOrthogonalDir, type PatternFaceRefSpec } from '../kernel/pattern';
 import { resolveSketchChains3d } from '../solid/splitBodyEval';
 import type {
   KernoPluginDef,
@@ -61,6 +62,7 @@ function ensureBuiltInWorkerPlugins(): void {
     { id: BUILTIN_DRAFT_PLUGIN_ID, source: BUILTIN_DRAFT_PLUGIN_SOURCE },
     { id: BUILTIN_MIRROR_PLUGIN_ID, source: BUILTIN_MIRROR_PLUGIN_SOURCE },
     { id: BUILTIN_PATTERN_RECT_PLUGIN_ID, source: BUILTIN_PATTERN_RECT_PLUGIN_SOURCE },
+    { id: BUILTIN_PATTERN_CIRC_PLUGIN_ID, source: BUILTIN_PATTERN_CIRC_PLUGIN_SOURCE },
     { id: BUILTIN_PIPE_PLUGIN_ID, source: BUILTIN_PIPE_PLUGIN_SOURCE },
     { id: BUILTIN_SCALE_PLUGIN_ID, source: BUILTIN_SCALE_PLUGIN_SOURCE },
     { id: BUILTIN_SHELL_PLUGIN_ID, source: BUILTIN_SHELL_PLUGIN_SOURCE },
@@ -1492,14 +1494,19 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
     patternRect(targets, options) {
       const dir1 = asVec3(options?.axis1, [1, 0, 0]);
       const dir2 = options?.axis2 ? asVec3(options.axis2, [0, 1, 0]) : defaultOrthogonalDir(dir1);
+      const dir3 = options?.axis3 ? asVec3(options.axis3, [0, 0, 1]) : defaultThirdOrthogonalDir(dir1, dir2);
       const count1 = Math.max(1, Math.min(100, Math.round(Number(options?.count1 ?? 3) || 1)));
       const count2 = Math.max(1, Math.min(100, Math.round(Number(options?.count2 ?? 1) || 1)));
+      const count3 = Math.max(1, Math.min(100, Math.round(Number(options?.count3 ?? 1) || 1)));
       const distance1 = Number(options?.distance1 ?? 30) || 0;
       const distance2 = Number(options?.distance2 ?? 0) || 0;
+      const distance3 = Number(options?.distance3 ?? 0) || 0;
       const spacingType1 = options?.spacingType1 === 'extent' ? 'extent' : 'spacing';
       const spacingType2 = options?.spacingType2 === 'extent' ? 'extent' : 'spacing';
+      const spacingType3 = options?.spacingType3 === 'extent' ? 'extent' : 'spacing';
       const directionType1 = options?.directionType1 === 'symmetric' ? 'symmetric' : 'oneSide';
       const directionType2 = options?.directionType2 === 'symmetric' ? 'symmetric' : 'oneSide';
+      const directionType3 = options?.directionType3 === 'symmetric' ? 'symmetric' : 'oneSide';
       const operation = options?.operation === 'join' ? 'join' : 'newBody';
       const outputIds = feature.outputs?.bodies ?? [];
 
@@ -1514,6 +1521,11 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
         distance2,
         spacingType2,
         directionType2,
+        dir3,
+        count3,
+        distance3,
+        spacingType3,
+        directionType3,
       });
 
       const allBodies = bodies.map((b) => ({ id: b.bodyId, shape: b.shape }));
@@ -1567,6 +1579,92 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
         sources,
         allBodies,
         translations,
+        outputIds,
+      });
+      const touchedSet = new Set(res.touched);
+      return {
+        operation: 'replaceBodies',
+        replacedTargetIds: allBodyIds,
+        outputBodies: res.bodies.map((b) => ({
+          bodyId: b.id,
+          shape: registerShape({ shape: b.shape, nameTable: b.nameTable }),
+          wasSplit: touchedSet.has(b.id),
+        })),
+      };
+    },
+
+    patternCirc(targets, options) {
+      const axisOrigin = asVec3(options?.axisOrigin, [0, 0, 0]);
+      const rawDir = asVec3(options?.axisDirection, [0, 0, 1]);
+      const len = Math.hypot(rawDir[0], rawDir[1], rawDir[2]);
+      const axisDir: PluginVec3 = len > 1e-9 ? [rawDir[0] / len, rawDir[1] / len, rawDir[2] / len] : [0, 0, 1];
+      const count = Math.max(2, Math.min(100, Math.round(Number(options?.count ?? 4) || 4)));
+      const patternType =
+        options?.patternType === 'partial'
+          ? 'partial'
+          : options?.patternType === 'symmetric'
+            ? 'symmetric'
+            : 'full';
+      const angle = Number(options?.angle ?? 180);
+      const flip = Boolean(options?.flip);
+      const operation = options?.operation === 'join' ? 'join' : 'newBody';
+      const outputIds = feature.outputs?.bodies ?? [];
+      const axis = { origin: axisOrigin, direction: axisDir };
+      const anglesDeg = computeCircPatternAnglesDeg(count, patternType, Number.isFinite(angle) ? angle : 180, flip);
+
+      const allBodies = bodies.map((b) => ({ id: b.bodyId, shape: b.shape }));
+      const allBodyIds = bodies.map((b) => b.bodyId);
+
+      if (targets.type === 'faces') {
+        const faceList = Array.isArray(targets.faces) ? targets.faces : [];
+        if (faceList.length === 0) {
+          throw new Error('Circular pattern faces needs at least one selected face.');
+        }
+        const byBody = new Map<string, PatternFaceRefSpec[]>();
+        for (const f of faceList) {
+          if (!f?.bodyId) continue;
+          const list = byBody.get(f.bodyId) ?? [];
+          list.push({ faceName: f.faceName ?? '', at: asVec3(f.origin, [0, 0, 0]) });
+          byBody.set(f.bodyId, list);
+        }
+        const faceGroups = [...byBody.entries()].map(([bodyId, faces]) => ({ bodyId, faces }));
+        const res = adapter.patternCircFaces({
+          featureId: feature.id,
+          operation,
+          faceGroups,
+          allBodies,
+          axis,
+          anglesDeg,
+          outputIds,
+        });
+        const touchedSet = new Set(res.touched);
+        return {
+          operation: 'replaceBodies',
+          replacedTargetIds: allBodyIds,
+          outputBodies: res.bodies.map((b) => ({
+            bodyId: b.id,
+            shape: registerShape({ shape: b.shape, nameTable: b.nameTable }),
+            wasSplit: touchedSet.has(b.id),
+          })),
+        };
+      }
+
+      const bodyVals = Array.isArray(targets.bodies) ? targets.bodies : [];
+      const sourceIds = bodyVals.map((b) => b?.bodyId).filter((id): id is string => Boolean(id));
+      const sources = sourceIds
+        .map((id) => bodies.find((b) => b.bodyId === id))
+        .filter((b): b is BuiltBody => Boolean(b))
+        .map((b) => ({ id: b.bodyId, shape: b.shape }));
+      if (sources.length === 0) {
+        throw new Error('Circular pattern needs at least one body.');
+      }
+      const res = adapter.patternCircBodies({
+        featureId: feature.id,
+        operation,
+        sources,
+        allBodies,
+        axis,
+        anglesDeg,
         outputIds,
       });
       const touchedSet = new Set(res.touched);

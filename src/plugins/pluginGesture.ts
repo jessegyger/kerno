@@ -14,7 +14,7 @@ import { fitThreeTangentCircle, fitTwoTangentCircle, type CircleMode } from '../
 import type { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
 import { useDocumentStore } from '../core/commands/store';
 import { parameterContext } from '../core/expressions/parameters';
-import { defaultOrthogonalDir } from '../kernel/pattern';
+import { defaultOrthogonalDir, defaultThirdOrthogonalDir } from '../kernel/pattern';
 import { snapRotationAngle } from '../solid/moveSnap';
 import { hitPatternAxisDetailed, hitPatternPoint3d, snapPatternPoint3d } from '../solid/patternAxisPick';
 import { resolvePatternAxis3d } from '../solid/patternShared';
@@ -69,12 +69,23 @@ interface PluginAngleDrag {
   inputId: string;
   side: 1 | 2;
   gizmo: AngleGizmoHandle;
+  patternCirc?: boolean;
   min: number;
   max: number;
   startAngleDeg: number;
   lastPointerRad: number | null;
   accumRad: number;
   startX: number;
+}
+
+export function solidPatternCircWheelDegrees(
+  angle: string | number,
+  patternType: 'full' | 'partial' | 'symmetric',
+  flip: boolean,
+): number {
+  const n = Number(String(angle ?? '180').replace(/\s*(deg|°)$/i, ''));
+  const mag = Number.isFinite(n) ? Math.min(360, Math.max(0, Math.abs(n))) : 180;
+  return patternType === 'partial' && flip ? -mag : mag;
 }
 
 let activeDrag: PluginArrowDrag | null = null;
@@ -276,11 +287,12 @@ function pickAnySolidFaceUnderPointer(host: ToolGestureHost): {
   y: [number, number, number];
   faceRef?: import('../core/naming/topoRef').TopoRef;
 } | null {
-  const isCombine = usePluginToolStore.getState().pluginId === 'combine';
   const targetGroup =
-    isCombine && host.combinePickGroup && host.combinePickGroup.children.length > 0
+    host.combinePickGroup && host.combinePickGroup.children.length > 0
       ? host.combinePickGroup
-      : host.solidGroup;
+      : host.mirrorPickGroup && host.mirrorPickGroup.children.length > 0
+        ? host.mirrorPickGroup
+        : host.solidGroup;
   if (!targetGroup) return null;
   const hits = host.raycaster.intersectObjects(targetGroup.children, true);
   const clipPlanes = host.clipPlanes ?? [];
@@ -338,11 +350,30 @@ export const pluginGesture: ToolGesture = {
       state.pickMode.kind !== 'faces' &&
       state.pickMode.kind !== 'edges' &&
       state.pickMode.kind !== 'pointPair' &&
-      state.pickMode.kind !== 'axis'
+      state.pickMode.kind !== 'axis' &&
+      !(state.pickMode.kind === 'point' && state.pluginId === 'pattern-circ' && state.pickMode.inputId === 'center')
     ) {
       return false;
     }
     const def = getActivePluginDef(state);
+
+    if (
+      def?.id === 'pattern-circ' &&
+      state.pickMode?.kind === 'point' &&
+      state.pickMode.inputId === 'center'
+    ) {
+      const ax = state.values.axis as { origin?: [number, number, number]; direction?: [number, number, number] } | null | undefined;
+      const snap = snapPatternPoint3d(event, host);
+      let pt: [number, number, number] | null = snap ? snap.point : null;
+      if (!pt && ax?.origin && ax?.direction) {
+        const hit = rayHitOnPlane(host, { origin: ax.origin, normal: ax.direction });
+        if (hit) pt = [hit.x, hit.y, hit.z];
+      }
+      if (pt) {
+        state.pickPoint([0, 0], pt);
+      }
+      return true;
+    }
 
     if (state.pickMode?.kind === 'axis') {
       const hit = hitPatternAxisDetailed(event, host);
@@ -400,15 +431,21 @@ export const pluginGesture: ToolGesture = {
       // If the user has already dragged this axis in a direction, keep the newly picked
       // axis in the same half-space so adjusting the angle never flips copies 180° backwards.
       if (def?.id === 'pattern-rect') {
+        const isAxis3 = state.pickMode.inputId === 'axis3Dir';
         const isAxis2 = state.pickMode.inputId === 'axis2Dir';
-        const distVal = parsePluginLengthMm(state.values[isAxis2 ? 'distance2' : 'distance1']) ?? 0;
+        const distVal =
+          parsePluginLengthMm(state.values[isAxis3 ? 'distance3' : isAxis2 ? 'distance2' : 'distance1']) ?? 0;
         if (Math.abs(distVal) > 1e-4) {
           const ax1Obj = state.values.axis1Dir as { direction?: [number, number, number] } | null | undefined;
           const ax1Dir: [number, number, number] = ax1Obj?.direction ?? [1, 0, 0];
           const ax2Obj = state.values.axis2Dir as { direction?: [number, number, number] } | null | undefined;
-          const prevBaseDir: [number, number, number] = isAxis2
-            ? (ax2Obj?.direction ?? defaultOrthogonalDir(ax1Dir))
-            : ax1Dir;
+          const ax2Dir: [number, number, number] = ax2Obj?.direction ?? defaultOrthogonalDir(ax1Dir);
+          const ax3Obj = state.values.axis3Dir as { direction?: [number, number, number] } | null | undefined;
+          const prevBaseDir: [number, number, number] = isAxis3
+            ? (ax3Obj?.direction ?? defaultThirdOrthogonalDir(ax1Dir, ax2Dir))
+            : isAxis2
+              ? ax2Dir
+              : ax1Dir;
           const dot = dir[0] * prevBaseDir[0] + dir[1] * prevBaseDir[1] + dir[2] * prevBaseDir[2];
           if (dot < -0.1) {
             dir = [-dir[0], -dir[1], -dir[2]];
@@ -426,6 +463,7 @@ export const pluginGesture: ToolGesture = {
       state.pickAxis({
         kind: hit.axis.kind,
         ...(hit.axis.kind === 'datum' ? { datum: hit.axis.axis } : {}),
+        ...(hit.axis.kind === 'face' && !hit.hoveredCylinderFace ? { isPlanarFace: true } : {}),
         label,
         origin: resolved.origin,
         direction: dir,
@@ -455,7 +493,7 @@ export const pluginGesture: ToolGesture = {
         host.pickHeight,
       );
       if (patHit) {
-        const inputId = patHit.side === 2 ? 'distance2' : 'distance1';
+        const inputId = patHit.side === 3 ? 'distance3' : patHit.side === 2 ? 'distance2' : 'distance1';
         const raw = parsePluginLengthMm(state.values[inputId]) ?? 0;
         const startVal = raw;
         const positiveAxis = patHit.direction
@@ -484,6 +522,48 @@ export const pluginGesture: ToolGesture = {
         host.markArrow(host.solidPatternRectArrows, patHit);
         host.setCursor('grabbing');
         grabDragArrow(`plugin-${inputId}`);
+        return true;
+      }
+    }
+
+    if (
+      def?.id === 'pattern-circ' &&
+      host.solidPatternCircAngleGizmo &&
+      host.dom &&
+      !event.shiftKey &&
+      state.values.patternType !== 'full'
+    ) {
+      const gizmo = host.solidPatternCircAngleGizmo;
+      const hitBall = gizmo.hitTestBall(
+        event.clientX,
+        event.clientY,
+        host.camera,
+        host.dom,
+        event.pointerType === 'touch' ? 12 : 0,
+      );
+      if (hitBall) {
+        const pType = state.values.patternType === 'symmetric' ? 'symmetric' : 'partial';
+        const flip = Boolean(state.values.flip);
+        const startSigned = solidPatternCircWheelDegrees(
+          String(state.values.angle ?? '180'),
+          pType,
+          flip,
+        );
+        angleDrag = {
+          inputId: 'angle',
+          side: 1,
+          gizmo,
+          patternCirc: true,
+          min: pType === 'partial' ? -360 : 0,
+          max: 360,
+          startAngleDeg: startSigned,
+          lastPointerRad: pointerAngleOnRingPlane(host.raycaster.ray, gizmo),
+          accumRad: 0,
+          startX: event.clientX,
+        };
+        gizmo.setHotBall(hitBall);
+        host.setCursor('grabbing');
+        grabDragArrow('plugin-angle');
         return true;
       }
     }
@@ -608,7 +688,9 @@ export const pluginGesture: ToolGesture = {
 
   preemptPointerMove: (event: ToolPointer, host: ToolGestureHost) => {
     if (angleDrag) {
-      const liveGizmo = host.pluginAngleGizmo ?? angleDrag.gizmo;
+      const liveGizmo =
+        (angleDrag.patternCirc ? host.solidPatternCircAngleGizmo : host.pluginAngleGizmo) ??
+        angleDrag.gizmo;
       angleDrag.gizmo = liveGizmo;
       const rad = pointerAngleOnRingPlane(host.raycaster.ray, liveGizmo);
       let deltaDeg: number;
@@ -629,6 +711,20 @@ export const pluginGesture: ToolGesture = {
       const snapped = snapRotationAngle(rawDeg, !event.altKey).angleDeg;
       const clamped = Math.max(angleDrag.min, Math.min(angleDrag.max, snapped));
       const clean = Math.round(clamped * 10) / 10;
+      if (angleDrag.patternCirc) {
+        const s = usePluginToolStore.getState();
+        const mag = Math.round(Math.abs(clean) * 10) / 10;
+        const text = String(Object.is(mag, -0) ? 0 : mag);
+        if (text !== String(s.values.angle ?? '')) s.setValue('angle', text, 'drag');
+        if (s.values.patternType === 'partial') {
+          const nextFlip = clean < -1e-9;
+          if (nextFlip !== Boolean(s.values.flip)) s.setValue('flip', nextFlip, 'drag');
+        }
+        liveGizmo.setAngleDeg(clean);
+        liveGizmo.setHot(true);
+        requestDragFocus('plugin-angle');
+        return true;
+      }
       if (angleDrag.side === 2) {
         liveGizmo.setSecondAngleDeg(-clean);
         liveGizmo.setHotBall('ball2');
@@ -760,6 +856,25 @@ export const pluginGesture: ToolGesture = {
       }
     }
 
+    if (
+      def.id === 'pattern-circ' &&
+      host.solidPatternCircAngleGizmo &&
+      host.dom &&
+      state.values.patternType !== 'full'
+    ) {
+      const hitBall = host.solidPatternCircAngleGizmo.hitTestBall(
+        event.clientX,
+        event.clientY,
+        host.camera,
+        host.dom,
+      );
+      host.solidPatternCircAngleGizmo.setHotBall(hitBall);
+      if (hitBall) {
+        host.setCursor('grab');
+        return true;
+      }
+    }
+
     if (def.id === 'pattern-rect' && host.solidPatternRectArrows?.length) {
       const patHover = arrowUnderPointer(
         host.raycaster,
@@ -794,18 +909,27 @@ export const pluginGesture: ToolGesture = {
     }
 
     if (state.pickMode?.kind === 'axis') {
+      clearPrimitiveSnapIndicator();
       const hit = hitPatternAxisDetailed(event, host);
       if (hit?.hoveredEdge) {
         state.setHoverEdge({ body: hit.hoveredEdge.bodyId, name: hit.hoveredEdge.edgeName });
+        state.setHoverDatumAxis(null);
+        host.hoverFace?.(null);
+      } else if (hit?.axis.kind === 'datum') {
+        state.setHoverEdge(null);
+        state.setHoverDatumAxis(hit.axis.axis);
         host.hoverFace?.(null);
       } else if (hit?.hoveredCylinderFace) {
         state.setHoverEdge(null);
-        host.hoverFace?.(hit.hoveredCylinderFace.pickToken ?? `${hit.hoveredCylinderFace.bodyId}:${hit.hoveredCylinderFace.faceName}`);
+        state.setHoverDatumAxis(null);
+        host.hoverFace?.(hit.hoveredCylinderFace.pickToken ?? hit.hoveredCylinderFace.faceName);
       } else if (hit?.axis.kind === 'face') {
         state.setHoverEdge(null);
-        host.hoverFace?.(`${hit.axis.body}:${hit.axis.faceName}`);
+        state.setHoverDatumAxis(null);
+        host.hoverFace?.(hit.hoveredFaceToken ?? (hit.axis.faceName || null));
       } else {
         state.setHoverEdge(null);
+        state.setHoverDatumAxis(null);
         host.hoverFace?.(null);
       }
       host.setCursor(hit ? 'pointer' : 'default');
@@ -833,6 +957,26 @@ export const pluginGesture: ToolGesture = {
     }
 
     if (state.pickMode?.kind === 'point' || state.pickMode?.kind === 'helper-line') {
+      if (def.id === 'pattern-circ' && state.pickMode.kind === 'point' && state.pickMode.inputId === 'center') {
+        host.hoverFace?.(null);
+        const ax = state.values.axis as { origin?: [number, number, number]; direction?: [number, number, number] } | null | undefined;
+        const snap = snapPatternPoint3d(event, host);
+        if (snap) {
+          setPrimitiveSnapIndicator({ kind: snap.kind, point: snap.point });
+        } else {
+          clearPrimitiveSnapIndicator();
+        }
+        let livePt: [number, number, number] | null = snap ? snap.point : null;
+        if (!livePt && ax?.origin && ax?.direction) {
+          const hit = rayHitOnPlane(host, { origin: ax.origin, normal: ax.direction });
+          if (hit) livePt = [hit.x, hit.y, hit.z];
+        }
+        state.setHoverPoint(
+          livePt ? { point: livePt, uv: [livePt[0], livePt[1]], snappedOrigin: false } : null,
+        );
+        host.setCursor('default');
+        return true;
+      }
       const plane = activePluginPlane(def, state.values, state.pickMode.planeInputId);
       host.hoverFace?.(null);
       if (plane) {

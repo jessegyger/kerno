@@ -5,7 +5,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { useRevolveStore } from '../solid/revolveSession';
 import { useMoveStore } from '../solid/moveSession';
-import { usePatternCircStore } from '../solid/patternCircSession';
 import { usePatternPathStore } from '../solid/patternPathSession';
 import { useFilletStore } from '../solid/filletSession';
 import { useChamferStore } from '../solid/chamferSession';
@@ -28,7 +27,6 @@ import { useAlignStore } from '../solid/alignSession';
 import { useOverhangStore } from '../print/overhangAnalysis';
 import { RevolveHud } from './RevolveHud';
 import { MoveHud } from './MoveHud';
-import { PatternCircHud } from './PatternCircHud';
 import { PatternPathHud } from './PatternPathHud';
 import { FilletHud } from './FilletHud';
 import { ChamferHud } from './ChamferHud';
@@ -300,34 +298,40 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('gcad-hud-segmented-connected');
   });
 
-  it('renders PatternCircHud with folder tabs, numbered steps, icon-only Origin toggle, and connected Extent/Operation', () => {
+  it('renders built-in Circular Pattern plugin HUD with folder tabs, numbered steps, icon-only Origin toggle, and connected Extent/Operation', () => {
     const html = renderWithStoreState(
-      usePatternCircStore,
+      usePluginToolStore,
       {
         active: true,
-        type: 'bodies',
-        pick: 'axis',
-        operation: 'newBody',
-        bodyIds: ['body_1'],
-        faces: [],
-        axis: null,
-        count: '4',
-        patternType: 'full',
-        angle: '180',
-        flip: false,
-        showOriginAxes: false,
+        pluginId: 'pattern-circ',
+        editingId: null,
+        values: {
+          type: 'bodies',
+          bodies: [{ bodyId: 'body_1', origin: [0, 0, 0], normal: [0, 0, 1], x: [1, 0, 0], y: [0, 1, 0] }],
+          faces: [],
+          axis: null,
+          center: null,
+          patternType: 'full',
+          count: 4,
+          angle: '180',
+          flip: false,
+          operation: 'newBody',
+        },
+        pickMode: { kind: 'axis', inputId: 'axis' },
+        activeGizmoInputId: null,
         error: null,
       },
-      () => renderToStaticMarkup(<PatternCircHud />),
+      () => renderToStaticMarkup(<PluginHud />),
     );
     expect(html).toContain('Circular Pattern');
     expect(html).toContain('role="tablist"');
-    expect(html).toContain('Bodies (1)');
-    expect(html).toContain('Pick axis');
-    expect(html).toContain('data-step-state="done"');
-    expect(html).toContain('data-step-state="active"');
-    expect(html).toContain('aria-label="Toggle origin axes picker"');
+    expect(html).toContain('Bodies');
+    expect(html).toContain('Faces');
+    expect(html).toContain('Toggle Origin Axes');
     expect(html).toContain('Extent');
+    expect(html).toContain('Full');
+    expect(html).toContain('Angle');
+    expect(html).toContain('Symmetric');
     expect(html).toContain('Operation');
     expect(html).toContain('gcad-hud-segmented-connected');
   });

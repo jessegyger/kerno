@@ -19,6 +19,7 @@ import { BUILTIN_CYLINDER_PLUGIN_ID, BUILTIN_CYLINDER_PLUGIN_SOURCE } from './bu
 import { BUILTIN_DRAFT_PLUGIN_ID, BUILTIN_DRAFT_PLUGIN_SOURCE } from './builtins/draftPlugin';
 import { BUILTIN_MIRROR_PLUGIN_ID, BUILTIN_MIRROR_PLUGIN_SOURCE } from './builtins/mirrorPlugin';
 import { BUILTIN_PATTERN_RECT_PLUGIN_ID, BUILTIN_PATTERN_RECT_PLUGIN_SOURCE } from './builtins/patternRectPlugin';
+import { BUILTIN_PATTERN_CIRC_PLUGIN_ID, BUILTIN_PATTERN_CIRC_PLUGIN_SOURCE } from './builtins/patternCircPlugin';
 import { BUILTIN_PIPE_PLUGIN_ID, BUILTIN_PIPE_PLUGIN_SOURCE } from './builtins/pipePlugin';
 import { BUILTIN_SCALE_PLUGIN_ID, BUILTIN_SCALE_PLUGIN_SOURCE } from './builtins/scalePlugin';
 import { BUILTIN_SHELL_PLUGIN_ID, BUILTIN_SHELL_PLUGIN_SOURCE } from './builtins/shellPlugin';
@@ -254,6 +255,7 @@ const BUILTIN_PRIMITIVE_IDS = new Set([
   BUILTIN_DRAFT_PLUGIN_ID,
   BUILTIN_MIRROR_PLUGIN_ID,
   BUILTIN_PATTERN_RECT_PLUGIN_ID,
+  BUILTIN_PATTERN_CIRC_PLUGIN_ID,
   BUILTIN_PIPE_PLUGIN_ID,
   BUILTIN_SCALE_PLUGIN_ID,
   BUILTIN_SHELL_PLUGIN_ID,
@@ -271,6 +273,7 @@ function toolIdForPlugin(pluginId: string): string {
   if (pluginId === BUILTIN_SPLIT_BODY_PLUGIN_ID) return 'splitBody';
   if (pluginId === BUILTIN_MIRROR_PLUGIN_ID) return 'mirror3d';
   if (pluginId === BUILTIN_PATTERN_RECT_PLUGIN_ID) return 'patternRect3d';
+  if (pluginId === BUILTIN_PATTERN_CIRC_PLUGIN_ID) return 'patternCirc3d';
   if (BUILTIN_PRIMITIVE_IDS.has(pluginId)) return pluginId;
   return `plugin:${pluginId}`;
 }
@@ -357,6 +360,16 @@ export function defaultIconSvgForPlugin(pluginId: string): string {
   <path d="M8.9 10.2 L11.4 8.85 L13.9 10.2 L13.9 12.8 L11.4 14.15 L8.9 12.8 Z" fill="currentColor" fill-opacity="0.1" stroke="currentColor" stroke-width="1.05" stroke-linejoin="round"/>
 </svg>`;
   }
+  if (pluginId === BUILTIN_PATTERN_CIRC_PLUGIN_ID) {
+    return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+  <circle cx="8" cy="8.3" r="4.9" stroke="currentColor" stroke-width="1" stroke-dasharray="1.8 1.6" opacity="0.6"/>
+  <line x1="8" y1="6.4" x2="8" y2="10.2" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"/>
+  <circle cx="8" cy="8.3" r="0.95" fill="currentColor"/>
+  <path d="M5.85 2.4 L8 1.25 L10.15 2.4 L10.15 4.65 L8 5.8 L5.85 4.65 Z" fill="currentColor" fill-opacity="0.28" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M10.25 10.1 L12.4 8.95 L14.55 10.1 L14.55 12.35 L12.4 13.5 L10.25 12.35 Z" fill="currentColor" fill-opacity="0.1" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M1.45 10.1 L3.6 8.95 L5.75 10.1 L5.75 12.35 L3.6 13.5 L1.45 12.35 Z" fill="currentColor" fill-opacity="0.1" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/>
+</svg>`;
+  }
   return `<svg width="18" height="18" viewBox="0 0 16 16" fill="none">
   <path d="M8 2 13.5 5.1v5.8L8 14 2.5 10.9V5.1L8 2Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
   <path d="M2.5 5.1 8 8.2l5.5-3.1M8 8.2V14" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"/>
@@ -382,7 +395,8 @@ export function iconForPlugin(pluginId: string, iconSvg?: string): React.ReactEl
     pluginId === BUILTIN_SCALE_PLUGIN_ID ||
     pluginId === BUILTIN_DRAFT_PLUGIN_ID ||
     pluginId === BUILTIN_COMBINE_PLUGIN_ID ||
-    pluginId === BUILTIN_PATTERN_RECT_PLUGIN_ID
+    pluginId === BUILTIN_PATTERN_RECT_PLUGIN_ID ||
+    pluginId === BUILTIN_PATTERN_CIRC_PLUGIN_ID
   ) {
     return React.createElement('span', {
       style: { display: 'inline-flex', width: 18, height: 18, alignItems: 'center', justifyContent: 'center' },
@@ -400,6 +414,7 @@ const DEFAULT_BUILTIN_SOURCES: Record<string, string> = {
   [BUILTIN_DRAFT_PLUGIN_ID]: BUILTIN_DRAFT_PLUGIN_SOURCE,
   [BUILTIN_MIRROR_PLUGIN_ID]: BUILTIN_MIRROR_PLUGIN_SOURCE,
   [BUILTIN_PATTERN_RECT_PLUGIN_ID]: BUILTIN_PATTERN_RECT_PLUGIN_SOURCE,
+  [BUILTIN_PATTERN_CIRC_PLUGIN_ID]: BUILTIN_PATTERN_CIRC_PLUGIN_SOURCE,
   [BUILTIN_PIPE_PLUGIN_ID]: BUILTIN_PIPE_PLUGIN_SOURCE,
   [BUILTIN_SCALE_PLUGIN_ID]: BUILTIN_SCALE_PLUGIN_SOURCE,
   [BUILTIN_SHELL_PLUGIN_ID]: BUILTIN_SHELL_PLUGIN_SOURCE,
@@ -421,6 +436,7 @@ function featureTypeForPlugin(pluginId: string): string {
   if (pluginId === BUILTIN_DRAFT_PLUGIN_ID) return 'solid.draft';
   if (pluginId === BUILTIN_MIRROR_PLUGIN_ID) return 'solid.mirror';
   if (pluginId === BUILTIN_PATTERN_RECT_PLUGIN_ID) return 'solid.patternRect';
+  if (pluginId === BUILTIN_PATTERN_CIRC_PLUGIN_ID) return 'solid.patternCirc';
   if (pluginId === BUILTIN_PIPE_PLUGIN_ID) return 'solid.pipe';
   if (pluginId === BUILTIN_SCALE_PLUGIN_ID) return 'solid.scale';
   if (pluginId === BUILTIN_SHELL_PLUGIN_ID) return 'solid.shell';
@@ -439,6 +455,7 @@ function buildDefaultRecords(): StoredPluginRecord[] {
     { source: BUILTIN_DRAFT_PLUGIN_SOURCE, fileName: 'draft.plugin.js' },
     { source: BUILTIN_MIRROR_PLUGIN_SOURCE, fileName: 'mirror.plugin.js' },
     { source: BUILTIN_PATTERN_RECT_PLUGIN_SOURCE, fileName: 'pattern-rect.plugin.js' },
+    { source: BUILTIN_PATTERN_CIRC_PLUGIN_SOURCE, fileName: 'pattern-circ.plugin.js' },
     { source: BUILTIN_PIPE_PLUGIN_SOURCE, fileName: 'pipe.plugin.js' },
     { source: BUILTIN_SCALE_PLUGIN_SOURCE, fileName: 'scale.plugin.js' },
     { source: BUILTIN_SHELL_PLUGIN_SOURCE, fileName: 'shell.plugin.js' },
@@ -555,6 +572,8 @@ function syncRegisteredToolsAndWorker(records: readonly StoredPluginRecord[]): v
           ? BUILTIN_MIRROR_PLUGIN_ID
           : tid === 'patternRect3d'
             ? BUILTIN_PATTERN_RECT_PLUGIN_ID
+            : tid === 'patternCirc3d'
+              ? BUILTIN_PATTERN_CIRC_PLUGIN_ID
             : BUILTIN_PRIMITIVE_IDS.has(tid)
               ? tid
               : tid.replace(/^plugin:/, '');
