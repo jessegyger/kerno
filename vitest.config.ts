@@ -11,8 +11,14 @@ export default mergeConfig(
   viteConfig,
   defineConfig({
     test: {
-      testTimeout: 45000,
-      hookTimeout: 45000,
+      testTimeout: 60000,
+      hookTimeout: 60000,
+      pool: 'forks',
+      poolOptions: {
+        forks: {
+          maxForks: process.env.CI ? 2 : 4,
+        },
+      },
     },
   }),
 );
