@@ -74,7 +74,7 @@ describe('Plugin loader & sandbox', () => {
         }
       };
     `);
-    const probed = spy.build({}, {} as never) as unknown as Record<string, boolean>;
+    const probed = spy.build!({}, {} as never) as unknown as Record<string, boolean>;
     expect(probed.hasWindow).toBe(false);
     expect(probed.hasFetch).toBe(false);
     expect(probed.hasLocalStorage).toBe(false);

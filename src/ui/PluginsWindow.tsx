@@ -22,7 +22,15 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { defaultIconSvgForPlugin, iconForPlugin, isBuiltInModified, usePluginStore } from '../plugins/registry';
+import {
+  computePluginLineDiff,
+  defaultIconSvgForPlugin,
+  getBuiltInUpdateInfo,
+  getDefaultBuiltInSource,
+  iconForPlugin,
+  isBuiltInModified,
+  usePluginStore,
+} from '../plugins/registry';
 import { compilePluginSource } from '../plugins/loader';
 import { usePluginToolStore } from '../plugins/session';
 import {
@@ -150,6 +158,32 @@ function normalizeDroppedSvg(raw: string): string | null {
 
 const PLUGIN_CATEGORY_OPTIONS = ['Primitives', 'Solid', 'Construction', 'Sketch', 'Custom'] as const;
 
+type PluginFilterTab = 'All' | 'Custom' | 'Solid' | 'Primitives' | 'Construction' | 'Sketch';
+const PLUGIN_FILTER_TABS: readonly { id: PluginFilterTab; label: string; category: string }[] = [
+  { id: 'All', label: 'All', category: 'Plugins' },
+  { id: 'Custom', label: 'Custom', category: 'Plugins' },
+  { id: 'Solid', label: 'Solid', category: 'Solid' },
+  { id: 'Primitives', label: 'Primitives', category: 'Primitives' },
+  { id: 'Construction', label: 'Construction', category: 'Construction' },
+  { id: 'Sketch', label: 'Sketch', category: 'Sketch' },
+];
+
+function matchesPluginFilterTab(rec: StoredPluginRecord, tab: PluginFilterTab): boolean {
+  if (tab === 'All') return true;
+  if (tab === 'Custom') {
+    return (
+      !rec.builtIn ||
+      rec.category === 'Plugins' ||
+      rec.category === 'Custom' ||
+      (rec.category !== 'Solid' &&
+        rec.category !== 'Primitives' &&
+        rec.category !== 'Construction' &&
+        rec.category !== 'Sketch')
+    );
+  }
+  return rec.category === tab;
+}
+
 export function PluginsWindow() {
   const open = usePluginsWindow((s) => s.open);
   const close = usePluginsWindow((s) => s.close);
@@ -160,6 +194,7 @@ export function PluginsWindow() {
   const togglePlugin = usePluginStore((s) => s.togglePlugin);
   const removePlugin = usePluginStore((s) => s.removePlugin);
   const resetBuiltInPlugin = usePluginStore((s) => s.resetBuiltInPlugin);
+  const forkAndUpdateBuiltIn = usePluginStore((s) => s.forkAndUpdateBuiltIn);
   const duplicatePlugin = usePluginStore((s) => s.duplicatePlugin);
   const resetBuiltInPlugins = usePluginStore((s) => s.resetBuiltInPlugins);
 
@@ -169,6 +204,11 @@ export function PluginsWindow() {
   const [svgZoomOpen, setSvgZoomOpen] = useState(false);
   const [svgZoomScale, setSvgZoomScale] = useState(14);
   const [activeTab, setActiveTab] = useState<'list' | 'editor' | 'icon' | 'docs'>('list');
+  const [categoryTab, setCategoryTab] = useState<PluginFilterTab>('All');
+  const [selectedPluginId, setSelectedPluginId] = useState<string | null>(null);
+  const [hoveredPluginId, setHoveredPluginId] = useState<string | null>(null);
+  const [diffPluginId, setDiffPluginId] = useState<string | null>(null);
+  const pushedHistoryRef = useRef(false);
   const [search, setSearch] = useState('');
   const [docsSearch, setDocsSearch] = useState('');
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
@@ -183,6 +223,7 @@ export function PluginsWindow() {
     if (!open || !editingPluginId) return;
     const rec = records.find((r) => r.id === editingPluginId);
     if (rec) {
+      setSelectedPluginId(rec.id);
       setEditorRecordId(rec.id);
       setEditingFileName(rec.fileName ?? `${rec.id}.plugin.js`);
       setDraftCode(rec.source);
@@ -192,17 +233,56 @@ export function PluginsWindow() {
     usePluginsWindow.setState({ editingPluginId: null });
   }, [open, editingPluginId, records]);
 
+  // Browser Back button inside a plugin's Code / Icon / Docs subview returns to the Plugins list.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (open && activeTab !== 'list') {
+      if (!pushedHistoryRef.current) {
+        try {
+          window.history.pushState({ ...(window.history.state ?? {}), kernoPluginSubView: true }, '');
+          pushedHistoryRef.current = true;
+        } catch {
+          // ignore restricted history environments
+        }
+      }
+    } else if (!open) {
+      pushedHistoryRef.current = false;
+    }
+  }, [open, activeTab]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !open) return;
+    const onPopState = () => {
+      if (activeTab !== 'list') {
+        pushedHistoryRef.current = false;
+        setActiveTab('list');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [open, activeTab]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return records;
-    return records.filter(
-      (r) =>
+    return records.filter((r) => {
+      if (!matchesPluginFilterTab(r, categoryTab)) return false;
+      if (!q) return true;
+      return (
         r.name.toLowerCase().includes(q) ||
         r.id.toLowerCase().includes(q) ||
         r.description.toLowerCase().includes(q) ||
-        r.category.toLowerCase().includes(q),
-    );
-  }, [records, search]);
+        r.category.toLowerCase().includes(q)
+      );
+    });
+  }, [records, search, categoryTab]);
+
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<PluginFilterTab, number>();
+    for (const tab of PLUGIN_FILTER_TABS) {
+      counts.set(tab.id, records.filter((r) => matchesPluginFilterTab(r, tab.id)).length);
+    }
+    return counts;
+  }, [records]);
 
   const builtInRecords = useMemo(() => filtered.filter((r) => r.builtIn), [filtered]);
   const userRecords = useMemo(() => filtered.filter((r) => !r.builtIn), [filtered]);
@@ -363,6 +443,15 @@ export function PluginsWindow() {
     }
   };
 
+  const handleForkAndUpdate = (id: string) => {
+    setError(null);
+    const res = forkAndUpdateBuiltIn(id);
+    if (res) {
+      setDiffPluginId(null);
+      toast(`Saved "${res.forked.name}" and updated "${res.updated.name}" to v${res.updated.version}`);
+    }
+  };
+
   const handleResetBuiltIn = (id: string) => {
     const restored = resetBuiltInPlugin(id);
     if (restored) {
@@ -426,8 +515,10 @@ export function PluginsWindow() {
 
   const renderCard = (rec: StoredPluginRecord) => {
     const modified = isBuiltInModified(rec);
-    const isMutedBuiltIn = Boolean(rec.builtIn && !modified);
-    const accent = isMutedBuiltIn ? cssVar('text-muted') : categoryAccentColor(rec.category, rec.color);
+    const updateInfo = getBuiltInUpdateInfo(rec);
+    const accent = categoryAccentColor(rec.category, rec.color);
+    const isSelected = selectedPluginId === rec.id;
+    const isHovered = hoveredPluginId === rec.id;
     let liveIconSvg = rec.iconSvg;
     if (!liveIconSvg) {
       try {
@@ -439,9 +530,31 @@ export function PluginsWindow() {
     return (
       <div
         key={rec.id}
-        onDoubleClick={() => handleEditRecord(rec)}
-        title="Double-click to edit plugin"
-        style={{ ...cardStyle, cursor: 'pointer' }}
+        onClick={() => setSelectedPluginId(rec.id)}
+        onDoubleClick={() => {
+          setSelectedPluginId(rec.id);
+          handleEditRecord(rec);
+        }}
+        onMouseEnter={() => setHoveredPluginId(rec.id)}
+        onMouseLeave={() => setHoveredPluginId((cur) => (cur === rec.id ? null : cur))}
+        title="Click to select, double-click to edit plugin"
+        style={{
+          ...cardStyle,
+          cursor: 'pointer',
+          transition: 'border-color 120ms ease, background 120ms ease, box-shadow 120ms ease',
+          ...(isSelected
+            ? {
+                borderColor: `color-mix(in srgb, ${accent} 65%, transparent)`,
+                background: `color-mix(in srgb, ${accent} 12%, ${cssVar('surface-subtle')})`,
+                boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${accent} 30%, transparent)`,
+              }
+            : isHovered
+              ? {
+                  borderColor: `color-mix(in srgb, ${accent} 38%, ${cssVar('border-strong')})`,
+                  background: cssVar('hover-fill'),
+                }
+              : {}),
+        }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
@@ -486,6 +599,41 @@ export function PluginsWindow() {
             </span>
             <span style={pillStyle}>v{rec.version}</span>
             {modified ? <span style={modifiedPillStyle}>Modified</span> : null}
+            {updateInfo ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setDiffPluginId(rec.id);
+                }}
+                title={`Update available (v${updateInfo.shippedVersion}) — click to view diff, fork & update, or reset`}
+                style={{
+                  ...modifiedPillStyle,
+                  background: 'rgba(56, 189, 248, 0.16)',
+                  border: '1px solid rgba(56, 189, 248, 0.45)',
+                  color: '#38bdf8',
+                  cursor: 'pointer',
+                }}
+              >
+                Update v{updateInfo.shippedVersion}
+              </button>
+            ) : modified ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setDiffPluginId(rec.id);
+                }}
+                title="Compare your edits against the shipped built-in source"
+                style={{
+                  ...pillStyle,
+                  cursor: 'pointer',
+                  color: cssVar('text-muted'),
+                }}
+              >
+                Diff
+              </button>
+            ) : null}
           </div>
           <div
             onClick={(e) => e.stopPropagation()}
@@ -1414,24 +1562,204 @@ export function PluginsWindow() {
                 style={searchInputStyle}
               />
             </div>
+
+            <div
+              role="tablist"
+              aria-label="Plugin categories"
+              style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}
+            >
+              {PLUGIN_FILTER_TABS.map((tab) => {
+                const active = categoryTab === tab.id;
+                const tabColor = categoryAccentColor(tab.category);
+                const count = categoryCounts.get(tab.id) ?? 0;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setCategoryTab(tab.id)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      height: 24,
+                      padding: '0 8px',
+                      borderRadius: 6,
+                      fontSize: 11,
+                      fontWeight: active ? 650 : 500,
+                      cursor: 'pointer',
+                      border: active
+                        ? `1px solid color-mix(in srgb, ${tabColor} 55%, transparent)`
+                        : `1px solid ${cssVar('border')}`,
+                      background: active
+                        ? `color-mix(in srgb, ${tabColor} 16%, transparent)`
+                        : cssVar('surface-subtle'),
+                      color: active ? tabColor : cssVar('text-muted'),
+                    }}
+                  >
+                    <span>{tab.label}</span>
+                    <span
+                      style={{
+                        fontSize: 10,
+                        opacity: active ? 0.9 : 0.65,
+                        padding: '0 4px',
+                        borderRadius: 999,
+                        background: active
+                          ? `color-mix(in srgb, ${tabColor} 18%, transparent)`
+                          : 'rgba(255,255,255,0.06)',
+                      }}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
             {userRecords.length > 0 ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={sectionHeaderStyle}>INSTALLED PLUGINS ({userRecords.length})</div>
                 {userRecords.map(renderCard)}
               </div>
-            ) : (
+            ) : categoryTab === 'Custom' || categoryTab === 'All' ? (
               <div style={dropHintStyle}>
-                Drop a <code>.js</code> plugin file here, click <strong>New Plugin</strong>, or click{' '}
-                <strong>Copy AI Spec</strong> to generate one with any AI.
+                Drop a <code>.js</code> plugin file here, click <strong>New</strong>, or click{' '}
+                <strong>AI Spec</strong> to generate one with any AI.
               </div>
-            )}
+            ) : null}
 
             {builtInRecords.length > 0 ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={sectionHeaderStyle}>BUILT-IN PLUGINS ({builtInRecords.length})</div>
                 {builtInRecords.map(renderCard)}
               </div>
+            ) : userRecords.length === 0 && categoryTab !== 'Custom' && categoryTab !== 'All' ? (
+              <div style={dropHintStyle}>
+                No plugins in <strong>{categoryTab}</strong> yet.
+              </div>
             ) : null}
+
+            {diffPluginId ? (() => {
+              const target = records.find((r) => r.id === diffPluginId);
+              const shipped = getDefaultBuiltInSource(diffPluginId);
+              if (!target || !shipped) return null;
+              const diffLines = computePluginLineDiff(target.source, shipped);
+              const changedCount = diffLines.filter((l) => l.kind !== 'same').length;
+              return (
+                <div
+                  style={{
+                    position: 'fixed',
+                    inset: 0,
+                    zIndex: 100020,
+                    background: 'rgba(8, 10, 14, 0.72)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: 16,
+                  }}
+                  onClick={() => setDiffPluginId(null)}
+                >
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    style={{
+                      width: 'min(760px, 94vw)',
+                      maxHeight: '82vh',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 10,
+                      padding: 14,
+                      borderRadius: 10,
+                      border: `1px solid ${cssVar('border-strong')}`,
+                      background: cssVar('surface'),
+                      boxShadow: '0 20px 50px rgba(0,0,0,0.55)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                        <span style={{ fontSize: 13.5, fontWeight: 700, color: cssVar('text') }}>
+                          Compare Changes — {target.name}
+                        </span>
+                        <span style={{ fontSize: 11, color: cssVar('text-muted') }}>
+                          <span style={{ color: '#f87171' }}>− Red</span> = your modified copy ·{' '}
+                          <span style={{ color: '#4ade80' }}>+ Green</span> = shipped built-in ({changedCount} changed lines)
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          onClick={() => handleForkAndUpdate(target.id)}
+                          style={primaryBtnStyle}
+                          title="Keep your edit as a separate custom plugin AND update the built-in so you can test both"
+                        >
+                          <GitFork size={12} /> Fork &amp; Update
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleResetBuiltIn(target.id);
+                            setDiffPluginId(null);
+                          }}
+                          style={{ ...secondaryBtnStyle, color: '#f59e0b' }}
+                        >
+                          <RotateCcw size={12} /> Update (Reset)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDiffPluginId(null)}
+                          style={secondaryBtnStyle}
+                        >
+                          Close
+                        </button>
+                      </div>
+                    </div>
+                    <pre
+                      className="kerno-plugins-scroll"
+                      style={{
+                        flex: 1,
+                        minHeight: 180,
+                        maxHeight: '58vh',
+                        overflowY: 'auto',
+                        margin: 0,
+                        padding: 10,
+                        borderRadius: 6,
+                        border: `1px solid ${cssVar('border')}`,
+                        background: 'rgba(10, 12, 16, 0.85)',
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                        fontSize: 11,
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      {diffLines.map((line, idx) => (
+                        <div
+                          key={idx}
+                          style={{
+                            padding: '0 4px',
+                            whiteSpace: 'pre-wrap',
+                            wordBreak: 'break-word',
+                            background:
+                              line.kind === 'add'
+                                ? 'rgba(34, 197, 94, 0.14)'
+                                : line.kind === 'del'
+                                  ? 'rgba(239, 68, 68, 0.14)'
+                                  : 'transparent',
+                            color:
+                              line.kind === 'add'
+                                ? '#86efac'
+                                : line.kind === 'del'
+                                  ? '#fca5a5'
+                                  : '#9ca3af',
+                          }}
+                        >
+                          {line.kind === 'add' ? '+ ' : line.kind === 'del' ? '- ' : '  '}
+                          {line.text}
+                        </div>
+                      ))}
+                    </pre>
+                  </div>
+                </div>
+              );
+            })() : null}
           </div>
         )}
       </div>

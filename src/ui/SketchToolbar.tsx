@@ -180,6 +180,7 @@ export function SketchToolbar() {
   const resetToolbars = useToolbarStore((s) => s.resetToolbars);
 
   const [openMenu, setOpenMenu] = useState<OpenMenuState | null>(null);
+  const [hoveredPluginBadgeId, setHoveredPluginBadgeId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [hoveredItemId, setHoveredItemId] = useState<string | null>(null);
   const [hoveredCustomizeKey, setHoveredCustomizeKey] = useState<string | null>(null);
@@ -1989,6 +1990,7 @@ export function SketchToolbar() {
               { id: 'file:insert' },
               { id: 'file:fusion-library' },
               { id: 'file:assets' },
+              { id: 'appearance' },
               { id: 'file:plugins' },
               { id: 'file:print-profiles' },
               { id: 'file:print', dividerAfter: true },
@@ -2180,35 +2182,49 @@ export function SketchToolbar() {
                     <span style={{ fontSize: 10, color: cssVar('text-faint') }}>{t('chrB.tb.drag')}</span>
                   ) : tool.pluginId || tool.shortcut ? (
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flex: 'none' }}>
-                      {tool.pluginId ? (
-                        <span
-                          role="button"
-                          tabIndex={-1}
-                          title={`Plugin: ${tool.label} — click to open in Plugins editor`}
-                          aria-label={`Edit ${tool.label} plugin`}
-                          onPointerDown={(ev) => ev.stopPropagation()}
-                          onClick={(ev) => {
-                            ev.stopPropagation();
-                            ev.preventDefault();
-                            setOpenMenu(null);
-                            usePluginsWindow.getState().show(tool.pluginId!);
-                          }}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            width: 19,
-                            height: 19,
-                            borderRadius: 4,
-                            background: cssVar('section-bg'),
-                            color: cssVar('palette-plugins'),
-                            border: `1px solid ${cssVar('border')}`,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          <Puzzle size={11} strokeWidth={2} />
-                        </span>
-                      ) : null}
+                      {tool.pluginId ? (() => {
+                        const pRec = pluginRecords.find((r) => r.id === tool.pluginId);
+                        const isInHouse = Boolean(pRec?.builtIn);
+                        const badgeHot = hoveredPluginBadgeId === tool.pluginId;
+                        return (
+                          <span
+                            role="button"
+                            tabIndex={-1}
+                            title={`Plugin: ${tool.label} — click to open in Plugins editor`}
+                            aria-label={`Edit ${tool.label} plugin`}
+                            onMouseEnter={() => setHoveredPluginBadgeId(tool.pluginId!)}
+                            onMouseLeave={() => setHoveredPluginBadgeId((cur) => (cur === tool.pluginId ? null : cur))}
+                            onPointerDown={(ev) => ev.stopPropagation()}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              ev.preventDefault();
+                              setHoveredPluginBadgeId(null);
+                              setOpenMenu(null);
+                              usePluginsWindow.getState().show(tool.pluginId!);
+                            }}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              width: 19,
+                              height: 19,
+                              borderRadius: 4,
+                              background: badgeHot
+                                ? `color-mix(in srgb, ${cssVar('palette-plugins')} 22%, ${cssVar('section-bg')})`
+                                : cssVar('section-bg'),
+                              color: badgeHot || !isInHouse ? cssVar('palette-plugins') : cssVar('text-muted'),
+                              opacity: badgeHot || !isInHouse ? 1 : 0.6,
+                              border: badgeHot
+                                ? `1px solid color-mix(in srgb, ${cssVar('palette-plugins')} 65%, transparent)`
+                                : `1px solid ${cssVar('border')}`,
+                              transition: 'background 100ms ease, border-color 100ms ease, color 100ms ease, opacity 100ms ease',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Puzzle size={11} strokeWidth={2} />
+                          </span>
+                        );
+                      })() : null}
                       {tool.shortcut ? (
                         <kbd
                           style={{
@@ -2230,6 +2246,42 @@ export function SketchToolbar() {
               </div>
             );
           })}
+          {/* Manage Plugins shortcut at the bottom of the Plugins dropdown */}
+          {openMenu.menuId === 'plugins' ? (
+            <>
+              {activeGroup.tools.length > 0 ? (
+                <div style={{ height: 1, background: cssVar('divider'), margin: '4px 6px' }} />
+              ) : null}
+              <button
+                type="button"
+                role="menuitem"
+                aria-label="Open Plugins"
+                aria-pressed={pluginsOpen}
+                onMouseEnter={() => setHoveredItemId('__manage_plugins__')}
+                onMouseLeave={() => setHoveredItemId(null)}
+                onClick={() => {
+                  setOpenMenu(null);
+                  usePluginsWindow.getState().show();
+                }}
+                style={{
+                  ...menuItemBtn(pluginsOpen, hoveredItemId === '__manage_plugins__', false),
+                  cursor: 'pointer',
+                }}
+              >
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    color: cssVar('palette-plugins'),
+                    flex: 'none',
+                  }}
+                >
+                  <Puzzle size={14} strokeWidth={1.8} />
+                </span>
+                <span style={{ flex: 1, textAlign: 'left' }}>Plugins…</span>
+              </button>
+            </>
+          ) : null}
           {/* Fallback if measure/analysis tools were removed from the catalog */}
           {openMenu.menuId === 'construction' &&
           !activeGroup.tools.some((t) => t.id === 'measure') ? (

@@ -2155,6 +2155,9 @@ registerFeatureEvaluator('plugin.feature', (adapter, doc, feature, bodies, ctx, 
     printProfile: buildPrintProfileInfo(doc, firstHostBodyId),
   };
 
+  if (typeof def.build !== 'function') {
+    throw new Error(`Plugin "${def.name}" does not define a 3D build() function.`);
+  }
   const result = def.build(evaluatedInputs, api);
   if (!result || typeof result !== 'object') {
     throw new Error(`Plugin "${def.name}" build() must return a shape from api.*`);

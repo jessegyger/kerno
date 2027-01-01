@@ -12,6 +12,7 @@ import { useKernelStore } from '../kernel/client';
 import { geometryOwnedBy, registerSketchTool, unregisterSketchTool } from '../sketch/registry';
 import { compilePluginSource } from './loader';
 import { pluginGesture } from './pluginGesture';
+import { BUILTIN_BOLT_CIRCLE_PLUGIN_ID, BUILTIN_BOLT_CIRCLE_PLUGIN_SOURCE } from './builtins/boltCirclePlugin';
 import { BUILTIN_BOX_PLUGIN_ID, BUILTIN_BOX_PLUGIN_SOURCE } from './builtins/boxPlugin';
 import { BUILTIN_COIL_PLUGIN_ID, BUILTIN_COIL_PLUGIN_SOURCE } from './builtins/coilPlugin';
 import { BUILTIN_COMBINE_PLUGIN_ID, BUILTIN_COMBINE_PLUGIN_SOURCE } from './builtins/combinePlugin';
@@ -28,6 +29,7 @@ import { BUILTIN_PIPE_PLUGIN_ID, BUILTIN_PIPE_PLUGIN_SOURCE } from './builtins/p
 import { BUILTIN_QR_CODE_PLUGIN_ID, BUILTIN_QR_CODE_PLUGIN_SOURCE } from './builtins/qrCodePlugin';
 import { BUILTIN_SCALE_PLUGIN_ID, BUILTIN_SCALE_PLUGIN_SOURCE } from './builtins/scalePlugin';
 import { BUILTIN_SHELL_PLUGIN_ID, BUILTIN_SHELL_PLUGIN_SOURCE } from './builtins/shellPlugin';
+import { BUILTIN_SLOT_PLUGIN_ID, BUILTIN_SLOT_PLUGIN_SOURCE } from './builtins/slotPlugin';
 import { BUILTIN_SPLIT_BODY_PLUGIN_ID, BUILTIN_SPLIT_BODY_PLUGIN_SOURCE } from './builtins/splitBodyPlugin';
 import { BUILTIN_SPHERE_PLUGIN_ID, BUILTIN_SPHERE_PLUGIN_SOURCE } from './builtins/spherePlugin';
 import { BUILTIN_SWEEP_PLUGIN_ID, BUILTIN_SWEEP_PLUGIN_SOURCE } from './builtins/sweepPlugin';
@@ -254,6 +256,7 @@ function SplitBodyPluginIcon() {
 }
 
 const BUILTIN_PRIMITIVE_IDS = new Set([
+  BUILTIN_BOLT_CIRCLE_PLUGIN_ID,
   BUILTIN_BOX_PLUGIN_ID,
   BUILTIN_COIL_PLUGIN_ID,
   BUILTIN_COMBINE_PLUGIN_ID,
@@ -270,6 +273,7 @@ const BUILTIN_PRIMITIVE_IDS = new Set([
   BUILTIN_QR_CODE_PLUGIN_ID,
   BUILTIN_SCALE_PLUGIN_ID,
   BUILTIN_SHELL_PLUGIN_ID,
+  BUILTIN_SLOT_PLUGIN_ID,
   BUILTIN_SPLIT_BODY_PLUGIN_ID,
   BUILTIN_SPHERE_PLUGIN_ID,
   BUILTIN_SWEEP_PLUGIN_ID,
@@ -461,6 +465,7 @@ export function iconForPlugin(pluginId: string, iconSvg?: string): React.ReactEl
 }
 
 const DEFAULT_BUILTIN_SOURCES: Record<string, string> = {
+  [BUILTIN_BOLT_CIRCLE_PLUGIN_ID]: BUILTIN_BOLT_CIRCLE_PLUGIN_SOURCE,
   [BUILTIN_BOX_PLUGIN_ID]: BUILTIN_BOX_PLUGIN_SOURCE,
   [BUILTIN_COIL_PLUGIN_ID]: BUILTIN_COIL_PLUGIN_SOURCE,
   [BUILTIN_COMBINE_PLUGIN_ID]: BUILTIN_COMBINE_PLUGIN_SOURCE,
@@ -477,6 +482,7 @@ const DEFAULT_BUILTIN_SOURCES: Record<string, string> = {
   [BUILTIN_QR_CODE_PLUGIN_ID]: BUILTIN_QR_CODE_PLUGIN_SOURCE,
   [BUILTIN_SCALE_PLUGIN_ID]: BUILTIN_SCALE_PLUGIN_SOURCE,
   [BUILTIN_SHELL_PLUGIN_ID]: BUILTIN_SHELL_PLUGIN_SOURCE,
+  [BUILTIN_SLOT_PLUGIN_ID]: BUILTIN_SLOT_PLUGIN_SOURCE,
   [BUILTIN_SPLIT_BODY_PLUGIN_ID]: BUILTIN_SPLIT_BODY_PLUGIN_SOURCE,
   [BUILTIN_SPHERE_PLUGIN_ID]: BUILTIN_SPHERE_PLUGIN_SOURCE,
   [BUILTIN_SWEEP_PLUGIN_ID]: BUILTIN_SWEEP_PLUGIN_SOURCE,
@@ -486,6 +492,92 @@ const DEFAULT_BUILTIN_SOURCES: Record<string, string> = {
 export function isBuiltInModified(rec: StoredPluginRecord): boolean {
   const defSrc = DEFAULT_BUILTIN_SOURCES[rec.id];
   return Boolean(rec.builtIn && defSrc && rec.source.trim() !== defSrc.trim());
+}
+
+export interface BuiltInUpdateInfo {
+  shippedVersion: string;
+  shippedSource: string;
+}
+
+/**
+ * Returns update info when a user-modified built-in plugin has a newer (or different)
+ * shipped default available, so the UI can show a Diff + Fork & Update prompt instead
+ * of silently overwriting the user's code.
+ */
+export function getBuiltInUpdateInfo(rec: StoredPluginRecord): BuiltInUpdateInfo | null {
+  const defSrc = DEFAULT_BUILTIN_SOURCES[rec.id];
+  if (!rec.builtIn || !defSrc || !rec.userModified) return null;
+  if (rec.source.trim() === defSrc.trim()) return null;
+  try {
+    const def = compilePluginSource(defSrc);
+    const shippedVersion = def.version ?? '1.0.0';
+    // Show update badge when the shipped version moved past the user's baseVersion
+    // (or always allow inspecting diff against shipped default).
+    if (rec.baseVersion && rec.baseVersion !== shippedVersion) {
+      return { shippedVersion, shippedSource: defSrc };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function getDefaultBuiltInSource(id: string): string | null {
+  return DEFAULT_BUILTIN_SOURCES[id] ?? null;
+}
+
+export interface PluginDiffLine {
+  kind: 'same' | 'del' | 'add';
+  text: string;
+}
+
+/** Lightweight LCS line diff comparing `before` (user edit) against `after` (shipped default). */
+export function computePluginLineDiff(before: string, after: string): PluginDiffLine[] {
+  const a = before.replace(/\r\n/g, '\n').split('\n');
+  const b = after.replace(/\r\n/g, '\n').split('\n');
+  const m = a.length;
+  const n = b.length;
+  // Cap DP table for huge files by falling back to simple line comparison
+  if (m * n > 250_000) {
+    const out: PluginDiffLine[] = [];
+    const max = Math.max(m, n);
+    for (let i = 0; i < max; i += 1) {
+      if (i < m && i < n && a[i] === b[i]) out.push({ kind: 'same', text: a[i]! });
+      else {
+        if (i < m) out.push({ kind: 'del', text: a[i]! });
+        if (i < n) out.push({ kind: 'add', text: b[i]! });
+      }
+    }
+    return out;
+  }
+  const dp: Uint32Array[] = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
+  for (let i = m - 1; i >= 0; i -= 1) {
+    for (let j = n - 1; j >= 0; j -= 1) {
+      dp[i]![j] =
+        a[i] === b[j]
+          ? dp[i + 1]![j + 1]! + 1
+          : Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!);
+    }
+  }
+  const out: PluginDiffLine[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      out.push({ kind: 'same', text: a[i]! });
+      i += 1;
+      j += 1;
+    } else if (dp[i + 1]![j]! >= dp[i]![j + 1]!) {
+      out.push({ kind: 'del', text: a[i]! });
+      i += 1;
+    } else {
+      out.push({ kind: 'add', text: b[j]! });
+      j += 1;
+    }
+  }
+  while (i < m) out.push({ kind: 'del', text: a[i++]! });
+  while (j < n) out.push({ kind: 'add', text: b[j++]! });
+  return out;
 }
 
 function featureTypeForPlugin(pluginId: string): string {
@@ -513,6 +605,7 @@ function featureTypeForPlugin(pluginId: string): string {
 
 function buildDefaultRecords(): StoredPluginRecord[] {
   const specs = [
+    { source: BUILTIN_BOLT_CIRCLE_PLUGIN_SOURCE, fileName: 'bolt-circle.plugin.js' },
     { source: BUILTIN_BOX_PLUGIN_SOURCE, fileName: 'box.plugin.js' },
     { source: BUILTIN_COIL_PLUGIN_SOURCE, fileName: 'coil.plugin.js' },
     { source: BUILTIN_COMBINE_PLUGIN_SOURCE, fileName: 'combine.plugin.js' },
@@ -529,6 +622,7 @@ function buildDefaultRecords(): StoredPluginRecord[] {
     { source: BUILTIN_QR_CODE_PLUGIN_SOURCE, fileName: 'qr-code.plugin.js' },
     { source: BUILTIN_SCALE_PLUGIN_SOURCE, fileName: 'scale.plugin.js' },
     { source: BUILTIN_SHELL_PLUGIN_SOURCE, fileName: 'shell.plugin.js' },
+    { source: BUILTIN_SLOT_PLUGIN_SOURCE, fileName: 'slot.plugin.js' },
     { source: BUILTIN_SPLIT_BODY_PLUGIN_SOURCE, fileName: 'split-body.plugin.js' },
     { source: BUILTIN_SPHERE_PLUGIN_SOURCE, fileName: 'sphere.plugin.js' },
     { source: BUILTIN_SWEEP_PLUGIN_SOURCE, fileName: 'sweep.plugin.js' },
@@ -565,7 +659,9 @@ function syncRegisteredToolsAndWorker(records: readonly StoredPluginRecord[]): v
       const def = compilePluginSource(rec.source);
       compiledById.set(def.id, def);
       nextEnabledIds.add(def.id);
-      workerPayloads.push({ id: def.id, source: rec.source });
+      if (def.kind !== 'sketch') {
+        workerPayloads.push({ id: def.id, source: rec.source });
+      }
 
       const tid = toolIdForPlugin(def.id);
       registeredToolIds.add(tid);
@@ -591,9 +687,13 @@ function syncRegisteredToolsAndWorker(records: readonly StoredPluginRecord[]): v
         ...(def.color ? { customColor: def.color } : {}),
         icon: iconForPlugin(def.id, def.iconSvg),
         start: () => usePluginToolStore.getState().open(def.id),
-        featureType: featureTypeForPlugin(def.id),
-        edit: (feature) => usePluginToolStore.getState().edit(feature),
-        highlight: (feature, solids) => geometryOwnedBy(feature.id, solids),
+        ...(def.kind === 'sketch'
+          ? {}
+          : {
+              featureType: featureTypeForPlugin(def.id),
+              edit: (feature) => usePluginToolStore.getState().edit(feature),
+              highlight: (feature, solids) => geometryOwnedBy(feature.id, solids),
+            }),
         gesture: pluginGesture,
         enterOrder:
           def.id === BUILTIN_BOX_PLUGIN_ID
@@ -671,6 +771,9 @@ export interface PluginStoreState {
   togglePlugin: (id: string, enabled: boolean) => void;
   removePlugin: (id: string) => void;
   resetBuiltInPlugin: (id: string) => StoredPluginRecord | null;
+  forkAndUpdateBuiltIn: (
+    id: string,
+  ) => { forked: StoredPluginRecord; updated: StoredPluginRecord } | null;
   duplicatePlugin: (id: string) => StoredPluginRecord | null;
   resetBuiltInPlugins: () => void;
   exportCloudPlugins: () => Record<string, unknown>[];
@@ -690,9 +793,22 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     const cleaned = stored.filter((r) => !(r.id === 'sample-box' && r.builtIn));
     let merged = cleaned.map((r) => {
       const defRec = defaultById.get(r.id);
-      return defRec && r.builtIn && r.version !== defRec.version
-        ? { ...defRec, enabled: r.enabled }
-        : r;
+      if (!defRec) return r;
+      // Never silently overwrite a built-in plugin that the user explicitly edited!
+      if (r.userModified) {
+        return {
+          ...r,
+          builtIn: true,
+          baseVersion: r.baseVersion ?? r.version,
+        };
+      }
+      // Unmodified built-in: always silently adopt the latest shipped source, preserving `enabled`.
+      return {
+        ...defRec,
+        enabled: r.enabled,
+        userModified: false,
+        baseVersion: defRec.version,
+      };
     });
     for (const defRec of defaults) {
       if (!merged.some((r) => r.id === defRec.id)) {
@@ -708,6 +824,17 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     const now = new Date().toISOString();
     const prev = get().records;
     const existing = prev.find((r) => r.id === def.id);
+    const defSrc = DEFAULT_BUILTIN_SOURCES[def.id];
+    const isBuiltIn = Boolean(defSrc || existing?.builtIn);
+    const userModified = Boolean(isBuiltIn && defSrc && source.trim() !== defSrc.trim());
+    let baseVersion = existing?.baseVersion;
+    if (isBuiltIn && defSrc && !baseVersion) {
+      try {
+        baseVersion = compilePluginSource(defSrc).version ?? '1.0.0';
+      } catch {
+        baseVersion = '1.0.0';
+      }
+    }
     const record: StoredPluginRecord = {
       id: def.id,
       name: def.name,
@@ -717,7 +844,8 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
       iconSvg: def.iconSvg,
       description: def.description ?? '',
       enabled: true,
-      builtIn: existing?.builtIn ?? false,
+      builtIn: isBuiltIn,
+      ...(isBuiltIn ? { userModified, baseVersion } : {}),
       fileName: fileName ?? existing?.fileName ?? `${def.id}.plugin.js`,
       source,
       updatedAt: now,
@@ -766,9 +894,13 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
       name: def.name,
       version: def.version ?? '1.0.0',
       category: def.category ?? 'Primitives',
+      color: def.color,
+      iconSvg: def.iconSvg,
       description: def.description ?? '',
       enabled: existing?.enabled ?? true,
       builtIn: true,
+      userModified: false,
+      baseVersion: def.version ?? '1.0.0',
       fileName: `${def.id}.plugin.js`,
       source: defSrc,
       updatedAt: now,
@@ -781,6 +913,28 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     void saveStoredPlugins(next);
     useCloudStore.getState().schedulePrefsSync();
     return restored;
+  },
+
+  forkAndUpdateBuiltIn: (id) => {
+    const prev = get().records;
+    const srcRec = prev.find((r) => r.id === id);
+    const defSrc = DEFAULT_BUILTIN_SOURCES[id];
+    if (!srcRec || !defSrc) return null;
+    const existingIds = new Set(prev.map((r) => r.id));
+    let n = 1;
+    let newId = `${srcRec.id}-custom`;
+    while (existingIds.has(newId)) {
+      n += 1;
+      newId = `${srcRec.id}-custom-${n}`;
+    }
+    const newName = `${srcRec.name} (My Edit)`;
+    const forkedSource = srcRec.source
+      .replace(/(\bid\s*:\s*['"])[^'"]+(['"])/, `$1${newId}$2`)
+      .replace(/(\bname\s*:\s*['"])[^'"]+(['"])/, `$1${newName}$2`);
+    const forked = get().installFromSource(forkedSource, `${newId}.plugin.js`);
+    const updated = get().resetBuiltInPlugin(id);
+    if (!updated) return null;
+    return { forked, updated };
   },
 
   duplicatePlugin: (id) => {

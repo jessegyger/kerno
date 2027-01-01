@@ -12830,16 +12830,32 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       clearBoxCutMask();
       clearSphereCutMask();
       const plane = activePluginPlane(def, pluginToolValues, pluginToolPickMode.planeInputId);
+      const hoverScene =
+        def.kind === 'sketch' && plane && pluginHoverPoint
+          ? tryBuildFastPluginPreview(
+              def,
+              {
+                ...pluginToolValues,
+                [pluginToolPickMode.inputId]: {
+                  point: pluginHoverPoint.point,
+                  uv: pluginHoverPoint.uv,
+                },
+              },
+              document,
+            )
+          : null;
       syncPluginFastPreview(
         previewGroup,
-        plane && pluginHoverPoint
-          ? {
-              mode: 'point-dot',
-              plane,
-              point: pluginHoverPoint.point,
-              snappedOrigin: pluginHoverPoint.snappedOrigin,
-            }
-          : null,
+        hoverScene
+          ? { mode: 'primitive', scene: hoverScene }
+          : plane && pluginHoverPoint
+            ? {
+                mode: 'point-dot',
+                plane,
+                point: pluginHoverPoint.point,
+                snappedOrigin: pluginHoverPoint.snappedOrigin,
+              }
+            : null,
         helperOverlay,
       );
       pluginArrowsRef.current = syncMultiArrows(arrowGroup, []);
@@ -13119,6 +13135,29 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     const nDir = new THREE.Vector3(frame.normal[0], frame.normal[1], frame.normal[2]).normalize();
     const base = new THREE.Vector3(frame.origin[0], frame.origin[1], frame.origin[2]);
 
+    // Rotate arrow axes by the plugin's active angle gizmo (if any, excluding draft/coil)
+    // so length/width/radius arrows track rotated sketch & solid plugins while the angle
+    // dial itself remains anchored to the unrotated 0° frame.
+    let arrowXDir = xDir.clone();
+    let arrowYDir = yDir.clone();
+    if (
+      angleInput &&
+      fastScene?.primitive.kind !== 'draft-preview' &&
+      fastScene?.primitive.kind !== 'coil'
+    ) {
+      const rawAng = Number.parseFloat(
+        String(pluginToolValues[angleInput.id] ?? angleInput.default ?? '0').replace(/°$/, ''),
+      );
+      if (Number.isFinite(rawAng) && Math.abs(rawAng) > 1e-6) {
+        const rad = (rawAng * Math.PI) / 180;
+        const c = Math.cos(rad);
+        const s = Math.sin(rad);
+        arrowXDir = xDir.clone().multiplyScalar(c).addScaledVector(yDir, s).normalize();
+        arrowYDir = xDir.clone().multiplyScalar(-s).addScaledVector(yDir, c).normalize();
+      }
+    }
+    const centeredSketchArrows = def.kind === 'sketch';
+
     let extX = 0;
     let extY = 0;
     let extN = 0;
@@ -13280,7 +13319,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         return {
           id: idx,
           origin: radiusOrigin,
-          direction: xDir.clone(),
+          direction: arrowXDir.clone(),
           normal: nDir.clone(),
           travel: Math.max(Math.abs(valMm) * 0.5, 1),
           convex: false,
@@ -13302,14 +13341,24 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         };
       }
       if (inp.gizmo === 'x') {
+        if (centeredSketchArrows) {
+          return {
+            id: idx,
+            origin: base.clone(),
+            direction: arrowXDir.clone().multiplyScalar(sign),
+            normal: nDir.clone(),
+            travel: Math.max(Math.abs(valMm) * 0.5, 0.5),
+            convex: false,
+          };
+        }
         const origin = base
           .clone()
-          .addScaledVector(yDir, extY * 0.5)
+          .addScaledVector(arrowYDir, extY * 0.5)
           .addScaledVector(nDir, extN * 0.5);
         return {
           id: idx,
           origin,
-          direction: xDir.clone().multiplyScalar(sign),
+          direction: arrowXDir.clone().multiplyScalar(sign),
           normal: nDir.clone(),
           travel: absTravel,
           convex: false,
@@ -13320,20 +13369,30 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
           id: idx,
           origin: base.clone(),
           direction: nDir.clone().negate(),
-          normal: xDir.clone(),
+          normal: arrowXDir.clone(),
           travel: Math.max(Math.abs(valMm), 0.5),
           convex: false,
         };
       }
       if (inp.gizmo === 'y') {
+        if (centeredSketchArrows) {
+          return {
+            id: idx,
+            origin: base.clone(),
+            direction: arrowYDir.clone().multiplyScalar(sign),
+            normal: nDir.clone(),
+            travel: Math.max(Math.abs(valMm) * 0.5, 0.5),
+            convex: false,
+          };
+        }
         const origin = base
           .clone()
-          .addScaledVector(xDir, extX * 0.5)
+          .addScaledVector(arrowXDir, extX * 0.5)
           .addScaledVector(nDir, extN * 0.5);
         return {
           id: idx,
           origin,
-          direction: yDir.clone().multiplyScalar(sign),
+          direction: arrowYDir.clone().multiplyScalar(sign),
           normal: nDir.clone(),
           travel: absTravel,
           convex: false,

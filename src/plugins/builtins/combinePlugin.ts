@@ -14,7 +14,7 @@ export const BUILTIN_COMBINE_PLUGIN_ID = 'combine';
 export const BUILTIN_COMBINE_PLUGIN_SOURCE = `export default {
   id: 'combine',
   name: 'Combine',
-  version: '1.0.0',
+  version: '1.0.1',
   category: 'Solid',
   description: 'Joins, cuts (with optional 3D-print clearance), or intersects a target solid body with one or more tool bodies.',
   inputs: [
@@ -40,7 +40,7 @@ export const BUILTIN_COMBINE_PLUGIN_SOURCE = `export default {
     },
     {
       id: 'clearanceEnabled',
-      label: 'Cut Clearance',
+      label: 'Clearance',
       type: 'boolean',
       default: false,
       visibleWhen: { inputId: 'operation', equals: 'cut' },

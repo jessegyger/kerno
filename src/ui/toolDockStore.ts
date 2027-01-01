@@ -318,7 +318,7 @@ export function specFromRect(
   let offsetX: number;
   if (layout === 'horizontal' && Math.abs(centerX - vw / 2) <= vw * 0.18) {
     anchorX = 'center';
-    offsetX = Math.round(centerX - vw / 2);
+    offsetX = 0;
   } else if (centerX >= vw / 2) {
     anchorX = 'right';
     offsetX = Math.round(Math.max(VIEWPORT_EDGE_PAD, vw - (left + panelSize.width)));

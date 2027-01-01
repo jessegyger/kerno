@@ -21,6 +21,7 @@ import {
   HudSection,
   HudSegmented,
   HudStepBadge,
+  HudStepLabelValue,
   HudSteps,
   ToolHudShell,
   adaptiveFieldBoxStyle,
@@ -742,7 +743,12 @@ function TextHudBody({
           }}
         >
           <HudStepBadge step={1} active={solidStep1Active} done={solidTarget} />
-          <span style={hudStepTextStyle}>{solidTarget ? t('hudB.prim.face') : t('hudB.text.pickFace')}</span>
+          <HudStepLabelValue
+            label="Face"
+            value={solidTarget ? t('hudB.prim.face') : null}
+            emptyText={t('hudB.text.pickFace')}
+            isVertical={isVertical}
+          />
         </button>
         {solidTarget ? (
           <button
@@ -783,7 +789,12 @@ function TextHudBody({
           }}
         >
           <HudStepBadge step={2} active={solidStep2Active} done={hasPlacedText} />
-          <span style={hudStepTextStyle}>{solidStep2Label}</span>
+          <HudStepLabelValue
+            label="Text Box"
+            value={hasPlacedText ? solidStep2Label : null}
+            emptyText={solidStep2Label}
+            isVertical={isVertical}
+          />
         </button>
         {hasPlacedText ? (
           <button

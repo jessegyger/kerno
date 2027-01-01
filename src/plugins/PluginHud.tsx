@@ -14,6 +14,7 @@ import { profileMaterials } from '../print/printProfiles';
 import { checkBedFit, orientedSolidSpans, resolveToolPrintContext } from '../print/printToolMath';
 import { useKernelStore } from '../kernel/client';
 import { formatSketchMm } from '../sketch/snaps';
+import { useSketchStore } from '../sketch/store';
 import type { CircleMode } from '../sketch/circle';
 import { CircleModeIcon } from '../ui/LineToolHud';
 import { OriginPickerMark } from '../ui/marks';
@@ -27,6 +28,7 @@ import {
   HudSection,
   HudSegmented,
   HudStepBadge,
+  HudStepLabelValue,
   HudSteps,
   HudTabs,
   ToolHudShell,
@@ -35,7 +37,6 @@ import {
   adaptiveModeBtnStyle,
   hudStepHitStateBtnStyle,
   hudStepSegmentStateStyle,
-  hudStepTextStyle,
   useHudLayout,
   useIsPhoneHorizontal,
 } from '../ui/ToolHudShell';
@@ -86,7 +87,7 @@ function planeLabel(plane: PluginPlaneValue | null | undefined, fallback: string
   return 'Face';
 }
 
-function pluginHudCategory(def: KernoPluginDef): HudCategory {
+export function pluginHudCategory(def: KernoPluginDef): HudCategory {
   if (def.color) return 'plugins';
   if (def.category === 'Solid') return 'solid';
   if (def.category === 'Construction') return 'construction';
@@ -280,7 +281,7 @@ function QuickLineIcon({ size = 15 }: { size?: number }) {
   );
 }
 
-function PluginHudBody({
+export function PluginHudBody({
   def,
   values,
   pickMode,
@@ -402,6 +403,8 @@ function PluginHudBody({
         dx = Math.max(0, p.bbox.max[0] - p.bbox.min[0]);
         dy = Math.max(0, p.bbox.max[1] - p.bbox.min[1]);
         dz = Math.max(0, p.bbox.max[2] - p.bbox.min[2]);
+      } else if (p.kind === 'sketch-curves') {
+        return null;
       } else {
         let minX = Infinity, minY = Infinity, minZ = Infinity;
         let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
@@ -526,6 +529,8 @@ function PluginHudBody({
     }
     return true;
   };
+  const activeSketchId = useSketchStore((s) => s.sketchId);
+  const hidePlaneInActiveSketch = def.kind === 'sketch' && Boolean(activeSketchId);
   const hasExplicitSection = (i: PluginInputDef): boolean =>
     'section' in i && typeof i.section === 'string' && i.section.length > 0;
   const tabSelectInputs = def.inputs.filter(
@@ -534,6 +539,7 @@ function PluginHudBody({
   const placementInputs = def.inputs.filter(
     (i) =>
       !hasExplicitSection(i) &&
+      !(hidePlaneInActiveSketch && i.type === 'plane') &&
       (i.type === 'plane' || i.type === 'point' || i.type === 'pointPair' || i.type === 'axis' || i.type === 'path' || i.type === 'profile' || i.type === 'alignPick' || i.type === 'faces' || i.type === 'edges' || i.type === 'body' || i.type === 'bodies' || i.type === 'features') &&
       isInputVisible(i),
   );
@@ -939,7 +945,7 @@ function PluginHudBody({
                 style={hudStepHitStateBtnStyle(hudCategory, isActive, has)}
               >
                 <HudStepBadge step={inp.stepNumber ?? 2} active={isActive} done={has} />
-                <span style={hudStepTextStyle}>{axLabel}</span>
+                <HudStepLabelValue label={inp.label} value={has ? axLabel : null} isVertical={isVertical} />
               </button>
               {has ? (
                 <button
@@ -1063,7 +1069,7 @@ function PluginHudBody({
                 style={hudStepHitStateBtnStyle(hudCategory, isActive, done)}
               >
                 <HudStepBadge step={inp.stepNumber ?? 2} active={isActive} done={done} />
-                <span style={hudStepTextStyle}>{ptLabel}</span>
+                <HudStepLabelValue label={inp.label} value={done ? ptLabel : null} isVertical={isVertical} />
               </button>
               {(pp?.start || pp?.end) ? (
                 <button
@@ -1554,6 +1560,8 @@ function PluginHudBody({
                   style={{
                     display: 'flex',
                     alignItems: 'center',
+                    flexWrap: isVertical ? 'nowrap' : 'wrap',
+                    flexShrink: 0,
                     gap: 6,
                     width: isVertical ? '100%' : 'auto',
                     minWidth: 0,
@@ -1597,7 +1605,7 @@ function PluginHudBody({
         <HudPair gap={5} fullWidthInVertical>
           <div style={isVertical ? { flex: '1 1 0%', minWidth: 0 } : { display: 'contents' }}>
             {(() => {
-              const stackStepsVertically = isVertical && placementInputs.length >= 3;
+              const stackStepsVertically = isVertical;
               const stepItems = placementInputs.map((inp, idx) => {
                 const segBorder = !stackStepsVertically && idx > 0;
                 const wrapStyle: React.CSSProperties = stackStepsVertically
@@ -1641,7 +1649,7 @@ function PluginHudBody({
                         style={hudStepHitStateBtnStyle(hudCategory, isActive, has)}
                       >
                         <HudStepBadge step={idx + 1} active={isActive} done={has} />
-                        <span style={hudStepTextStyle}>{stepLabel}</span>
+                        <HudStepLabelValue label={inp.label} value={has ? stepLabel : null} isVertical={isVertical} />
                       </button>
                       {has ? (
                         <button
@@ -1691,7 +1699,7 @@ function PluginHudBody({
                         style={hudStepHitStateBtnStyle(hudCategory, isActive, has)}
                       >
                         <HudStepBadge step={idx + 1} active={isActive} done={has} />
-                        <span style={hudStepTextStyle}>{bodiesText}</span>
+                        <HudStepLabelValue label={inp.label} value={has ? bodiesText : null} isVertical={isVertical} />
                       </button>
                       {has ? (
                         <button
@@ -1736,7 +1744,7 @@ function PluginHudBody({
                         style={hudStepHitStateBtnStyle(hudCategory, isActive, has)}
                       >
                         <HudStepBadge step={idx + 1} active={isActive} done={has} />
-                        <span style={hudStepTextStyle}>{featText}</span>
+                        <HudStepLabelValue label={inp.label} value={has ? featText : null} isVertical={isVertical} />
                       </button>
                       {has ? (
                         <button
@@ -1783,7 +1791,7 @@ function PluginHudBody({
                         )}
                       >
                         <HudStepBadge step={idx + 1} active={isActive} done={has} />
-                        <span style={hudStepTextStyle}>{bodyLabel}</span>
+                        <HudStepLabelValue label={inp.label} value={has ? bodyLabel : null} isVertical={isVertical} />
                       </button>
                       {has ? (
                         <button
@@ -1836,7 +1844,7 @@ function PluginHudBody({
                         )}
                       >
                         <HudStepBadge step={idx + 1} active={isActive} done={has} />
-                        <span style={hudStepTextStyle}>{facesText}</span>
+                        <HudStepLabelValue label={inp.label} value={has ? facesText : null} isVertical={isVertical} />
                       </button>
                       {has ? (
                         <button
@@ -1876,7 +1884,7 @@ function PluginHudBody({
                         style={hudStepHitStateBtnStyle(hudCategory, isActive, has)}
                       >
                         <HudStepBadge step={idx + 1} active={isActive} done={has} />
-                        <span style={hudStepTextStyle}>{edgesText}</span>
+                        <HudStepLabelValue label={inp.label} value={has ? edgesText : null} isVertical={isVertical} />
                       </button>
                       {has ? (
                         <button
@@ -1916,7 +1924,7 @@ function PluginHudBody({
                         style={hudStepHitStateBtnStyle(hudCategory, isActive, has)}
                       >
                         <HudStepBadge step={idx + 1} active={isActive} done={has} />
-                        <span style={hudStepTextStyle}>{axText}</span>
+                        <HudStepLabelValue label={inp.label} value={has ? axText : null} isVertical={isVertical} />
                       </button>
                       {has ? (
                         <button
@@ -1972,7 +1980,7 @@ function PluginHudBody({
                         style={hudStepHitStateBtnStyle(hudCategory, isActive, has)}
                       >
                         <HudStepBadge step={idx + 1} active={isActive} done={has} />
-                        <span style={hudStepTextStyle}>{profText}</span>
+                        <HudStepLabelValue label={inp.label} value={has ? profText : null} emptyText={profText} isVertical={isVertical} />
                       </button>
                       {has ? (
                         <button
@@ -2012,7 +2020,7 @@ function PluginHudBody({
                         title={inp.description || inp.label}
                       >
                         <HudStepBadge step={idx + 1} active={isActive} done={has} />
-                        <span style={hudStepTextStyle}>{labelText}</span>
+                        <HudStepLabelValue label={inp.label} value={has ? labelText : null} isVertical={isVertical} />
                       </button>
                       {has ? (
                         <button
@@ -2067,7 +2075,7 @@ function PluginHudBody({
                         style={hudStepHitStateBtnStyle(hudCategory, isActive, has)}
                       >
                         <HudStepBadge step={idx + 1} active={isActive} done={has} />
-                        <span style={hudStepTextStyle}>{pathText}</span>
+                        <HudStepLabelValue label={inp.label} value={has ? pathText : null} emptyText={pathText} isVertical={isVertical} />
                       </button>
                       {has ? (
                         <button
@@ -2112,7 +2120,7 @@ function PluginHudBody({
                       style={hudStepHitStateBtnStyle(hudCategory, isActive, has)}
                     >
                       <HudStepBadge step={idx + 1} active={isActive} done={has} />
-                      <span style={hudStepTextStyle}>{ptText}</span>
+                      <HudStepLabelValue label={inp.label} value={has ? ptText : null} isVertical={isVertical} />
                     </button>
                     {has ? (
                       <button

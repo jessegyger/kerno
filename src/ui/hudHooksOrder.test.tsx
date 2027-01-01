@@ -243,7 +243,7 @@ describe('HUD smoke renders', () => {
     expect(html).toContain('data-step-state="active"');
     expect(html).toContain('Operation');
     expect(html).toContain('gcad-hud-segmented-connected');
-    expect(html).toContain('Cut Clearance');
+    expect(html).toContain('Clearance');
     expect(html).toContain('All Faces');
     expect(html).toContain('Pick Faces');
   });

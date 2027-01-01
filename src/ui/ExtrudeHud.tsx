@@ -33,6 +33,7 @@ import {
   HudSection,
   HudSegmented,
   HudStepBadge,
+  HudStepLabelValue,
   HudSteps,
   HudTabs,
   ToolHudShell,
@@ -41,7 +42,6 @@ import {
   adaptiveModeBtnStyle,
   hudStepHitStateBtnStyle,
   hudStepSegmentStateStyle,
-  hudStepTextStyle,
   useHudLayout,
   useIsPhoneHorizontal,
 } from './ToolHudShell';
@@ -619,7 +619,12 @@ function ExtrudeHudBody({
             }
           >
             <HudStepBadge step={1} active={!selectionDone} done={selectionDone} />
-            <span style={hudStepTextStyle}>{selectionLabel}</span>
+            <HudStepLabelValue
+              label="Target"
+              value={selectionDone ? selectionLabel : null}
+              emptyText={selectionLabel}
+              isVertical={isVertical}
+            />
           </span>
         </span>
       </HudSteps>

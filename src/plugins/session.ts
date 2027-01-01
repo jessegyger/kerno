@@ -57,6 +57,7 @@ import {
   tryBuildFastPluginPreview,
 } from './fastPreview';
 import { defaultPluginInputValues } from './loader';
+import { evaluateSketchPlugin } from './sketchPluginEval';
 import type {
   KernoPluginDef,
   PluginAngleInputDef,
@@ -455,18 +456,42 @@ export function activePluginGizmoFrame(
   values: Record<string, unknown>,
 ): { origin: PluginVec3; x: PluginVec3; y: PluginVec3; normal: PluginVec3 } {
   const plane = activePluginPlane(def, values);
-  let pointVal: PluginPointValue | null = null;
+  const pointVals: PluginPointValue[] = [];
   for (const inp of def.inputs) {
     if (!isPluginInputVisible(inp, values)) continue;
     if (inp.type === 'point') {
       const pt = values[inp.id] as PluginPointValue | null | undefined;
       if (pt && Array.isArray(pt.point)) {
-        pointVal = pt;
-        break;
+        pointVals.push(pt);
       }
     }
   }
   if (plane) {
+    // When a plugin has two visible on-plane points (e.g. 2-Point Slot), center the gizmo
+    // frame at their midpoint with X aligned from p1 -> p2 and Y perpendicular on the plane.
+    if (pointVals.length >= 2) {
+      const a = pointVals[0]!.point;
+      const b = pointVals[1]!.point;
+      const mid: PluginVec3 = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5];
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const dz = b[2] - a[2];
+      const len = Math.hypot(dx, dy, dz);
+      if (len > 1e-5) {
+        const x: PluginVec3 = [dx / len, dy / len, dz / len];
+        const n = plane.normal;
+        const yRaw: PluginVec3 = [
+          n[1] * x[2] - n[2] * x[1],
+          n[2] * x[0] - n[0] * x[2],
+          n[0] * x[1] - n[1] * x[0],
+        ];
+        const yLen = Math.hypot(yRaw[0], yRaw[1], yRaw[2]) || 1;
+        const y: PluginVec3 = [yRaw[0] / yLen, yRaw[1] / yLen, yRaw[2] / yLen];
+        return { origin: mid, x, y, normal: plane.normal };
+      }
+      return { origin: mid, x: plane.x, y: plane.y, normal: plane.normal };
+    }
+    const pointVal = pointVals[0] ?? null;
     return {
       origin: pointVal ? pointVal.point : plane.origin,
       x: plane.x,
@@ -1003,6 +1028,25 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
       }
       values.sections = seeded;
       activeLoftSectionIndex = seeded.length > 0 ? seeded.length - 1 : null;
+    }
+    if (def.kind === 'sketch') {
+      const skState = useSketchStore.getState();
+      const planeInp = def.inputs.find((i) => i.type === 'plane');
+      if (planeInp && skState.sketchId && skState.plane) {
+        const frame = skState.placement
+          ? {
+              origin: [...skState.placement.origin] as PluginVec3,
+              x: [...skState.placement.x] as PluginVec3,
+              y: [...skState.placement.y] as PluginVec3,
+              normal: [...skState.placement.normal] as PluginVec3,
+            }
+          : datumSweepFrame(skState.plane);
+        values[planeInp.id] = {
+          kind: 'datum',
+          datum: skState.plane,
+          ...frame,
+        } satisfies PluginPlaneValue;
+      }
     }
     const pickMode = def.id === 'loft' ? { kind: 'profile' as const, inputId: 'sections' } : nextRequiredPickMode(def, values);
     const defaultGizmo = getPluginGizmoArrowInputs(def).find((i) => i.gizmo === 'normal' || i.gizmo === 'arrow') ?? getPluginGizmoArrowInputs(def)[0] ?? null;
@@ -3802,6 +3846,120 @@ export const usePluginToolStore = create<PluginToolState>((set, get) => ({
         set({ error: 'Select a Parting Tool or Fixed Edges.' });
         return false;
       }
+    }
+
+    // Sketch plugins (`kind: 'sketch'`) emit native editable 2D curves directly into the active (or newly created) sketch.
+    if (def.kind === 'sketch') {
+      const curves = evaluateSketchPlugin(def, state.values, doc);
+      if (!curves) {
+        set({ error: `Plugin "${def.name}" produced no sketch curves.` });
+        return false;
+      }
+      const skState = useSketchStore.getState();
+      let targetSketchId = skState.sketchId;
+      let targetPlane: 'xy' | 'xz' | 'yz' = skState.plane ?? 'xy';
+      if (!targetSketchId) {
+        const pickedPlane = activePluginPlane(def, state.values);
+        const newSketchId = mintId('feat_');
+        targetPlane =
+          pickedPlane && pickedPlane.kind === 'datum' && pickedPlane.datum
+            ? pickedPlane.datum
+            : 'xy';
+        const placement =
+          pickedPlane && pickedPlane.kind !== 'datum'
+            ? {
+                origin: pickedPlane.origin,
+                x: pickedPlane.x,
+                y: pickedPlane.y,
+                normal: pickedPlane.normal,
+              }
+            : undefined;
+        useDocumentStore.getState().dispatch({
+          type: 'sketch.create',
+          version: 1,
+          params: {
+            id: newSketchId,
+            plane: targetPlane,
+            ...(placement ? { placement } : {}),
+            ...(pickedPlane?.kind === 'face' && pickedPlane.body && pickedPlane.faceName
+              ? { host: { body: pickedPlane.body, face: pickedPlane.faceName } }
+              : {}),
+          },
+          meta: { source: 'ui', label: def.name },
+        });
+        targetSketchId = newSketchId;
+        useSketchStore.getState().openSketch(newSketchId, true);
+      }
+
+      const batchLines = curves.lines.map((ln) => {
+        const dx = ln.end[0] - ln.start[0];
+        const dy = ln.end[1] - ln.start[1];
+        const len = Math.hypot(dx, dy);
+        const angDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+        return {
+          start: ln.start,
+          length: `${Math.round(len * 1e6) / 1e6} mm`,
+          angle: `${Math.round(angDeg * 1e6) / 1e6} deg`,
+          ...(ln.construction ? { construction: true } : {}),
+        };
+      });
+      const batchCircles = curves.circles.map((c) => ({
+        center: c.center,
+        radius: `${Math.round(c.radius * 1e6) / 1e6} mm`,
+        ...(c.construction ? { construction: true } : {}),
+      }));
+      const batchArcs = curves.arcs.map((a) => ({
+        start: a.start,
+        mid: a.mid,
+        end: a.end,
+        ...(a.construction ? { construction: true } : {}),
+      }));
+      const batchSplines = curves.splines.map((s) => ({
+        points: s.points,
+        ...(s.closed ? { closed: true } : {}),
+        ...(s.construction ? { construction: true } : {}),
+      }));
+
+      useDocumentStore.getState().dispatch({
+        type: 'sketch.addCurvesBatch',
+        version: 1,
+        params: {
+          sketch: targetSketchId,
+          plane: targetPlane,
+          ...(batchLines.length > 0 ? { lines: batchLines } : {}),
+          ...(batchCircles.length > 0 ? { circles: batchCircles } : {}),
+          ...(batchArcs.length > 0 ? { arcs: batchArcs } : {}),
+          ...(batchSplines.length > 0 ? { splines: batchSplines } : {}),
+        },
+        meta: { source: 'ui', label: def.name },
+      });
+
+      clearPrimitiveHelperLines();
+      set({
+        active: false,
+        pluginId: null,
+        editingId: null,
+        editingLegacyType: null,
+        values: {},
+        pickMode: null,
+        hoverPlane: null,
+        hoverPoint: null,
+        hoverPath: null,
+        hoverBodyId: null,
+        hoverFeatureId: null,
+        hoverEdge: null,
+        hoverAlignPick: null,
+        hoveredTangentCurve: null,
+        helperLines: [],
+        showOriginPicker: false,
+        operationChosen: false,
+        activeGizmoInputId: null,
+        activeLoftSectionIndex: null,
+        error: null,
+      });
+      deactivateTool('plugin');
+      useKernelStore.getState().clearPreview();
+      return true;
     }
 
     const { stored, faceRefs, facesRefs, edgesRefs } = serializePluginValues(def, state.values);

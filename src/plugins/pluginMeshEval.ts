@@ -492,6 +492,9 @@ export function evaluatePluginFeatureToManifolds(
   };
 
   try {
+    if (typeof def.build !== 'function') {
+      return { ok: false, error: `Plugin "${def.name}" does not define a 3D build() function.` };
+    }
     const out = def.build(evaluatedInputs, api);
     if (!out || typeof out !== 'object') {
       disposeAllExcept(new Set());

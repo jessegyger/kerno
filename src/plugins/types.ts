@@ -831,9 +831,94 @@ export interface PluginBuildApi {
   readonly printProfile: PluginPrintProfileInfo | null;
 }
 
+export interface SketchPluginLine {
+  start: [number, number];
+  end: [number, number];
+  construction?: boolean;
+}
+
+export interface SketchPluginCircle {
+  center: [number, number];
+  radius: number;
+  construction?: boolean;
+}
+
+export interface SketchPluginArc {
+  start: [number, number];
+  mid: [number, number];
+  end: [number, number];
+  construction?: boolean;
+}
+
+export interface SketchPluginSpline {
+  points: [number, number][];
+  closed?: boolean;
+  construction?: boolean;
+}
+
+export interface SketchPluginCurves {
+  lines: SketchPluginLine[];
+  circles: SketchPluginCircle[];
+  arcs: SketchPluginArc[];
+  splines: SketchPluginSpline[];
+}
+
+/**
+ * Curated 2D sketch geometry builder passed into `buildSketch(inputs, api)`
+ * for `kind: 'sketch'` plugins. All coordinates are in mm on the active sketch plane.
+ */
+export interface SketchBuildApi {
+  line(a: [number, number], b: [number, number], options?: { construction?: boolean }): void;
+  circle(center: [number, number], diameter: number, options?: { construction?: boolean }): void;
+  arc(
+    center: [number, number],
+    radius: number,
+    startDeg: number,
+    endDeg: number,
+    options?: { construction?: boolean },
+  ): void;
+  arc3(
+    start: [number, number],
+    mid: [number, number],
+    end: [number, number],
+    options?: { construction?: boolean },
+  ): void;
+  rect(
+    center: [number, number],
+    width: number,
+    height: number,
+    options?: { cornerRadius?: number; angleDeg?: number; construction?: boolean },
+  ): void;
+  polygon(
+    center: [number, number],
+    radius: number,
+    sides: number,
+    options?: { inscribed?: boolean; angleDeg?: number; construction?: boolean },
+  ): void;
+  polyline(
+    points: readonly [number, number][],
+    options?: { closed?: boolean; construction?: boolean },
+  ): void;
+  spline(
+    points: readonly [number, number][],
+    options?: { closed?: boolean; construction?: boolean },
+  ): void;
+  qrMatrix(
+    text: string,
+    options?: { ecLevel?: 'L' | 'M' | 'Q' | 'H' },
+  ): { version: number; size: number; ecLevel: 'L' | 'M' | 'Q' | 'H'; modules: boolean[][] };
+  qrIslands(
+    modules: readonly (readonly boolean[])[],
+    moduleSizeMm: number,
+    options?: { originOffset?: [number, number]; cornerGapMm?: number },
+  ): Array<{ outer: [number, number][]; holes: [number, number][][] }>;
+}
+
 export interface KernoPluginDef {
   id: string;
   name: string;
+  /** `'solid'` (default) emits 3D B-Rep/mesh geometry; `'sketch'` emits editable 2D sketch curves into a sketch. */
+  kind?: 'solid' | 'sketch';
   version?: string;
   category?: string;
   description?: string;
@@ -846,10 +931,14 @@ export interface KernoPluginDef {
   /** Optional Mesh Mode (`'optional'` shows a B-Rep/Mesh toggle defaulting to B-Rep; `'default'` defaults to zero-lag Mesh mode until switched to B-Rep or exported). */
   meshMode?: 'optional' | 'default';
   inputs: readonly PluginInputDef[];
-  build: (
+  build?: (
     inputs: Record<string, unknown>,
     api: PluginBuildApi,
   ) => PluginBuildOutput | PluginShapeHandle;
+  buildSketch?: (
+    inputs: Record<string, unknown>,
+    api: SketchBuildApi,
+  ) => void;
 }
 
 export interface StoredPluginRecord {
@@ -862,6 +951,10 @@ export interface StoredPluginRecord {
   description: string;
   enabled: boolean;
   builtIn?: boolean;
+  /** True when the user explicitly saved edits over a built-in plugin (prevents silent overwrite on updates). */
+  userModified?: boolean;
+  /** Shipped built-in version that this user-modified record was originally based on. */
+  baseVersion?: string;
   fileName?: string;
   source: string;
   updatedAt: string;

@@ -38,6 +38,7 @@ import {
   HudSection,
   HudSegmented,
   HudStepBadge,
+  HudStepLabelValue,
   HudSteps,
   ToolHudShell,
   adaptiveFieldBoxStyle,
@@ -45,7 +46,6 @@ import {
   adaptiveModeBtnStyle,
   hudStepHitStateBtnStyle,
   hudStepSegmentStateStyle,
-  hudStepTextStyle,
   useHudLayout,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
@@ -674,7 +674,12 @@ function HoleHudBody({
                 }
               >
                 <HudStepBadge step={1} active={!placed} done={placed} />
-                <span style={hudStepTextStyle}>{statusText}</span>
+                <HudStepLabelValue
+                  label="Placement"
+                  value={placed ? statusText : null}
+                  emptyText={statusText}
+                  isVertical={layout === 'vertical'}
+                />
               </span>
             </span>
           </HudSteps>

@@ -231,6 +231,41 @@ export const PLUGIN_STARTER_TEMPLATES: readonly PluginStarterTemplate[] = [
 };
 `,
   },
+  {
+    id: 'sketch-curves',
+    label: '2D Sketch Plugin (Curves)',
+    description: 'Uses kind: "sketch" + buildSketch(inputs, api) to draw native 2D lines, arcs, circles, and splines.',
+    fileName: 'my-sketch-tool.plugin.js',
+    source: `export default {
+  id: 'my-sketch-tool',
+  name: 'Mounting Flange',
+  kind: 'sketch',
+  version: '1.0.0',
+  category: 'Sketch',
+  description: 'Draws a rounded rectangular mounting flange with corner bolt holes into a 2D sketch.',
+  inputs: [
+    { id: 'plane', label: 'Plane', type: 'plane' },
+    { id: 'center', label: 'Center', type: 'point', on: 'plane' },
+    { id: 'width', label: 'Width', type: 'length', default: '50', min: 10, gizmo: 'x' },
+    { id: 'height', label: 'Height', type: 'length', default: '34', min: 10, gizmo: 'y' },
+    { id: 'cornerR', label: 'Corner R', type: 'length', default: '6', min: 0 },
+    { id: 'holeDia', label: 'Hole Dia', type: 'length', default: '4.2', min: 0.5 },
+    { id: 'inset', label: 'Hole Inset', type: 'length', default: '6', min: 2 },
+  ],
+  buildSketch(inputs, api) {
+    const [cx, cy] = inputs.center.uv;
+    api.rect([cx, cy], inputs.width, inputs.height, { cornerRadius: inputs.cornerR });
+    const dx = Math.max(0, inputs.width * 0.5 - inputs.inset);
+    const dy = Math.max(0, inputs.height * 0.5 - inputs.inset);
+    for (const sx of [-1, 1]) {
+      for (const sy of [-1, 1]) {
+        api.circle([cx + sx * dx, cy + sy * dy], inputs.holeDia);
+      }
+    }
+  },
+};
+`,
+  },
 ];
 
 export interface PluginApiDocEntry {
@@ -729,6 +764,19 @@ export default {
   - \`api.qrMatrix(text, { ecLevel: 'L'|'M'|'Q'|'H' })\` -> \`{ version, size, ecLevel, modules: boolean[][] }\`
   - \`api.qrIslands(modules, moduleSizeMm, { originOffset, cornerGapMm })\` -> \`Array<{ outer, holes }>\` (manifold-safe merged QR polygons for fast \`api.extrude\`)
   - \`api.multiBody([{ id, name, shape, color }...])\` -> emits multiple pre-colored bodies with automatic 3D-Print Appearances (pair with \`{ type: 'color', default: '#18181b' }\` inputs!)
+- **2D Sketch Plugins (\`kind: 'sketch'\`):**
+  - Set \`kind: 'sketch'\`, \`category: 'Sketch'\`, and implement \`buildSketch(inputs, api)\` instead of \`build(inputs, api)\`.
+  - Runs at 60 FPS on the active sketch plane (or auto-creates a new sketch when launched from 3D) and commits native undoable sketch curves via \`sketch.addCurvesBatch\`.
+  - \`SketchBuildApi\` methods (all coordinates in 2D sketch mm, e.g. relative to \`inputs.center.uv\`):
+    - \`api.line([x0, y0], [x1, y1], { construction? })\`
+    - \`api.circle([cx, cy], diameter, { construction? })\`
+    - \`api.arc([cx, cy], radius, startDeg, endDeg, { construction? })\`
+    - \`api.arc3([x0, y0], [xm, ym], [x1, y1], { construction? })\`
+    - \`api.rect([cx, cy], width, height, { cornerRadius?, angleDeg?, construction? })\`
+    - \`api.polygon([cx, cy], diameter, sides, { inscribed?, angleDeg?, construction? })\`
+    - \`api.polyline(points2D, { closed?, construction? })\`
+    - \`api.spline(points2D, { closed?, construction? })\`
+    - \`api.qrMatrix(text, opts)\`, \`api.qrIslands(modules, moduleSizeMm, opts)\`
 - **Print Profile:**
   - \`api.printProfile\` -> \`{ printerName, nozzleMm, layerHeightMm, maxOverhangDeg, bedX, bedY, bedZ, clearanceSnugMm, clearanceStandardMm, clearanceLooseMm } | null\`
 `;

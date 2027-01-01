@@ -22,6 +22,7 @@ import { SKETCH_CURVE_WIDTH, SKETCH_HIGHLIGHT_WIDTH, sketchHighlightColor } from
 import type { TangentCurve2D } from '../sketch/circle';
 import { totalPathLength, trimPolylineByLength } from '../solid/pathPick';
 import { encodeQrMatrix, traceQrIslands } from './qrEncode';
+import { evaluateSketchPlugin, sampleSketchCurvesToWorld } from './sketchPluginEval';
 import { themeColor } from '../ui/theme';
 import {
   attachPrimitivePreviewEdges,
@@ -171,6 +172,10 @@ type FastPrimitive =
     }
   | {
       kind: 'revolve-preview';
+    }
+  | {
+      kind: 'sketch-curves';
+      polylines: Array<{ points: PluginVec3[]; construction: boolean }>;
     };
 
 export interface FastPluginPreviewScene {
@@ -190,7 +195,7 @@ export function fastPreviewOverlapsAnySolid(
 ): boolean {
   if (!scene || solids.length === 0) return false;
   const p = scene.primitive;
-  if (p.kind === 'scale-transform' || p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview' || p.kind === 'revolve-preview' || p.kind === 'align-transform') return false;
+  if (p.kind === 'scale-transform' || p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview' || p.kind === 'revolve-preview' || p.kind === 'align-transform' || p.kind === 'sketch-curves') return false;
 
   // Compute oriented box / bounding extents of the primitive
   let cx: number, cy: number, cz: number;
@@ -398,7 +403,7 @@ export function fastPreviewTouchesAnySolid(
 ): boolean {
   if (!scene || solids.length === 0) return false;
   const p = scene.primitive;
-  if (p.kind === 'scale-transform' || p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview' || p.kind === 'revolve-preview' || p.kind === 'align-transform') return false;
+  if (p.kind === 'scale-transform' || p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview' || p.kind === 'revolve-preview' || p.kind === 'align-transform' || p.kind === 'sketch-curves') return false;
   const pad = touchTol * 2;
   const expanded: FastPrimitive =
     p.kind === 'box'
@@ -507,7 +512,7 @@ function bakePrimitiveToMesh(p: FastPrimitive): { solids: THREE.BufferGeometry[]
   }
   let geo: THREE.BufferGeometry;
   const mat4 = new THREE.Matrix4();
-  if (p.kind === 'scale-transform' || p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview' || p.kind === 'revolve-preview' || p.kind === 'align-transform') throw new NeedsKernelPreviewError();
+  if (p.kind === 'scale-transform' || p.kind === 'draft-preview' || p.kind === 'pattern-rect-preview' || p.kind === 'pattern-circ-preview' || p.kind === 'pattern-path-preview' || p.kind === 'sweep-preview' || p.kind === 'revolve-preview' || p.kind === 'align-transform' || p.kind === 'sketch-curves') throw new NeedsKernelPreviewError();
   if (p.kind === 'box') {
     geo = new THREE.BoxGeometry(p.length, p.width, p.height);
     const xv = new THREE.Vector3(...p.x).normalize();
@@ -593,6 +598,24 @@ export function tryBuildFastPluginPreview(
   values: Record<string, unknown>,
   doc: DocumentModel,
 ): FastPluginPreviewScene | null {
+  if (def.kind === 'sketch') {
+    const curves = evaluateSketchPlugin(def, values, doc);
+    if (!curves) return null;
+    const planeInp = def.inputs.find((i) => i.type === 'plane');
+    const rawPlane = planeInp ? (values[planeInp.id] as PluginPlaneValue | null | undefined) : null;
+    const plane: Pick<PluginPlaneValue, 'origin' | 'x' | 'y'> =
+      rawPlane && Array.isArray(rawPlane.origin) && Array.isArray(rawPlane.x) && Array.isArray(rawPlane.y)
+        ? rawPlane
+        : { origin: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0] };
+    return {
+      primitive: {
+        kind: 'sketch-curves',
+        polylines: sampleSketchCurvesToWorld(curves, plane),
+      },
+      operation: 'new_body',
+    };
+  }
+  if (typeof def.build !== 'function') return null;
   const ctx = parameterContext(doc);
   const evalInputs: Record<string, unknown> = {};
 
@@ -809,7 +832,7 @@ export function tryBuildFastPluginPreview(
     },
     translate(shape, delta) {
       const s = unwrap(shape);
-      if (s.kind === 'scale-transform' || s.kind === 'draft-preview' || s.kind === 'pattern-rect-preview' || s.kind === 'pattern-circ-preview' || s.kind === 'pattern-path-preview' || s.kind === 'sweep-preview' || s.kind === 'revolve-preview' || s.kind === 'align-transform') throw new NeedsKernelPreviewError();
+      if (s.kind === 'scale-transform' || s.kind === 'draft-preview' || s.kind === 'pattern-rect-preview' || s.kind === 'pattern-circ-preview' || s.kind === 'pattern-path-preview' || s.kind === 'sweep-preview' || s.kind === 'revolve-preview' || s.kind === 'align-transform' || s.kind === 'sketch-curves') throw new NeedsKernelPreviewError();
       const d = asVec3(delta, [0, 0, 0]);
       if (s.kind === 'mesh' || s.kind === 'multi-mesh') {
         const m = bakePrimitiveToMesh(s);
@@ -2124,6 +2147,36 @@ export function syncPluginFastPreview(
   }
 
   const { primitive, operation } = state.scene;
+  if (primitive.kind === 'sketch-curves') {
+    const solidColor = sketchHighlightColor() || '#38bdf8';
+    const conColor = '#f59e0b';
+    for (const poly of primitive.polylines) {
+      if (poly.points.length < 2) continue;
+      const flat: number[] = [];
+      for (const pt of poly.points) flat.push(pt[0], pt[1], pt[2]);
+      const lGeo = new LineGeometry();
+      lGeo.setPositions(flat);
+      const lMat = new LineMaterial({
+        color: poly.construction ? conColor : solidColor,
+        linewidth: poly.construction ? SKETCH_CURVE_WIDTH : SKETCH_HIGHLIGHT_WIDTH,
+        dashed: poly.construction,
+        dashSize: 2.2,
+        gapSize: 1.4,
+        depthTest: false,
+        transparent: true,
+        opacity: poly.construction ? 0.8 : 0.96,
+      });
+      if (typeof window !== 'undefined') {
+        lMat.resolution.set(window.innerWidth || 1280, window.innerHeight || 720);
+      }
+      const line = new Line2(lGeo, lMat);
+      if (poly.construction) line.computeLineDistances();
+      line.renderOrder = 224;
+      line.raycast = () => null;
+      group.add(line);
+    }
+    return;
+  }
   if (primitive.kind === 'scale-transform' || primitive.kind === 'draft-preview' || primitive.kind === 'pattern-rect-preview' || primitive.kind === 'pattern-circ-preview' || primitive.kind === 'pattern-path-preview' || primitive.kind === 'sweep-preview' || primitive.kind === 'revolve-preview' || primitive.kind === 'align-transform') return;
   const isCut = operation === 'cut';
   const isIntersect = operation === 'intersect';

@@ -15,6 +15,7 @@ import {
   HudPair,
   HudSegmented,
   HudStepBadge,
+  HudStepLabelValue,
   HudSteps,
   ToolHudShell,
   adaptiveFieldBoxStyle,
@@ -22,7 +23,6 @@ import {
   adaptiveModeBtnStyle,
   hudStepHitStateBtnStyle,
   hudStepSegmentStateStyle,
-  hudStepTextStyle,
   useHudLayout,
   useIsPhoneHorizontal,
 } from './ToolHudShell';
@@ -568,7 +568,12 @@ function ConstructionPlaneHudBody({
                     }
                   >
                     <HudStepBadge step={slot} active={isActive} done={isDone} />
-                    <span style={hudStepTextStyle}>{describeMidplaneSide(slot, side, datums, t)}</span>
+                    <HudStepLabelValue
+                      label={`Plane ${slot}`}
+                      value={isDone ? describeMidplaneSide(slot, side, datums, t) : null}
+                      emptyText={describeMidplaneSide(slot, side, datums, t)}
+                      isVertical={isVertical}
+                    />
                   </button>
                   {isDone ? (
                     <button
@@ -621,7 +626,12 @@ function ConstructionPlaneHudBody({
                     }
                   >
                     <HudStepBadge step={slot} active={isActive} done={isDone} />
-                    <span style={hudStepTextStyle}>{describeTwoEdgeSlot(slot, edge, t)}</span>
+                    <HudStepLabelValue
+                      label={`Edge ${slot}`}
+                      value={isDone ? describeTwoEdgeSlot(slot, edge, t) : null}
+                      emptyText={describeTwoEdgeSlot(slot, edge, t)}
+                      isVertical={isVertical}
+                    />
                   </button>
                   {isDone ? (
                     <button
@@ -672,7 +682,12 @@ function ConstructionPlaneHudBody({
                 }
               >
                 <HudStepBadge step={slot} active={isActive} done={isDone} />
-                <span style={hudStepTextStyle}>{describePointSlot(slot, pt, t)}</span>
+                <HudStepLabelValue
+                  label={`Point ${slot}`}
+                  value={isDone ? describePointSlot(slot, pt, t) : null}
+                  emptyText={describePointSlot(slot, pt, t)}
+                  isVertical={isVertical}
+                />
               </button>
               {isDone ? (
                 <button
@@ -715,7 +730,12 @@ function ConstructionPlaneHudBody({
                 }}
               >
                 <HudStepBadge step={1} active={!ready} done={ready} />
-                <span style={hudStepTextStyle}>{singleStepLabel}</span>
+                <HudStepLabelValue
+                  label="Reference"
+                  value={ready ? singleStepLabel : null}
+                  emptyText={singleStepLabel}
+                  isVertical={isVertical}
+                />
               </button>
               {ready ? (
                 <button

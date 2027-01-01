@@ -119,15 +119,21 @@ export function validatePluginDef(raw: unknown): KernoPluginDef {
     seenIds.add(validated.id);
     return validated;
   });
-  if (typeof obj.build !== 'function') {
+  const kind: 'solid' | 'sketch' = obj.kind === 'sketch' ? 'sketch' : 'solid';
+  if (kind === 'sketch') {
+    if (typeof obj.buildSketch !== 'function' && typeof obj.build !== 'function') {
+      throw new Error('Sketch plugin must define a `buildSketch(inputs, api)` (or `build`) function.');
+    }
+  } else if (typeof obj.build !== 'function') {
     throw new Error('Plugin must define a `build(inputs, api)` function.');
   }
 
   return {
     id: obj.id.trim(),
     name: obj.name.trim(),
+    ...(kind === 'sketch' ? { kind: 'sketch' as const } : {}),
     version: typeof obj.version === 'string' && obj.version.trim() ? obj.version.trim() : '1.0.0',
-    category: typeof obj.category === 'string' && obj.category.trim() ? obj.category.trim() : 'Plugins',
+    category: typeof obj.category === 'string' && obj.category.trim() ? obj.category.trim() : kind === 'sketch' ? 'Sketch' : 'Plugins',
     description: typeof obj.description === 'string' ? obj.description.trim() : '',
     iconSvg: typeof obj.iconSvg === 'string' ? obj.iconSvg : undefined,
     color:
@@ -138,7 +144,10 @@ export function validatePluginDef(raw: unknown): KernoPluginDef {
     meshMode:
       obj.meshMode === 'optional' || obj.meshMode === 'default' ? obj.meshMode : undefined,
     inputs,
-    build: obj.build as KernoPluginDef['build'],
+    ...(typeof obj.build === 'function' ? { build: obj.build as KernoPluginDef['build'] } : {}),
+    ...(typeof obj.buildSketch === 'function'
+      ? { buildSketch: obj.buildSketch as KernoPluginDef['buildSketch'] }
+      : {}),
   };
 }
 

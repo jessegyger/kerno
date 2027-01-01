@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Puzzle } from 'lucide-react';
 import { sketchTools, toolFamily, type ToolFamily } from '../sketch/registry';
+import { usePluginStore } from '../plugins/registry';
 import { useSketchStore } from '../sketch/store';
 import { ConstraintsMark, PrimitivesMark, SketchMark, SolidMark } from './marks';
 import { paletteActions } from './paletteActions';
+import { usePluginsWindow } from './pluginsWindowStore';
 import { cssVar } from './theme';
 import { useToolbarStore } from './toolbarStore';
 import { effectiveToolShortcut } from './keybindings';
@@ -118,7 +120,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
   const t = useT();
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [hoveredPluginBadgeId, setHoveredPluginBadgeId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const pluginRecords = usePluginStore((s) => s.records);
   const mode = useSketchStore((s) => s.mode);
   const inSketch = mode === 'sketch' || mode === 'draw' || mode === 'pick-plane' || mode === 'pick-sketch';
 
@@ -312,21 +316,49 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
                       {tool.shortcut}
                     </span>
                   ) : null}
-                  {tool.pluginId ? (
-                    <span
-                      title="Built with Kerno Plugin"
-                      aria-label="Plugin"
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        color: cssVar('palette-plugins'),
-                        opacity: 0.85,
-                      }}
-                    >
-                      <Puzzle size={11} strokeWidth={2} />
-                    </span>
-                  ) : null}
+                  {tool.pluginId ? (() => {
+                    const pRec = pluginRecords.find((r) => r.id === tool.pluginId);
+                    const isInHouse = Boolean(pRec?.builtIn);
+                    const badgeHot = hoveredPluginBadgeId === tool.pluginId;
+                    return (
+                      <span
+                        role="button"
+                        tabIndex={-1}
+                        title={`Plugin: ${tool.label} — click to open in Plugins editor`}
+                        aria-label={`Edit ${tool.label} plugin`}
+                        onMouseEnter={() => setHoveredPluginBadgeId(tool.pluginId!)}
+                        onMouseLeave={() => setHoveredPluginBadgeId((cur) => (cur === tool.pluginId ? null : cur))}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          e.preventDefault();
+                          setHoveredPluginBadgeId(null);
+                          onClose();
+                          usePluginsWindow.getState().show(tool.pluginId!);
+                        }}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          width: 19,
+                          height: 19,
+                          borderRadius: 4,
+                          background: badgeHot
+                            ? `color-mix(in srgb, ${cssVar('palette-plugins')} 22%, ${cssVar('section-bg')})`
+                            : cssVar('section-bg'),
+                          border: badgeHot
+                            ? `1px solid color-mix(in srgb, ${cssVar('palette-plugins')} 65%, transparent)`
+                            : `1px solid ${cssVar('border')}`,
+                          color: badgeHot || !isInHouse ? cssVar('palette-plugins') : cssVar('text-muted'),
+                          opacity: badgeHot || !isInHouse ? 1 : 0.6,
+                          transition: 'background 100ms ease, border-color 100ms ease, color 100ms ease, opacity 100ms ease',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Puzzle size={11} strokeWidth={2} />
+                      </span>
+                    );
+                  })() : null}
                   {tool.family ? <FamilyBadge family={tool.family} color={color} /> : null}
                 </span>
               </button>

@@ -1153,7 +1153,8 @@ export const pluginGesture: ToolGesture = {
       scale:
         arrowInput.gizmo === 'radius' ||
         arrowInput.gizmo === 'tube' ||
-        arrowInput.gizmo === 'path-radius'
+        arrowInput.gizmo === 'path-radius' ||
+        (def?.kind === 'sketch' && (arrowInput.gizmo === 'x' || arrowInput.gizmo === 'y'))
           ? 2
           : 1,
       scaleBaseExtent,

@@ -25,6 +25,7 @@ import {
   HudSection,
   HudSegmented,
   HudStepBadge,
+  HudStepLabelValue,
   HudSteps,
   HudTabs,
   ToolHudShell,
@@ -33,7 +34,6 @@ import {
   adaptiveModeBtnStyle,
   hudStepHitStateBtnStyle,
   hudStepSegmentStateStyle,
-  hudStepTextStyle,
   useHudLayout,
   useIsPhoneHorizontal,
 } from './ToolHudShell';
@@ -333,7 +333,12 @@ function FilletHudBody({
             }
           >
             <HudStepBadge step={1} active={totalSelected === 0} done={totalSelected > 0} />
-            <span style={hudStepTextStyle}>{selectionLabel}</span>
+            <HudStepLabelValue
+              label="Edges"
+              value={totalSelected > 0 ? selectionLabel : null}
+              emptyText={selectionLabel}
+              isVertical={isVertical}
+            />
           </span>
           {totalSelected > 0 ? (
             <button

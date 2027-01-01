@@ -33,6 +33,7 @@ import {
   HudSection,
   HudSegmented,
   HudStepBadge,
+  HudStepLabelValue,
   HudSteps,
   ToolHudShell,
   adaptiveFieldBoxStyle,
@@ -40,7 +41,6 @@ import {
   adaptiveModeBtnStyle,
   hudStepHitStateBtnStyle,
   hudStepSegmentStateStyle,
-  hudStepTextStyle,
   useHudLayout,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
@@ -502,7 +502,12 @@ function ThreadHudBody({
                 }
               >
                 <HudStepBadge step={1} active={activeFaces.length === 0} done={activeFaces.length > 0} />
-                <span style={hudStepTextStyle}>{activeFaces.length > 0 ? selectionLabel : t('hud.thread.pickCylinder')}</span>
+                <HudStepLabelValue
+                  label="Faces"
+                  value={activeFaces.length > 0 ? selectionLabel : null}
+                  emptyText={t('hud.thread.pickCylinder')}
+                  isVertical={layout === 'vertical'}
+                />
               </span>
               {activeFaces.length > 0 && (
                 <button

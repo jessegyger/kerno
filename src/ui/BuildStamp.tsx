@@ -509,7 +509,7 @@ export const BuildStamp: React.FC = () => {
           position: 'absolute',
           right: 12,
           bottom: STAMP_BOTTOM,
-          zIndex: updatePopoverOpen ? Z_MENU : 240,
+          zIndex: updatePopoverOpen ? Z_MENU : 40,
           display: 'inline-flex',
           alignItems: 'center',
           gap: 6,

@@ -11,6 +11,7 @@ import {
   HudSegmented,
   HudStatusPill,
   HudStepBadge,
+  HudStepLabelValue,
   HudSteps,
   HudTabs,
   ToolHudShell,
@@ -215,7 +216,12 @@ function MoveHudBody({
             }
           >
             <HudStepBadge step={1} active={!hasPick} done={hasPick} />
-            <span style={hudStepTextStyle}>{pickLabel}</span>
+            <HudStepLabelValue
+              label="Objects"
+              value={hasPick ? pickLabel : null}
+              emptyText={pickLabel}
+              isVertical={isVertical}
+            />
           </span>
           {hasPick && (
             <button
