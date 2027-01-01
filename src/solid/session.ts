@@ -10,7 +10,7 @@ import { documentLoops, documentLoopsForEdit, interiorPoint, loopLineKey, pointI
 import { useSketchStore } from '../sketch/store';
 import { featureIdOf, PickedFace, pickedFacesOf, regionKeysOf, useSelectionStore } from '../session/selection';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
-import { ExtrudeProfile, lastSolidBodyId } from './extrude';
+import { ExtrudeProfile, inferredProfileTargetBodyId, lastSolidBodyId } from './extrude';
 import { FACE_PULL_PREVIEW_ID } from './filletPreview';
 import { inferExtrudeOperation } from './infer';
 import { ExtrudeOperation, ExtrudeSpan } from './span';
@@ -724,7 +724,8 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
           }
           nextOutputs = nextBody ? { bodies: [nextBody] } : undefined;
         } else {
-          const prior = lastSolidBodyId({ ...doc, features: doc.features.slice(0, Math.max(0, idx)), rollbackIndex: null });
+          const priorDoc = { ...doc, features: doc.features.slice(0, Math.max(0, idx)), rollbackIndex: null };
+          const prior = inferredProfileTargetBodyId(priorDoc, profiles, state.toFace ? { body: state.toFace.bodyId } : null);
           if (prior && (!prevBody || !earlierOwned(prevBody))) {
             nextBody = prior;
             nextOutputs = { bodies: [prior] };

@@ -427,12 +427,17 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx, _
     depth: number,
     nameFaces: boolean,
     polygonOverride?: boolean | ReadonlyMap<string, ReadonlySet<number>>,
+    alignHostOverride?: ShapeHandle | null,
   ): ShapeHandle => {
     let prism: ShapeHandle | null = null;
     const alignHost =
-      !hasTaper && operation === 'join' && hostIndex >= 0 && Math.abs(startOffset) <= 1e-4
-        ? next[hostIndex].shape
-        : null;
+      alignHostOverride !== undefined
+        ? !hasTaper && Math.abs(startOffset) <= 1e-4
+          ? alignHostOverride
+          : null
+        : !hasTaper && operation === 'join' && hostIndex >= 0 && Math.abs(startOffset) <= 1e-4
+          ? next[hostIndex].shape
+          : null;
     for (const [groupKey, group] of byPlane.entries()) {
       const rawFrame = shiftedFrame(group.plane, group.placement);
       const rawRange = withTaper(prismRange(span, depth, distance2));
@@ -551,19 +556,66 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx, _
     return { kind: 'pass' as const };
   }
 
-  const prism = buildTool(distance, true);
-  if (operation === 'join' && hostIndex >= 0) {
+  let prism = buildTool(distance, true);
+  if (operation === 'join' && (hostIndex >= 0 || (next.length > 0 && feature.params.onlyBody !== true))) {
+    let effectiveHostIndex = hostIndex;
+    let effectiveTargets = explicitBodies;
+    const untargetedMultiBody = !explicitBodies && feature.params.onlyBody !== true && next.length > 1;
+    if (
+      untargetedMultiBody &&
+      (effectiveHostIndex < 0 || !adapter.touchesOrOverlaps(next[effectiveHostIndex].shape, prism))
+    ) {
+      const touching: number[] = [];
+      for (let i = 0; i < next.length; i += 1) {
+        if (i === effectiveHostIndex) continue;
+        if (adapter.touchesOrOverlaps(next[i].shape, prism)) touching.push(i);
+      }
+      if (touching.length > 0) {
+        // Prefer the sketch's host face body or toFace target body when it is among the touching bodies.
+        const preferredIds = new Set<string>();
+        const rawProfiles = Array.isArray(feature.params.profiles)
+          ? (feature.params.profiles as { sketch?: string; sketches?: string[] }[])
+          : [];
+        for (const p of rawProfiles) {
+          const skIds = p.sketches?.length ? p.sketches : p.sketch ? [p.sketch] : [];
+          for (const skId of skIds) {
+            const sk = doc.features.find((f) => f.id === skId && f.type === 'sketch');
+            const hRef = sk?.refs?.host;
+            const hBody =
+              hRef && !Array.isArray(hRef) && hRef.kind === 'topo'
+                ? hRef.body
+                : typeof (sk?.params.hostFace as { body?: unknown } | undefined)?.body === 'string'
+                  ? (sk!.params.hostFace as { body: string }).body
+                  : null;
+            if (hBody) preferredIds.add(hBody);
+          }
+        }
+        const toFaceBody =
+          typeof (feature.params.toFace as { body?: unknown } | undefined)?.body === 'string'
+            ? (feature.params.toFace as { body: string }).body
+            : null;
+        if (toFaceBody) preferredIds.add(toFaceBody);
+        const preferredIdx = touching.find((i) => preferredIds.has(next[i].bodyId));
+        effectiveHostIndex = preferredIdx ?? touching[0]!;
+        if (touching.length > 1) {
+          effectiveTargets = new Set(touching.map((i) => next[i].bodyId));
+        }
+        // Rebuild the prism aligned against the resolved host body so flush start planes match cleanly.
+        prism = buildTool(distance, true, undefined, next[effectiveHostIndex].shape);
+      }
+    }
+    if (effectiveHostIndex >= 0) {
     let fused: ShapeHandle;
     const mergedIds = new Set<string>();
-    if (explicitBodies && explicitBodies.size > 1) {
+    if (effectiveTargets && effectiveTargets.size > 1) {
       // Combine disjoint target bodies first so the extruded prism is the tool passed to
       // `fuseFlush` — offsetting or nudging the simple bridging prism bridges every target
       // body cleanly without trying to 3D-offset complex target bodies.
-      let combinedTargets = next[hostIndex].shape;
+      let combinedTargets = next[effectiveHostIndex].shape;
       const deferred: { bodyId: string; shape: ShapeHandle }[] = [];
       for (let i = 0; i < next.length; i += 1) {
-        if (i === hostIndex) continue;
-        if (!explicitBodies.has(next[i].bodyId)) continue;
+        if (i === effectiveHostIndex) continue;
+        if (!effectiveTargets.has(next[i].bodyId)) continue;
         try {
           combinedTargets = adapter.fuse(combinedTargets, next[i].shape);
           mergedIds.add(next[i].bodyId);
@@ -578,7 +630,7 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx, _
       }
     } else {
       try {
-        fused = adapter.fuseFlush(next[hostIndex].shape, prism, true);
+        fused = adapter.fuseFlush(next[effectiveHostIndex].shape, prism, true);
       } catch (joinErr) {
         const msg = joinErr instanceof Error ? joinErr.message : String(joinErr);
         if (!/runs beside a parallel hole or boss/i.test(msg)) throw joinErr;
@@ -586,7 +638,7 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx, _
         // rebuild the group in one combined 2D fuse with those indices polygonized so sibling
         // profiles keep exact smooth cylindrical arcs and shared boundaries stay clean.
         const alignHost =
-          !hasTaper && Math.abs(startOffset) <= 1e-4 ? next[hostIndex].shape : null;
+          !hasTaper && Math.abs(startOffset) <= 1e-4 ? next[effectiveHostIndex].shape : null;
         const polyMap = new Map<string, Set<number>>();
         for (const [groupKey, group] of byPlane.entries()) {
           if (group.profiles.length <= 1) {
@@ -610,7 +662,7 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx, _
             }
             const probePiece = adapter.extrudeProfiles(prepped.frame, prepped.profiles, pieceRange);
             try {
-              adapter.fuseFlush(next[hostIndex].shape, probePiece, true);
+              adapter.fuseFlush(next[effectiveHostIndex].shape, probePiece, true);
             } catch (profErr) {
               const pmsg = profErr instanceof Error ? profErr.message : String(profErr);
               if (/runs beside a parallel hole or boss/i.test(pmsg)) {
@@ -620,19 +672,24 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx, _
           }
           if (offending.size > 0) polyMap.set(groupKey, offending);
         }
-        const rebuiltPrism = buildTool(distance, true, polyMap.size > 0 ? polyMap : true);
+        const rebuiltPrism = buildTool(
+          distance,
+          true,
+          polyMap.size > 0 ? polyMap : true,
+          next[effectiveHostIndex].shape,
+        );
         try {
-          fused = adapter.fuseFlush(next[hostIndex].shape, rebuiltPrism, true);
+          fused = adapter.fuseFlush(next[effectiveHostIndex].shape, rebuiltPrism, true);
         } catch (combinedErr) {
           const cmsg = combinedErr instanceof Error ? combinedErr.message : String(combinedErr);
           if (!/runs beside a parallel hole or boss/i.test(cmsg)) throw combinedErr;
-          const allPolyPrism = buildTool(distance, true, true);
-          fused = adapter.fuseFlush(next[hostIndex].shape, allPolyPrism, true);
+          const allPolyPrism = buildTool(distance, true, true, next[effectiveHostIndex].shape);
+          fused = adapter.fuseFlush(next[effectiveHostIndex].shape, allPolyPrism, true);
         }
       }
     }
-    const hostId = next[hostIndex].bodyId;
-    next[hostIndex] = { bodyId: hostId, shape: fused, nameTable: adapter.index(fused) };
+    const hostId = next[effectiveHostIndex].bodyId;
+    next[effectiveHostIndex] = { bodyId: hostId, shape: fused, nameTable: adapter.index(fused) };
     const surviving = mergedIds.size > 0 ? next.filter((b) => !mergedIds.has(b.bodyId)) : next;
     touched.push(hostId);
     if (distance < 0 && feature.params.onlyBody !== true) {
@@ -655,8 +712,10 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx, _
       kind: 'solid',
       bodies: surviving,
       touched,
+      ...(untargetedMultiBody ? { spatialProbe: prism } : {}),
       ...(captureTools ? { toolDeltas: [{ op: 'add' as const, bodyId: hostId, shape: prism }] } : {}),
     };
+    }
   }
   const bodyId = requested || `body_${feature.id}`;
   const added = next.filter((body) => body.bodyId !== bodyId);

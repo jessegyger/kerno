@@ -17,7 +17,7 @@ import type { DocumentModel } from '../core/document/types';
  * `src/kernel/`) changes the geometry an existing design rebuilds to, without a Kernos
  * version bump, and add a `GEOMETRY_CHANGES` entry with the new epoch.
  */
-export const GEOMETRY_EPOCH = 20;
+export const GEOMETRY_EPOCH = 21;
 
 /** One release that changes the geometry some designs rebuild to. */
 export interface GeometryChange {
@@ -68,6 +68,7 @@ export const GEOMETRY_CHANGES: readonly GeometryChange[] = [
   { epoch: 18, features: ['solid.box', 'solid.cylinder', 'solid.sphere', 'solid.torus', 'solid.pipe', 'solid.coil', 'plugin.feature'], note: 'Heal sub-micron Float32 coplanar split faces cleanly via trim-and-lift' },
   { epoch: 19, features: ['solid.sweep', 'plugin.feature'], note: 'Align closed single-spline sweep paths to profile plane and simplify dense tessellated spline edges' },
   { epoch: 20, features: ['solid.loft', 'plugin.feature'], note: 'Align loft sections by full-perimeter arc-length direction to eliminate initial twist' },
+  { epoch: 21, features: ['solid.extrude', 'solid.fillet'], note: 'Join extrusions cleanly into the body they touch and fix large circular hole fillets rolling into outer rounds' },
 ];
 
 /** Installed Kernos (`@classcad/smlibwasm`) version, e.g. `0.6.79`. */

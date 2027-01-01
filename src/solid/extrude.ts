@@ -512,6 +512,83 @@ export function lastSolidBodyId(doc: DocumentModel): string | null {
   return body;
 }
 
+export function inferredProfileTargetBodyId(
+  doc: DocumentModel,
+  profiles: readonly Pick<ExtrudeProfile, 'sketch' | 'sketches'>[],
+  toFace?: { body?: string } | null,
+): string | null {
+  const limit = playheadLimit(doc);
+  const liveBodies = new Set<string>();
+  const sketchById = new Map<string, FeatureNode>();
+  for (let i = 0; i < limit; i++) {
+    const feature = doc.features[i];
+    if (!feature || feature.suppressed) continue;
+    if (feature.type === 'sketch') {
+      sketchById.set(feature.id, feature);
+      continue;
+    }
+    if (feature.type === 'solid.box') {
+      if (feature.params.corner === undefined && feature.params.plane === undefined) {
+        liveBodies.add('body_main');
+      } else if (typeof feature.params.body === 'string' && feature.params.body) {
+        liveBodies.add(feature.params.body);
+      } else if (!feature.params.operation || feature.params.operation === 'new_body') {
+        liveBodies.add(`body_${feature.id}`);
+      }
+    } else if (
+      feature.type === 'solid.cylinder' ||
+      feature.type === 'solid.sphere' ||
+      feature.type === 'solid.torus' ||
+      feature.type === 'solid.pipe' ||
+      feature.type === 'solid.coil' ||
+      feature.type === 'solid.sweep' ||
+      feature.type === 'plugin.feature'
+    ) {
+      const op =
+        feature.type === 'plugin.feature' && feature.params.values && typeof feature.params.values === 'object'
+          ? (feature.params.values as Record<string, unknown>).operation
+          : feature.params.operation;
+      if (typeof feature.params.body === 'string' && feature.params.body) {
+        liveBodies.add(feature.params.body);
+      } else if (!op || op === 'new_body') {
+        liveBodies.add(`body_${feature.id}`);
+      }
+    } else if (
+      (feature.type === 'solid.extrude' ||
+        feature.type === 'solid.revolve' ||
+        feature.type === 'solid.loft' ||
+        feature.type === 'solid.import') &&
+      typeof feature.params.body === 'string'
+    ) {
+      liveBodies.add(feature.params.body);
+    }
+    if (Array.isArray(feature.outputs?.bodies)) {
+      for (const id of feature.outputs.bodies) {
+        if (typeof id === 'string' && id) liveBodies.add(id);
+      }
+    }
+  }
+  for (const profile of profiles) {
+    const sketchIds = profile.sketches?.length ? profile.sketches : [profile.sketch];
+    for (const skId of sketchIds) {
+      const sk = sketchById.get(skId);
+      if (!sk) continue;
+      const hostRef = sk.refs?.host;
+      const hostBody =
+        hostRef && !Array.isArray(hostRef) && hostRef.kind === 'topo'
+          ? hostRef.body
+          : typeof (sk.params.hostFace as { body?: unknown } | undefined)?.body === 'string'
+            ? ((sk.params.hostFace as { body: string }).body)
+            : null;
+      if (hostBody && liveBodies.has(hostBody)) return hostBody;
+    }
+  }
+  if (typeof toFace?.body === 'string' && toFace.body && liveBodies.has(toFace.body)) {
+    return toFace.body;
+  }
+  return lastSolidBodyId(doc);
+}
+
 function withBody(doc: DocumentModel, id: string): Record<string, BodyMeta> {
   if (doc.bodies[id]) return doc.bodies;
   return {
@@ -537,7 +614,8 @@ globalCommandRegistry.register({
     if (faceList.length === 0) loopsForProfiles(doc, profiles);
     const operation = params.operation as ExtrudeOperation;
     const span = params.span as ExtrudeSpan;
-    const existing = lastSolidBodyId(doc);
+    const toFace = params.toFace as { body: string; face: string; at?: [number, number, number] } | undefined;
+    const existing = inferredProfileTargetBodyId(doc, profiles, toFace);
     if (faceList.length === 0 && operation === 'cut' && !existing && !params.body) throw new Error('Cut needs a body.');
     const minted = mintId('body_');
     const faceMode =
@@ -563,7 +641,6 @@ globalCommandRegistry.register({
       face: item.face,
       ...(item.at ? { at: item.at } : {}),
     }));
-    const toFace = params.toFace as { body: string; face: string; at?: [number, number, number] } | undefined;
     const toFaceRef = params.toFaceRef as TopoRef | undefined;
     const refs: FeatureNode['refs'] =
       storedFaces.length > 1 && faceRefs.length === storedFaces.length

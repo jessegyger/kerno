@@ -31,6 +31,8 @@ export interface StepDependencyPlan {
 
 export interface CachedStepReplacement {
   inputBodyId: string;
+  /** Hash of `inputBodyId` when this cached entry was built. */
+  inputHash?: string;
   /** Empty means `inputBodyId` was removed; 1+ means replaced/split in place. */
   outputs: BuiltBody[];
 }
@@ -273,7 +275,11 @@ export function analyzeFeatureDependencies(
     } else if (op === 'new') {
       mode = 'isolated';
     } else if (op === 'join') {
+      if (p.toFace && typeof p.toFace === 'object') {
+        addStringId((p.toFace as { body?: unknown }).body, bodyIds);
+      }
       if (typeof p.body === 'string' && p.body.length > 0 && liveBodySet.has(p.body)) {
+        const untargetedMultiBody = !hasExplicitBodies && p.onlyBody !== true && liveBodySet.size > 1;
         let negativeJoinCutsOthers = false;
         if (p.onlyBody !== true) {
           try {
@@ -282,7 +288,7 @@ export function analyzeFeatureDependencies(
             negativeJoinCutsOthers = true;
           }
         }
-        mode = negativeJoinCutsOthers ? 'spatial_cut' : 'isolated';
+        mode = negativeJoinCutsOthers || untargetedMultiBody ? 'spatial_cut' : 'isolated';
       } else {
         mode = 'global';
       }
@@ -447,7 +453,7 @@ export function buildCachedStepEntry(
     }
     if (!sameNext) {
       // Removed body (e.g. combine tool with keepTools=false or removeBody).
-      replacements.push({ inputBodyId: prev.bodyId, outputs: [] });
+      replacements.push({ inputBodyId: prev.bodyId, inputHash: prevBodyHashes.get(prev.bodyId), outputs: [] });
       continue;
     }
     // Modified body — collect this body plus any split-lump children (`bodyId#N`) immediately following it.
@@ -464,7 +470,7 @@ export function buildCachedStepEntry(
         break;
       }
     }
-    replacements.push({ inputBodyId: prev.bodyId, outputs });
+    replacements.push({ inputBodyId: prev.bodyId, inputHash: prevBodyHashes.get(prev.bodyId), outputs });
   }
 
   // Remaining bodies in `nextBodies` are newly appended bodies.
@@ -527,6 +533,7 @@ export function canReuseStepEntry(
   const replacedSet = new Set<string>();
   for (const rep of entry.replacements) {
     if (!liveById.has(rep.inputBodyId)) return false;
+    if (rep.inputHash && bodyHashes.get(rep.inputBodyId) !== rep.inputHash) return false;
     replacedSet.add(rep.inputBodyId);
   }
 

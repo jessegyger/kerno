@@ -2729,6 +2729,22 @@ export class SMLibKernelAdapter {
     }
   }
 
+  /**
+   * True when `shape` and `tool` overlap in volume or touch within `tol` mm (e.g. flush
+   * coplanar faces or shared edges). Fast-rejects disjoint bounding boxes before calling
+   * the exact kernel distance query.
+   */
+  public touchesOrOverlaps(shape: ShapeHandle, tool: ShapeHandle, tol = 1e-2): boolean {
+    if (!this.bboxesOverlap(shape, tool, tol)) return false;
+    try {
+      const d = asPart(shape).distanceTo(asPart(tool));
+      if (Number.isFinite(d)) return d <= tol;
+    } catch {
+      // Fall back to volume overlap check if distanceTo throws on degenerate shapes.
+    }
+    return this.overlaps(shape, tool);
+  }
+
   public anyPointInside(shape: ShapeHandle, points: readonly [number, number, number][]): boolean {
     if (points.length === 0) return false;
     try {
@@ -20883,6 +20899,8 @@ function filletWithOverlapRetry(
     }
     if (Array.isArray(radiusArg)) throw err;
     if (isCornerOrKernelFail) {
+      const convexHole = tryConvexFullCircleHoleFillet(smlib, work, selected, radius, options?.cutOp);
+      if (convexHole) return convexHole;
       const convexArc = tryConvexArcPlaneFillet(smlib, work, selected, radius, options?.cutOp);
       if (convexArc) return convexArc;
       const curvedPlane = tryConvexCurvedPlaneLoftFillet(smlib, work, selected, radius, options?.cutOp);
@@ -21727,6 +21745,9 @@ function tryConvexCurvedPlaneLoftFillet(
   const byPlaneFace = new Map<unknown, { fPlane: Face; edges: { edge: Edge; fOther: Face }[] }>();
   for (const e of selected) {
     if (e.convexity !== 'convex') return null;
+    // Closed 360° circle edges are surfaces of revolution; sorting samples along a linear
+    // span axis collapses opposite halves of the circle and carves a V-notch through the hole.
+    if (e.geomType === 'circle' && e.start.sub(e.end).length <= 1e-3) return null;
     const fs = [...e.faces()];
     if (fs.length !== 2) return null;
     const fPlane = fs.find((f) => f.isPlanar);
@@ -21884,6 +21905,119 @@ function tryConvexCurvedPlaneLoftFillet(
   if (!cur.isValid()) return null;
   const afterVol = cur.volume;
   if (!(afterVol < beforeVol - 1e-4 && afterVol > beforeVol * 0.5)) return null;
+  return cur;
+}
+
+/**
+ * Exact revolved torus-spandrel fallback for closed 360° convex circular hole edges on a planar
+ * face when native/Forge tangent cuts fail (e.g. rolling past the flat face into adjacent outer
+ * fillets). A 2–5 µm axial sink breaks SMLib's tangent-plane Boolean singularity cleanly.
+ */
+function tryConvexFullCircleHoleFillet(
+  smlib: typeof import('@classcad/smlibwasm'),
+  solid: SmlibPart,
+  selected: Edge[],
+  radius: number,
+  cutOp?: (target: SmlibPart, tool: SmlibPart) => SmlibPart,
+): SmlibPart | null {
+  if (selected.length === 0 || !(radius > 1e-4)) return null;
+  type HoleSpec = {
+    center: InstanceType<typeof smlib.Vector>;
+    ax: InstanceType<typeof smlib.Vector>;
+    rEdge: number;
+  };
+  const specs: HoleSpec[] = [];
+  for (const edge of selected) {
+    if (edge.geomType !== 'circle' || edge.convexity !== 'convex') return null;
+    if (edge.start.sub(edge.end).length > 1e-3) return null;
+    const faces = [...edge.faces()];
+    if (faces.length !== 2) return null;
+    const cylFace = faces.find((f) => f.geomType === 'cylinder');
+    const planeFace = faces.find((f) => f.isPlanar);
+    if (!cylFace || !planeFace) return null;
+
+    const p0 = edge.pointAt(0);
+    const p1 = edge.pointAt(0.25);
+    const p2 = edge.pointAt(0.5);
+    // Circumcenter of 3 points on the circle (p0 and p2 are diametrically opposite for a full circle).
+    const center = new smlib.Vector((p0.x + p2.x) * 0.5, (p0.y + p2.y) * 0.5, (p0.z + p2.z) * 0.5);
+    const rEdge = p0.sub(center).length;
+    if (!(rEdge > 1e-3)) return null;
+    if (Math.abs(p1.sub(center).length - rEdge) > 1e-2) return null;
+
+    const ax = planeFace.normalAt(p0).normalized();
+    const nCyl = cylFace.normalAt(p0).normalized();
+    // Cylinder must be perpendicular to the plane face and concave (inward normal = hole).
+    if (Math.abs(ax.dot(nCyl)) > 1e-2) return null;
+    const radOut = p0.sub(center).normalized();
+    if (radOut.dot(nCyl) > -0.98) return null;
+
+    // Guard against concave walls rising out of planeFace inside the fillet's radial reach.
+    const rReach = rEdge + radius;
+    for (const g of planeFace.edges()) {
+      if (g.convexity !== 'concave') continue;
+      for (const t of [0, 0.25, 0.5, 0.75, 1]) {
+        try {
+          const pt = g.pointAt(t);
+          const d = pt.sub(center);
+          const proj = d.sub(ax.mul(d.dot(ax)));
+          if (proj.length > rEdge + 1e-3 && proj.length < rReach - 1e-3) return null;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    specs.push({ center, ax, rEdge });
+  }
+  if (specs.length === 0) return null;
+
+  const beforeSolids = [...solid.solids()].length;
+  const k = Math.SQRT1_2;
+  let cur = solid;
+  for (const { center, ax, rEdge } of specs) {
+    const pad = Math.max(radius * 0.6, 1.0);
+    const rInner = Math.max(1e-3, rEdge - Math.min(pad, rEdge * 0.5));
+    const ref = Math.abs(ax.x) < 0.9 ? new smlib.Vector(1, 0, 0) : new smlib.Vector(0, 1, 0);
+    const u0 = ax.cross(ref).normalized();
+    const v0 = ax.cross(u0).normalized();
+    let next: SmlibPart | null = null;
+    for (const dz of [-2e-3, -5e-3]) {
+      for (const ang of [0.4, 1.1]) {
+        const radial = u0.mul(Math.cos(ang)).add(v0.mul(Math.sin(ang))).normalized();
+        const plane = new smlib.Plane(center, radial, radial.cross(ax));
+        const rOut = rEdge + radius;
+        const arcStart: [number, number] = [rEdge, -radius + dz];
+        const arcMid: [number, number] = [rEdge + radius * (1 - k), -radius * (1 - k) + dz];
+        const arcEnd: [number, number] = [rOut, dz];
+        const p1: [number, number] = [rOut, pad];
+        const p2: [number, number] = [rInner, pad];
+        const p3: [number, number] = [rInner, -radius + dz];
+        try {
+          const sk = new smlib.Profile(arcStart)
+            .arcTo(arcEnd, { through: arcMid })
+            .lineTo(p1)
+            .lineTo(p2)
+            .lineTo(p3)
+            .close();
+          const cutter = sk.on(plane).revolve(new smlib.Axis(center, ax.neg()), 360);
+          const cutRes = cutOp ? cutOp(cur, cutter) : cur.cut(cutter);
+          if (
+            cutRes.isValid() &&
+            cutRes.volume < cur.volume - 1e-2 &&
+            [...cutRes.solids()].length === beforeSolids
+          ) {
+            next = cutRes;
+            break;
+          }
+        } catch {
+          // Try next seam angle / axial sink.
+        }
+      }
+      if (next) break;
+    }
+    if (!next) return null;
+    cur = next;
+  }
   return cur;
 }
 
