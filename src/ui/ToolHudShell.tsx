@@ -484,10 +484,10 @@ export function ToolHudShell({
     vh,
   );
   const maxRect = isPanel ? maximizedPanelRect(vw, vh) : null;
-  const effectiveLayout: HudLayoutMode = galleryOverride
-    ? galleryOverride.layout
-    : forceVert
-      ? 'vertical'
+  const effectiveLayout: HudLayoutMode = forceVert
+    ? 'vertical'
+    : galleryOverride
+      ? galleryOverride.layout
       : drag
         ? drag.layout
         : resize
@@ -700,9 +700,11 @@ export function ToolHudShell({
   const numpadOpen = useTouchKeysStore((s) => s.numpadOpen);
   const accent = hudAccent(category);
   const isVertical = effectiveLayout === 'vertical';
-  const isPhoneHorizontal = galleryOverride
-    ? galleryOverride.isPhoneHorizontal
-    : !isVertical && vw < 540;
+  const isPhoneHorizontal = forceVert
+    ? false
+    : galleryOverride
+      ? galleryOverride.isPhoneHorizontal
+      : !isVertical && vw < 540;
   const hasTopHeaderBar = isPanel || isVertical || isPhoneHorizontal;
 
   // Reset wrapped-actions latch whenever the tool or available width changes
@@ -812,6 +814,8 @@ export function ToolHudShell({
       ? Math.max(150, vh - placed.top - TIMELINE_HEIGHT_PX - 10)
       : Math.max(150, vh - 56);
 
+  const galleryVertWidth = verticalWidth ?? (forceVert ? undefined : galleryOverride?.widthPx);
+
   const containerStyle: React.CSSProperties = {
     position: galleryOverride ? 'relative' : 'fixed',
     ...(galleryOverride ? {} : positionStyle),
@@ -823,24 +827,30 @@ export function ToolHudShell({
     justifyContent: 'flex-start',
     gap: isVertical ? 0 : isPhoneHorizontal ? 5 : 4,
     width: galleryOverride
-      ? isVertical || isPhoneHorizontal
-        ? galleryOverride.widthPx
-        : 'max-content'
+      ? isVertical
+        ? (galleryVertWidth ?? 'max-content')
+        : isPhoneHorizontal
+          ? galleryOverride.widthPx
+          : 'max-content'
       : explicitWidth
         ? Math.min(explicitWidth, vw - 16)
         : 'max-content',
     height: explicitHeight ? Math.min(explicitHeight, availableMaxHeight) : undefined,
     minWidth:
       galleryOverride
-        ? isVertical || isPhoneHorizontal
-          ? galleryOverride.widthPx
-          : undefined
+        ? isVertical
+          ? (galleryVertWidth ?? minWidth ?? 176)
+          : isPhoneHorizontal
+            ? galleryOverride.widthPx
+            : undefined
         : isPanel && minWidth !== undefined
           ? Math.min(minWidth, Math.max(120, vw - 16))
           : minWidth ?? (isVertical ? 176 : undefined),
     minHeight,
     maxWidth: galleryOverride
-      ? galleryOverride.widthPx
+      ? isVertical
+        ? (galleryVertWidth ?? 360)
+        : galleryOverride.widthPx
       : resize?.width
         ? 'calc(100vw - 16px)'
         : isCompactLandscape

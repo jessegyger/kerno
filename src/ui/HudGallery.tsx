@@ -44,20 +44,38 @@ import type {
   PluginPointValue,
   PluginProfileValue,
 } from '../plugins/types';
+import { useMeasureStore } from '../measure/measureSession';
+import { usePhysicsStore } from '../physics/physicsSession';
+import { useOverhangStore } from '../print/overhangAnalysis';
+import { usePrintOrientationStore } from '../print/printOrientationSession';
+import { useAssetPlaceStore } from '../sketch/assetPlaceSession';
 import type { CircleMode } from '../sketch/circle';
+import { useSketchPatternPathStore } from '../sketch/patternPathSession';
+import { useSketchStore } from '../sketch/store';
 import { useTextSession } from '../sketch/textSession';
 import { useChamferStore } from '../solid/chamferSession';
 import { useFilletStore } from '../solid/filletSession';
 import { useHoleStore } from '../solid/holeSession';
 import { useMoveStore } from '../solid/moveSession';
+import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
 import { useExtrudeStore } from '../solid/session';
 import { useThreadStore } from '../solid/threadSession';
+import { AppearanceHud } from './AppearanceHud';
+import { useAppearanceStore } from './appearanceSession';
+import { AssetPlaceHud } from './AssetPlaceHud';
 import { ChamferHud } from './ChamferHud';
 import { ConstructionPlaneHud } from './ConstructionPlaneHud';
 import { ExtrudeHud } from './ExtrudeHud';
 import { FilletHud } from './FilletHud';
 import { HoleHud } from './HoleHud';
+import { LineToolHud } from './LineToolHud';
+import { MeasureHud } from './MeasureHud';
 import { MoveHud } from './MoveHud';
+import { OverhangHud } from './OverhangHud';
+import { PhysicsHud } from './PhysicsHud';
+import { PrintOrientationHud } from './PrintOrientationHud';
+import { SectionAnalysisHud } from './SectionAnalysisHud';
+import { SketchPatternPathHud } from './SketchPatternPathHud';
 import { TextHud } from './TextHud';
 import { ThreadHud } from './ThreadHud';
 import {
@@ -114,7 +132,7 @@ interface HudMutation {
 interface NativeToolSpec {
   id: string;
   name: string;
-  category: 'Solid' | 'Sketch' | 'Construction';
+  category: 'Solid' | 'Sketch' | 'Construction' | 'Inspect';
   hudCategory: HudCategory;
   description: string;
   widthPx: number;
@@ -404,6 +422,227 @@ const NATIVE_TOOLS: NativeToolSpec[] = [
     },
     deactivate: () => useConstructionPlaneStore.setState({ active: false }),
     render: () => <ConstructionPlaneHud />,
+  },
+  {
+    id: 'native-midplane',
+    name: 'Midplane',
+    category: 'Construction',
+    hudCategory: 'construction',
+    description: 'Native Construction Midplane HUD.',
+    widthPx: 256,
+    activate: (filled) => {
+      useConstructionPlaneStore.setState({
+        active: true,
+        tool: 'midplane',
+        editingId: null,
+        returnTo: null,
+        midplane1: filled ? { kind: 'datum', id: 'dat_plane_xy' } : null,
+        midplane2: null,
+        midplanePick: filled ? 2 : 1,
+        error: null,
+      });
+    },
+    deactivate: () => useConstructionPlaneStore.setState({ active: false }),
+    render: () => <ConstructionPlaneHud />,
+  },
+  // 2D Sketch Draw & Modify HUDs (LineToolHud + SketchPatternPathHud + Text Sketch)
+  ...(
+    [
+      ['line', 'Line (2D)', 'Native 2D Sketch Line draw HUD.'],
+      ['rectangle', 'Rectangle (2D)', 'Native 2D Sketch Rectangle draw HUD.'],
+      ['circle', 'Circle (2D)', 'Native 2D Sketch Circle draw HUD (5 modes).'],
+      ['arc', 'Arc (2D)', 'Native 2D Sketch Arc draw HUD.'],
+      ['ellipse', 'Ellipse (2D)', 'Native 2D Sketch Ellipse draw HUD.'],
+      ['polygon', 'Polygon (2D)', 'Native 2D Sketch Polygon draw HUD.'],
+      ['spline', 'Spline (2D)', 'Native 2D Sketch Fit-Point Spline HUD.'],
+      ['offset', 'Offset (2D)', 'Native 2D Sketch Offset HUD.'],
+      ['mirror', 'Mirror (2D)', 'Native 2D Sketch Mirror HUD.'],
+      ['sketchFillet', 'Fillet (2D)', 'Native 2D Sketch Fillet HUD.'],
+      ['chamfer', 'Chamfer (2D)', 'Native 2D Sketch Chamfer HUD.'],
+      ['sketchMove', 'Move / Copy (2D)', 'Native 2D Sketch Move / Copy HUD.'],
+      ['patternRect', 'Rect Pattern (2D)', 'Native 2D Sketch Rectangular Pattern HUD.'],
+      ['patternCirc', 'Circ Pattern (2D)', 'Native 2D Sketch Circular Pattern HUD.'],
+    ] as const
+  ).map(
+    ([toolKey, label, desc]): NativeToolSpec => ({
+      id: `native-sketch-${toolKey}`,
+      name: label,
+      category: 'Sketch',
+      hudCategory: 'sketch',
+      description: desc,
+      widthPx: 256,
+      activate: () => {
+        useSketchStore.setState({
+          mode: 'draw',
+          tool: toolKey,
+          sketchId: 'sk_gallery_1',
+          plane: 'xy',
+        });
+      },
+      deactivate: () => useSketchStore.setState({ mode: 'idle', sketchId: null }),
+      render: () => <LineToolHud />,
+    }),
+  ),
+  {
+    id: 'native-sketch-pattern-path',
+    name: 'Path Pattern (2D)',
+    category: 'Sketch',
+    hudCategory: 'sketch',
+    description: 'Native 2D Sketch Pattern Along Path HUD.',
+    widthPx: 256,
+    activate: () => {
+      useSketchStore.setState({ mode: 'sketch', sketchId: 'sk_gallery_1', plane: 'xy' });
+      useSketchPatternPathStore.setState({ active: true });
+    },
+    deactivate: () => {
+      useSketchPatternPathStore.setState({ active: false });
+      useSketchStore.setState({ mode: 'idle', sketchId: null });
+    },
+    render: () => <SketchPatternPathHud />,
+  },
+  {
+    id: 'native-text-sketch',
+    name: 'Text (2D Sketch)',
+    category: 'Sketch',
+    hudCategory: 'sketch',
+    description: 'Native 2D Sketch Text HUD.',
+    widthPx: 256,
+    activate: () => {
+      useSketchStore.setState({ mode: 'sketch', sketchId: 'sk_gallery_1', plane: 'xy' });
+      useTextSession.setState({
+        active: true,
+        mode: 'sketch',
+        fontId: 'inter',
+        activeTextId: null,
+        liveText: null,
+        error: null,
+      });
+    },
+    deactivate: () => {
+      useTextSession.setState({ active: false });
+      useSketchStore.setState({ mode: 'idle', sketchId: null });
+    },
+    render: () => <TextHud />,
+  },
+  // Inspect, Print & Utility HUDs
+  {
+    id: 'native-section-analysis',
+    name: 'Section Analysis',
+    category: 'Inspect',
+    hudCategory: 'analysis',
+    description: 'Native live 3D Section Analysis HUD.',
+    widthPx: 256,
+    activate: (filled) => {
+      useSectionAnalysisStore.setState({
+        active: true,
+        editingId: null,
+        origin: [0, 0, 0],
+        normal: [0, 0, 1],
+        offset: filled ? '10' : '0',
+        offsetTyped: filled,
+        flipped: false,
+        error: null,
+      });
+    },
+    deactivate: () => useSectionAnalysisStore.setState({ active: false }),
+    render: () => <SectionAnalysisHud />,
+  },
+  {
+    id: 'native-measure',
+    name: 'Measure',
+    category: 'Inspect',
+    hudCategory: 'analysis',
+    description: 'Native 3D Measure HUD.',
+    widthPx: 256,
+    activate: () => {
+      useMeasureStore.setState({
+        active: true,
+        selections: [],
+        result: null,
+        copiedHint: null,
+      });
+    },
+    deactivate: () => useMeasureStore.setState({ active: false }),
+    render: () => <MeasureHud />,
+  },
+  {
+    id: 'native-overhang',
+    name: 'Overhang Analysis',
+    category: 'Inspect',
+    hudCategory: 'analysis',
+    description: 'Native 3D-Print Overhang Analysis HUD.',
+    widthPx: 256,
+    activate: (filled) => {
+      useOverhangStore.setState({
+        active: true,
+        thresholdOverrideDeg: 45,
+        stats: filled
+          ? {
+              marginalAreaMm2: 12.5,
+              criticalAreaMm2: 4.2,
+              maxAngleDeg: 62,
+              effectiveThresholdDeg: 45,
+            }
+          : null,
+      });
+    },
+    deactivate: () => useOverhangStore.setState({ active: false }),
+    render: () => <OverhangHud />,
+  },
+  {
+    id: 'native-print-orientation',
+    name: 'Print Orientation',
+    category: 'Inspect',
+    hudCategory: 'analysis',
+    description: 'Native 3D-Print Orientation HUD.',
+    widthPx: 256,
+    activate: () => {
+      usePrintOrientationStore.setState({ active: true });
+    },
+    deactivate: () => usePrintOrientationStore.setState({ active: false }),
+    render: () => <PrintOrientationHud />,
+  },
+  {
+    id: 'native-appearance',
+    name: 'Appearance',
+    category: 'Inspect',
+    hudCategory: 'analysis',
+    description: 'Native 3D-Print Filament & Material Appearance panel.',
+    widthPx: 320,
+    activate: (filled) => {
+      useAppearanceStore.setState({
+        active: true,
+        activeBodyId: filled ? 'body_demo_1' : null,
+      });
+    },
+    deactivate: () => useAppearanceStore.setState({ active: false }),
+    render: () => <AppearanceHud />,
+  },
+  {
+    id: 'native-physics',
+    name: 'Physics Simulation',
+    category: 'Inspect',
+    hudCategory: 'analysis',
+    description: 'Native Rigid-Body Physics Simulation HUD.',
+    widthPx: 268,
+    activate: () => {
+      usePhysicsStore.setState({ active: true });
+    },
+    deactivate: () => usePhysicsStore.setState({ active: false }),
+    render: () => <PhysicsHud />,
+  },
+  {
+    id: 'native-asset-place',
+    name: 'Place Asset',
+    category: 'Inspect',
+    hudCategory: 'primitives',
+    description: 'Native 3D Asset Placement HUD.',
+    widthPx: 256,
+    activate: () => {
+      useAssetPlaceStore.setState({ active: true });
+    },
+    deactivate: () => useAssetPlaceStore.setState({ active: false }),
+    render: () => <AssetPlaceHud />,
   },
 ];
 
@@ -1082,7 +1321,7 @@ export function HudGallery() {
     window.location.href = url.toString();
   };
 
-  const categories = ['All', 'Primitives', 'Solid', 'Sketch', 'Construction', 'Custom'];
+  const categories = ['All', 'Primitives', 'Solid', 'Sketch', 'Construction', 'Inspect', 'Custom'];
 
   const desktopOverride: HudGalleryOverride = {
     layout: 'vertical',

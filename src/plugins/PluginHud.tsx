@@ -887,7 +887,11 @@ export function PluginHudBody({
                   value={safeNum}
                   aria-label={inp.label}
                   onChange={(e) => setValue(inp.id, Number(e.target.value))}
-                  style={{ flex: 1, accentColor: hudAccent(hudCategory), cursor: 'pointer' }}
+                  style={{
+                    ...(isVertical ? { flex: 1 } : { width: 110, maxWidth: 130 }),
+                    accentColor: hudAccent(hudCategory),
+                    cursor: 'pointer',
+                  }}
                 />
                 <span
                   style={{
