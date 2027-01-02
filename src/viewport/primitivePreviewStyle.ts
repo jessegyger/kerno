@@ -77,14 +77,20 @@ export function attachPrimitivePreviewEdges(
   geom: THREE.BufferGeometry,
   thresholdAngle = 25,
 ): void {
-  const edgeGeom = new THREE.EdgesGeometry(geom, thresholdAngle);
-  const posAttr = edgeGeom.getAttribute('position');
-  if (!posAttr || posAttr.count < 2) {
+  let positions: number[];
+  const custom = geom.userData?.customEdgePositions;
+  if (Array.isArray(custom) && custom.length >= 6) {
+    positions = custom;
+  } else {
+    const edgeGeom = new THREE.EdgesGeometry(geom, thresholdAngle);
+    const posAttr = edgeGeom.getAttribute('position');
+    if (!posAttr || posAttr.count < 2) {
+      edgeGeom.dispose();
+      return;
+    }
+    positions = Array.from(posAttr.array as Float32Array);
     edgeGeom.dispose();
-    return;
   }
-  const positions = Array.from(posAttr.array as Float32Array);
-  edgeGeom.dispose();
   if (positions.length < 6) return;
 
   const lineGeo = new LineSegmentsGeometry();

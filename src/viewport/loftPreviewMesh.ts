@@ -230,14 +230,44 @@ export function buildLoftPreviewGeometry(
     };
   });
 
-  // If every section is a polygon with the exact same corner count (e.g. rectangle -> rectangle,
-  // hexagon -> hexagon), match corners 1-to-1 by edge index so corners connect cleanly to corners
-  // even when aspect ratios differ. Otherwise resample uniformly by arc length.
+  // If every section is a polygon with the exact same corner count and zero twist
+  // (e.g. rectangle -> rectangle, hexagon -> hexagon), match corners 1-to-1 by edge index
+  // so corners connect cleanly to corners even when aspect ratios differ.
+  // When any section has non-zero twist, resample uniformly by arc length and slide the
+  // seam correspondence around each FIXED profile perimeter (matching src/kernel/loft.ts —
+  // never rotating the profile geometry itself off its sketch/face!).
   const firstN = oriented[0]!.pts3D.length;
+  const anyTwist = oriented.some((s) => Math.abs(s.twistDeg) > 1e-6);
   const sameVertexCount =
+    !anyTwist &&
     firstN >= 3 &&
     firstN <= 16 &&
     oriented.every((s) => s.pts3D.length === firstN);
+
+  const bestDirShift = (
+    ring: readonly Vec3[],
+    center: Vec3,
+    targetDirs: readonly Vec3[],
+  ): number => {
+    const n = ring.length;
+    const ringDirs = ring.map((p) => {
+      const d = sub(p, center);
+      return len(d) > 1e-9 ? unit(d) : ([1, 0, 0] as Vec3);
+    });
+    let bestShift = 0;
+    let bestScore = -Infinity;
+    for (let shift = 0; shift < n; shift += 1) {
+      let score = 0;
+      for (let k = 0; k < n; k += 1) {
+        score += dot(ringDirs[(k + shift) % n]!, targetDirs[k]!);
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestShift = shift;
+      }
+    }
+    return bestShift;
+  };
 
   const alignedRings: Vec3[][] = [];
   const baseRings: Vec3[][] = [];
@@ -268,33 +298,97 @@ export function buildLoftPreviewGeometry(
       prevVerts = verts;
       const ring = sampleByCorners(verts);
       baseRings.push(ring);
-      const twistRad = (sec.twistDeg * Math.PI) / 180;
-      if (Math.abs(twistRad) > 1e-6) {
-        alignedRings.push(ring.map((p) => rotateAboutAxis(p, sec.center, sec.normal, twistRad)));
-      } else {
-        alignedRings.push(ring);
-      }
+      alignedRings.push(ring);
     }
   } else {
+    // Arc-length parameterization with merged exact corner fractions (matching src/kernel/loft.ts):
+    // guarantees every polygon corner of every section lands on an exact vertex with 0 clipping.
+    const buildArcInfo = (pts: readonly Vec3[]) => {
+      const m = pts.length;
+      const cum: number[] = [0];
+      let total = 0;
+      for (let i = 0; i < m; i += 1) {
+        total += len(sub(pts[(i + 1) % m]!, pts[i]!));
+        cum.push(total);
+      }
+      const totalSafe = total > 1e-9 ? total : 1;
+      const fracs = cum.slice(0, m).map((d) => d / totalSafe);
+      const evalAt = (uRaw: number): Vec3 => {
+        const u = ((uRaw % 1) + 1) % 1;
+        const target = u * totalSafe;
+        let lo = 0;
+        let hi = m - 1;
+        while (lo < hi) {
+          const mid = (lo + hi + 1) >> 1;
+          if (cum[mid]! <= target) lo = mid;
+          else hi = mid - 1;
+        }
+        const segLen = cum[lo + 1]! - cum[lo]!;
+        const t = segLen > 1e-12 ? (target - cum[lo]!) / segLen : 0;
+        const a = pts[lo]!;
+        const b = pts[(lo + 1) % m]!;
+        return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+      };
+      return { fracs, evalAt };
+    };
+
+    const arcInfos = oriented.map((sec) => buildArcInfo(sec.pts3D));
+    const refRing0 = resampleClosedLoop(oriented[0]!.pts3D, RING_SAMPLES);
+    const refCenter0 = oriented[0]!.center;
+    const refDirs0 = refRing0.map((p) => {
+      const d = sub(p, refCenter0);
+      return len(d) > 1e-9 ? unit(d) : ([1, 0, 0] as Vec3);
+    });
+
+    const s0Offsets: number[] = [];
     for (let i = 0; i < oriented.length; i += 1) {
       const sec = oriented[i]!;
-      let ring = resampleClosedLoop(sec.pts3D, RING_SAMPLES);
-      if (i > 0) {
-        const shift = bestRingShift(baseRings[i - 1]!, ring);
-        if (shift !== 0) {
-          ring = [...ring.slice(shift), ...ring.slice(0, shift)];
+      const uniformRing = i === 0 ? refRing0 : resampleClosedLoop(sec.pts3D, RING_SAMPLES);
+      const twistRad = (sec.twistDeg * Math.PI) / 180;
+      const flatRefDirs = refDirs0.map((d) => {
+        const proj = sub(d, scale(sec.normal, dot(d, sec.normal)));
+        return len(proj) > 1e-9 ? unit(proj) : d;
+      });
+      const wantDirs =
+        Math.abs(twistRad) > 1e-6
+          ? flatRefDirs.map((d) => rotateAboutAxis(d, [0, 0, 0], sec.normal, twistRad))
+          : flatRefDirs;
+      const shift =
+        i === 0 && Math.abs(twistRad) <= 1e-6
+          ? 0
+          : bestDirShift(uniformRing, sec.center, wantDirs);
+      s0Offsets.push(shift / RING_SAMPLES);
+    }
+
+    // Merge uniform grid + exact corner fractions from all sections
+    const rawU: number[] = [];
+    for (let k = 0; k < RING_SAMPLES; k += 1) rawU.push(k / RING_SAMPLES);
+    for (let i = 0; i < oriented.length; i += 1) {
+      if (oriented[i]!.pts3D.length <= 24) {
+        const s0 = s0Offsets[i]!;
+        for (const f of arcInfos[i]!.fracs) {
+          rawU.push(((f - s0) % 1 + 1) % 1);
         }
       }
-      baseRings.push(ring);
-      const twistRad = (sec.twistDeg * Math.PI) / 180;
-      if (Math.abs(twistRad) > 1e-6) {
-        alignedRings.push(ring.map((p) => rotateAboutAxis(p, sec.center, sec.normal, twistRad)));
-      } else {
-        alignedRings.push(ring);
+    }
+    rawU.sort((a, b) => a - b);
+    const mergedU: number[] = [];
+    for (const u of rawU) {
+      if (mergedU.length === 0 || (u - mergedU[mergedU.length - 1]! > 1e-4 && 1 - u > 1e-4)) {
+        mergedU.push(u);
       }
+    }
+
+    for (let i = 0; i < oriented.length; i += 1) {
+      const s0 = s0Offsets[i]!;
+      const info = arcInfos[i]!;
+      const ring = mergedU.map((u) => info.evalAt(u + s0));
+      baseRings.push(ring);
+      alignedRings.push(ring);
     }
   }
 
+  const ringLen = alignedRings[0]!.length;
   const numSections = alignedRings.length;
   const spanCount = closed ? numSections : numSections - 1;
   const subdivs = ruled ? 1 : SMOOTH_SUBDIVS;
@@ -321,7 +415,7 @@ export function buildLoftPreviewGeometry(
             ? len(sub(centers[numSections - 1]!, centers[numSections - 2]!))
             : len(sub(centers[nextIdx]!, centers[prevIdx]!)) * 0.5;
       const dirMag = Math.max(1, spanDist * 0.75);
-      for (let k = 0; k < RING_SAMPLES; k += 1) {
+      for (let k = 0; k < ringLen; k += 1) {
         if (isStartDir) {
           secTangents.push(scale(oriented[0]!.normal, dirMag));
         } else if (isEndDir) {
@@ -353,7 +447,7 @@ export function buildLoftPreviewGeometry(
         const h01 = -2 * t3 + 3 * t2;
         const h11 = t3 - t2;
         const ring: Vec3[] = [];
-        for (let k = 0; k < RING_SAMPLES; k += 1) {
+        for (let k = 0; k < ringLen; k += 1) {
           const p = add(
             add(scale(r0[k]!, h00), scale(m0[k]!, h10)),
             add(scale(r1[k]!, h01), scale(m1[k]!, h11)),
@@ -366,28 +460,67 @@ export function buildLoftPreviewGeometry(
     rings.push(closed ? alignedRings[0]! : alignedRings[numSections - 1]!);
   }
 
-  // Assemble indexed BufferGeometry: shared vertices across smooth rings + flat start/end caps
+  // Detect sharp corner columns around the ring (turn > ~30° on either end ring) so
+  // polygon corners get crisp split normals while circles/splines stay smoothly shaded.
+  const isCrease = new Array<boolean>(ringLen).fill(false);
+  const checkRingCreases = (ring: readonly Vec3[]) => {
+    for (let k = 0; k < ringLen; k += 1) {
+      if (isCrease[k]) continue;
+      const prev = ring[(k - 1 + ringLen) % ringLen]!;
+      const curr = ring[k]!;
+      const next = ring[(k + 1) % ringLen]!;
+      const d1 = sub(curr, prev);
+      const d2 = sub(next, curr);
+      const l1 = len(d1);
+      const l2 = len(d2);
+      if (l1 > 1e-6 && l2 > 1e-6) {
+        const cosAngle = dot(d1, d2) / (l1 * l2);
+        if (cosAngle < 0.866) isCrease[k] = true; // > 30° turn
+      }
+    }
+  };
+  checkRingCreases(rings[0]!);
+  checkRingCreases(rings[rings.length - 1]!);
+
+  // Assemble indexed BufferGeometry: shared vertices across smooth columns, split vertices at sharp creases
   const positions: number[] = [];
   const indices: number[] = [];
   const totalRings = rings.length;
+  const inIdx: number[][] = [];
+  const outIdx: number[][] = [];
 
   for (let r = 0; r < totalRings; r += 1) {
     const ring = rings[r]!;
-    for (let k = 0; k < RING_SAMPLES; k += 1) {
+    const rowIn = new Array<number>(ringLen);
+    const rowOut = new Array<number>(ringLen);
+    for (let k = 0; k < ringLen; k += 1) {
       const p = ring[k]!;
+      const idxA = positions.length / 3;
       positions.push(p[0], p[1], p[2]);
+      rowIn[k] = idxA;
+      if (isCrease[k]) {
+        const idxB = positions.length / 3;
+        positions.push(p[0], p[1], p[2]);
+        rowOut[k] = idxB;
+      } else {
+        rowOut[k] = idxA;
+      }
     }
+    inIdx.push(rowIn);
+    outIdx.push(rowOut);
   }
 
   for (let r = 0; r < totalRings - 1; r += 1) {
-    const rowA = r * RING_SAMPLES;
-    const rowB = (r + 1) * RING_SAMPLES;
-    for (let k = 0; k < RING_SAMPLES; k += 1) {
-      const kn = (k + 1) % RING_SAMPLES;
-      const a0 = rowA + k;
-      const a1 = rowA + kn;
-      const b0 = rowB + k;
-      const b1 = rowB + kn;
+    const rowAOut = outIdx[r]!;
+    const rowAIn = inIdx[r]!;
+    const rowBOut = outIdx[r + 1]!;
+    const rowBIn = inIdx[r + 1]!;
+    for (let k = 0; k < ringLen; k += 1) {
+      const kn = (k + 1) % ringLen;
+      const a0 = rowAOut[k]!;
+      const a1 = rowAIn[kn]!;
+      const b0 = rowBOut[k]!;
+      const b1 = rowBIn[kn]!;
       indices.push(a0, a1, b1);
       indices.push(a0, b1, b0);
     }
@@ -420,5 +553,30 @@ export function buildLoftPreviewGeometry(
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setIndex(indices);
   geo.computeVertexNormals();
+
+  // Attach exact CAD edge lines (end-cap outlines + corner crease rails) so the preview
+  // never shows noisy EdgesGeometry diagonal streaks across curved or twisted loft faces.
+  const customEdges: number[] = [];
+  const pushRingLoop = (ring: readonly Vec3[]) => {
+    for (let k = 0; k < ring.length; k += 1) {
+      const a = ring[k]!;
+      const b = ring[(k + 1) % ring.length]!;
+      customEdges.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+    }
+  };
+  if (!closed) {
+    pushRingLoop(rings[0]!);
+    pushRingLoop(rings[totalRings - 1]!);
+  }
+  for (let k = 0; k < ringLen; k += 1) {
+    if (!isCrease[k]) continue;
+    for (let r = 0; r < totalRings - 1; r += 1) {
+      const a = rings[r]![k]!;
+      const b = rings[r + 1]![k]!;
+      customEdges.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+    }
+  }
+  geo.userData.customEdgePositions = customEdges;
+
   return geo;
 }
