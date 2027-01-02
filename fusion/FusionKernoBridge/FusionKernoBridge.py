@@ -35,7 +35,7 @@ except Exception:  # pragma: no cover - Fusion ships a normal CPython
     ThreadingHTTPServer = object
 
 BRIDGE_NAME = 'Kerno Bridge'
-BRIDGE_BUILD = '2026-12-17.01 all-primitives-and-solid-tools'
+BRIDGE_BUILD = '2026-12-17.02 atomic-verified-exports'
 PUMP_EVENT = 'KernoBridgePump'
 DEFAULT_PORT = 8765
 # The deployed app. A page from anywhere else needs the token as well.
@@ -8428,18 +8428,81 @@ def _unhide_all_for_export(design, root):
     return restore
 
 
+def _verify_exported_file(fmt, path):
+    """Quick structural sanity check so truncated/corrupt files from a crash never pass as complete."""
+    try:
+        if not os.path.isfile(path):
+            return False, 'file missing'
+        size = os.path.getsize(path)
+        if size <= 0:
+            return False, 'empty file (0 bytes)'
+        if fmt == 'f3d':
+            if size < 64:
+                return False, 'F3D too small (%d bytes)' % size
+            import zipfile
+            if not zipfile.is_zipfile(path):
+                return False, 'F3D archive header/central-directory incomplete'
+            return True, ''
+        if fmt == 'step':
+            if size < 64:
+                return False, 'STEP too small (%d bytes)' % size
+            with open(path, 'rb') as fh:
+                head = fh.read(128)
+                fh.seek(max(0, size - 512))
+                tail = fh.read(512)
+            if b'ISO-10303-21' not in head:
+                return False, 'STEP missing ISO-10303-21 header'
+            if b'END-ISO-10303-21' not in tail:
+                return False, 'STEP truncated (missing END-ISO-10303-21 footer)'
+            return True, ''
+        if fmt == 'stl':
+            if size < 84:
+                with open(path, 'rb') as fh:
+                    head = fh.read(32)
+                if not head.lstrip().lower().startswith(b'solid'):
+                    return False, 'STL too small (%d bytes)' % size
+            return True, ''
+        return True, ''
+    except Exception as err:
+        return False, str(err) or err.__class__.__name__
+
+
+def _cleanup_stale_tmp_files(folder):
+    try:
+        if not os.path.isdir(folder):
+            return
+        for name in os.listdir(folder):
+            if name.startswith('._tmp_'):
+                try:
+                    os.remove(os.path.join(folder, name))
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
 def _export_design_format(design, root, fmt, out_path):
     em = getattr(design, 'exportManager', None)
     if em is None:
         raise RuntimeError('Fusion ExportManager is unavailable on this design.')
 
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    folder = os.path.dirname(out_path)
+    os.makedirs(folder, exist_ok=True)
+    # Keep the real extension on the temp file so Fusion's ExportManager accepts it,
+    # then atomically replace the destination only after integrity verification succeeds.
+    tmp_path = os.path.join(folder, '._tmp_' + os.path.basename(out_path))
+    try:
+        if os.path.isfile(tmp_path):
+            os.remove(tmp_path)
+    except Exception:
+        pass
+
     if fmt == 'step':
-        opts = em.createSTEPExportOptions(out_path)
+        opts = em.createSTEPExportOptions(tmp_path)
     elif fmt == 'f3d':
-        opts = em.createFusionArchiveExportOptions(out_path)
+        opts = em.createFusionArchiveExportOptions(tmp_path)
     elif fmt == 'stl':
-        opts = em.createSTLExportOptions(root, out_path)
+        opts = em.createSTLExportOptions(root, tmp_path)
         try:
             opts.meshRefinement = adsk.fusion.MeshRefinementSettings.MeshRefinementMedium
         except Exception:
@@ -8449,19 +8512,28 @@ def _export_design_format(design, root, fmt, out_path):
         except Exception:
             pass
     elif fmt == 'iges':
-        opts = em.createIGESExportOptions(out_path)
+        opts = em.createIGESExportOptions(tmp_path)
     elif fmt == 'sat':
-        opts = em.createSATExportOptions(out_path)
+        opts = em.createSATExportOptions(tmp_path)
     elif fmt == 'smt':
-        opts = em.createSMTExportOptions(out_path)
+        opts = em.createSMTExportOptions(tmp_path)
     else:
         raise RuntimeError('Unknown export format "%s".' % fmt)
 
-    ok = em.execute(opts)
-    if ok is False:
-        raise RuntimeError('Fusion declined %s export (possibly no solid geometry).' % fmt.upper())
-    if not os.path.isfile(out_path) or os.path.getsize(out_path) == 0:
-        raise RuntimeError('%s export did not write a non-empty file.' % fmt.upper())
+    try:
+        ok = em.execute(opts)
+        if ok is False:
+            raise RuntimeError('Fusion declined %s export (possibly no solid geometry).' % fmt.upper())
+        valid, reason = _verify_exported_file(fmt, tmp_path)
+        if not valid:
+            raise RuntimeError('%s export verification failed (%s).' % (fmt.upper(), reason))
+        os.replace(tmp_path, out_path)
+    finally:
+        try:
+            if os.path.isfile(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
 
 
 _scan_sessions = {}
@@ -8912,14 +8984,26 @@ def _export_single_library_item_on_main(design_id, formats, walk_timeline, overw
 
         visibility_unhidden = False
         step_path = os.path.join(folder, 'model.step')
+        _cleanup_stale_tmp_files(folder)
 
         for fmt in ordered_formats:
             spec = LIBRARY_FORMATS.get(fmt)
             if not spec:
                 continue
             out_path = os.path.join(folder, spec['filename'])
-            if not overwrite and os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
-                continue
+            if not overwrite and os.path.isfile(out_path):
+                valid_existing, bad_reason = _verify_exported_file(fmt, out_path)
+                if valid_existing:
+                    continue
+                _log_line('library export %s: healing corrupt/partial %s (%s)' % (
+                    info.get('name') or seed_name,
+                    spec['filename'],
+                    bad_reason,
+                ))
+                try:
+                    os.remove(out_path)
+                except Exception:
+                    pass
 
             if fmt == 'f3d' and dense_converted_mesh and len(formats) > 1:
                 warnings.append(
@@ -9539,7 +9623,8 @@ class Bridge:
 
     def start_library_export(self, design_ids, formats=None, walk_timeline=False, overwrite=False):
         clean_ids = [normalize_design_id(d) for d in (design_ids or []) if normalize_design_id(d)]
-        clean_formats = [f for f in (formats or ['step']) if f in LIBRARY_FORMATS]
+        raw_formats = ['step'] if formats is None else formats
+        clean_formats = [f for f in raw_formats if f in LIBRARY_FORMATS]
         job_id = uuid.uuid4().hex[:12]
         job = {
             'id': job_id,

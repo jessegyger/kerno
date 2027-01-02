@@ -57,7 +57,7 @@ import { ToastHost, toast } from './ui/Toast';
 import { MinimizedWindowTray } from './ui/windowTray';
 import { ComparatorWindow } from './ui/ComparatorWindow';
 import { FusionImportWindow } from './ui/FusionImportWindow';
-import { FusionLibraryPage } from './ui/FusionLibraryPage';
+import { FusionLibraryHost } from './ui/fusionLibrary/FusionLibraryHost';
 import { TouchKeysBar } from './ui/TouchKeysBar';
 import { TouchShiftButton } from './ui/TouchShiftButton';
 import { initialPenBarrelState, stepPenBarrel } from './ui/penBarrel';
@@ -781,7 +781,7 @@ export const App: React.FC = () => {
       <PluginsWindow />
       <ComparatorWindow />
       <FusionImportWindow />
-      <FusionLibraryPage />
+      <FusionLibraryHost />
       <TouchKeysBar onTogglePalette={() => setIsCommandPaletteOpen((prev) => !prev)} />
       <TouchShiftButton />
       <QuickActionsPopup />

@@ -392,6 +392,18 @@ interface SolidSceneSlot {
   geometries: THREE.BufferGeometry[];
 }
 
+export interface SavedPreviewCameraView {
+  pos: [number, number, number];
+  target: [number, number, number];
+  up: [number, number, number];
+}
+
+export interface Part3dPreviewCameraApi {
+  getView: () => SavedPreviewCameraView | null;
+  applyView: (view: SavedPreviewCameraView) => void;
+  reframeDefault: () => void;
+}
+
 export function Part3dPreview({
   solids,
   canvasRef,
@@ -399,6 +411,9 @@ export function Part3dPreview({
   designKey = null,
   highlightedSolidIndex = null,
   hiddenSolidIndices,
+  frameVersion,
+  savedView = null,
+  cameraApiRef,
   onSelectSolid,
 }: {
   solids: TessellatedSolid[];
@@ -407,6 +422,12 @@ export function Part3dPreview({
   designKey?: string | null;
   highlightedSolidIndex?: number | null;
   hiddenSolidIndices?: ReadonlySet<number>;
+  /** Increment to force-center and reset orbit target onto currently visible solids. */
+  frameVersion?: number;
+  /** Optional saved camera view restored automatically when framing this design/body. */
+  savedView?: SavedPreviewCameraView | null;
+  /** Optional imperative handle to read/restore/reset the preview camera. */
+  cameraApiRef?: React.MutableRefObject<Part3dPreviewCameraApi | null>;
   onSelectSolid?: (solidIndex: number | null) => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -414,14 +435,16 @@ export function Part3dPreview({
   const viewStateApplierRef = useRef<
     ((idx: number | null, hidden?: ReadonlySet<number>) => void) | null
   >(null);
-  const reframeDesignRef = useRef<(() => void) | null>(null);
+  const reframeDesignRef = useRef<((ignoreSaved?: boolean) => void) | null>(null);
   const latestSolidsRef = useRef(solids);
   const latestHighlightRef = useRef(highlightedSolidIndex);
   const latestHiddenRef = useRef(hiddenSolidIndices);
+  const latestSavedViewRef = useRef<SavedPreviewCameraView | null>(savedView);
   const onSelectSolidRef = useRef(onSelectSolid);
   latestSolidsRef.current = solids;
   latestHighlightRef.current = highlightedSolidIndex;
   latestHiddenRef.current = hiddenSolidIndices;
+  latestSavedViewRef.current = savedView;
   onSelectSolidRef.current = onSelectSolid;
 
   const stats = useMemo(() => {
@@ -510,6 +533,7 @@ export function Part3dPreview({
     const raycaster = new THREE.Raycaster();
     const ndcPointer = new THREE.Vector2();
     let userAdjustedCamera = false;
+    let pendingReframe = false;
     let needsRender = true;
     let downX = 0;
     let downY = 0;
@@ -567,16 +591,36 @@ export function Part3dPreview({
       return box;
     };
 
-    const frameIfNeeded = (force = false) => {
-      if (!force && userAdjustedCamera) return;
+    const applyCameraView = (view: SavedPreviewCameraView) => {
+      camera.up.set(view.up[0], view.up[1], view.up[2]).normalize();
+      camera.position.set(view.pos[0], view.pos[1], view.pos[2]);
+      controller.target.set(view.target[0], view.target[1], view.target[2]);
+      camera.lookAt(controller.target);
+      const dist = Math.max(camera.position.distanceTo(controller.target), 1);
+      camera.near = Math.max(0.01, dist * 0.005);
+      camera.far = Math.max(dist * 40, 10000);
+      camera.updateProjectionMatrix();
+      userAdjustedCamera = true;
+      pendingReframe = false;
+      needsRender = true;
+    };
+
+    const frameIfNeeded = (force = false, ignoreSaved = false) => {
+      if (!force && userAdjustedCamera && !pendingReframe) return;
+      if (!ignoreSaved && latestSavedViewRef.current) {
+        applyCameraView(latestSavedViewRef.current);
+        return;
+      }
       const box = computeVisibleBox();
       if (!box.isEmpty()) {
+        pendingReframe = false;
         const size = new THREE.Vector3();
         box.getSize(size);
         const radius = Math.max(size.length() * 0.5, 1);
         const center = new THREE.Vector3();
         box.getCenter(center);
-        if (!userAdjustedCamera) {
+        if (force || !userAdjustedCamera) {
+          camera.up.copy(HOME_VIEW_UP);
           camera.position.copy(center).addScaledVector(HOME_VIEW_DIRECTION, radius * 2.6);
           controller.target.copy(center);
         }
@@ -588,13 +632,31 @@ export function Part3dPreview({
           1.16,
         );
         needsRender = true;
+      } else if (force) {
+        // Visible solid hasn't finished streaming geometry yet — frame as soon as it lands.
+        pendingReframe = true;
       }
     };
 
-    reframeDesignRef.current = () => {
+    reframeDesignRef.current = (ignoreSaved = false) => {
       userAdjustedCamera = false;
-      frameIfNeeded(true);
+      pendingReframe = true;
+      frameIfNeeded(true, ignoreSaved);
     };
+
+    if (cameraApiRef) {
+      cameraApiRef.current = {
+        getView: () => ({
+          pos: [camera.position.x, camera.position.y, camera.position.z],
+          target: [controller.target.x, controller.target.y, controller.target.z],
+          up: [camera.up.x, camera.up.y, camera.up.z],
+        }),
+        applyView: applyCameraView,
+        reframeDefault: () => {
+          reframeDesignRef.current?.(true);
+        },
+      };
+    }
 
     const applyViewState = (idx: number | null, hidden?: ReadonlySet<number>) => {
       const hasValidIdx = idx !== null && idx >= 0 && idx < slots.length;
@@ -663,8 +725,8 @@ export function Part3dPreview({
         }
       }
       applyViewState(latestHighlightRef.current ?? null, latestHiddenRef.current);
-      if (geometryChanged && !userAdjustedCamera) {
-        frameIfNeeded(false);
+      if (geometryChanged && (!userAdjustedCamera || pendingReframe)) {
+        frameIfNeeded(pendingReframe);
       }
       needsRender = true;
     };
@@ -714,6 +776,7 @@ export function Part3dPreview({
     rafId = window.requestAnimationFrame(tick);
 
     return () => {
+      if (cameraApiRef) cameraApiRef.current = null;
       syncSolidsRef.current = null;
       viewStateApplierRef.current = null;
       reframeDesignRef.current = null;
@@ -747,6 +810,13 @@ export function Part3dPreview({
     viewStateApplierRef.current?.(highlightedSolidIndex ?? null, hiddenSolidIndices);
   }, [highlightedSolidIndex, hiddenSolidIndices]);
 
+  useEffect(() => {
+    if (frameVersion === undefined) return;
+    // Apply latest visibility first, then center & reset orbit target onto visible solids.
+    viewStateApplierRef.current?.(latestHighlightRef.current ?? null, latestHiddenRef.current);
+    reframeDesignRef.current?.();
+  }, [frameVersion]);
+
   return (
     <div
       style={{
@@ -766,7 +836,14 @@ export function Part3dPreview({
           overflow: 'hidden',
         }}
       />
-      <div style={{ fontSize: 11, color: cssVar('text-muted'), flex: 'none' }}>
+      <div
+        style={{
+          fontSize: 11,
+          color: cssVar('text-muted'),
+          flex: 'none',
+          padding: '0 12px 6px',
+        }}
+      >
         {stats.bodies}
         {stats.totalSolids > stats.bodies ? ` / ${stats.totalSolids}` : ''} bod
         {stats.totalSolids === 1 ? 'y' : 'ies'} · {stats.faces} faces · {stats.size[0].toFixed(1)} ×{' '}

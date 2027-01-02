@@ -253,10 +253,11 @@ export const FusionSketchesCard: React.FC<{
   hasDump?: boolean;
   hasManifest?: boolean;
   cardStyle: CSSProperties;
-}> = ({ designKey, hasDump, hasManifest, cardStyle }) => {
+  defaultOpen?: boolean;
+}> = ({ designKey, hasDump, hasManifest, cardStyle, defaultOpen = false }) => {
   const t = useT();
   const loadFileBytes = useFusionLibraryStore((s) => s.loadFileBytes);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [loading, setLoading] = useState(false);
   const [sketches, setSketches] = useState<ParsedSketch[] | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);

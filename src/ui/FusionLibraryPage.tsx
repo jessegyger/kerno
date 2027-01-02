@@ -92,6 +92,7 @@ import {
   renderSolidThumbDataUrl,
 } from './PartPreviewCanvas';
 import { FusionLibraryIcon } from './menuChromeIcons';
+import { useFusionLibraryVersionStore } from './fusionLibrary/versionPref';
 import { cssVar } from './theme';
 import { t as translate, useT } from '../i18n';
 
@@ -1235,16 +1236,36 @@ export function FusionLibraryPage() {
               <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0, flex: 1 }}>
                 <Boxes size={18} style={{ color: cssVar('accent'), flex: 'none' }} />
                 <div style={{ minWidth: 0 }}>
-                  <div
-                    style={{
-                      fontSize: 15,
-                      fontWeight: 700,
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                    }}
-                  >
-                    {t('paf.fusionLib.title')}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <div
+                      style={{
+                        fontSize: 15,
+                        fontWeight: 700,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {t('paf.fusionLib.title')}
+                    </div>
+                    <button
+                      type="button"
+                      title="Switch to Fusion Library V2"
+                      onClick={() => useFusionLibraryVersionStore.getState().setVersion('v2')}
+                      style={{
+                        padding: '1px 6px',
+                        borderRadius: 5,
+                        border: `1px solid ${cssVar('accent-border-strong')}`,
+                        background: cssVar('accent-soft'),
+                        color: cssVar('accent'),
+                        fontSize: 10,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        flex: 'none',
+                      }}
+                    >
+                      Try V2
+                    </button>
                   </div>
                   <div
                     style={{
@@ -1645,6 +1666,47 @@ export function FusionLibraryPage() {
               <Boxes size={18} style={{ color: cssVar('accent'), flex: 'none' }} />
               <div style={{ fontSize: 14.5, fontWeight: 700, whiteSpace: 'nowrap' }}>
                 {t('paf.fusionLib.title')}
+              </div>
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  padding: 2,
+                  borderRadius: 6,
+                  background: cssVar('section-bg'),
+                  border: `1px solid ${cssVar('border')}`,
+                }}
+              >
+                <button
+                  type="button"
+                  title="Switch to Fusion Library V2"
+                  onClick={() => useFusionLibraryVersionStore.getState().setVersion('v2')}
+                  style={{
+                    padding: '1px 6px',
+                    borderRadius: 4,
+                    border: 'none',
+                    background: 'transparent',
+                    color: cssVar('accent'),
+                    fontSize: 10,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  V2
+                </button>
+                <span
+                  style={{
+                    padding: '1px 6px',
+                    borderRadius: 4,
+                    fontSize: 10,
+                    fontWeight: 700,
+                    background: cssVar('accent-soft'),
+                    color: cssVar('text'),
+                  }}
+                >
+                  V1
+                </span>
               </div>
               <div
                 style={{
