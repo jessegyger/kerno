@@ -1233,11 +1233,11 @@ export const useAssetStore = create<AssetStoreState>((set, get) => ({
     await useDesignStore.getState().newDesign(staged.name);
     if (isMeshImportFilename(staged.filename)) {
       await insertMeshBytesIntoWorkspace(staged.bytes, staged.filename, staged.dataBase64, staged.name, {
-        openMoveAfterInsert: true,
+        openMoveAfterInsert: false,
       });
     } else {
       insertPartIntoWorkspace(staged.filename, staged.dataBase64, staged.name, {
-        openMoveAfterInsert: true,
+        openMoveAfterInsert: false,
       });
     }
   },
@@ -1314,11 +1314,11 @@ export const useAssetStore = create<AssetStoreState>((set, get) => ({
     await useDesignStore.getState().newDesign(asset.name);
     if (isMeshImportFilename(asset.filename)) {
       await insertMeshBytesIntoWorkspace(bytes, asset.filename, dataBase64, asset.name, {
-        openMoveAfterInsert: true,
+        openMoveAfterInsert: false,
       });
     } else {
       insertPartIntoWorkspace(asset.filename, dataBase64, asset.name, {
-        openMoveAfterInsert: true,
+        openMoveAfterInsert: false,
       });
     }
   },

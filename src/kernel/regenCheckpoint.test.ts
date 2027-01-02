@@ -3,6 +3,7 @@ import '../core/commands/coreCommands';
 import '../sketch/commands';
 import '../solid/extrude';
 import '../solid/fillet';
+import '../solid/move';
 import '../kernel/features';
 import { useDocumentStore } from '../core/commands/store';
 import { createNewDocument } from '../core/document/types';
@@ -321,8 +322,127 @@ describe('B-Rep checkpoint hydration in SMLibKernelAdapter', () => {
     expect(tessCalls).toBe(0);
     expect(res.reusedCachedSolids).toBe(true);
     expect(res.solids).toEqual([]);
+    expect(res.hydratedBodyNameTables).toHaveLength(1);
+    expect(res.hydratedBodyNameTables![0]!.nameTable.faces.size).toBeGreaterThan(0);
     expect(res.checkpointBytes).toBeUndefined();
     expect(res.features.length).toBe(doc.features.length);
+  });
+
+  it('skips redundant tessellation on partial checkpoint + downstream move when skipTessellateIfCacheHit is set', async () => {
+    const adapter1 = new SMLibKernelAdapter();
+    await adapter1.init();
+    const baseDoc = buildBoxWithStore();
+    const baseRes = regenerateDocument(baseDoc, adapter1);
+    const baseBodyId = baseRes.solids[0]!.bodyId;
+    const baseKeys = computePrefixKeys(baseDoc, baseDoc.features.length);
+    const baseSnap = adapter1.exportPrefixCheckpoint(
+      baseKeys[baseDoc.features.length - 1]!,
+      baseDoc.features.length - 1,
+    )!;
+    const encodedBase = encodeBrepCheckpoint([baseSnap]);
+
+    // Add a downstream Move feature whose checkpoint was not yet persisted on disk.
+    const store = useDocumentStore.getState();
+    store.dispatch({
+      type: 'solid.move',
+      version: 1,
+      params: { body: baseBodyId, tx: '5 mm', ty: '0 mm', tz: '0 mm', rx: '0 deg', ry: '0 deg', rz: '90 deg' },
+    });
+    const movedDoc = useDocumentStore.getState().document;
+
+    const adapter2 = new SMLibKernelAdapter();
+    await adapter2.init();
+    const hydrated = adapter2.hydratePrefixCheckpoints(decodeBrepCheckpoint(encodedBase)!);
+    expect(hydrated).toBe(1);
+
+    let tessCalls = 0;
+    const origTess = adapter2.tessellateSolid.bind(adapter2);
+    adapter2.tessellateSolid = (...args) => {
+      tessCalls += 1;
+      return origTess(...args);
+    };
+
+    const res = regenerateDocument(movedDoc, adapter2, undefined, {
+      captureCheckpoint: true,
+      skipTessellateIfCacheHit: true,
+    });
+    expect(res.computedSteps).toBe(1);
+    expect(tessCalls).toBe(0);
+    expect(res.reusedCachedSolids).toBe(true);
+    expect(res.solids).toEqual([]);
+    expect(res.hydratedBodyNameTables).toHaveLength(1);
+    // Still builds and returns the new tip checkpoint so the next refresh is an instant tip hit.
+    expect(res.checkpointBytes?.byteLength).toBeGreaterThan(0);
+  });
+
+  it('tessellates only missing hidden bodies on refresh and only modified bodies on 1-body edits', async () => {
+    const store = useDocumentStore.getState();
+    store.reset(createNewDocument('Two Body Assembly'));
+    store.dispatch({
+      type: 'solid.box',
+      version: 1,
+      params: { length: '20 mm', width: '20 mm', height: '20 mm' },
+    });
+    store.dispatch({
+      type: 'solid.box',
+      version: 1,
+      params: { length: '10 mm', width: '10 mm', height: '10 mm', origin: [40, 0, 0] },
+    });
+    const baseDoc = useDocumentStore.getState().document;
+
+    const adapter1 = new SMLibKernelAdapter();
+    await adapter1.init();
+    const initial = regenerateDocument(baseDoc, adapter1);
+    expect(initial.solids).toHaveLength(2);
+    const [bodyA, bodyB] = initial.solids.map((s) => s.bodyId);
+    const keys = computePrefixKeys(baseDoc, baseDoc.features.length);
+    const snap = adapter1.exportPrefixCheckpoint(keys[baseDoc.features.length - 1]!, baseDoc.features.length - 1)!;
+    const encoded = encodeBrepCheckpoint([snap]);
+
+    // Cold worker after refresh: only bodyA was in the OPFS display mesh (bodyB was hidden).
+    const adapter2 = new SMLibKernelAdapter();
+    await adapter2.init();
+    expect(adapter2.hydratePrefixCheckpoints(decodeBrepCheckpoint(encoded)!)).toBe(1);
+
+    const tessellatedOnRefresh: string[] = [];
+    const origTess = adapter2.tessellateSolid.bind(adapter2);
+    adapter2.tessellateSolid = (bodyId, ...rest) => {
+      tessellatedOnRefresh.push(bodyId);
+      return origTess(bodyId, ...rest);
+    };
+
+    const refreshRes = regenerateDocument(baseDoc, adapter2, undefined, {
+      skipTessellateIfCacheHit: true,
+      knownBodyIds: new Set([bodyA]),
+    });
+    expect(tessellatedOnRefresh).toEqual([bodyB]);
+    expect(refreshRes.preservedBodyIds).toEqual([bodyA]);
+    expect(refreshRes.solids.map((s) => s.bodyId)).toEqual([bodyB]);
+    expect(refreshRes.solidOrder).toEqual([bodyA, bodyB]);
+
+    // Now simulate editing ONLY bodyB (Move) with preserveIfSameShape populated from the live handles:
+    // bodyA's tessCache is still completely cold, yet it must NOT be tessellated!
+    const preserveIfSameShape = new Map(refreshRes.builtBodies!.map((b) => [b.bodyId, b.shape]));
+    store.dispatch({
+      type: 'solid.move',
+      version: 1,
+      params: { body: bodyB, tx: '10 mm', ty: '0 mm', tz: '0 mm', rx: '0 deg', ry: '0 deg', rz: '0 deg' },
+    });
+    const movedDoc = useDocumentStore.getState().document;
+
+    const tessellatedOnEdit: string[] = [];
+    adapter2.tessellateSolid = (bodyId, ...rest) => {
+      tessellatedOnEdit.push(bodyId);
+      return origTess(bodyId, ...rest);
+    };
+
+    const editRes = regenerateDocument(movedDoc, adapter2, undefined, {
+      preserveIfSameShape,
+    });
+    expect(tessellatedOnEdit).toEqual([bodyB]);
+    expect(editRes.preservedBodyIds).toEqual([bodyA]);
+    expect(editRes.solids.map((s) => s.bodyId)).toEqual([bodyB]);
+    expect(editRes.solidOrder).toEqual([bodyA, bodyB]);
   });
 
   it('produces identical prefix keys regardless of JSON property order across cloud/export round-trips', () => {

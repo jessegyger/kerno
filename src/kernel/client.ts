@@ -18,8 +18,11 @@ import type {
   WorkerPreviewFacePullRequest,
   WorkerRegenResponse,
   WorkerResponse,
+  WorkerStepPoolResponse,
   WorkerTessellateDocRequest,
 } from './worker';
+import { computeStepPoolWorkerCount, runStepShardPool } from './stepWorkerPool';
+import type { StepShardWorkerBodyResult } from './stepShardWorker';
 import { previewImportFileViaPreviewWorker } from './previewClient';
 export type { TessellatedSolid };
 import { reresolveSelection } from '../session/selection';
@@ -68,6 +71,8 @@ export interface KernelClientState {
   hydratedFromCache: boolean;
   /** Recipe the solids belong to. Set for a display picture and for a finished rebuild. */
   displayRecipeHash: string | null;
+  /** True when the hydrated display picture includes hidden bodies (loaded from IndexedDB regen cache). */
+  displayPictureIncludesHidden: boolean;
   previewSolids: TessellatedSolid[] | null;
   previewError: string | null;
   /** True while Sketch Walker Fast Run is executing intermediate steps (suppresses Viewport WebGL rebuilds). */
@@ -106,7 +111,7 @@ export interface KernelClientState {
   setComputeHostName: (hostName: string | null) => void;
   hydrateCachedRegen: (solids: TessellatedSolid[], features: FeatureReport[]) => void;
   /** Show a saved picture. Picking and editing stay off until a rebuild replaces it. */
-  showDisplayPicture: (solids: TessellatedSolid[], recipeHash: string) => void;
+  showDisplayPicture: (solids: TessellatedSolid[], recipeHash: string, includesHidden?: boolean) => void;
   /** Clear stale solids immediately when switching to another design with no display picture. */
   clearForDocumentSwitch: () => void;
   regenerate: (doc: DocumentModel) => void;
@@ -172,6 +177,106 @@ pendingRegenDoc = null;
 let pendingRegenGen = 0;
 let pendingRegenSkipTess = false;
 let pendingRegenFastTess = false;
+let pendingRegenKnownBodyIds: string[] | undefined;
+
+function mergeIncomingSolids(
+  existingSolids: readonly TessellatedSolid[],
+  data: Pick<
+    WorkerRegenResponse,
+    'solids' | 'reusedCachedSolids' | 'preservedBodyIds' | 'solidOrder' | 'hydratedBodyNameTables'
+  >,
+): TessellatedSolid[] {
+  let merged: TessellatedSolid[];
+  if (data.reusedCachedSolids && existingSolids.length > 0) {
+    if (data.solidOrder && data.solidOrder.length > 0) {
+      const existingById = new Map(existingSolids.map((s) => [s.bodyId, s]));
+      const ordered: TessellatedSolid[] = [];
+      const used = new Set<string>();
+      for (const id of data.solidOrder) {
+        const hit = existingById.get(id);
+        if (hit) {
+          ordered.push(hit);
+          used.add(id);
+        }
+      }
+      for (const s of existingSolids) {
+        if (!used.has(s.bodyId)) ordered.push(s);
+      }
+      merged = ordered;
+    } else {
+      merged = existingSolids.slice();
+    }
+  } else if (data.preservedBodyIds && data.preservedBodyIds.length > 0 && existingSolids.length > 0) {
+    const existingById = new Map(existingSolids.map((s) => [s.bodyId, s]));
+    const freshById = new Map(data.solids.map((s) => [s.bodyId, s]));
+    const order =
+      data.solidOrder && data.solidOrder.length > 0
+        ? data.solidOrder
+        : [...data.preservedBodyIds, ...data.solids.map((s) => s.bodyId)];
+    const out: TessellatedSolid[] = [];
+    const seen = new Set<string>();
+    for (const id of order) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const hit = freshById.get(id) ?? existingById.get(id);
+      if (hit) out.push(hit);
+    }
+    for (const s of data.solids) {
+      if (!seen.has(s.bodyId)) {
+        seen.add(s.bodyId);
+        out.push(s);
+      }
+    }
+    merged = out;
+  } else {
+    merged = data.solids;
+  }
+
+  // Enrich any OPFS-hydrated solid lacking NameTables / pickTokens / face signatures from the
+  // worker's hydrated checkpoint NameTables in ~2 ms instead of ever re-tessellating.
+  if (
+    data.hydratedBodyNameTables &&
+    data.hydratedBodyNameTables.length > 0 &&
+    merged.some(
+      (s) =>
+        !s.nameTable ||
+        (s.nameTable.faces.size === 0 && s.nameTable.unnamedFaces.length === 0) ||
+        s.faces.some((f) => !f.signature || !f.pickToken),
+    )
+  ) {
+    const ntByBody = new Map(
+      data.hydratedBodyNameTables.map((entry) => [entry.bodyId, entry.nameTable]),
+    );
+    merged = merged.map((s) => {
+      const nt = ntByBody.get(s.bodyId);
+      if (!nt) return s;
+      let unnamedCursor = 0;
+      const namedCursor = new Map<string, number>();
+      const faces = s.faces.map((f, idx) => {
+        const pickToken = f.pickToken || `session:${s.bodyId}:${idx}`;
+        if (f.signature && f.pickToken) return f;
+        let sig = f.signature;
+        if (!sig) {
+          const baseName = f.faceName.replace(/#\d+$/, '');
+          if (!baseName) {
+            sig = nt.unnamedFaces[unnamedCursor++]?.signature;
+          } else {
+            const entry = nt.faces.get(baseName) ?? nt.faces.get(f.faceName);
+            if (entry) {
+              const c = namedCursor.get(baseName) ?? 0;
+              namedCursor.set(baseName, c + 1);
+              sig = c === 0 ? entry.signature : (entry.copies?.[c - 1] ?? entry.signature);
+            }
+          }
+        }
+        return { ...f, pickToken, ...(sig ? { signature: sig } : {}) };
+      });
+      return { ...s, nameTable: nt, faces };
+    });
+  }
+
+  return merged;
+}
 /** When enabled, Viewport skips intermediate Three.js/WebGL rebuilds during Sketch Walker Fast Run. */
 export function setHeadlessWalkSkipTess(active: boolean): void {
   useKernelStore.setState({ headlessWalkActive: active });
@@ -262,7 +367,40 @@ function rejectAllPending(reason: string): void {
   inFlightMaxFilletStartedAt = 0;
 }
 
+let activeStepPoolAbort: AbortController | null = null;
+
+function collectStepPoolTransferables(bodies: StepShardWorkerBodyResult[]): Transferable[] {
+  const seen = new Set<ArrayBuffer>();
+  const add = (view: ArrayBufferView): void => {
+    const buf = view.buffer;
+    if (buf instanceof ArrayBuffer && view.byteOffset === 0 && view.byteLength === buf.byteLength) {
+      seen.add(buf);
+    }
+  };
+  for (const b of bodies) {
+    if (b.kind === 'smb') {
+      if (b.smbBytes.byteOffset !== 0 || b.smbBytes.byteLength !== b.smbBytes.buffer.byteLength) {
+        b.smbBytes = b.smbBytes.slice();
+      }
+      add(b.smbBytes);
+    }
+    for (const f of b.tess.faces) {
+      add(f.positions);
+      add(f.normals);
+      add(f.indices);
+    }
+    for (const e of b.tess.edges) {
+      add(e.points);
+    }
+  }
+  return Array.from(seen);
+}
+
 function terminateActiveWorker(reason = 'Worker terminated'): void {
+  if (activeStepPoolAbort) {
+    activeStepPoolAbort.abort();
+    activeStepPoolAbort = null;
+  }
   clearDocSwitchWatchdog();
   currentGeneration++;
   inFlightRegenActive = false;
@@ -270,6 +408,7 @@ function terminateActiveWorker(reason = 'Worker terminated'): void {
   pendingRegenGen = 0;
   pendingRegenSkipTess = false;
   pendingRegenFastTess = false;
+  pendingRegenKnownBodyIds = undefined;
   regenDocsByGen.clear();
   regenPreviewGenAtDispatch.clear();
   previewWorkerBusy = false;
@@ -313,8 +452,11 @@ function canPreemptPreviewWorker(previewThresholdMs = 1800, maxFilletThresholdMs
   }
   const now = performance.now();
   const coldFloorMs = workerWasmWarm ? 0 : 3500;
-  const effectivePreviewMs = Math.max(previewThresholdMs, coldFloorMs);
-  const effectiveMaxFilletMs = Math.max(maxFilletThresholdMs, coldFloorMs);
+  // Never kill a warm large-assembly worker (16+ bodies) on brief previews — terminating it
+  // wipes all hydrated B-Rep bodies and forces a multi-second restore + full re-tessellation.
+  const largeAssembly = useKernelStore.getState().solids.length >= 16;
+  const effectivePreviewMs = Math.max(previewThresholdMs, coldFloorMs, largeAssembly ? 15_000 : 0);
+  const effectiveMaxFilletMs = Math.max(maxFilletThresholdMs, coldFloorMs, largeAssembly ? 10_000 : 0);
   const previewStuck =
     previewWorkerBusy && inFlightPreviewStartedAt > 0 && now - inFlightPreviewStartedAt >= effectivePreviewMs;
   const maxFilletStuck =
@@ -479,6 +621,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
   features: [],
   hydratedFromCache: false,
   displayRecipeHash: null,
+  displayPictureIncludesHidden: false,
   previewSolids: null,
   previewError: null,
   headlessWalkActive: false,
@@ -528,7 +671,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     });
   },
 
-  showDisplayPicture: (solids: TessellatedSolid[], recipeHash: string) => {
+  showDisplayPicture: (solids: TessellatedSolid[], recipeHash: string, includesHidden = false) => {
     const current = get();
     if (current.status === 'ready' && !current.hydratedFromCache && current.displayRecipeHash === recipeHash) {
       return;
@@ -540,6 +683,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       features: [],
       hydratedFromCache: true,
       displayRecipeHash: recipeHash,
+      displayPictureIncludesHidden: includesHidden,
       previewSolids: null,
       previewError: null,
   headlessWalkActive: false,
@@ -561,6 +705,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       features: [],
       hydratedFromCache: false,
       displayRecipeHash: null,
+      displayPictureIncludesHidden: false,
       previewSolids: null,
       previewError: null,
   headlessWalkActive: false,
@@ -632,11 +777,91 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         const now = performance.now();
         if (inFlightPreviewStartedAt > 0) inFlightPreviewStartedAt = now;
         if (inFlightMaxFilletStartedAt > 0) inFlightMaxFilletStartedAt = now;
-        workerQueue.markReady(workerInstance);
+        // Send configuration BEFORE flushing queued REGEN_DOCUMENT requests so cold startup
+        // immediately honors saved Graphics Quality (e.g. Potato), parallel STEP workers, and plugins.
         workerInstance?.postMessage({ type: 'SET_TESS_QUALITY', quality: activeTessQuality });
+        const canParallelStep =
+          !wantRemote && typeof Worker !== 'undefined' && computeStepPoolWorkerCount(2) >= 2;
+        workerInstance?.postMessage({ type: 'SET_PARALLEL_STEP_CAPABLE', enabled: canParallelStep });
         if (activeWorkerPlugins.length > 0) {
           workerInstance?.postMessage({ type: 'SYNC_PLUGINS', plugins: activeWorkerPlugins });
         }
+        workerQueue.markReady(workerInstance);
+        return;
+      }
+      if (data.type === 'STEP_POOL_REQUEST') {
+        const poolAbort = new AbortController();
+        if (activeStepPoolAbort) activeStepPoolAbort.abort();
+        activeStepPoolAbort = poolAbort;
+        const targetWorker = activeWorker;
+        const reqId = data.requestId;
+        const reqGen = data.generation;
+        void runStepShardPool(
+          {
+            filename: data.filename,
+            shards: data.shards,
+            totalBodiesHint: data.totalBodiesHint,
+            heal: data.heal,
+            tessQuality: data.tessQuality,
+          },
+          {
+            signal: poolAbort.signal,
+            onProgress: ({
+              fraction,
+              completedShards,
+              totalShards,
+              completedBodies,
+              activeWorkers,
+              workerCount,
+              activePhase,
+              activeSummary,
+            }) => {
+              if (workerInstance !== targetWorker || reqGen !== currentGeneration) return;
+              const pct = 0.18 + 0.66 * Math.max(0, Math.min(1, fraction));
+              const activeCount = activeWorkers > 0 ? activeWorkers : workerCount;
+              const threadsLabel = activeSummary
+                ? `${activeCount} ${activeCount === 1 ? 'thread' : 'threads'}: ${activeSummary}`
+                : `${activeCount} ${activeCount === 1 ? 'thread' : 'threads'}`;
+              let detail: string;
+              if (completedBodies > 0) {
+                detail = `Building & meshing ${completedBodies.toLocaleString()} bodies · ${completedShards}/${totalShards} batches (${threadsLabel})…`;
+              } else if (activeWorkers > 0) {
+                detail =
+                  activePhase === 'meshing'
+                    ? `Meshing STEP batches (${completedShards}/${totalShards} · ${threadsLabel})…`
+                    : `Parsing STEP batches (${completedShards}/${totalShards} · ${threadsLabel})…`;
+              } else {
+                detail = `Starting ${workerCount} STEP workers (${totalShards} batches)…`;
+              }
+              set({ progress: pct, progressDetail: detail });
+            },
+          },
+        )
+          .then((bodies) => {
+            if (activeStepPoolAbort === poolAbort) activeStepPoolAbort = null;
+            if (workerInstance !== targetWorker) return;
+            const transfer = collectStepPoolTransferables(bodies);
+            const resp: WorkerStepPoolResponse = {
+              type: 'STEP_POOL_RESPONSE',
+              requestId: reqId,
+              bodies,
+            };
+            if (typeof Worker !== 'undefined' && targetWorker instanceof Worker) {
+              targetWorker.postMessage(resp, transfer);
+            } else {
+              targetWorker.postMessage(resp);
+            }
+          })
+          .catch((err) => {
+            if (activeStepPoolAbort === poolAbort) activeStepPoolAbort = null;
+            if (workerInstance !== targetWorker) return;
+            const resp: WorkerStepPoolResponse = {
+              type: 'STEP_POOL_RESPONSE',
+              requestId: reqId,
+              error: err instanceof Error ? err.message : String(err),
+            };
+            targetWorker.postMessage(resp);
+          });
         return;
       }
       if (data.type === 'EXPORT_RESULT') {
@@ -738,11 +963,13 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
           pendingPreviewGen = 0;
           previewWorkerBusy = true;
           inFlightPreviewStartedAt = performance.now();
+          const knownIds = get().solids.map((s) => s.bodyId);
           postToWorker({
             type: 'REGEN_DOCUMENT',
             document: nextDoc,
             generation: nextGen,
             preview: true,
+            ...(knownIds.length > 0 ? { knownBodyIds: knownIds } : {}),
           });
         }
 
@@ -808,11 +1035,13 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
             pendingPreviewGen = 0;
             previewWorkerBusy = true;
             inFlightPreviewStartedAt = performance.now();
+            const knownIds = get().solids.map((s) => s.bodyId);
             postToWorker({
               type: 'REGEN_DOCUMENT',
               document: nextDoc,
               generation: nextGen,
               preview: true,
+              ...(knownIds.length > 0 ? { knownBodyIds: knownIds } : {}),
             });
           } else {
             pendingPreviewDoc = null;
@@ -824,7 +1053,8 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
             return;
           }
           lastDisplayedFacePullGen = data.generation;
-          const next = applyFilletPreviewResult(data.features ?? [], data.solids, data.error);
+          const mergedPreviewSolids = mergeIncomingSolids(get().solids, data);
+          const next = applyFilletPreviewResult(data.features ?? [], mergedPreviewSolids, data.error);
           usePerfLogStore
             .getState()
             .record(
@@ -857,18 +1087,20 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
           // Show the intermediate solid for the same document so live drags animate smoothly,
           // then immediately dispatch ONLY the latest coalesced document.
           const sameDoc = Boolean(docForGen && pendingRegenDoc && docForGen.id === pendingRegenDoc.id);
-          if (sameDoc && !data.error && !data.reusedCachedSolids && data.solids.length > 0) {
-            set({ solids: data.solids, lastSolveTimeMs: data.solveTimeMs });
+          if (sameDoc && !data.error && !data.reusedCachedSolids && (data.solids.length > 0 || (data.preservedBodyIds?.length ?? 0) > 0)) {
+            set({ solids: mergeIncomingSolids(get().solids, data), lastSolveTimeMs: data.solveTimeMs });
           }
           if (pendingRegenDoc && workerInstance && pendingRegenGen === currentGeneration) {
             const nextDoc = pendingRegenDoc;
             const nextGen = pendingRegenGen;
             const nextSkipTess = pendingRegenSkipTess;
             const nextFastTess = pendingRegenFastTess;
+            const nextKnownIds = pendingRegenKnownBodyIds;
             pendingRegenDoc = null;
             pendingRegenGen = 0;
             pendingRegenSkipTess = false;
             pendingRegenFastTess = false;
+            pendingRegenKnownBodyIds = undefined;
             inFlightRegenActive = true;
             inFlightRegenDocId = nextDoc.id;
             inFlightRegenFeatureCount = nextDoc.features.length;
@@ -880,6 +1112,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
                 generation: nextGen,
                 ...(nextSkipTess ? { skipTessellateIfCacheHit: true } : {}),
                 ...(nextFastTess ? { fastTess: true } : {}),
+                ...(nextKnownIds && nextKnownIds.length > 0 ? { knownBodyIds: nextKnownIds } : {}),
               },
               true,
             );
@@ -888,6 +1121,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
             pendingRegenGen = 0;
             pendingRegenSkipTess = false;
             pendingRegenFastTess = false;
+            pendingRegenKnownBodyIds = undefined;
           }
           return;
         }
@@ -895,6 +1129,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         pendingRegenGen = 0;
         pendingRegenSkipTess = false;
         pendingRegenFastTess = false;
+        pendingRegenKnownBodyIds = undefined;
         lastCompletedWasFastTess = variableDragActive;
 
         hasLoadedOnce = true;
@@ -948,6 +1183,11 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
                   : []),
               ]
             : undefined;
+          const preservedCount = data.preservedBodyIds?.length ?? 0;
+          const incTag =
+            !data.reusedCachedSolids && preservedCount > 0
+              ? ` · ${data.solids.length} updated, ${preservedCount} reused`
+              : '';
           usePerfLogStore
             .getState()
             .record(
@@ -956,13 +1196,15 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
                 ? 'Benchmark (cold)'
                 : data.reusedCachedSolids
                   ? 'Regen (cache hit)'
-                  : 'Full Regen',
+                  : preservedCount > 0
+                    ? 'Incremental Regen'
+                    : 'Full Regen',
               data.solveTimeMs,
-              `${backendTag}${forgeTag}${reports.length} feat${ckptTag}`,
+              `${backendTag}${forgeTag}${reports.length} feat${incTag}${ckptTag}`,
               breakdown,
             );
-          const incomingSolids =
-            data.reusedCachedSolids && get().solids.length > 0 ? get().solids : data.solids;
+          const wasLoadedWithHidden = get().displayPictureIncludesHidden;
+          const incomingSolids = mergeIncomingSolids(get().solids, data);
           // Keep previewSolids if an edit rollback is holding the current solid on screen,
           // if this regen itself was the edit rollback (whose initial preview may have already
           // finished before rollback completed), or if a NEW preview started after dispatch.
@@ -990,6 +1232,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
             features: reports,
             hydratedFromCache: false,
             displayRecipeHash: recipeHash,
+            displayPictureIncludesHidden: true,
             previewSolids: handed.previewSolids,
             previewError: handed.previewSolids ? get().previewError : null,
             previewCommitHeld: false,
@@ -1019,6 +1262,9 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
                 onSidecarsPersisted?.(docId);
               });
             }
+          } else if (activeDoc && recipeHash && data.reusedCachedSolids && !wasLoadedWithHidden) {
+            // Hydrated from OPFS display mesh only — warm IndexedDB with enriched NameTables/pickTokens.
+            void saveCachedRegen(recipeHash, handed.solids, reports);
           }
           if (typeof window !== 'undefined' && handed.solids.length > 0) {
             window.dispatchEvent(new CustomEvent('gcad:model-ready'));
@@ -1120,6 +1366,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         features: [],
         hydratedFromCache: false,
         displayRecipeHash: null,
+        displayPictureIncludesHidden: false,
       });
     }
     // If the single WASM worker is busy on another document OR the user just deleted/undid
@@ -1170,13 +1417,25 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     const alreadyBusy = inFlightRegenActive;
 
     const stateBefore = get();
+    const hasMeshFaces = stateBefore.solids.some((s) => s.faces.length > 0);
     const canReuseHydratedSolids =
       stateBefore.hydratedFromCache &&
       stateBefore.displayRecipeHash === hash &&
       stateBefore.solids.length > 0 &&
-      stateBefore.solids.every(
-        (s) => Boolean(s.nameTable) && s.faces.length > 0 && s.faces.every((f) => Boolean(f.signature)),
-      );
+      hasMeshFaces;
+    const knownBodyIds =
+      stateBefore.solids.length > 0 && (canReuseHydratedSolids || !switchingBehindInFlight)
+        ? stateBefore.solids.map((s) => s.bodyId)
+        : undefined;
+    if (stateBefore.hydratedFromCache && !canReuseHydratedSolids && doc.features.length > 0) {
+      const reason =
+        stateBefore.displayRecipeHash !== hash
+          ? 'hash-mismatch'
+          : stateBefore.solids.length === 0
+            ? 'no-solids'
+            : 'no-mesh-faces';
+      console.info(`[gcad:cache] cannot reuse hydrated display solids for ${doc.id}: ${reason}`);
+    }
 
     if (deferredDocSwitch) {
       // If the previous document's rebuild is still occupying the worker after 800ms
@@ -1227,6 +1486,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       pendingRegenGen = gen;
       pendingRegenSkipTess = canReuseHydratedSolids;
       pendingRegenFastTess = useFastTess;
+      pendingRegenKnownBodyIds = knownBodyIds;
       return;
     }
 
@@ -1238,6 +1498,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     pendingRegenGen = 0;
     pendingRegenSkipTess = false;
     pendingRegenFastTess = false;
+    pendingRegenKnownBodyIds = undefined;
 
     postToWorker(
       {
@@ -1246,6 +1507,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         generation: gen,
         ...(canReuseHydratedSolids ? { skipTessellateIfCacheHit: true } : {}),
         ...(useFastTess ? { fastTess: true } : {}),
+        ...(knownBodyIds && knownBodyIds.length > 0 ? { knownBodyIds } : {}),
       },
       true,
     );
@@ -1351,11 +1613,13 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     previewWorkerBusy = true;
     inFlightPreviewStartedAt = performance.now();
     set({ previewBusy: true });
+    const knownPreviewBodyIds = get().solids.map((s) => s.bodyId);
     postToWorker({
       type: 'REGEN_DOCUMENT',
       document: doc,
       generation: gen,
       preview: true,
+      ...(knownPreviewBodyIds.length > 0 ? { knownBodyIds: knownPreviewBodyIds } : {}),
     });
   },
 

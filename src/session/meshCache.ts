@@ -14,6 +14,8 @@ const DB_VERSION = 2;
 const STORE_NAME = 'regen';
 const CKPT_STORE_NAME = 'checkpoints';
 const CACHE_KEY = 'latest-v2';
+const REGEN_KEY_PREFIX = 'regen:';
+const MAX_CACHED_REGENS = 8;
 const MAX_CACHED_CHECKPOINTS = 64;
 
 interface CachedRegenPayload {
@@ -90,15 +92,29 @@ export async function loadCachedRegen(
     try {
       const tx = db.transaction(STORE_NAME, 'readonly');
       const store = tx.objectStore(STORE_NAME);
-      const req = store.get(CACHE_KEY);
+      const req = store.get(`${REGEN_KEY_PREFIX}${expectedRecipeHash}`);
       req.onsuccess = () => {
-        const entry = req.result as CachedRegenPayload | undefined;
-        db.close();
-        if (!entry || entry.recipeHash !== expectedRecipeHash || !Array.isArray(entry.solids)) {
-          resolve(null);
+        const direct = req.result as CachedRegenPayload | undefined;
+        if (direct && direct.recipeHash === expectedRecipeHash && Array.isArray(direct.solids)) {
+          db.close();
+          resolve({ solids: direct.solids, features: direct.features ?? [] });
           return;
         }
-        resolve({ solids: entry.solids, features: entry.features ?? [] });
+        // Fallback to legacy single-slot key
+        const legacyReq = store.get(CACHE_KEY);
+        legacyReq.onsuccess = () => {
+          const entry = legacyReq.result as CachedRegenPayload | undefined;
+          db.close();
+          if (!entry || entry.recipeHash !== expectedRecipeHash || !Array.isArray(entry.solids)) {
+            resolve(null);
+            return;
+          }
+          resolve({ solids: entry.solids, features: entry.features ?? [] });
+        };
+        legacyReq.onerror = () => {
+          db.close();
+          resolve(null);
+        };
       };
       req.onerror = () => {
         db.close();
@@ -128,7 +144,37 @@ export async function saveCachedRegen(
         features,
         savedAt: Date.now(),
       };
-      store.put(payload, CACHE_KEY);
+      store.put(payload, `${REGEN_KEY_PREFIX}${recipeHash}`);
+      const keysReq = store.getAllKeys();
+      keysReq.onsuccess = () => {
+        const keys = (keysReq.result as IDBValidKey[]).filter(
+          (k) => typeof k === 'string' && k.startsWith(REGEN_KEY_PREFIX),
+        ) as string[];
+        if (keys.length <= MAX_CACHED_REGENS) return;
+        const entries: Array<{ key: string; savedAt: number }> = [];
+        let pending = keys.length;
+        for (const k of keys) {
+          const getReq = store.get(k);
+          getReq.onsuccess = () => {
+            const val = getReq.result as CachedRegenPayload | undefined;
+            entries.push({ key: k, savedAt: val?.savedAt ?? 0 });
+            pending -= 1;
+            if (pending === 0) {
+              entries.sort((a, b) => a.savedAt - b.savedAt);
+              const toDrop = entries.length - MAX_CACHED_REGENS;
+              for (let i = 0; i < toDrop; i += 1) {
+                const dropKey = entries[i]!.key;
+                if (dropKey !== `${REGEN_KEY_PREFIX}${recipeHash}`) {
+                  store.delete(dropKey);
+                }
+              }
+            }
+          };
+          getReq.onerror = () => {
+            pending -= 1;
+          };
+        }
+      };
       tx.oncomplete = () => {
         db.close();
         resolve();

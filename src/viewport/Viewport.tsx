@@ -33,15 +33,20 @@ import {
   selectVisibleRefinementTargets,
   zoomLodForView,
 } from './zoomRefine';
-import { guardModelRaycast, kernelAcceptsModelEdits, refineViewportRegion, useKernelStore } from '../kernel/client';
+import { guardModelRaycast, kernelAcceptsModelEdits, refineViewportRegion, useKernelStore, type TessellatedSolid } from '../kernel/client';
 import { applyAppearanceToMaterial, createStudioEnvironment, ensureBoxProjectedUvs } from './appearanceTextures';
 import {
+  attachBvhRaycast,
   BATCHED_EDGE_LINE2_MAX_SEGMENTS,
   BATCHED_SOLID_FACE_THRESHOLD,
   buildBatchedSolidGeometry,
   buildFaceOverlayGeometry,
+  buildMegaBatchedAssemblyGeometry,
   COLLINEAR_GROUP_MAX_EDGES,
   COPLANAR_GROUP_MAX_FACES,
+  isMegaAssemblyScene,
+  packEdgePolylinesToSegments,
+  type MegaAssemblySolidInput,
 } from './batchedSolid';
 import { buildFaceKeyMap, expandFaceSelection, positionsBbox, resolveFaceAppearance } from '../core/appearance/faceSelect';
 import { signatureFromOrigin, topoFaceRef } from '../core/naming/topoRef';
@@ -1623,6 +1628,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const inkOverlayRef = useRef<THREE.Group>(new THREE.Group());
   const committedVerticesRef = useRef<THREE.Vector3[]>([]);
   const edgeRef = useRef<THREE.Group>(new THREE.Group());
+  const megaEdgeRef = useRef<THREE.Group>(new THREE.Group());
   const curveOutlineRef = useRef<THREE.Group>(new THREE.Group());
   const displaySolidsRef = useRef(displaySolids);
   const displaySolidsVersionRef = useRef(0);
@@ -2947,6 +2953,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     scene.add(inkRef.current);
     scene.add(inkOverlayRef.current);
     scene.add(edgeRef.current);
+    scene.add(megaEdgeRef.current);
     scene.add(curveOutlineRef.current);
     const glyph = new SnapGlyph();
     glyph.applyTheme();
@@ -3450,7 +3457,16 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       const size = new THREE.Vector2();
       renderer.getSize(size);
       eye.copy(camera.position).sub(controller.target);
-      if (eye.lengthSq() > 1e-8) {
+      if (isMegaAssemblyRef.current) {
+        if (curveOutlineRef.current.children.length > 0) {
+          while (curveOutlineRef.current.children.length > 0) {
+            const child = curveOutlineRef.current.children[0];
+            curveOutlineRef.current.remove(child);
+            disposeThreeObject(child, deferredMaterialDisposeRef.current);
+          }
+          outlineStamp = '';
+        }
+      } else if (eye.lengthSq() > 1e-8) {
         eye.normalize();
         const shown = displaySolidsRef.current;
         const hidden = bodiesRef.current;
@@ -4622,7 +4638,10 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     disposeThreeObject(child, deferMaterials);
   }
   const withGeo = obj as { geometry?: THREE.BufferGeometry };
-  if (withGeo.geometry) withGeo.geometry.dispose();
+  if (withGeo.geometry) {
+    (withGeo.geometry as { boundsTree?: unknown }).boundsTree = undefined;
+    withGeo.geometry.dispose();
+  }
   const withMat = obj as { material?: THREE.Material | THREE.Material[] };
   if (Array.isArray(withMat.material)) {
     for (const m of withMat.material) {
@@ -4641,7 +4660,60 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     .join('|');
   const solidFaceMeshMapRef = useRef<Map<string, THREE.Mesh>>(new Map());
   const batchedSolidMeshMapRef = useRef<Map<string, THREE.Mesh>>(new Map());
+  const megaSolidMeshesRef = useRef<THREE.Mesh[]>([]);
   const batchedHighlightGroupRef = useRef<THREE.Group>(new THREE.Group());
+
+  // Switch large multi-body assemblies (e.g. 400–2,500+ STEP bodies) into Assembly Mega-Batch
+  // mode: 1–2 WebGL solid draw calls + 1 static edge draw call + MeshBVH raycasting = 60 FPS orbit.
+  const { visibleBodyCount, isMegaAssembly } = useMemo(() => {
+    let visBodies = 0;
+    let totalFaces = 0;
+    for (const s of displaySolids) {
+      if (document.bodies[s.bodyId]?.visible === false) continue;
+      visBodies += 1;
+      totalFaces += s.faces.length;
+    }
+    return {
+      visibleBodyCount: visBodies,
+      isMegaAssembly: isMegaAssemblyScene(visBodies, totalFaces),
+    };
+  }, [displaySolids, bodyVisibilityKey]);
+  const isMegaAssemblyRef = useRef(isMegaAssembly);
+  isMegaAssemblyRef.current = isMegaAssembly;
+
+  // Only split moving bodies out of the mega-batch when Move targets a strict subset of bodies;
+  // moving the entire imported assembly rotates the single mega-batch mesh with zero rebuild!
+  const megaMoveSplitKey = useMemo(() => {
+    if (!isMegaAssembly || !moveActive || moveTarget !== 'body' || moveCopy) return '';
+    if (moveBodyIds.length === 0 || moveBodyIds.length >= visibleBodyCount) return '';
+    return [...moveBodyIds].sort().join(',');
+  }, [isMegaAssembly, moveActive, moveTarget, moveCopy, moveBodyIds, visibleBodyCount]);
+
+  // O(1) lookup from pickToken -> { bodyId, face } for instant mega-assembly face hover overlays.
+  const megaFaceByToken = useMemo(() => {
+    const map = new Map<string, { bodyId: string; face: TessellatedSolid['faces'][number] }>();
+    if (!isMegaAssembly) return map;
+    for (const s of displaySolids) {
+      for (const f of s.faces) {
+        if (f.pickToken) map.set(f.pickToken, { bodyId: s.bodyId, face: f });
+      }
+    }
+    return map;
+  }, [displaySolids, isMegaAssembly]);
+
+  // Key capturing body appearance colors for mega-batch vertex colors so body paint updates immediately.
+  const megaBodyAppearanceKey = useMemo(() => {
+    if (!isMegaAssembly) return '';
+    if (appearanceHideAll) return 'hidden';
+    return displaySolids
+      .map((s) => {
+        const meta = document.bodies[s.bodyId] ?? document.bodies[s.bodyId.split('#')[0]!];
+        const app = meta?.appearance;
+        return `${s.bodyId}:${app?.color ?? ''}:${meta?.opacity ?? app?.opacity ?? ''}`;
+      })
+      .join('|');
+  }, [isMegaAssembly, appearanceHideAll, displaySolids, document.bodies]);
+
   /**
    * Materials removed during solid/edge rebuilds are disposed right AFTER the next
    * `renderer.render()` so Three.js WebGLPrograms `usedTimes` never drops to 0 and
@@ -4650,6 +4722,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
   const deferredMaterialDisposeRef = useRef<THREE.Material[]>([]);
   const coplanarGroupsBySolid = useMemo(() => {
     const out = new Map<string, { groups: number[]; tokenGroup: Map<string, number> }>();
+    if (isMegaAssembly) return out;
     for (const solid of displaySolids) {
       const groups =
         solid.faces.length > COPLANAR_GROUP_MAX_FACES
@@ -4662,7 +4735,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       out.set(solid.bodyId, { groups, tokenGroup });
     }
     return out;
-  }, [displaySolids]);
+  }, [displaySolids, isMegaAssembly]);
 
   useEffect(() => {
     const group = solidGroupRef.current;
@@ -4675,12 +4748,99 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       faceMeshesMap.current.clear();
       solidFaceMeshMapRef.current.clear();
       batchedSolidMeshMapRef.current.clear();
+      megaSolidMeshesRef.current = [];
       solidKernelFaceMapRef.current.clear();
     };
     clear();
 
     const defaultStyle = solidFaceStyle({ selected: false, pointer: false, lit: false });
     const defaultBias = solidFaceDepthBias({ selected: false, pointer: false, lit: false });
+
+    if (isMegaAssembly) {
+      const splitSet = megaMoveSplitKey ? new Set(megaMoveSplitKey.split(',')) : null;
+      const staticOpaque: MegaAssemblySolidInput[] = [];
+      const staticTrans: MegaAssemblySolidInput[] = [];
+      const movingOpaque: MegaAssemblySolidInput[] = [];
+      const movingTrans: MegaAssemblySolidInput[] = [];
+
+      for (const solid of displaySolids) {
+        if (document.bodies[solid.bodyId]?.visible === false) continue;
+        const bodyMeta =
+          document.bodies[solid.bodyId] ?? document.bodies[solid.bodyId.split('#')[0]!];
+        const app = appearanceHideAll ? undefined : bodyMeta?.appearance;
+        const colorHex = app?.color || defaultStyle.color;
+        const opacity = bodyMeta?.opacity ?? app?.opacity ?? defaultStyle.opacity;
+        const isTrans = opacity < 0.99 || app?.material === 'glass';
+        const entry: MegaAssemblySolidInput = {
+          bodyId: solid.bodyId,
+          faces: solid.faces,
+          colorHex,
+          getBuffers: (face) => {
+            const refFace =
+              !previewSolids && face.kernelFaceIndex !== undefined
+                ? refinedFaceDataRef.current.get(`${solid.bodyId}|${face.kernelFaceIndex}`)
+                : undefined;
+            return {
+              positions: refFace ? refFace.positions : face.positions,
+              normals: refFace ? refFace.normals : face.normals,
+              indices: refFace ? refFace.indices : face.indices,
+            };
+          },
+        };
+        const isMovingBucket = Boolean(splitSet?.has(solid.bodyId));
+        if (isMovingBucket) {
+          if (isTrans) movingTrans.push(entry);
+          else movingOpaque.push(entry);
+        } else {
+          if (isTrans) staticTrans.push(entry);
+          else staticOpaque.push(entry);
+        }
+      }
+
+      const addMegaBucket = (entries: MegaAssemblySolidInput[], translucent: boolean) => {
+        if (entries.length === 0) return;
+        const built = buildMegaBatchedAssemblyGeometry(entries);
+        const mat = new THREE.MeshStandardMaterial({
+          color: '#ffffff',
+          vertexColors: true,
+          opacity: translucent ? 0.45 : 1,
+          transparent: translucent,
+          depthWrite: !translucent,
+          roughness: 0.34,
+          metalness: 0.12,
+          envMapIntensity: 0.22,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: defaultBias.polygonOffsetFactor,
+          polygonOffsetUnits: defaultBias.polygonOffsetUnits,
+        });
+        const mesh = new THREE.Mesh(built.geometry, mat);
+        mesh.renderOrder = defaultBias.renderOrder;
+        attachBvhRaycast(mesh);
+        guardModelRaycast(mesh);
+        mesh.userData = {
+          batchedSolid: true,
+          megaBatchedAssembly: true,
+          bodyId: entries[0]!.bodyId,
+          bodyIds: built.bodyIds,
+          triToFace: built.triToFace,
+          batchedFaces: built.batchedFaces,
+          origOpacity: translucent ? 0.45 : 1,
+          origTransparent: translucent,
+        };
+        group.add(mesh);
+        megaSolidMeshesRef.current.push(mesh);
+      };
+
+      addMegaBucket(staticOpaque, false);
+      addMegaBucket(staticTrans, true);
+      addMegaBucket(movingOpaque, false);
+      addMegaBucket(movingTrans, true);
+      applyClippingToObject(group, clipPlanesRef.current);
+      applyMoveTransformRef.current();
+      return clear;
+    }
+
     for (const solid of displaySolids) {
       if (document.bodies[solid.bodyId]?.visible === false) continue;
 
@@ -4726,6 +4886,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
 
         const mesh = new THREE.Mesh(built.geometry, mat);
         mesh.renderOrder = defaultBias.renderOrder;
+        attachBvhRaycast(mesh);
         guardModelRaycast(mesh);
         mesh.userData = {
           batchedSolid: true,
@@ -4816,7 +4977,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     applyClippingToObject(group, clipPlanesRef.current);
     applyMoveTransformRef.current();
     return clear;
-  }, [displaySolids, bodyVisibilityKey]);
+  }, [displaySolids, bodyVisibilityKey, isMegaAssembly, megaMoveSplitKey, megaBodyAppearanceKey]);
 
   // Cache resolved per-face appearance lookups so mouse hover never recomputes bboxes or point-in-triangle tests.
   const resolvedFaceAppsBySolid = useMemo(() => {
@@ -4852,6 +5013,134 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       const obj = hlGroup.children[0];
       hlGroup.remove(obj);
       disposeThreeObject(obj, deferredMaterialDisposeRef.current);
+    }
+
+    if (isMegaAssembly) {
+      // Fast O(1) selection tint & hover overlay for mega-batched assemblies (zero per-body loops).
+      for (const megaMesh of megaSolidMeshesRef.current) {
+        const mat = megaMesh.material as THREE.MeshStandardMaterial;
+        const bIds = megaMesh.userData?.bodyIds as Set<string> | undefined;
+        let allSelected = Boolean(bIds && bIds.size > 0 && selectedBodySet.size >= bIds.size);
+        if (allSelected && bIds) {
+          for (const id of bIds) {
+            if (!selectedBodySet.has(id)) {
+              allSelected = false;
+              break;
+            }
+          }
+        }
+        if (allSelected) {
+          mat.color.set('#d8ecff');
+          mat.emissive.set('#1d4ed8');
+          mat.emissiveIntensity = 0.08;
+        } else {
+          mat.color.set('#ffffff');
+          mat.emissive.set('#000000');
+          mat.emissiveIntensity = 0;
+        }
+      }
+
+      const addOverlayFace = (
+        face: TessellatedSolid['faces'][number],
+        selected: boolean,
+        pointer: boolean,
+      ) => {
+        const hlGeom = buildFaceOverlayGeometry({
+          positions: face.positions,
+          normals: face.normals,
+          indices: face.indices,
+        });
+        const hlStyle = solidFaceStyle({ selected, pointer, lit: false });
+        const hlMat = new THREE.MeshStandardMaterial({
+          color: hlStyle.color,
+          roughness: 0.34,
+          metalness: 0.12,
+          envMapIntensity: 0.22,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: selected ? 0.85 : 0.7,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
+        });
+        const hlMesh = new THREE.Mesh(hlGeom, hlMat);
+        hlMesh.renderOrder = 5;
+        hlMesh.raycast = () => null;
+        hlGroup.add(hlMesh);
+      };
+
+      const findMegaFace = (bodyId: string | null | undefined, token: string | null | undefined, faceName: string | null | undefined) => {
+        if (token) {
+          const byTok = megaFaceByToken.get(token);
+          if (byTok) return byTok.face;
+        }
+        if (faceName) {
+          for (const s of displaySolids) {
+            if (bodyId && s.bodyId !== bodyId) continue;
+            const found = s.faces.find((f) => f.faceName === faceName);
+            if (found) return found;
+          }
+        }
+        return null;
+      };
+
+      if (hoveredFace != null) {
+        const hovFace = findMegaFace(null, hoveredFace, hoveredFace);
+        if (hovFace) addOverlayFace(hovFace, false, true);
+      }
+      if (selectedToken || selectedFace) {
+        const selFace = findMegaFace(selectedBody, selectedToken, selectedFace);
+        if (selFace) addOverlayFace(selFace, true, false);
+      }
+      for (let i = 0; i < pickedFaces.length && i < 24; i += 1) {
+        const pf = pickedFaces[i]!;
+        const f = findMegaFace(pf.bodyId, pf.pickToken, pf.faceName);
+        if (f) addOverlayFace(f, true, false);
+      }
+      // If user selected a small subset of individual bodies (e.g. 1–16 screws), render one
+      // merged highlight overlay for those bodies without touching the mega-batch mesh.
+      if (selectedBodySet.size > 0 && selectedBodySet.size <= 16 && selectedBodySet.size < visibleBodyCount) {
+        const selInputs: MegaAssemblySolidInput[] = [];
+        for (const s of displaySolids) {
+          if (!selectedBodySet.has(s.bodyId) || document.bodies[s.bodyId]?.visible === false) continue;
+          selInputs.push({
+            bodyId: s.bodyId,
+            faces: s.faces,
+            colorHex: '#60a5fa',
+            getBuffers: (face) => ({
+              positions: face.positions,
+              normals: face.normals,
+              indices: face.indices,
+            }),
+          });
+        }
+        if (selInputs.length > 0) {
+          const built = buildMegaBatchedAssemblyGeometry(selInputs);
+          const hlMat = new THREE.MeshStandardMaterial({
+            color: '#60a5fa',
+            roughness: 0.34,
+            metalness: 0.12,
+            envMapIntensity: 0.22,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.42,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -2,
+            polygonOffsetUnits: -2,
+          });
+          const hlMesh = new THREE.Mesh(built.geometry, hlMat);
+          hlMesh.renderOrder = 5;
+          hlMesh.raycast = () => null;
+          hlMesh.userData = { bodyIds: built.bodyIds };
+          hlGroup.add(hlMesh);
+        }
+      }
+      if (hlGroup.children.length > 0) {
+        applyClippingToObject(hlGroup, clipPlanesRef.current);
+      }
+      return;
     }
 
     for (const solid of displaySolids) {
@@ -5723,7 +6012,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       });
     }
     applyPullHideRef.current();
-  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, extrudeActive, extrudeFace, extrudeDistance, document.bodies, document.printProfiles, document.faceAppearances, document.faceAppearanceAnchors, resolvedFaceAppsBySolid, document.appearanceAssignments, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAngleMaxHops, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, pluginToolActive, pluginToolId, pluginToolValues, pluginToolPickMode, pluginHoverBodyId, pluginHoverFeatureId, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, patPathActive, patPathType, patPathBodyIds, patPathFaces, patPathHoveredBodyId, patPathHoveredFace, sectionActive, sectionHoveredFace, printOrientActive, printOrientHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, threadActive, threadCutIntoBodies, threadPickingCutBody, threadHoveredCutBodyId, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
+  }, [displaySolids, bodyVisibilityKey, isMegaAssembly, megaFaceByToken, visibleBodyCount, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, extrudeActive, extrudeFace, extrudeDistance, document.bodies, document.printProfiles, document.faceAppearances, document.faceAppearanceAnchors, resolvedFaceAppsBySolid, document.appearanceAssignments, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAngleMaxHops, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, pluginToolActive, pluginToolId, pluginToolValues, pluginToolPickMode, pluginHoverBodyId, pluginHoverFeatureId, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, patPathActive, patPathType, patPathBodyIds, patPathFaces, patPathHoveredBodyId, patPathHoveredFace, sectionActive, sectionHoveredFace, printOrientActive, printOrientHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, threadActive, threadCutIntoBodies, threadPickingCutBody, threadHoveredCutBodyId, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
 
   /**
    * Faces picked on a solid, kept on screen through the body.
@@ -8274,6 +8563,71 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     curvesRef.current = curves;
   }, [inkLines, solids, document.bodies]);
 
+  // Static mega-batched edge wireframes for large assemblies: 1–2 lightweight THREE.LineSegments
+  // draw calls built ONCE when solids/visibility/theme change — NEVER rebuilt on mouse hover!
+  useEffect(() => {
+    const group = megaEdgeRef.current;
+    while (group.children.length > 0) {
+      const child = group.children[0];
+      group.remove(child);
+      disposeThreeObject(child, deferredMaterialDisposeRef.current);
+    }
+    if (!isMegaAssembly) return;
+
+    const splitSet = megaMoveSplitKey ? new Set(megaMoveSplitKey.split(',')) : null;
+    const staticPolys: Float32Array[] = [];
+    const movingPolys: Float32Array[] = [];
+    const staticBodyIds = new Set<string>();
+    const movingBodyIds = new Set<string>();
+
+    for (const solid of displaySolids) {
+      if (document.bodies[solid.bodyId]?.visible === false) continue;
+      const isMoving = Boolean(splitSet?.has(solid.bodyId));
+      const targetPolys = isMoving ? movingPolys : staticPolys;
+      const targetIds = isMoving ? movingBodyIds : staticBodyIds;
+      targetIds.add(solid.bodyId);
+      for (let i = 0; i < solid.edges.length; i += 1) {
+        const edge = solid.edges[i]!;
+        if (!drawnModelEdge(edge) || edge.points.length < 6) continue;
+        targetPolys.push(edge.points);
+      }
+    }
+
+    const edgeStyle = modelEdgeStyle({ through: false, hot: false });
+    const edgeColor = themeColor('solid-edge');
+    const addEdgeBucket = (polys: Float32Array[], bodyIds: Set<string>) => {
+      if (polys.length === 0) return;
+      const { segments, segmentCount } = packEdgePolylinesToSegments(polys);
+      if (segmentCount === 0) return;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(segments, 3));
+      const mat = new THREE.LineBasicMaterial({
+        color: edgeColor,
+        depthTest: edgeStyle.depthTest,
+        depthWrite: false,
+        transparent: edgeStyle.opacity < 1,
+        opacity: edgeStyle.opacity,
+        toneMapped: false,
+      });
+      const lines = new THREE.LineSegments(geo, mat);
+      guardModelRaycast(lines);
+      lines.userData = {
+        bodyId: bodyIds.values().next().value,
+        bodyIds,
+        batchedEdges: true,
+        megaBatchedAssembly: true,
+      };
+      lines.frustumCulled = false;
+      lines.renderOrder = edgeStyle.renderOrder;
+      group.add(lines);
+    };
+
+    addEdgeBucket(staticPolys, staticBodyIds);
+    addEdgeBucket(movingPolys, movingBodyIds);
+    applyClippingToObject(group, clipPlanesRef.current);
+    applyMoveTransformRef.current();
+  }, [displaySolids, bodyVisibilityKey, isMegaAssembly, megaMoveSplitKey, themeMode, themeOverrides]);
+
   useEffect(() => {
     const group = edgeRef.current;
     while (group.children.length) {
@@ -8282,6 +8636,20 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       disposeThreeObject(child, deferredMaterialDisposeRef.current);
     }
     solidEdgeLineMapRef.current.clear();
+    // In Mega-Assembly mode, all base edges live in `megaEdgeRef` (1 static draw call).
+    // Skip scanning 2,400+ bodies on every mousemove unless an edge is actively hovered/hot.
+    if (isMegaAssembly) {
+      const anyEdgeHot = Boolean(
+        curveHover?.kind === 'edge' ||
+          curveSelected.some((c) => c.kind === 'edge') ||
+          (filletActive && filletEdges.length > 0) ||
+          (chamferActive && chamferEdges.length > 0) ||
+          featureLit.edges.size > 0 ||
+          measureActive ||
+          combineActive,
+      );
+      if (!anyEdgeHot) return;
+    }
     const resolution = new THREE.Vector2();
     rendererRef.current?.getSize(resolution);
     if (resolution.x < 1) resolution.set(window.innerWidth, window.innerHeight);
@@ -8610,7 +8978,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         solidEdgeLineMapRef.current.set(`${solid.bodyId}|${edge.edgeName}`, line);
       });
 
-      if (normalEdgePolylines.length > 0) {
+      if (!isMegaAssembly && normalEdgePolylines.length > 0) {
         const bodyMeta =
           document.bodies[solid.bodyId] ?? document.bodies[solid.bodyId.split('#')[0]!];
         const bodyMat = bodyMeta?.appearance?.material;
@@ -8807,7 +9175,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     applyClippingToObject(group, clipPlanesRef.current);
     applyMoveTransformRef.current();
     applyPullHideRef.current();
-  }, [displaySolids, solids, document.bodies, hoveredFace, curveHover, curveSelected, extrudeActive, filletActive, filletEdges, filletDragging, chamferActive, chamferEdges, chamferDragging, featureLit, bodyLit, combineActive, combineTargetBodies, combineToolBodies, combineHoveredBodyId, patRectActive, patRectType, patRectBodyIds, patRectHoveredBodyId, patRectHoveredEdge, patCircActive, patCircType, patCircBodyIds, patCircAxis, patCircHoveredBodyId, patCircHoveredEdge, patPathActive, patPathType, patPathBodyIds, patPathPath, patPathHoveredPath, patPathHoveredBodyId, skPatPathActive, skPatPathPath, skPatPathHoveredPath, skPatPathSolidEdges, sketchMode, drawTool, mirrorSolidEdges, mirrorSolidAxis, patternActive, patternSolidEdges, patternCircActive, patternCircSolidEdges, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceSelectedBodyIds, appearanceSelectedFaces, revolveActive, revolveAxis, revolveHoveredEdge, pluginToolActive, pluginToolValues, pluginHoverPath, threadActive, threadFace, threadFaces, threadMateFace, threadSide, previewSolids, previewError, themeMode, themeOverrides, measureActive, measureSelections, measureHovered]);
+  }, [displaySolids, solids, isMegaAssembly, document.bodies, hoveredFace, curveHover, curveSelected, extrudeActive, filletActive, filletEdges, filletDragging, chamferActive, chamferEdges, chamferDragging, featureLit, bodyLit, combineActive, combineTargetBodies, combineToolBodies, combineHoveredBodyId, patRectActive, patRectType, patRectBodyIds, patRectHoveredBodyId, patRectHoveredEdge, patCircActive, patCircType, patCircBodyIds, patCircAxis, patCircHoveredBodyId, patCircHoveredEdge, patPathActive, patPathType, patPathBodyIds, patPathPath, patPathHoveredPath, patPathHoveredBodyId, skPatPathActive, skPatPathPath, skPatPathHoveredPath, skPatPathSolidEdges, sketchMode, drawTool, mirrorSolidEdges, mirrorSolidAxis, patternActive, patternSolidEdges, patternCircActive, patternCircSolidEdges, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceSelectedBodyIds, appearanceSelectedFaces, revolveActive, revolveAxis, revolveHoveredEdge, pluginToolActive, pluginToolValues, pluginHoverPath, threadActive, threadFace, threadFaces, threadMateFace, threadSide, previewSolids, previewError, themeMode, themeOverrides, measureActive, measureSelections, measureHovered]);
 
   const profileFaces = solids.flatMap((solid) => solid.faces);
   const profilesCuts = (regions: SketchLoop[], reach: number) => {
@@ -11610,6 +11978,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
   useEffect(() => {
     applyClippingToObject(solidGroupRef.current, activeClipPlanes);
     applyClippingToObject(edgeRef.current, activeClipPlanes);
+    applyClippingToObject(megaEdgeRef.current, activeClipPlanes);
     applyClippingToObject(curveOutlineRef.current, activeClipPlanes);
     applyClippingToObject(combineOverlayGroupRef.current, activeClipPlanes);
     applyClippingToObject(overhangOverlayGroupRef.current, activeClipPlanes);
@@ -15897,13 +16266,24 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
         }
       }
       const movingSet = source ? new Set(source.bodyIds) : null;
-      for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current, committedThreadsGroupRef.current, overhangOverlayGroupRef.current]) {
+      const matchesMovingChild = (child: THREE.Object3D): boolean => {
+        if (!moveMat || !movingSet) return false;
+        const bIds = child.userData?.bodyIds as Set<string> | undefined;
+        if (bIds && bIds.size > 0) {
+          for (const id of bIds) {
+            if (!movingSet.has(id)) return false;
+          }
+          return true;
+        }
+        const bId = child.userData?.bodyId as string | undefined;
+        return Boolean(bId && movingSet.has(bId));
+      };
+      for (const container of [solidGroupRef.current, edgeRef.current, megaEdgeRef.current, batchedHighlightGroupRef.current, curveOutlineRef.current, committedThreadsGroupRef.current, overhangOverlayGroupRef.current]) {
         for (const child of container.children) {
           if (container === overhangOverlayGroupRef.current) child.visible = true;
-          const bId = child.userData?.bodyId as string | undefined;
-          if (moveMat && movingSet && bId && movingSet.has(bId)) {
+          if (matchesMovingChild(child)) {
             child.matrixAutoUpdate = false;
-            child.matrix.copy(moveMat);
+            child.matrix.copy(moveMat!);
             child.matrixWorldNeedsUpdate = true;
           } else {
             resetObj(child);
@@ -19752,6 +20132,12 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     const appearanceNow = useAppearanceStore.getState().active;
     const region = sketch.constraintTool || moveNow.active || appearanceNow ? null : loopUnderPointer(raycaster, loops);
     const hoverRect = rendererRef.current?.domElement.getBoundingClientRect();
+    const hitBodyIdOf = (hit: THREE.Intersection): string | undefined => {
+      if (hit.object.userData?.megaBatchedAssembly === true) {
+        return faceFromHit(hit)?.bodyId;
+      }
+      return hit.object.userData?.bodyId as string | undefined;
+    };
     const centerFaceHit = intersectUnclipped(
       raycaster,
       solidGroupRef.current.children,
@@ -19759,7 +20145,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
       true,
     ).find((hit) => {
       if (!solidFaceUserData(hit.object.userData)) return false;
-      const bId = hit.object.userData?.bodyId as string | undefined;
+      const bId = skipMoveBodyIds ? hitBodyIdOf(hit) : undefined;
       return !skipMoveBodyIds || !bId || !skipMoveBodyIds.has(bId);
     });
     const faceHit =
@@ -19772,7 +20158,7 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
             solidGroupRef.current.children,
             clipPlanesRef.current,
             (hit) => {
-              const bId = hit.object.userData?.bodyId as string | undefined;
+              const bId = skipMoveBodyIds ? hitBodyIdOf(hit) : undefined;
               return !skipMoveBodyIds || !bId || !skipMoveBodyIds.has(bId);
             },
           )

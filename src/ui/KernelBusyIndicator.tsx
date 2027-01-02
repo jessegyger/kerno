@@ -15,7 +15,7 @@ export function kernelBusyLabel(
   if (status === 'ready' || status === 'error' || status === 'idle') {
     if (hydratedFromCache && status !== 'error') {
       if (detail === 'kernel') return i18nT('ws.busy.loadingKernel');
-      if (detail === 'Restoring') return i18nT('ws.busy.restoring');
+      if (detail === 'Restoring' || detail?.startsWith('Restoring ')) return i18nT('ws.busy.restoring');
       if (detail === 'Rebuilding') return i18nT('ws.busy.updatingModel');
       return i18nT('ws.busy.preparingKernel');
     }
@@ -25,7 +25,7 @@ export function kernelBusyLabel(
     return null;
   }
   if (status === 'loading_worker' || detail === 'kernel') return i18nT('ws.busy.loadingKernel');
-  if (detail === 'Restoring') return i18nT('ws.busy.restoring');
+  if (detail === 'Restoring' || detail?.startsWith('Restoring ')) return i18nT('ws.busy.restoring');
   if (detail === 'Rebuilding') return i18nT('ws.busy.updatingModel');
   if (hydratedFromCache) {
     if (detail) return i18nT('ws.busy.updatingModel');
@@ -53,7 +53,13 @@ export const KernelBusyIndicator: React.FC = () => {
   const isPreviewOnly = status === 'ready' && !hydratedFromCache && previewBusy;
   const isFastRegen = (status === 'regenerating' && !hydratedFromCache) || isPreviewOnly;
   const stepDetail = !isPreviewOnly && progressDetail && !PHASE_DETAILS.has(progressDetail) ? progressDetail : null;
-  const isParsingStep = Boolean(stepDetail && (stepDetail.startsWith('Parsing') || stepDetail.startsWith('Preparing')));
+  const isParsingStep = Boolean(
+    stepDetail &&
+      (stepDetail.startsWith('Parsing') ||
+        stepDetail.startsWith('Preparing') ||
+        stepDetail.startsWith('Analyzing') ||
+        stepDetail.startsWith('Starting')),
+  );
 
   useEffect(() => {
     if (!busy) {

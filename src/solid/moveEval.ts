@@ -96,7 +96,18 @@ registerFeatureEvaluator('solid.move', (adapter, doc, feature, bodies, ctx) => {
 
     hosts.forEach((host, i) => {
       const outId = rawCopyBodies[i] ?? fallbackOut[i] ?? (i === 0 ? singleCopy : `body_${feature.id}_${i}`);
-      const built = adapter.transformBody(host.shape, { tx, ty, tz, rxDeg, ryDeg, rzDeg, pivot, copy: true, fastIndex });
+      const built = adapter.transformBody(host.shape, {
+        tx,
+        ty,
+        tz,
+        rxDeg,
+        ryDeg,
+        rzDeg,
+        pivot,
+        copy: true,
+        fastIndex,
+        sourceNameTable: host.nameTable,
+      });
       const entry = { bodyId: outId, shape: built.shape, nameTable: built.nameTable };
       const existingIdx = next.findIndex((b) => b.bodyId === outId);
       if (existingIdx >= 0) next[existingIdx] = entry;
@@ -107,7 +118,18 @@ registerFeatureEvaluator('solid.move', (adapter, doc, feature, bodies, ctx) => {
   }
 
   for (const host of hosts) {
-    const built = adapter.transformBody(host.shape, { tx, ty, tz, rxDeg, ryDeg, rzDeg, pivot, copy: false, fastIndex });
+    const built = adapter.transformBody(host.shape, {
+      tx,
+      ty,
+      tz,
+      rxDeg,
+      ryDeg,
+      rzDeg,
+      pivot,
+      copy: false,
+      fastIndex,
+      sourceNameTable: host.nameTable,
+    });
     const index = next.findIndex((b) => b.bodyId === host.bodyId);
     if (index >= 0) {
       next[index] = { bodyId: host.bodyId, shape: built.shape, nameTable: built.nameTable };

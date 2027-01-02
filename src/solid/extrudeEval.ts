@@ -493,10 +493,19 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx, _
     for (let i = 0; i < bodies.length; i += 1) {
       if (hostHandled && bodies[i].bodyId === requested) continue;
       if (explicitBodies ? !explicitBodies.has(bodies[i].bodyId) : targeted && bodies[i].bodyId !== requested) continue;
+      // On multi-body assemblies, fast-reject completely disjoint bodies using loose AABBs
+      // (padded by 0.6 mm to cover extendThroughCut's 0.5 mm near-face snap) before calling
+      // exact NURBS `adapter.bbox()` or per-body cut preparation on all N bodies.
+      if (bodies.length > 1 && !adapter.bboxesOverlap(bodies[i].shape, getBaseTool(), 0.6)) {
+        continue;
+      }
       const depth =
         frame && (operation === 'cut' || hostCut)
           ? extendThroughCut(distance, extentAlong(adapter.bbox(bodies[i].shape), frame.origin, frame.normal))
           : distance;
+      if (bodies.length > 1 && Math.abs(depth - distance) < 1e-9 && !adapter.bboxesOverlap(bodies[i].shape, getBaseTool())) {
+        continue;
+      }
       let cutter: ShapeHandle;
       if (!hasTaper && operation === 'cut' && span === 'one' && frame && singleGroup) {
         const prepped = adapter.prepareCutExtrusion(
@@ -752,6 +761,7 @@ function sweepCutOthers(
     }
     for (let i = 0; i < next.length; i += 1) {
       if (next[i].bodyId === face.body) continue;
+      if (!adapter.bboxesOverlap(next[i].shape, tool)) continue;
       try {
         const before = adapter.volume(next[i].shape);
         const cut = adapter.cut(next[i].shape, tool);

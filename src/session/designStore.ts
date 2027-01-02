@@ -329,7 +329,9 @@ export const useDesignStore = create<DesignState>((set, get) => ({
     const picture = await loadDisplayPicture(doc);
     useDocumentStore.getState().reset(doc, restoredHistory);
     if (picture) {
-      useKernelStore.getState().showDisplayPicture(picture.solids, picture.hash);
+      useKernelStore
+        .getState()
+        .showDisplayPicture(picture.solids, picture.hash, picture.includesHidden);
     } else {
       useKernelStore.getState().clearForDocumentSwitch();
     }
@@ -494,7 +496,7 @@ export const useDesignStore = create<DesignState>((set, get) => ({
 
       const picture =
         cachedSolids && cachedHash
-          ? { solids: cachedSolids, hash: cachedHash }
+          ? { solids: cachedSolids, hash: cachedHash, includesHidden: true }
           : await loadDisplayPicture(doc);
 
       pending = null;
@@ -509,7 +511,9 @@ export const useDesignStore = create<DesignState>((set, get) => ({
       void persistIndex(index);
       useDocumentStore.getState().reset(doc, restoredHistory);
       if (picture) {
-        useKernelStore.getState().showDisplayPicture(picture.solids, picture.hash);
+        useKernelStore
+          .getState()
+          .showDisplayPicture(picture.solids, picture.hash, picture.includesHidden);
       } else {
         useKernelStore.getState().clearForDocumentSwitch();
       }
@@ -1835,7 +1839,9 @@ function registerDesignCloudBridge(): void {
       if (installedMesh && (kernel.solids.length === 0 || !kernel.hydratedFromCache) && kernel.status !== 'ready') {
         const picture = await loadDisplayPicture(liveDoc).catch(() => null);
         if (picture && useKernelStore.getState().status !== 'ready') {
-          useKernelStore.getState().showDisplayPicture(picture.solids, picture.hash);
+          useKernelStore
+            .getState()
+            .showDisplayPicture(picture.solids, picture.hash, picture.includesHidden);
         }
       }
       if (installedCkpt && useKernelStore.getState().status !== 'ready') {

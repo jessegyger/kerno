@@ -9,7 +9,7 @@ import type {
   Part as SmlibPart,
   MemoryUsage,
 } from '@classcad/smlibwasm';
-import { NameTable, createEmptyNameTable, makeEdgeName, makeFaceName, sideRole } from '../core/naming/names';
+import { NamedEntity, NameTable, createEmptyNameTable, makeEdgeName, makeFaceName, sideRole } from '../core/naming/names';
 import { outlineLoopsFromCurves, type SketchOutlineCurve } from '../sketch/outlineCurves';
 import { inflatePolygon, unionProfiles2D } from './polygonInflate';
 import { DEFAULT_RESOLVED_TESS_QUALITY, type ResolvedTessQuality } from './tessQuality';
@@ -545,27 +545,16 @@ function cloneTessellatedSolid(
   };
 }
 
-/**
- * Rigidly transforms a cached TessellatedSolid using the exact Rx -> Ry -> Rz about pivot
- * followed by translation (tx, ty, tz) used by `transformBody`.
- * Avoids re-tessellating unchanged NURBS faces in WASM after rigid body moves/rotations.
- */
-function rigidTransformTessellatedSolid(
-  solid: TessellatedSolid,
-  delta: {
-    tx: number;
-    ty: number;
-    tz: number;
-    rxDeg: number;
-    ryDeg: number;
-    rzDeg: number;
-    pivot: [number, number, number];
-  },
-  nameTable: NameTable,
-): TessellatedSolid {
+function deltaToRigidMatrix16(delta: {
+  tx: number;
+  ty: number;
+  tz: number;
+  rxDeg: number;
+  ryDeg: number;
+  rzDeg: number;
+  pivot: [number, number, number];
+}): number[] {
   const { tx, ty, tz, rxDeg, ryDeg, rzDeg, pivot } = delta;
-  const hasRot =
-    Math.abs(rxDeg) > 1e-6 || Math.abs(ryDeg) > 1e-6 || Math.abs(rzDeg) > 1e-6;
   const deg2rad = Math.PI / 180;
   const rx = rxDeg * deg2rad;
   const ry = ryDeg * deg2rad;
@@ -589,6 +578,36 @@ function rigidTransformTessellatedSolid(
   const ox = px + tx - (r00 * px + r01 * py + r02 * pz);
   const oy = py + ty - (r10 * px + r11 * py + r12 * pz);
   const oz = pz + tz - (r20 * px + r21 * py + r22 * pz);
+
+  return [
+    r00, r01, r02, ox,
+    r10, r11, r12, oy,
+    r20, r21, r22, oz,
+    0, 0, 0, 1,
+  ];
+}
+
+/**
+ * Rigidly transforms a cached TessellatedSolid by a row-major 4x4 rigid transform matrix `m16`.
+ */
+function rigidTransformTessellatedSolidByMatrix(
+  solid: TessellatedSolid,
+  m16: readonly number[],
+  nameTable: NameTable,
+): TessellatedSolid {
+  const r00 = m16[0]!, r01 = m16[1]!, r02 = m16[2]!, ox = m16[3]!;
+  const r10 = m16[4]!, r11 = m16[5]!, r12 = m16[6]!, oy = m16[7]!;
+  const r20 = m16[8]!, r21 = m16[9]!, r22 = m16[10]!, oz = m16[11]!;
+  const hasRot =
+    Math.abs(r00 - 1) > 1e-6 ||
+    Math.abs(r11 - 1) > 1e-6 ||
+    Math.abs(r22 - 1) > 1e-6 ||
+    Math.abs(r01) > 1e-6 ||
+    Math.abs(r02) > 1e-6 ||
+    Math.abs(r10) > 1e-6 ||
+    Math.abs(r12) > 1e-6 ||
+    Math.abs(r20) > 1e-6 ||
+    Math.abs(r21) > 1e-6;
 
   const xfPt = (p: readonly [number, number, number]): [number, number, number] => [
     r00 * p[0] + r01 * p[1] + r02 * p[2] + ox,
@@ -624,9 +643,9 @@ function rigidTransformTessellatedSolid(
       }
     } else {
       for (let i = 0; i + 2 < srcPos.length; i += 3) {
-        const nx = srcPos[i]! + tx;
-        const ny = srcPos[i + 1]! + ty;
-        const nz = srcPos[i + 2]! + tz;
+        const nx = srcPos[i]! + ox;
+        const ny = srcPos[i + 1]! + oy;
+        const nz = srcPos[i + 2]! + oz;
         dstPos[i] = nx;
         dstPos[i + 1] = ny;
         dstPos[i + 2] = nz;
@@ -732,9 +751,9 @@ function rigidTransformTessellatedSolid(
       }
     } else {
       for (let i = 0; i + 2 < srcPts.length; i += 3) {
-        dstPts[i] = srcPts[i]! + tx;
-        dstPts[i + 1] = srcPts[i + 1]! + ty;
-        dstPts[i + 2] = srcPts[i + 2]! + tz;
+        dstPts[i] = srcPts[i]! + ox;
+        dstPts[i + 1] = srcPts[i + 1]! + oy;
+        dstPts[i + 2] = srcPts[i + 2]! + oz;
       }
     }
     return {
@@ -751,6 +770,274 @@ function rigidTransformTessellatedSolid(
     faces,
     edges,
   };
+}
+
+/**
+ * Rigidly transforms a cached TessellatedSolid using the exact Rx -> Ry -> Rz about pivot
+ * followed by translation (tx, ty, tz) used by `transformBody`.
+ * Avoids re-tessellating unchanged NURBS faces in WASM after rigid body moves/rotations.
+ */
+function rigidTransformTessellatedSolid(
+  solid: TessellatedSolid,
+  delta: {
+    tx: number;
+    ty: number;
+    tz: number;
+    rxDeg: number;
+    ryDeg: number;
+    rzDeg: number;
+    pivot: [number, number, number];
+  },
+  nameTable: NameTable,
+): TessellatedSolid {
+  return rigidTransformTessellatedSolidByMatrix(solid, deltaToRigidMatrix16(delta), nameTable);
+}
+
+/**
+ * Rigidly transforms an existing NameTable by a row-major 4x4 rigid transform matrix `m16`.
+ */
+function rigidTransformNameTableByMatrix(table: NameTable, m16: readonly number[]): NameTable {
+  const r00 = m16[0]!, r01 = m16[1]!, r02 = m16[2]!, ox = m16[3]!;
+  const r10 = m16[4]!, r11 = m16[5]!, r12 = m16[6]!, oy = m16[7]!;
+  const r20 = m16[8]!, r21 = m16[9]!, r22 = m16[10]!, oz = m16[11]!;
+
+  const xfPt = (p: readonly [number, number, number]): [number, number, number] => [
+    r00 * p[0] + r01 * p[1] + r02 * p[2] + ox,
+    r10 * p[0] + r11 * p[1] + r12 * p[2] + oy,
+    r20 * p[0] + r21 * p[1] + r22 * p[2] + oz,
+  ];
+  const xfVec = (v: readonly [number, number, number]): [number, number, number] => [
+    r00 * v[0] + r01 * v[1] + r02 * v[2],
+    r10 * v[0] + r11 * v[1] + r12 * v[2],
+    r20 * v[0] + r21 * v[1] + r22 * v[2],
+  ];
+  const xfBbox = (b: GeomSignature['bbox']): GeomSignature['bbox'] => {
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    const xs = [b[0], b[3]];
+    const ys = [b[1], b[4]];
+    const zs = [b[2], b[5]];
+    for (let ix = 0; ix < 2; ix += 1) {
+      for (let iy = 0; iy < 2; iy += 1) {
+        for (let iz = 0; iz < 2; iz += 1) {
+          const x = xs[ix]!, y = ys[iy]!, z = zs[iz]!;
+          const nx = r00 * x + r01 * y + r02 * z + ox;
+          const ny = r10 * x + r11 * y + r12 * z + oy;
+          const nz = r20 * x + r21 * y + r22 * z + oz;
+          if (nx < minX) minX = nx;
+          if (ny < minY) minY = ny;
+          if (nz < minZ) minZ = nz;
+          if (nx > maxX) maxX = nx;
+          if (ny > maxY) maxY = ny;
+          if (nz > maxZ) maxZ = nz;
+        }
+      }
+    }
+    return [minX, minY, minZ, maxX, maxY, maxZ];
+  };
+  const xfSig = (sig: GeomSignature): GeomSignature => {
+    const centroid = xfPt(sig.centroid);
+    let frame = sig.frame;
+    if (sig.frame.length >= 6) {
+      const fp = xfPt([sig.frame[0]!, sig.frame[1]!, sig.frame[2]!]);
+      const fv = xfVec([sig.frame[3]!, sig.frame[4]!, sig.frame[5]!]);
+      frame = [fp[0], fp[1], fp[2], fv[0], fv[1], fv[2]];
+    } else if (sig.frame.length >= 3) {
+      const fp = xfPt([sig.frame[0]!, sig.frame[1]!, sig.frame[2]!]);
+      frame = [fp[0], fp[1], fp[2]];
+    }
+    return {
+      ...sig,
+      centroid,
+      frame,
+      bbox: xfBbox(sig.bbox),
+    };
+  };
+  const xfEntity = (e: NamedEntity): NamedEntity => ({
+    ...e,
+    signature: xfSig(e.signature),
+    ...(e.copies ? { copies: e.copies.map(xfSig) } : {}),
+  });
+
+  const faces = new Map<string, NamedEntity>();
+  for (const [k, v] of table.faces) faces.set(k, xfEntity(v));
+  const edges = new Map<string, NamedEntity>();
+  for (const [k, v] of table.edges) edges.set(k, xfEntity(v));
+  const vertices = new Map<string, NamedEntity>();
+  for (const [k, v] of table.vertices) vertices.set(k, xfEntity(v));
+  return {
+    faces,
+    edges,
+    vertices,
+    unnamedFaces: table.unnamedFaces.map(xfEntity),
+  };
+}
+
+/**
+ * Rigidly transforms an existing NameTable in pure JS using the exact Rx -> Ry -> Rz about
+ * pivot + (tx, ty, tz) used by `transformBody`. Avoids calling WASM `indexPart(next)` on
+ * every body during large assembly Moves.
+ */
+function rigidTransformNameTable(
+  table: NameTable,
+  delta: {
+    tx: number;
+    ty: number;
+    tz: number;
+    rxDeg: number;
+    ryDeg: number;
+    rzDeg: number;
+    pivot: [number, number, number];
+  },
+): NameTable {
+  return rigidTransformNameTableByMatrix(table, deltaToRigidMatrix16(delta));
+}
+
+interface InstanceProtoBasis {
+  faceCount: number;
+  vertCount: number;
+  basisIdx: [number, number, number, number];
+  p0: [number, number, number];
+  /** Inverse of 3x3 column matrix [p1-p0, p2-p0, p3-p0] (row-major 9 floats). */
+  invP: number[];
+  checkIdx: number[];
+  checkPts: [number, number, number][];
+}
+
+const instanceProtoBasisCache = new WeakMap<object, InstanceProtoBasis | null>();
+
+function invert3x3(m: readonly number[]): number[] | null {
+  const a = m[0]!, b = m[1]!, c = m[2]!;
+  const d = m[3]!, e = m[4]!, f = m[5]!;
+  const g = m[6]!, h = m[7]!, i = m[8]!;
+  const A = e * i - f * h;
+  const B = -(d * i - f * g);
+  const C = d * h - e * g;
+  const det = a * A + b * B + c * C;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-6) return null;
+  const invDet = 1 / det;
+  return [
+    A * invDet,
+    -(b * i - c * h) * invDet,
+    (b * f - c * e) * invDet,
+    B * invDet,
+    (a * i - c * g) * invDet,
+    -(a * f - c * d) * invDet,
+    C * invDet,
+    -(a * h - b * g) * invDet,
+    (a * e - b * d) * invDet,
+  ];
+}
+
+function getInstanceProtoBasis(part: SmlibPart): InstanceProtoBasis | null {
+  if (instanceProtoBasisCache.has(part)) return instanceProtoBasisCache.get(part) ?? null;
+  try {
+    const faceCount = part.faces().length;
+    const verts = part.vertices();
+    const vertCount = verts.length;
+    if (vertCount < 4) {
+      instanceProtoBasisCache.set(part, null);
+      return null;
+    }
+    const pts: [number, number, number][] = new Array(vertCount);
+    for (let i = 0; i < vertCount; i += 1) {
+      const p = verts[i]!.point;
+      pts[i] = [p.x, p.y, p.z];
+    }
+    // Pick 4 well-spread non-coplanar vertices: i0=0, i1=farthest from i0, i2=farthest from line(i0,i1), i3=farthest from plane(i0,i1,i2)
+    const i0 = 0;
+    const p0 = pts[i0]!;
+    let i1 = -1;
+    let bestD1 = 1e-6;
+    for (let i = 1; i < vertCount; i += 1) {
+      const q = pts[i]!;
+      const d = (q[0] - p0[0]) ** 2 + (q[1] - p0[1]) ** 2 + (q[2] - p0[2]) ** 2;
+      if (d > bestD1) {
+        bestD1 = d;
+        i1 = i;
+      }
+    }
+    if (i1 < 0) {
+      instanceProtoBasisCache.set(part, null);
+      return null;
+    }
+    const p1 = pts[i1]!;
+    const e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
+    let i2 = -1;
+    let bestD2 = 1e-6 * bestD1;
+    for (let i = 1; i < vertCount; i += 1) {
+      if (i === i1) continue;
+      const q = pts[i]!;
+      const vx = q[0] - p0[0], vy = q[1] - p0[1], vz = q[2] - p0[2];
+      const cx = e1y * vz - e1z * vy;
+      const cy = e1z * vx - e1x * vz;
+      const cz = e1x * vy - e1y * vx;
+      const area2 = cx * cx + cy * cy + cz * cz;
+      if (area2 > bestD2) {
+        bestD2 = area2;
+        i2 = i;
+      }
+    }
+    if (i2 < 0) {
+      instanceProtoBasisCache.set(part, null);
+      return null;
+    }
+    const p2 = pts[i2]!;
+    const e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
+    const nx = e1y * e2z - e1z * e2y;
+    const ny = e1z * e2x - e1x * e2z;
+    const nz = e1x * e2y - e1y * e2x;
+    const nLen = Math.hypot(nx, ny, nz);
+    if (nLen < 1e-6) {
+      instanceProtoBasisCache.set(part, null);
+      return null;
+    }
+    let i3 = -1;
+    let bestD3 = 1e-4 * Math.sqrt(bestD1);
+    for (let i = 1; i < vertCount; i += 1) {
+      if (i === i1 || i === i2) continue;
+      const q = pts[i]!;
+      const h = Math.abs(((q[0] - p0[0]) * nx + (q[1] - p0[1]) * ny + (q[2] - p0[2]) * nz) / nLen);
+      if (h > bestD3) {
+        bestD3 = h;
+        i3 = i;
+      }
+    }
+    if (i3 < 0) {
+      instanceProtoBasisCache.set(part, null);
+      return null;
+    }
+    const p3 = pts[i3]!;
+    const e3x = p3[0] - p0[0], e3y = p3[1] - p0[1], e3z = p3[2] - p0[2];
+    // Column matrix P = [e1, e2, e3]
+    const invP = invert3x3([e1x, e2x, e3x, e1y, e2y, e3y, e1z, e2z, e3z]);
+    if (!invP) {
+      instanceProtoBasisCache.set(part, null);
+      return null;
+    }
+    const checkIdx: number[] = [];
+    const checkPts: [number, number, number][] = [];
+    const stride = Math.max(1, Math.floor(vertCount / 8));
+    for (let i = 0; i < vertCount && checkIdx.length < 8; i += stride) {
+      if (i === i0 || i === i1 || i === i2 || i === i3) continue;
+      checkIdx.push(i);
+      checkPts.push(pts[i]!);
+    }
+    const basis: InstanceProtoBasis = {
+      faceCount,
+      vertCount,
+      basisIdx: [i0, i1, i2, i3],
+      p0,
+      invP,
+      checkIdx,
+      checkPts,
+    };
+    instanceProtoBasisCache.set(part, basis);
+    return basis;
+  } catch {
+    instanceProtoBasisCache.set(part, null);
+    return null;
+  }
 }
 
 type CachedFaceGeom = {
@@ -1047,6 +1334,113 @@ export class SMLibKernelAdapter {
   public consumeForgeUsed(): boolean {
     const fn = (this.smlib as { consumeForgeUsed?: () => boolean } | null)?.consumeForgeUsed;
     return fn ? Boolean(fn()) : false;
+  }
+
+  public getTessQuality(): ResolvedTessQuality {
+    return this.tessQuality;
+  }
+
+  public disposeShapeHandle(shape: ShapeHandle): void {
+    disposeShape(shape);
+  }
+
+  public hasCachedTessellation(shape: ShapeHandle): boolean {
+    const map = this.tessCache.get(asPart(shape));
+    return Boolean(map && map.size > 0);
+  }
+
+  /**
+   * Detects if `candidateShape` is a pure rigid-body instance (same vertex/face topology,
+   * orthogonal rotation det=+1 + translation) of `protoShape`, returning its row-major 4x4
+   * matrix `m16` or `null` if not an exact rigid instance.
+   */
+  public detectRigidInstanceTransform(
+    protoShape: ShapeHandle,
+    candidateShape: ShapeHandle,
+  ): number[] | null {
+    const proto = asPart(protoShape);
+    const cand = asPart(candidateShape);
+    const basis = getInstanceProtoBasis(proto);
+    if (!basis) return null;
+    try {
+      if (cand.faces().length !== basis.faceCount) return null;
+      const verts = cand.vertices();
+      if (verts.length !== basis.vertCount) return null;
+      const [i0, i1, i2, i3] = basis.basisIdx;
+      const q0 = verts[i0]!.point;
+      const q1 = verts[i1]!.point;
+      const q2 = verts[i2]!.point;
+      const q3 = verts[i3]!.point;
+      const d1x = q1.x - q0.x, d1y = q1.y - q0.y, d1z = q1.z - q0.z;
+      const d2x = q2.x - q0.x, d2y = q2.y - q0.y, d2z = q2.z - q0.z;
+      const d3x = q3.x - q0.x, d3y = q3.y - q0.y, d3z = q3.z - q0.z;
+      // R = Q * invP (3x3 * 3x3)
+      const inv = basis.invP;
+      const r00 = d1x * inv[0]! + d2x * inv[3]! + d3x * inv[6]!;
+      const r01 = d1x * inv[1]! + d2x * inv[4]! + d3x * inv[7]!;
+      const r02 = d1x * inv[2]! + d2x * inv[5]! + d3x * inv[8]!;
+      const r10 = d1y * inv[0]! + d2y * inv[3]! + d3y * inv[6]!;
+      const r11 = d1y * inv[1]! + d2y * inv[4]! + d3y * inv[7]!;
+      const r12 = d1y * inv[2]! + d2y * inv[5]! + d3y * inv[8]!;
+      const r20 = d1z * inv[0]! + d2z * inv[3]! + d3z * inv[6]!;
+      const r21 = d1z * inv[1]! + d2z * inv[4]! + d3z * inv[7]!;
+      const r22 = d1z * inv[2]! + d2z * inv[5]! + d3z * inv[8]!;
+
+      // Check R^T * R == I and det(R) == +1 (pure rigid rotation, no scale/mirror/shear)
+      const dot00 = r00 * r00 + r10 * r10 + r20 * r20;
+      const dot11 = r01 * r01 + r11 * r11 + r21 * r21;
+      const dot22 = r02 * r02 + r12 * r12 + r22 * r22;
+      const dot01 = r00 * r01 + r10 * r11 + r20 * r21;
+      const dot02 = r00 * r02 + r10 * r12 + r20 * r22;
+      const dot12 = r01 * r02 + r11 * r12 + r21 * r22;
+      if (
+        Math.abs(dot00 - 1) > 2e-3 ||
+        Math.abs(dot11 - 1) > 2e-3 ||
+        Math.abs(dot22 - 1) > 2e-3 ||
+        Math.abs(dot01) > 2e-3 ||
+        Math.abs(dot02) > 2e-3 ||
+        Math.abs(dot12) > 2e-3
+      ) {
+        return null;
+      }
+      const det =
+        r00 * (r11 * r22 - r12 * r21) -
+        r01 * (r10 * r22 - r12 * r20) +
+        r02 * (r10 * r21 - r11 * r20);
+      if (Math.abs(det - 1) > 2e-3) return null;
+
+      const [p0x, p0y, p0z] = basis.p0;
+      const ox = q0.x - (r00 * p0x + r01 * p0y + r02 * p0z);
+      const oy = q0.y - (r10 * p0x + r11 * p0y + r12 * p0z);
+      const oz = q0.z - (r20 * p0x + r21 * p0y + r22 * p0z);
+
+      // Verify extra spread vertices agree within 0.02 mm
+      for (let k = 0; k < basis.checkIdx.length; k += 1) {
+        const pt = basis.checkPts[k]!;
+        const q = verts[basis.checkIdx[k]!]!.point;
+        const ex = r00 * pt[0] + r01 * pt[1] + r02 * pt[2] + ox - q.x;
+        const ey = r10 * pt[0] + r11 * pt[1] + r12 * pt[2] + oy - q.y;
+        const ez = r20 * pt[0] + r21 * pt[1] + r22 * pt[2] + oz - q.z;
+        if (ex * ex + ey * ey + ez * ez > 4e-4) return null;
+      }
+
+      return [
+        r00, r01, r02, ox,
+        r10, r11, r12, oy,
+        r20, r21, r22, oz,
+        0, 0, 0, 1,
+      ];
+    } catch {
+      return null;
+    }
+  }
+
+  public rigidTransformTessellated(
+    solid: TessellatedSolid,
+    m16: readonly number[],
+    nameTable: NameTable,
+  ): TessellatedSolid {
+    return rigidTransformTessellatedSolidByMatrix(solid, m16, nameTable);
   }
 
   public setTessQuality(quality: ResolvedTessQuality): void {
@@ -1638,7 +2032,10 @@ export class SMLibKernelAdapter {
    * Hydrates persisted binary B-Rep snapshots into the prefix cache before regeneration.
    * Must run outside `withScope` so deserialized handles remain alive across rebuilds.
    */
-  public hydratePrefixCheckpoints(snapshots: readonly CheckpointSnapshotData[]): number {
+  public hydratePrefixCheckpoints(
+    snapshots: readonly CheckpointSnapshotData[],
+    onProgress?: (done: number, total: number) => void,
+  ): number {
     if (!this.smlib || this.scopeDepth > 0 || snapshots.length === 0) return 0;
     let hydrated = 0;
     for (let snapIdx = 0; snapIdx < snapshots.length; snapIdx += 1) {
@@ -1668,7 +2065,19 @@ export class SMLibKernelAdapter {
       const restoredBodies: CachedPrefixBody[] = [];
       let failed = false;
       const largeAssemblySnap = snap.bodies.length >= 16;
-      for (const body of snap.bodies) {
+      const reportProgress = Boolean(onProgress && largeAssemblySnap && isTipSnap);
+      let lastProgressMs = 0;
+      for (let bodyIdx = 0; bodyIdx < snap.bodies.length; bodyIdx += 1) {
+        const body = snap.bodies[bodyIdx]!;
+        if (
+          reportProgress &&
+          (bodyIdx === 0 ||
+            bodyIdx === snap.bodies.length - 1 ||
+            performance.now() - lastProgressMs >= 150)
+        ) {
+          lastProgressMs = performance.now();
+          onProgress!(bodyIdx + 1, snap.bodies.length);
+        }
         const useFastIdx = largeAssemblySnap || body.faceNames.length > 150;
         const restored = this.deserializeShapeBrep(body.bodyId, body.smbBytes, body.faceNames, useFastIdx);
         if (!restored) {
@@ -1789,6 +2198,90 @@ export class SMLibKernelAdapter {
     const key = `${filename}\0${fastImportDataTag(dataBase64)}`;
     const cached = this.importCache.get(key);
     return Boolean(cached && cached.bodies.length > 0 && cached.bodies.every((b) => isShapeAlive(b.shape)));
+  }
+
+  /**
+   * Hydrate pre-built `.smb` handles + already-tessellated meshes returned by the
+   * multi-worker STEP shard pool directly into `importCache` and `tessCache`.
+   * Returns the number of hydrated bodies, or 0 if any handle failed to deserialize.
+   */
+  public hydratePrebuiltImport(
+    dataBase64: string,
+    filename: string,
+    prebuilt: ReadonlyArray<
+      | {
+          kind?: 'smb';
+          smbBytes: Uint8Array;
+          faceNames: readonly string[];
+          tess: TessellatedSolid;
+        }
+      | {
+          kind: 'instance';
+          protoIdx: number;
+          matrix: readonly number[];
+          tess: TessellatedSolid;
+        }
+    >,
+    onProgress?: (done: number, total: number) => void,
+  ): number {
+    if (!this.smlib || prebuilt.length === 0) return 0;
+    const key = `${filename}\0${fastImportDataTag(dataBase64)}`;
+    const largeAssembly = prebuilt.length >= 16;
+    const restored: { shape: ShapeHandle; nameTable: NameTable }[] = [];
+    let lastProgressAt = performance.now();
+    for (let i = 0; i < prebuilt.length; i += 1) {
+      const item = prebuilt[i]!;
+      if (item.kind === 'instance') {
+        const proto = restored[item.protoIdx];
+        if (!proto) {
+          for (const prev of restored) disposeShape(prev.shape);
+          return 0;
+        }
+        let movedPart: SmlibPart;
+        try {
+          const xf = (asPart(proto.shape) as unknown as { _transformed?: (m: readonly number[]) => SmlibPart })
+            ._transformed;
+          if (typeof xf !== 'function') {
+            for (const prev of restored) disposeShape(prev.shape);
+            return 0;
+          }
+          movedPart = xf.call(asPart(proto.shape), item.matrix);
+        } catch {
+          for (const prev of restored) disposeShape(prev.shape);
+          return 0;
+        }
+        const nameTable = rigidTransformNameTableByMatrix(proto.nameTable, item.matrix);
+        const map = new Map<string, TessellatedSolid>();
+        map.set(item.tess.bodyId, { ...item.tess, nameTable });
+        this.tessCache.set(movedPart, map);
+        restored.push({ shape: asShape(movedPart), nameTable });
+      } else {
+        const useFastIdx = largeAssembly || item.faceNames.length > 150;
+        const body = this.deserializeShapeBrep(
+          item.tess.bodyId || `__prebuilt_${i}`,
+          item.smbBytes,
+          item.faceNames,
+          useFastIdx,
+        );
+        if (!body) {
+          for (const prev of restored) disposeShape(prev.shape);
+          return 0;
+        }
+        const part = asPart(body.shape);
+        const map = new Map<string, TessellatedSolid>();
+        map.set(item.tess.bodyId, item.tess);
+        this.tessCache.set(part, map);
+        restored.push({ shape: body.shape, nameTable: body.nameTable });
+      }
+      if (onProgress && (i === prebuilt.length - 1 || performance.now() - lastProgressAt >= 200)) {
+        lastProgressAt = performance.now();
+        onProgress(i + 1, prebuilt.length);
+      }
+    }
+    this.failedImportCache.delete(key);
+    this.importCache.set(key, { bodies: restored, lastUsed: ++this.importCacheSeq });
+    this.evictImportCache();
+    return restored.length;
   }
 
   public emptyNames(): NameTable {
@@ -2046,6 +2539,7 @@ export class SMLibKernelAdapter {
     data: Uint8Array | string,
     filename: string,
     _featureId: string,
+    options?: { heal?: boolean },
   ): { shape: ShapeHandle; nameTable: NameTable }[] {
     if (!this.smlib) throw new Error('Kernel is not initialized.');
     const lowerName = filename.toLowerCase();
@@ -2054,8 +2548,10 @@ export class SMLibKernelAdapter {
     // Large (>12 MB) vendor STEP assemblies can trigger a 21-iteration stitch+heal retry
     // loop per imperfect body inside `fromStep(..., { heal: true })`, locking WASM for
     // 5–10+ minutes. Skip slow multi-pass healing on large STEPs; valid bodies load identically.
+    const shouldSkipHeal =
+      options?.heal === false || (options?.heal === undefined && byteLen > 12 * 1024 * 1024);
     const loaded =
-      isStepFile && byteLen > 12 * 1024 * 1024 && typeof this.smlib.fromStep === 'function'
+      isStepFile && shouldSkipHeal && typeof this.smlib.fromStep === 'function'
         ? this.smlib.fromStep(data, { heal: false })
         : this.smlib.fromFile(data, filename);
     const items: unknown[] = [];
@@ -7107,12 +7603,13 @@ export class SMLibKernelAdapter {
       pivot: [number, number, number];
       copy?: boolean;
       fastIndex?: boolean;
+      sourceNameTable?: NameTable;
     },
   ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
     if (!this.smlib) throw new Error('Kernel not initialized');
     const source = asPart(part);
     let next = source;
-    const { tx, ty, tz, rxDeg, ryDeg, rzDeg, pivot, copy, fastIndex } = delta;
+    const { tx, ty, tz, rxDeg, ryDeg, rzDeg, pivot, copy, fastIndex, sourceNameTable } = delta;
     if (Math.abs(rxDeg) > 1e-6) {
       next = next.rotate(new this.smlib.Axis(pivot, [1, 0, 0]), rxDeg);
     }
@@ -7127,8 +7624,11 @@ export class SMLibKernelAdapter {
     } else if (copy && next === source) {
       next = next.translate(0, 0, 0);
     }
-    const useFastIdx = Boolean(fastIndex) || fastIndexDepth > 0 || next.faces().length > 150;
-    const nameTable = indexPart(next, useFastIdx);
+    const nameTable = sourceNameTable
+      ? next === source
+        ? sourceNameTable
+        : rigidTransformNameTable(sourceNameTable, delta)
+      : indexPart(next, Boolean(fastIndex) || fastIndexDepth > 0 || next.faces().length > 150);
     if (next !== source) {
       const srcTess = this.tessCache.get(source);
       if (srcTess && srcTess.size > 0) {
@@ -8865,9 +9365,11 @@ export class SMLibKernelAdapter {
         : p.bbox();
     const before = { faces: beforeFaceCount, box: fastBox(solid) };
     const inputValid = solid.isValid();
-    const inputStrict = solid.isValid({ strict: true });
+    // Strict B-Rep check scans every NURBS surface/trim and can stall WASM for 10-30s on
+    // complex imported STEP bodies; use fast validity checks on heavy (>80 face) parts.
+    const inputStrict = heavyPart ? false : solid.isValid({ strict: true });
     const isSevereCheck = (c: { message: string }) => /bad orientation|zero area/i.test(c.message);
-    const inputSevereCount = inputStrict ? 0 : solid.check().filter(isSevereCheck).length;
+    const inputSevereCount = heavyPart || inputStrict ? 0 : solid.check().filter(isSevereCheck).length;
     const fb = face.bbox();
     let focus: MergeFocusBox = {
       min: [fb.min.x, fb.min.y, fb.min.z],
@@ -8897,6 +9399,7 @@ export class SMLibKernelAdapter {
           ? mergeCoplanarFaces(pulled, focus, mergeStep)
           : mergeSmoothSplits(pulled, focus, mergeStep);
     const isCleanSolid = (p: SmlibPart) => {
+      if (heavyPart && !requireStrict) return p.isValid();
       if (p.isValid({ strict: true })) return true;
       if (requireStrict || !p.isValid()) return false;
       const checks = p.check();
@@ -19913,7 +20416,9 @@ function localCapBox(
 
 /** The selected face plus the blends on its edges, or null when the face is sharp. */
 function boundaryCap(part: SmlibPart, face: Face): Face[] | null {
-  const rounds = filletFaces(part);
+  // Global B-Rep blend recognition (`filletFaces`) can stall WASM on heavy imported STEP
+  // bodies (>60 faces); `isSmoothToFace` below already detects smooth fillets bordering `face`.
+  const rounds = part.faces().length > 60 ? [] : filletFaces(part);
   const isRound = (item: Face) => rounds.some((round) => round.equals(item));
   const normal = face.normalAt();
   const origin = facePoint(face);

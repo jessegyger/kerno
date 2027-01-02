@@ -10,6 +10,7 @@ import {
   TessellatedSolid,
 } from './adapter';
 import { DocumentModel } from '../core/document/types';
+import type { NameTable } from '../core/naming/names';
 import {
   compressSidecarBytes,
   decodeBrepCheckpointWithStamp,
@@ -20,6 +21,8 @@ import { currentGeometryStamp, documentFeatureTypes, geometryStaleness } from '.
 import { readDesignCheckpoint } from '../core/io/designLibrary';
 import { isMeshImportFilename } from '../core/io/meshImport';
 import { prewarmMeshImports } from './meshImportEval';
+import { splitStepIntoShards, type StepShard } from './stepShard';
+import type { StepShardWorkerBodyResult } from './stepShardWorker';
 import { loadCachedCheckpoint, saveCachedCheckpoint } from '../session/meshCache';
 import {
   buildDocumentBodies,
@@ -73,6 +76,8 @@ export interface WorkerRegenRequest {
   skipTessellateIfCacheHit?: boolean;
   /** Skip solid tessellation completely (Sketch Walker Fast Run intermediate steps). */
   skipTessellate?: boolean;
+  /** Body IDs currently held on the main thread so unchanged bodies skip tessellation & transfer. */
+  knownBodyIds?: string[];
   bypassCache?: boolean;
   fastTess?: boolean;
 }
@@ -183,6 +188,18 @@ export interface WorkerSyncPluginsRequest {
   plugins: WorkerPluginPayload[];
 }
 
+export interface WorkerSetParallelStepRequest {
+  type: 'SET_PARALLEL_STEP_CAPABLE';
+  enabled: boolean;
+}
+
+export interface WorkerStepPoolResponse {
+  type: 'STEP_POOL_RESPONSE';
+  requestId: number;
+  bodies?: StepShardWorkerBodyResult[];
+  error?: string;
+}
+
 export type WorkerRequest =
   | WorkerRegenRequest
   | WorkerProbeRequest
@@ -195,7 +212,9 @@ export type WorkerRequest =
   | WorkerFindMaxFilletRequest
   | WorkerPreviewFacePullRequest
   | WorkerSetTessQualityRequest
-  | WorkerSyncPluginsRequest;
+  | WorkerSyncPluginsRequest
+  | WorkerSetParallelStepRequest
+  | WorkerStepPoolResponse;
 
 export interface WorkerRegenResponse {
   type: 'REGEN_RESULT';
@@ -209,6 +228,9 @@ export interface WorkerRegenResponse {
   resolvedSketches?: Record<string, Record<string, unknown>>;
   checkpointBytes?: Uint8Array;
   reusedCachedSolids?: boolean;
+  preservedBodyIds?: string[];
+  solidOrder?: string[];
+  hydratedBodyNameTables?: Array<{ bodyId: string; nameTable: NameTable }>;
   usedForge?: boolean;
   coldBenchmark?: boolean;
   stepTimings?: Array<{ name: string; type: string; ms: number; forge?: boolean }>;
@@ -319,9 +341,21 @@ export interface WorkerCheckpointReadyResponse {
   checkpointBytes: Uint8Array;
 }
 
+export interface WorkerStepPoolRequest {
+  type: 'STEP_POOL_REQUEST';
+  requestId: number;
+  generation: number;
+  filename: string;
+  shards: StepShard[];
+  totalBodiesHint: number;
+  heal: boolean;
+  tessQuality: ResolvedTessQuality;
+}
+
 export type WorkerResponse =
   | WorkerReadyResponse
   | WorkerCheckpointReadyResponse
+  | WorkerStepPoolRequest
   | WorkerRegenResponse
   | WorkerRegenProgress
   | WorkerProbeResponse
@@ -363,7 +397,7 @@ const staleCheckpointDocs = new Map<string, { stamp: StoredCheckpointStamp; reas
 
 async function hydrateCheckpointsForDoc(
   doc: DocumentModel,
-  onRestoring?: () => void,
+  onRestoring?: (done?: number, total?: number) => void,
 ): Promise<HydrationOutcome> {
   const limit = doc.rollbackIndex !== null ? doc.rollbackIndex : doc.features.length;
   const prefixKeys = computePrefixKeys(doc, limit);
@@ -408,7 +442,9 @@ async function hydrateCheckpointsForDoc(
       notifiedRestoring = true;
       onRestoring?.();
     }
-    const hydrated = adapter.hydratePrefixCheckpoints(matchingSnaps);
+    const hydrated = adapter.hydratePrefixCheckpoints(matchingSnaps, (done, total) => {
+      onRestoring?.(done, total);
+    });
     if (hydrated > 0) {
       const staleness = doc.id ? geometryStaleness(decoded.stamp, documentFeatureTypes(doc)) : null;
       if (doc.id && staleness?.stale) {
@@ -467,9 +503,81 @@ async function hydrateCheckpointsForDoc(
 
 let latestFullRegenGen = 0;
 let latestFullRegenDocId: string | null = null;
+let parallelStepCapable = false;
+/**
+ * Tracks the exact live B-Rep `ShapeHandle` for each body currently displayed on the main thread
+ * (committed at full quality) so previews and single-body edits skip re-tessellating untouched bodies.
+ */
+const mainThreadBodyShapes = new Map<string, { docId: string; shape: import('./adapter').ShapeHandle }>();
+let nextStepPoolRequestId = 1;
+const pendingStepPoolRequests = new Map<
+  number,
+  {
+    resolve: (bodies: StepShardWorkerBodyResult[]) => void;
+    reject: (err: Error) => void;
+  }
+>();
+
+const PARALLEL_STEP_MIN_BYTES = 2 * 1024 * 1024;
+
+function decodeBase64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function requestParallelStepPool(
+  generation: number,
+  filename: string,
+  shards: StepShard[],
+  totalBodiesHint: number,
+  heal: boolean,
+): Promise<StepShardWorkerBodyResult[]> {
+  const requestId = nextStepPoolRequestId++;
+  const transfer: Transferable[] = [];
+  for (const s of shards) {
+    if (s.bytes.byteOffset === 0 && s.bytes.byteLength === s.bytes.buffer.byteLength) {
+      transfer.push(s.bytes.buffer);
+    }
+  }
+  return new Promise<StepShardWorkerBodyResult[]>((resolve, reject) => {
+    pendingStepPoolRequests.set(requestId, { resolve, reject });
+    const req: WorkerStepPoolRequest = {
+      type: 'STEP_POOL_REQUEST',
+      requestId,
+      generation,
+      filename,
+      shards,
+      totalBodiesHint,
+      heal,
+      tessQuality: adapter.getTessQuality(),
+    };
+    self.postMessage(req, { transfer });
+  });
+}
 
 self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const data = event.data;
+
+  if (data.type === 'SET_PARALLEL_STEP_CAPABLE') {
+    parallelStepCapable = Boolean(data.enabled);
+    return;
+  }
+
+  if (data.type === 'STEP_POOL_RESPONSE') {
+    const pending = pendingStepPoolRequests.get(data.requestId);
+    if (!pending) return;
+    pendingStepPoolRequests.delete(data.requestId);
+    if (data.error || !data.bodies) {
+      pending.reject(new Error(data.error || 'Parallel STEP pool returned no bodies.'));
+    } else {
+      pending.resolve(data.bodies);
+    }
+    return;
+  }
 
   if (data.type === 'REGEN_DOCUMENT') {
     if (!data.preview && data.generation > latestFullRegenGen) {
@@ -496,13 +604,15 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       // handles stay alive in prefixCache across downstream timeline edits.
       let hydration: HydrationOutcome = { kind: 'ram-hit' };
       if (!data.bypassCache) {
-        hydration = await hydrateCheckpointsForDoc(data.document, () => {
+        hydration = await hydrateCheckpointsForDoc(data.document, (done, total) => {
           if (!data.preview) {
+            const frac =
+              done != null && total && total > 0 ? 0.25 + 0.35 * Math.min(1, done / total) : 0.25;
             self.postMessage({
               type: 'REGEN_PROGRESS',
               generation: data.generation,
-              progress: 0.25,
-              detail: 'Restoring',
+              progress: frac,
+              detail: done != null && total && total >= 16 ? `Restoring ${done}/${total}…` : 'Restoring',
             } satisfies WorkerRegenProgress);
           }
         });
@@ -565,9 +675,63 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           const imp = pendingBrepImports[idx]!;
           const fn = String(imp.params.filename);
           const b64 = String(imp.params.dataBase64);
-          const approxMb = (b64.length * 0.75) / (1024 * 1024);
+          const approxBytes = b64.length * 0.75;
+          const approxMb = approxBytes / (1024 * 1024);
           const sizeTag = approxMb >= 1 ? ` (${approxMb.toFixed(1)} MB)` : '';
           const parsePct = Math.min(0.45, base + 0.08 + 0.25 * (idx / Math.max(1, pendingBrepImports.length)));
+          const lowerFn = fn.toLowerCase();
+          const isStepFile = lowerFn.endsWith('.step') || lowerFn.endsWith('.stp') || lowerFn.endsWith('.p21');
+
+          // For large (>= 2 MB) multi-body STEP assemblies in multi-core browsers, shard
+          // the STEP file and build + tessellate across a temporary Web Worker pool.
+          let hydratedParallel = false;
+          if (parallelStepCapable && isStepFile && approxBytes >= PARALLEL_STEP_MIN_BYTES) {
+            self.postMessage({
+              type: 'REGEN_PROGRESS',
+              generation: data.generation,
+              progress: Math.max(0.12, parsePct * 0.5),
+              detail: `Analyzing STEP assembly: ${fn}${sizeTag}…`,
+            } satisfies WorkerRegenProgress);
+            await new Promise((r) => setTimeout(r, 0));
+            try {
+              const rawBytes = decodeBase64ToBytes(b64);
+              const targetShards = rawBytes.byteLength >= 15 * 1024 * 1024 ? 32 : 16;
+              const plan = splitStepIntoShards(rawBytes, targetShards);
+              if (plan && plan.shards.length >= 2) {
+                const heal = rawBytes.byteLength <= 12 * 1024 * 1024;
+                const prebuilt = await requestParallelStepPool(
+                  data.generation,
+                  fn,
+                  plan.shards,
+                  plan.totalBodyRoots,
+                  heal,
+                );
+                self.postMessage({
+                  type: 'REGEN_PROGRESS',
+                  generation: data.generation,
+                  progress: 0.85,
+                  detail: `Hydrating 0/${prebuilt.length.toLocaleString()} bodies…`,
+                } satisfies WorkerRegenProgress);
+                await new Promise((r) => setTimeout(r, 0));
+                const count = adapter.hydratePrebuiltImport(b64, fn, prebuilt, (done, total) => {
+                  self.postMessage({
+                    type: 'REGEN_PROGRESS',
+                    generation: data.generation,
+                    progress: 0.85 + 0.11 * (done / Math.max(1, total)),
+                    detail: `Hydrating ${done.toLocaleString()}/${total.toLocaleString()} bodies…`,
+                  } satisfies WorkerRegenProgress);
+                });
+                if (count > 0) {
+                  hydratedParallel = true;
+                }
+              }
+            } catch (err) {
+              console.warn('[gcad:step-pool] falling back to single-worker import:', err);
+            }
+          }
+
+          if (hydratedParallel) continue;
+
           self.postMessage({
             type: 'REGEN_PROGRESS',
             generation: data.generation,
@@ -589,6 +753,24 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           }
         }
       }
+
+      const knownBodyIdSet =
+        !data.bypassCache && data.knownBodyIds && data.knownBodyIds.length > 0
+          ? new Set(data.knownBodyIds)
+          : undefined;
+      const preserveIfSameShape =
+        !data.bypassCache && knownBodyIdSet
+          ? (() => {
+              const map = new Map<string, import('./adapter').ShapeHandle>();
+              for (const bodyId of knownBodyIdSet) {
+                const entry = mainThreadBodyShapes.get(bodyId);
+                if (entry && entry.docId === data.document.id) {
+                  map.set(bodyId, entry.shape);
+                }
+              }
+              return map.size > 0 ? map : undefined;
+            })()
+          : undefined;
 
       const rebuilt = regenerateDocument(
         data.document,
@@ -614,10 +796,38 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           preview: Boolean(data.preview),
           skipTessellateIfCacheHit: Boolean(data.skipTessellateIfCacheHit && !data.preview && !data.bypassCache),
           skipTessellate: Boolean(data.skipTessellate && !data.preview && !data.bypassCache),
+          ...(knownBodyIdSet ? { knownBodyIds: knownBodyIdSet } : {}),
+          ...(preserveIfSameShape ? { preserveIfSameShape } : {}),
           bypassCache: Boolean(data.bypassCache),
           fastTess: Boolean(data.fastTess),
         },
       );
+
+      // Record full-quality live handles now held by the main thread so future previews
+      // and single-body edits skip re-tessellating every untouched body.
+      if (!data.preview && !rebuilt.error && rebuilt.builtBodies) {
+        if (!data.fastTess) {
+          mainThreadBodyShapes.clear();
+          for (const b of rebuilt.builtBodies) {
+            mainThreadBodyShapes.set(b.bodyId, { docId: data.document.id, shape: b.shape });
+          }
+        } else {
+          // During fast variable drags, keep only untouched high-res handles; let drag-tessellated
+          // bodies upgrade to full quality once the drag ends.
+          const preservedSet = new Set(rebuilt.preservedBodyIds ?? []);
+          for (const b of rebuilt.builtBodies) {
+            if (!preservedSet.has(b.bodyId)) {
+              mainThreadBodyShapes.delete(b.bodyId);
+            }
+          }
+        }
+      }
+
+      if (data.skipTessellateIfCacheHit && !data.preview && !data.bypassCache && !rebuilt.reusedCachedSolids) {
+        console.info(
+          `[gcad:cache] worker partially/fully tessellated ${data.document.id} (hitIndex=${rebuilt.hitIndex}, computedSteps=${rebuilt.computedSteps}, preserved=${rebuilt.preservedBodyIds?.length ?? 0}, tessellated=${rebuilt.solids.length})`,
+        );
+      }
 
       let checkpointStatus: string | undefined;
       if (!data.preview && !data.bypassCache && docLimit > 0) {
@@ -655,6 +865,11 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         preview: data.preview,
         ...(rebuilt.resolvedSketches ? { resolvedSketches: rebuilt.resolvedSketches } : {}),
         ...(rebuilt.reusedCachedSolids ? { reusedCachedSolids: true } : {}),
+        ...(rebuilt.preservedBodyIds ? { preservedBodyIds: rebuilt.preservedBodyIds } : {}),
+        ...(rebuilt.solidOrder ? { solidOrder: rebuilt.solidOrder } : {}),
+        ...(rebuilt.hydratedBodyNameTables
+          ? { hydratedBodyNameTables: rebuilt.hydratedBodyNameTables }
+          : {}),
         ...(rebuilt.usedForge ? { usedForge: true } : {}),
         ...(data.bypassCache ? { coldBenchmark: true } : {}),
         ...(rebuilt.stepTimings ? { stepTimings: rebuilt.stepTimings } : {}),
@@ -688,6 +903,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         const buildCkpt = rebuilt.buildCheckpoint;
         const ckptGen = data.generation;
         const ckptDocId = data.document.id;
+        // Give the user a short window to orient/Move a freshly imported large assembly
+        // before locking the worker thread to serialize + gzip a large B-Rep checkpoint.
+        const ckptDelayMs = rebuilt.solids.length >= 16 ? 2500 : 1200;
         const timer = setTimeout(() => {
           pendingCheckpointTimers.delete(ckptDocId);
           // Only skip if a newer regen for the SAME document superseded this one; never drop
@@ -741,7 +959,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           } catch (err) {
             console.warn(`[gcad:checkpoint] deferred checkpoint build failed:`, err);
           }
-        }, 1200);
+        }, ckptDelayMs);
         pendingCheckpointTimers.set(ckptDocId, timer);
       }
     } catch (err: any) {
@@ -760,12 +978,40 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   }
 
   if (data.type === 'PROBE_DOCUMENT') {
+    const probeStart = performance.now();
+    const pendingCkpt = pendingCheckpointTimers.get(data.document.id);
+    if (pendingCkpt !== undefined) {
+      clearTimeout(pendingCkpt);
+      pendingCheckpointTimers.delete(data.document.id);
+    }
     try {
       if (!isInitialized) {
         await ensureWorkerInitialized();
       }
       await hydrateCheckpointsForDoc(data.document);
+      // If the worker was freshly restarted before this probe, seed `mainThreadBodyShapes`
+      // from the hydrated parent prefix so the follow-up committed REGEN still skips
+      // tessellating untouched assembly bodies.
+      if (mainThreadBodyShapes.size === 0 && data.document.features.length >= 2) {
+        const parentLimit =
+          data.document.rollbackIndex !== null
+            ? Math.max(0, data.document.rollbackIndex - 1)
+            : data.document.features.length - 1;
+        if (parentLimit > 0) {
+          const parentKeys = computePrefixKeys(data.document, parentLimit);
+          const parentCached = adapter.getPrefixCache(parentKeys[parentLimit - 1]!);
+          if (parentCached && parentCached.bodies.length > 0) {
+            for (const b of parentCached.bodies) {
+              mainThreadBodyShapes.set(b.bodyId, { docId: data.document.id, shape: b.shape });
+            }
+          }
+        }
+      }
       const { features } = buildDocumentBodies(data.document, adapter);
+      const probeMs = performance.now() - probeStart;
+      if (probeMs >= 500) {
+        console.info(`[gcad:probe] PROBE_DOCUMENT took ${probeMs.toFixed(0)} ms (${data.document.features.length} feat)`);
+      }
       const response: WorkerProbeResponse = {
         type: 'PROBE_RESULT',
         requestId: data.requestId,
@@ -852,7 +1098,11 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   }
 
   if (data.type === 'SET_TESS_QUALITY') {
+    const prevQ = adapter.getTessQuality();
     adapter.setTessQuality(data.quality);
+    if (prevQ.overallTol !== data.quality.overallTol || prevQ.overallAngle !== data.quality.overallAngle) {
+      mainThreadBodyShapes.clear();
+    }
     return;
   }
 
@@ -1215,6 +1465,11 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
   if (data.type === 'PREVIEW_FACE_PULL') {
     const started = performance.now();
+    const pendingCkpt = pendingCheckpointTimers.get(data.document.id);
+    if (pendingCkpt !== undefined) {
+      clearTimeout(pendingCkpt);
+      pendingCheckpointTimers.delete(data.document.id);
+    }
     try {
       if (!isInitialized) {
         await ensureWorkerInitialized();

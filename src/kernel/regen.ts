@@ -12,6 +12,7 @@ import { applyResolvedSketches } from '../core/document/resolvedSketches';
 import { parameterContext } from '../core/expressions/parameters';
 import { browserBodyRows } from '../ui/browserBodies';
 import { SMLibKernelAdapter, ShapeHandle, TessellatedSolid } from './adapter';
+import type { NameTable } from '../core/naming/names';
 import {
   encodeBrepCheckpoint,
   type CheckpointSnapshotData,
@@ -62,6 +63,14 @@ export interface RegenResult {
   /** Lazy checkpoint encoder returned when `options.deferCheckpoint` is true. */
   buildCheckpoint?: () => { checkpointBytes: Uint8Array; checkpointKeys: string[] } | null;
   reusedCachedSolids?: boolean;
+  /** Body IDs omitted from `solids` because the main thread already holds their exact mesh. */
+  preservedBodyIds?: string[];
+  /** Exact ordered B-Rep body IDs across `solids` and `preservedBodyIds`. */
+  solidOrder?: string[];
+  /** Worker-internal live B-Rep bodies at the tip (never serialized over postMessage). */
+  builtBodies?: BuiltBody[];
+  /** Lightweight per-body NameTables returned when cached/preserved solids are reused so display-mesh-only hydrations gain full face signatures without re-tessellating. */
+  hydratedBodyNameTables?: Array<{ bodyId: string; nameTable: NameTable }>;
   usedForge?: boolean;
   stepTimings?: FeatureTiming[];
   tessTimeMs?: number;
@@ -79,6 +88,10 @@ export interface RegenOptions {
   skipTessellateIfCacheHit?: boolean;
   /** Skip solid tessellation completely (used by Sketch Walker Fast Run for intermediate steps). */
   skipTessellate?: boolean;
+  /** Body IDs already held on the main thread for this document. */
+  knownBodyIds?: ReadonlySet<string>;
+  /** Live B-Rep handles whose exact meshes are already held on the main thread. */
+  preserveIfSameShape?: ReadonlyMap<string, ShapeHandle>;
   bypassCache?: boolean;
   fastTess?: boolean;
   /**
@@ -378,6 +391,8 @@ export function buildDocumentBodies(
         const taken = new Set(built.bodies.map((body) => body.bodyId));
         bodies = built.bodies.flatMap((body) => {
           const prevBody = prevById.get(body.bodyId);
+          // Untouched bodies keep their exact handle — skip expensive WASM lump splitting on all N-1 assembly bodies.
+          if (prevBody && prevBody.shape === body.shape) return [body];
           const pieces = separateLumps(adapter, body, taken, prevBody?.shape);
           if (!built.touched.includes(body.bodyId)) return pieces;
           for (const piece of pieces) touched.push(piece.bodyId);
@@ -566,10 +581,15 @@ export function regenerateDocument(
     Boolean(options?.preview) &&
     reports.some((r) => r.id.startsWith('preview_') && r.status === 'error');
   const fullCacheHit =
-    computedSteps === 0 && doc.features.length > 0 && hitIndex === doc.features.length - 1;
-  const reusedCachedSolids =
-    Boolean(options?.skipTessellate) ||
-    (Boolean(options?.skipTessellateIfCacheHit) && fullCacheHit && !previewFailed);
+    computedSteps === 0 && limit > 0 && hitIndex === limit - 1;
+  // When the viewport already displays the exact tessellated mesh for this document's
+  // recipe hash (`skipTessellateIfCacheHit`), reuse every body already present on screen
+  // without re-tessellating — even if a milestone checkpoint replayed a downstream Move
+  // or if a hidden body was omitted from the OPFS display mesh.
+  const canReuseMatchingTip =
+    Boolean(options?.skipTessellateIfCacheHit) &&
+    !previewFailed &&
+    (fullCacheHit || (limit > 0 && bodies.length > 0));
   const useFastDragTess =
     Boolean(options?.fastTess) ||
     (Boolean(options?.preview) &&
@@ -579,17 +599,56 @@ export function regenerateDocument(
           r.id === 'preview_fillet' ||
           r.id === 'preview_chamfer',
       ));
+
+  const preservedBodyIds: string[] = [];
+  const preservedBodies: BuiltBody[] = [];
+  const bodiesToTessellate: BuiltBody[] = [];
+  if (!previewFailed && !options?.skipTessellate) {
+    const known = options?.knownBodyIds;
+    const preserveShapes = options?.preserveIfSameShape;
+    for (const body of bodies) {
+      const preservedByTipHash = Boolean(
+        canReuseMatchingTip && (!known || known.size === 0 || known.has(body.bodyId)),
+      );
+      const preservedBySameShape = Boolean(
+        preserveShapes && preserveShapes.get(body.bodyId) === body.shape,
+      );
+      if (preservedByTipHash || preservedBySameShape) {
+        preservedBodyIds.push(body.bodyId);
+        preservedBodies.push(body);
+      } else {
+        bodiesToTessellate.push(body);
+      }
+    }
+  }
+  const reusedCachedSolids =
+    Boolean(options?.skipTessellate) ||
+    (!previewFailed &&
+      bodies.length > 0 &&
+      bodiesToTessellate.length === 0 &&
+      preservedBodyIds.length === bodies.length);
+
   const tessStarted = performance.now();
+  const allTessCached =
+    !useFastDragTess &&
+    bodiesToTessellate.length > 0 &&
+    bodiesToTessellate.every((b) => adapter.hasCachedTessellation(b.shape));
+  if (allTessCached && !previewFailed && !reusedCachedSolids) {
+    onProgress?.(0.92, 'Updating display…');
+  }
+  const totalAssemblyBodies = Math.max(1, bodies.length);
   const solids: TessellatedSolid[] =
     previewFailed || reusedCachedSolids
       ? []
-      : bodies.map((body, idx) => {
-          const totalBodies = Math.max(1, bodies.length);
-          const bodyLabel = totalBodies > 1 ? `Body ${idx + 1}/${totalBodies}` : '';
-          onProgress?.(
-            0.8 + 0.18 * (idx / totalBodies),
-            bodyLabel ? `Tessellating ${bodyLabel}` : 'Tessellating faces…',
-          );
+      : bodiesToTessellate.map((body, idx) => {
+          const totalToTess = Math.max(1, bodiesToTessellate.length);
+          const bodyLabel = totalToTess > 1 ? `Body ${idx + 1}/${totalToTess}` : '';
+          if (!allTessCached) {
+            onProgress?.(
+              0.8 + 0.18 * (idx / totalToTess),
+              bodyLabel ? `Tessellating ${bodyLabel}` : 'Tessellating faces…',
+            );
+          }
           const tess = useFastDragTess
             ? adapter.tessellateDragPreview(body.bodyId, body.shape)
             : adapter.tessellateSolid(
@@ -597,7 +656,7 @@ export function regenerateDocument(
                 body.shape,
                 body.nameTable,
                 (doneFaces, totalFaces) => {
-                  const frac = (idx + doneFaces / Math.max(1, totalFaces)) / totalBodies;
+                  const frac = (idx + doneFaces / Math.max(1, totalFaces)) / totalToTess;
                   onProgress?.(
                     0.8 + 0.18 * frac,
                     bodyLabel
@@ -605,12 +664,14 @@ export function regenerateDocument(
                       : `Tessellating face ${doneFaces}/${totalFaces}`,
                   );
                 },
-                { assemblyBodyCount: totalBodies },
+                { assemblyBodyCount: totalAssemblyBodies },
               );
-          onProgress?.(
-            0.8 + 0.18 * ((idx + 1) / totalBodies),
-            bodyLabel ? `Tessellating ${bodyLabel}` : 'Finalizing mesh…',
-          );
+          if (!allTessCached) {
+            onProgress?.(
+              0.8 + 0.18 * ((idx + 1) / totalToTess),
+              bodyLabel ? `Tessellating ${bodyLabel}` : 'Finalizing mesh…',
+            );
+          }
           return tess;
         });
   const tessTimeMs = performance.now() - tessStarted;
@@ -733,6 +794,13 @@ export function regenerateDocument(
     ...(checkpointKeys ? { checkpointKeys } : {}),
     ...(buildCheckpoint ? { buildCheckpoint } : {}),
     ...(reusedCachedSolids ? { reusedCachedSolids: true } : {}),
+    ...(preservedBodyIds.length > 0 ? { preservedBodyIds } : {}),
+    ...(bodies.length > 0 ? { solidOrder: bodies.map((b) => b.bodyId), builtBodies: bodies } : {}),
+    ...(preservedBodies.length > 0
+      ? { hydratedBodyNameTables: preservedBodies.map((b) => ({ bodyId: b.bodyId, nameTable: b.nameTable })) }
+      : reusedCachedSolids && bodies.length > 0
+        ? { hydratedBodyNameTables: bodies.map((b) => ({ bodyId: b.bodyId, nameTable: b.nameTable })) }
+        : {}),
     ...(usedForge ? { usedForge: true } : {}),
     ...(collectTimings ? { stepTimings, tessTimeMs } : {}),
     hitIndex,
