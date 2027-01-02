@@ -4,7 +4,10 @@ import { usePluginStore } from '../plugins/registry';
 import { registerSketchTool, unregisterSketchTool } from '../sketch/registry';
 import { buildFusionRibbonGroups, FusionRibbon, loadRibbonPos, RIBBON_POS_KEY } from './FusionRibbon';
 import {
+  DEFAULT_HIDDEN_RIBBON_GROUPS,
   exportFusionRibbonLayout,
+  loadHiddenGroups,
+  RIBBON_HIDDEN_GROUPS_KEY,
   RIBBON_INLINE_ORDER_KEY,
   RIBBON_PINNED_KEY,
   RIBBON_TOPBAR_ORDER_KEY,
@@ -231,6 +234,60 @@ describe('FusionRibbon lock option', () => {
       expect(sketchModify?.all.map((t) => t.id)).toEqual(['trim', 'offset']);
     } finally {
       for (const id of tempIds) unregisterSketchTool(id);
+    }
+  });
+
+  it('exposes upper-right Plugins menu while hiding solid-plugins by default, supports category visibility toggles, and puts Print Orientation in Inspect', async () => {
+    installMockWindow();
+    usePluginStore.setState({ initialized: false, records: [] });
+    await usePluginStore.getState().initPlugins();
+
+    registerSketchTool({
+      id: 'printOrientation',
+      label: 'Print Orientation',
+      section: 'Construction',
+      icon: null,
+      start: () => {},
+    });
+    registerSketchTool({
+      id: 'offsetPlane',
+      label: 'Offset Plane',
+      section: 'Construction',
+      icon: null,
+      start: () => {},
+    });
+
+    try {
+      expect(loadHiddenGroups()).toEqual(DEFAULT_HIDDEN_RIBBON_GROUPS);
+
+      const { solidGroups, pluginTools } = buildFusionRibbonGroups((key) => key);
+      expect(pluginTools.map((t) => t.id)).toContain('qr-code');
+      expect(solidGroups.find((g) => g.id === 'solid-plugins')?.all.map((t) => t.id)).toContain('qr-code');
+      expect(solidGroups.find((g) => g.id === 'solid-inspect')?.all.map((t) => t.id)).toContain('printOrientation');
+      expect(solidGroups.find((g) => g.id === 'solid-construct')?.all.map((t) => t.id)).not.toContain('printOrientation');
+
+      // Default render: subtle top-right Plugins menu is present, solid-plugins group is hidden
+      const defaultHtml = renderToStaticMarkup(<FusionRibbon />);
+      expect(defaultHtml).toContain('aria-label="Plugins menu"');
+      expect(defaultHtml).not.toContain('data-ribbon-group="solid-plugins"');
+
+      // User enables solid-plugins and hides solid-primitives
+      installMockWindow({
+        [RIBBON_HIDDEN_GROUPS_KEY]: JSON.stringify(['solid-primitives']),
+      });
+      const customHtml = renderToStaticMarkup(<FusionRibbon />);
+      expect(customHtml).toContain('data-ribbon-group="solid-plugins"');
+      expect(customHtml).not.toContain('data-ribbon-group="solid-primitives"');
+
+      // Round-trips hiddenGroups through workspace profile export/import
+      const exported = useToolbarStore.getState().exportWorkspaceProfile();
+      expect(exported.fusionRibbonLayout?.hiddenGroups).toEqual(['solid-primitives']);
+      installMockWindow();
+      expect(useToolbarStore.getState().importWorkspaceProfile(exported).ok).toBe(true);
+      expect(loadHiddenGroups()).toEqual(['solid-primitives']);
+    } finally {
+      unregisterSketchTool('printOrientation');
+      unregisterSketchTool('offsetPlane');
     }
   });
 });

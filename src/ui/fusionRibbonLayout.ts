@@ -30,6 +30,7 @@ export interface FusionRibbonLayoutSnapshot {
   inlineOrder?: Partial<Record<RibbonTab, InlineRibbonItem[]>>;
   topbarOrder?: Partial<Record<RibbonTab, string[]>>;
   topbarPos?: Record<string, number>;
+  hiddenGroups?: string[];
 }
 
 export const RIBBON_POS_KEY = 'gcad:fusionRibbonPos:v2';
@@ -37,7 +38,11 @@ export const RIBBON_PINNED_KEY = 'gcad:fusionRibbonPinned:v1';
 export const RIBBON_INLINE_ORDER_KEY = 'gcad:fusionRibbonInlineOrder:v1';
 export const RIBBON_TOPBAR_ORDER_KEY = 'gcad:fusionRibbonTopDropdownOrder:v1';
 export const RIBBON_TOPBAR_POS_KEY = 'gcad:fusionRibbonTopDropdownPos:v1';
+export const RIBBON_HIDDEN_GROUPS_KEY = 'gcad:fusionRibbonHiddenGroups:v1';
 export const FUSION_RIBBON_LAYOUT_EVENT = 'gcad:fusion-ribbon-layout-changed';
+
+/** Groups hidden by default on the Fusion Ribbon (users can enable them in Appearance). */
+export const DEFAULT_HIDDEN_RIBBON_GROUPS: readonly string[] = ['solid-plugins'];
 
 export function defaultRibbonPos(): RibbonPos {
   return { dock: 'top', x: 0, y: 0, centered: true, width: null, dockedTop: false, locked: false };
@@ -224,6 +229,46 @@ export function saveTopbarDropdownPos(positions: Record<string, number>): void {
   }
 }
 
+export function sanitizeHiddenGroups(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [...DEFAULT_HIDDEN_RIBBON_GROUPS];
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  for (const id of raw) {
+    if (typeof id === 'string' && id.trim().length > 0 && !seen.has(id)) {
+      seen.add(id);
+      clean.push(id);
+    }
+  }
+  return clean;
+}
+
+function isDefaultHiddenGroups(groups: readonly string[]): boolean {
+  if (groups.length !== DEFAULT_HIDDEN_RIBBON_GROUPS.length) return false;
+  const set = new Set(groups);
+  return DEFAULT_HIDDEN_RIBBON_GROUPS.every((id) => set.has(id));
+}
+
+export function loadHiddenGroups(): string[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [...DEFAULT_HIDDEN_RIBBON_GROUPS];
+  try {
+    const raw = window.localStorage.getItem(RIBBON_HIDDEN_GROUPS_KEY);
+    if (!raw) return [...DEFAULT_HIDDEN_RIBBON_GROUPS];
+    return sanitizeHiddenGroups(JSON.parse(raw));
+  } catch {
+    return [...DEFAULT_HIDDEN_RIBBON_GROUPS];
+  }
+}
+
+export function saveHiddenGroups(groups: readonly string[]): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    if (isDefaultHiddenGroups(groups)) window.localStorage.removeItem(RIBBON_HIDDEN_GROUPS_KEY);
+    else window.localStorage.setItem(RIBBON_HIDDEN_GROUPS_KEY, JSON.stringify([...groups]));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function sanitizeFusionRibbonLayout(raw: unknown): FusionRibbonLayoutSnapshot | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const obj = raw as Record<string, unknown>;
@@ -245,6 +290,10 @@ export function sanitizeFusionRibbonLayout(raw: unknown): FusionRibbonLayoutSnap
     const topbarPos = sanitizeTopbarDropdownPos(obj.topbarPos);
     if (Object.keys(topbarPos).length > 0) out.topbarPos = topbarPos;
   }
+  if (Array.isArray(obj.hiddenGroups)) {
+    const hiddenGroups = sanitizeHiddenGroups(obj.hiddenGroups);
+    if (!isDefaultHiddenGroups(hiddenGroups)) out.hiddenGroups = hiddenGroups;
+  }
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
@@ -253,12 +302,14 @@ export function exportFusionRibbonLayout(): FusionRibbonLayoutSnapshot {
   const inlineOrder = loadInlineOrder();
   const topbarOrder = loadTopbarDropdownOrder();
   const topbarPos = loadTopbarDropdownPos();
+  const hiddenGroups = loadHiddenGroups();
   return {
     pos: loadRibbonPos(),
     ...(Object.keys(pinned).length > 0 ? { pinned } : {}),
     ...(Object.keys(inlineOrder).length > 0 ? { inlineOrder } : {}),
     ...(Object.keys(topbarOrder).length > 0 ? { topbarOrder } : {}),
     ...(Object.keys(topbarPos).length > 0 ? { topbarPos } : {}),
+    ...(!isDefaultHiddenGroups(hiddenGroups) ? { hiddenGroups } : {}),
   };
 }
 
@@ -268,6 +319,11 @@ export function applyFusionRibbonLayout(snapshot: FusionRibbonLayoutSnapshot): v
   saveInlineOrder(snapshot.inlineOrder ? sanitizeInlineOrder(snapshot.inlineOrder) : {});
   saveTopbarDropdownOrder(snapshot.topbarOrder ? sanitizeTopbarDropdownOrder(snapshot.topbarOrder) : {});
   saveTopbarDropdownPos(snapshot.topbarPos ? sanitizeTopbarDropdownPos(snapshot.topbarPos) : {});
+  saveHiddenGroups(
+    Array.isArray(snapshot.hiddenGroups)
+      ? sanitizeHiddenGroups(snapshot.hiddenGroups)
+      : [...DEFAULT_HIDDEN_RIBBON_GROUPS],
+  );
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(FUSION_RIBBON_LAYOUT_EVENT));
   }

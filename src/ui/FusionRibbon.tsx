@@ -3,6 +3,7 @@ import {
   Check,
   Download,
   Eye,
+  EyeOff,
   FilePlus2,
   FolderUp,
   GripVertical,
@@ -10,6 +11,7 @@ import {
   PackagePlus,
   PanelTop,
   Pin,
+  Puzzle,
   RotateCcw,
   Ruler,
   Save,
@@ -29,6 +31,7 @@ import { useToolCoordinator } from '../session/toolCoordinator';
 import { usePrintStore } from '../print/printStore';
 import { usePrintProfileStore } from '../session/printProfileStore';
 import { useVariablesWindow } from './variablesStore';
+import { usePluginsWindow } from './pluginsWindowStore';
 import {
   ConstraintsMark,
   ConstructionMark,
@@ -54,13 +57,16 @@ import {
 } from './chromeLayout';
 import { MAX_TOOLBAR_BUTTON_SIZE, MIN_TOOLBAR_BUTTON_SIZE, useToolbarStore } from './toolbarStore';
 import {
+  DEFAULT_HIDDEN_RIBBON_GROUPS,
   FUSION_RIBBON_LAYOUT_EVENT,
+  loadHiddenGroups,
   loadInlineOrder,
   loadPinnedOverrides,
   loadRibbonPos,
   loadTopbarDropdownOrder,
   loadTopbarDropdownPos,
   RIBBON_POS_KEY,
+  saveHiddenGroups,
   saveInlineOrder,
   savePinnedOverrides,
   saveRibbonPos,
@@ -96,11 +102,12 @@ export function buildFusionRibbonGroups(
   const solidTools = sections.find((s) => s.section === 'Solid')?.tools ?? [];
   const primitiveTools = sections.find((s) => s.section === 'Primitives')?.tools ?? [];
   const rawConstruct = sections.find((s) => s.section === 'Construction')?.tools ?? [];
+  const pluginTools = sections.find((s) => s.section === 'Plugins')?.tools ?? [];
 
   const constructPlanes = rawConstruct.filter((tool) => !INSPECT_IDS.has(tool.id));
   const inspectTools = rawConstruct.filter((tool) => INSPECT_IDS.has(tool.id));
 
-  const allPool = [...sketchTools, ...constraintTools, ...solidTools, ...primitiveTools, ...rawConstruct];
+  const allPool = [...sketchTools, ...constraintTools, ...solidTools, ...primitiveTools, ...rawConstruct, ...pluginTools];
   const byId = new Map(allPool.map((tool) => [tool.id, tool]));
   const colorById = new Map<string, string>();
   for (const tool of sketchTools) colorById.set(tool.id, cssVar('palette-sketch'));
@@ -109,6 +116,7 @@ export function buildFusionRibbonGroups(
   for (const tool of primitiveTools) colorById.set(tool.id, cssVar('palette-primitives'));
   for (const tool of constructPlanes) colorById.set(tool.id, cssVar('palette-construction'));
   for (const tool of inspectTools) colorById.set(tool.id, cssVar('palette-analysis'));
+  for (const tool of pluginTools) colorById.set(tool.id, tool.customColor ?? cssVar('palette-plugins'));
 
   const solidCreateAll = solidTools.filter((tool) => SOLID_CREATE_ALL.has(tool.id));
   const solidModifyAll = solidTools.filter((tool) => !SOLID_CREATE_ALL.has(tool.id));
@@ -195,6 +203,17 @@ export function buildFusionRibbonGroups(
           },
         ]
       : []),
+    ...(pluginTools.length > 0
+      ? [
+          {
+            id: 'solid-plugins',
+            title: 'PLUGINS',
+            color: cssVar('palette-plugins'),
+            pinned: resolvePinned('solid-plugins', pluginTools.slice(0, 2)),
+            all: pluginTools,
+          },
+        ]
+      : []),
   ];
 
   const sketch: RibbonGroupDef[] = [
@@ -232,7 +251,13 @@ export function buildFusionRibbonGroups(
       : []),
   ];
 
-  return { solidGroups: solid, sketchGroups: sketch, allToolsById: byId, toolColorById: colorById };
+  return {
+    solidGroups: solid,
+    sketchGroups: sketch,
+    pluginTools,
+    allToolsById: byId,
+    toolColorById: colorById,
+  };
 }
 
 interface OpenDropdownState {
@@ -293,7 +318,7 @@ const CONSTRAINT_PRIMARY = [
   'constraint.tangent',
 ];
 
-const INSPECT_IDS = new Set(['measure', 'sectionAnalysis', 'overhangAnalysis', 'comparator', 'physics']);
+const INSPECT_IDS = new Set(['measure', 'sectionAnalysis', 'overhangAnalysis', 'printOrientation', 'comparator', 'physics']);
 
 function shortLabel(label: string): string {
   const map: Record<string, string> = {
@@ -343,6 +368,8 @@ function categoryDropdownIcon(groupId: string, size = 18): ReactNode {
     case 'solid-inspect':
     case 'sketch-inspect':
       return <Ruler size={size} />;
+    case 'solid-plugins':
+      return <Puzzle size={size} />;
     case 'sketch-constraints':
       return <ConstraintsMark size={size} />;
     default:
@@ -403,11 +430,13 @@ export function FusionRibbon() {
     return () => releaseSurface(surfaceId);
   }, [surfaceId]);
   const [hoveredItemId, setHoveredItemId] = useState<string | null>(null);
+  const [hoveredPluginBadgeId, setHoveredPluginBadgeId] = useState<string | null>(null);
   const [pos, setPos] = useState<RibbonPos>(() => loadRibbonPos());
   const [pinnedOverrides, setPinnedOverrides] = useState<Record<string, string[]>>(() => loadPinnedOverrides());
   const [inlineOrder, setInlineOrder] = useState<Partial<Record<RibbonTab, InlineRibbonItem[]>>>(() => loadInlineOrder());
   const [topbarOrder, setTopbarOrder] = useState<Partial<Record<RibbonTab, string[]>>>(() => loadTopbarDropdownOrder());
   const [topbarPos, setTopbarPos] = useState<Record<string, number>>(() => loadTopbarDropdownPos());
+  const [hiddenGroups, setHiddenGroups] = useState<string[]>(() => loadHiddenGroups());
   const [autoTopbarFrac, setAutoTopbarFrac] = useState<Record<string, number>>({});
   const [dragCoords, setDragCoords] = useState<{ left: number; top: number } | null>(null);
   const [resizeState, setResizeState] = useState<{ left: number; width: number } | null>(null);
@@ -446,6 +475,7 @@ export function FusionRibbon() {
       setInlineOrder(loadInlineOrder());
       setTopbarOrder(loadTopbarDropdownOrder());
       setTopbarPos(loadTopbarDropdownPos());
+      setHiddenGroups(loadHiddenGroups());
     };
     window.addEventListener(FUSION_RIBBON_LAYOUT_EVENT, reloadFromStorage);
     return () => window.removeEventListener(FUSION_RIBBON_LAYOUT_EVENT, reloadFromStorage);
@@ -504,12 +534,37 @@ export function FusionRibbon() {
   const isDockedTop = pos.dockedTop === true && !dragCoords;
   const isLocked = pos.locked === true;
 
-  const { solidGroups, sketchGroups, allToolsById, toolColorById } = useMemo(
+  const { solidGroups, sketchGroups, pluginTools, allToolsById, toolColorById } = useMemo(
     () => buildFusionRibbonGroups(t, pinnedOverrides),
     [pinnedOverrides, locale, localeBundleVersion, pluginRecords],
   );
 
-  const currentGroups = tab === 'sketch' ? sketchGroups : solidGroups;
+  const hiddenGroupsSet = useMemo(() => new Set(hiddenGroups), [hiddenGroups]);
+  const allTabGroups = tab === 'sketch' ? sketchGroups : solidGroups;
+  const currentGroups = useMemo(() => {
+    const visible = allTabGroups.filter((g) => !hiddenGroupsSet.has(g.id));
+    return visible.length > 0 ? visible : allTabGroups.slice(0, 1);
+  }, [allTabGroups, hiddenGroupsSet]);
+
+  const toggleGroupHidden = (groupId: string) => {
+    if (isLocked) return;
+    setHiddenGroups((prev) => {
+      const nextSet = new Set(prev);
+      if (nextSet.has(groupId)) {
+        nextSet.delete(groupId);
+      } else {
+        // Never allow hiding the last visible category on the active tab
+        const remainingVisible = allTabGroups.filter((g) => g.id !== groupId && !nextSet.has(g.id));
+        if (remainingVisible.length === 0) return prev;
+        nextSet.add(groupId);
+      }
+      const next = [...nextSet];
+      saveHiddenGroups(next);
+      return next;
+    });
+    if (openDropdown?.groupId === groupId) setOpenDropdown(null);
+  };
+
   const groupsById = useMemo(
     () => new Map([...solidGroups, ...sketchGroups].map((g) => [g.id, g])),
     [solidGroups, sketchGroups],
@@ -701,6 +756,9 @@ export function FusionRibbon() {
     saveTopbarDropdownOrder({});
     setTopbarPos({});
     saveTopbarDropdownPos({});
+    const defHidden = [...DEFAULT_HIDDEN_RIBBON_GROUPS];
+    setHiddenGroups(defHidden);
+    saveHiddenGroups(defHidden);
     const resetPos: RibbonPos = { dock: 'top', x: 0, y: 0, centered: true, width: null, dockedTop: false, locked: false };
     setPos(resetPos);
     saveRibbonPos(resetPos);
@@ -2025,6 +2083,38 @@ export function FusionRibbon() {
 
           <button
             type="button"
+            aria-label="Plugins menu"
+            aria-expanded={openDropdown?.groupId === 'plugins'}
+            title="Plugins"
+            onClick={(e) => toggleGroupDropdown('plugins', e.currentTarget)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 2,
+              height: 22,
+              padding: chrome.phone ? '0 4px' : '0 6px',
+              border: 'none',
+              background:
+                openDropdown?.groupId === 'plugins'
+                  ? `color-mix(in srgb, ${cssVar('palette-plugins')} 18%, transparent)`
+                  : 'transparent',
+              color:
+                openDropdown?.groupId === 'plugins'
+                  ? cssVar('palette-plugins')
+                  : cssVar('text-muted'),
+              borderRadius: 5,
+              fontSize: chrome.phone ? 9.5 : 10.5,
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            <Puzzle size={12} strokeWidth={2} />
+            <span aria-hidden="true" style={{ fontSize: 8.5, lineHeight: 1 }}>▾</span>
+          </button>
+
+          <button
+            type="button"
             aria-label={t('chrB.ribbon.aria.insertMenu')}
             aria-expanded={openDropdown?.groupId === 'insert'}
             onClick={(e) => toggleGroupDropdown('insert', e.currentTarget)}
@@ -2751,6 +2841,21 @@ export function FusionRibbon() {
                     aria-expanded={isOpen}
                     aria-label={t('chrB.ribbon.aria.groupMenu', { title: group.title })}
                     onClick={(e) => toggleGroupDropdown(group.id, e.currentTarget)}
+                    onContextMenu={(ev) => {
+                      ev.preventDefault();
+                      ev.stopPropagation();
+                      if (isContextSuppressed()) return;
+                      const canHide = !isLocked && currentGroups.length > 1;
+                      openContextMenuAt(ev.clientX, ev.clientY, [
+                        {
+                          label: `Hide ${titleCaseGroup(group.title)}`,
+                          icon: <EyeOff size={14} />,
+                          disabled: !canHide,
+                          onClick: () => toggleGroupHidden(group.id),
+                        },
+                        ...buildToolbarContextMenuItems({ x: ev.clientX, y: ev.clientY }),
+                      ]);
+                    }}
                     style={{
                       marginTop: chrome.phone ? 1 : 2,
                       padding: chrome.phone ? '0 4px' : '1px 6px',
@@ -2980,6 +3085,49 @@ export function FusionRibbon() {
                   {tool.icon}
                 </span>
                 <span style={{ flex: 1 }}>{tTool(tool.id, tool.label)}</span>
+                {tool.pluginId ? (() => {
+                  const pRec = pluginRecords.find((r) => r.id === tool.pluginId);
+                  const isInHouse = Boolean(pRec?.builtIn);
+                  const badgeHot = hoveredPluginBadgeId === tool.pluginId;
+                  return (
+                    <span
+                      role="button"
+                      tabIndex={-1}
+                      title={`Plugin: ${tool.label} — click to open in Plugins editor`}
+                      aria-label={`Edit ${tool.label} plugin`}
+                      onMouseEnter={() => setHoveredPluginBadgeId(tool.pluginId!)}
+                      onMouseLeave={() => setHoveredPluginBadgeId((cur) => (cur === tool.pluginId ? null : cur))}
+                      onPointerDown={(ev) => ev.stopPropagation()}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        ev.preventDefault();
+                        setHoveredPluginBadgeId(null);
+                        setOpenDropdown(null);
+                        usePluginsWindow.getState().show(tool.pluginId!);
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        width: 19,
+                        height: 19,
+                        borderRadius: 4,
+                        background: badgeHot
+                          ? `color-mix(in srgb, ${cssVar('palette-plugins')} 22%, ${cssVar('section-bg')})`
+                          : cssVar('section-bg'),
+                        color: badgeHot || !isInHouse ? cssVar('palette-plugins') : cssVar('text-muted'),
+                        opacity: badgeHot || !isInHouse ? 1 : 0.6,
+                        border: badgeHot
+                          ? `1px solid color-mix(in srgb, ${cssVar('palette-plugins')} 65%, transparent)`
+                          : `1px solid ${cssVar('border')}`,
+                        cursor: 'pointer',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Puzzle size={11} strokeWidth={2} />
+                    </span>
+                  );
+                })() : null}
                 {isPinned ? (
                   <Pin size={11} style={{ color: cssVar('accent'), opacity: 0.85, flexShrink: 0 }} />
                 ) : null}
@@ -3001,10 +3149,134 @@ export function FusionRibbon() {
               </button>
             );
           })}
+          {openGroupDef.id === 'solid-inspect' || openGroupDef.id === 'sketch-inspect' ? (
+            <>
+              <div style={menuDividerStyle} />
+              <MenuItem
+                compact={false}
+                onClick={() => {
+                  setOpenDropdown(null);
+                  useVariablesWindow.getState().show();
+                }}
+              >
+                <span style={{ display: 'inline-flex', color: cssVar('palette-analysis') }}>
+                  <FxMark size={15} />
+                </span>
+                <span>{t('chrB.menu.variables')}</span>
+              </MenuItem>
+            </>
+          ) : null}
+          {openGroupDef.id === 'solid-plugins' ? (
+            <>
+              <div style={menuDividerStyle} />
+              <MenuItem
+                compact={false}
+                onClick={() => {
+                  setOpenDropdown(null);
+                  usePluginsWindow.getState().show();
+                }}
+              >
+                <span style={{ display: 'inline-flex', color: cssVar('palette-plugins') }}>
+                  <Puzzle size={15} />
+                </span>
+                <span>Plugins…</span>
+              </MenuItem>
+            </>
+          ) : null}
         </div>
       ) : null}
 
-      {/* INSERT Dropdown — import / libraries / print grouped together */}
+      {/* PLUGINS Header Dropdown — subtle top-right puzzle menu for extra plugins + Plugins manager */}
+      {openDropdown?.groupId === 'plugins' ? (
+        <div
+          ref={dropdownRef}
+          role="menu"
+          aria-label="Plugins"
+          className="gcad-fusion-menu"
+          style={computeDropdownStyle(openDropdown)}
+          onPointerDownCapture={raiseRibbon}
+        >
+          {pluginTools.length > 0 ? (
+            pluginTools.map((tool) => {
+              const active = activeToolId === tool.id;
+              const toolColor = tool.customColor ?? cssVar('palette-plugins');
+              return (
+                <button
+                  key={tool.id}
+                  type="button"
+                  role="menuitem"
+                  aria-pressed={active}
+                  onMouseEnter={() => setHoveredItemId(tool.id)}
+                  onMouseLeave={() => setHoveredItemId(null)}
+                  onClick={() => {
+                    setOpenDropdown(null);
+                    tool.start();
+                  }}
+                  style={{
+                    ...menuItemStyle({ active, disabled: false, hovered: hoveredItemId === tool.id, compact: false }),
+                    borderLeft: `3px solid ${toolColor}`,
+                    paddingLeft: 8,
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', color: toolColor, flex: 'none' }}>
+                    {tool.icon}
+                  </span>
+                  <span style={{ flex: 1 }}>{tTool(tool.id, tool.label)}</span>
+                  {tool.pluginId ? (
+                    <span
+                      role="button"
+                      tabIndex={-1}
+                      title={`Edit ${tool.label} plugin`}
+                      aria-label={`Edit ${tool.label} plugin`}
+                      onPointerDown={(ev) => ev.stopPropagation()}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        ev.preventDefault();
+                        setOpenDropdown(null);
+                        usePluginsWindow.getState().show(tool.pluginId!);
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        width: 19,
+                        height: 19,
+                        borderRadius: 4,
+                        background: cssVar('section-bg'),
+                        color: cssVar('palette-plugins'),
+                        border: `1px solid ${cssVar('border')}`,
+                        cursor: 'pointer',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Puzzle size={11} strokeWidth={2} />
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })
+          ) : (
+            <div style={{ padding: '6px 10px', fontSize: 11.5, color: cssVar('text-muted') }}>
+              No extra plugins enabled
+            </div>
+          )}
+          <div style={menuDividerStyle} />
+          <MenuItem
+            compact={false}
+            onClick={() => {
+              setOpenDropdown(null);
+              usePluginsWindow.getState().show();
+            }}
+          >
+            <span style={{ display: 'inline-flex', color: cssVar('palette-plugins') }}>
+              <Puzzle size={15} />
+            </span>
+            <span>Plugins…</span>
+          </MenuItem>
+        </div>
+      ) : null}
+
+      {/* INSERT Dropdown — import / insert / assets / Fusion library */}
       {openDropdown?.groupId === 'insert' ? (
         <div
           ref={dropdownRef}
@@ -3020,17 +3292,11 @@ export function FusionRibbon() {
             <PackagePlus size={15} /><span>{t('chrB.menu.insertIntoDesign')}</span>
           </MenuItem>
           <div style={menuDividerStyle} />
-          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); void useFusionLibraryStore.getState().openPage(); }}>
-            <FusionLibraryIcon size={15} /><span>{t('chrB.menu.myFusionLibrary')}</span>
-          </MenuItem>
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); useAssetStore.getState().openPage(); }}>
             <AssetsIcon size={15} /><span>{t('chrB.menu.assetsEllipsis')}</span>
           </MenuItem>
-          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); usePrintProfileStore.getState().openPage(); }}>
-            <PrintProfilesIcon size={15} /><span>{t('chrB.menu.printProfilesEllipsis')}</span>
-          </MenuItem>
-          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); usePrintStore.getState().open(); }}>
-            <PrintIcon size={15} /><span>{t('chrB.menu.print3dEllipsis')}</span>
+          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); void useFusionLibraryStore.getState().openPage(); }}>
+            <FusionLibraryIcon size={15} /><span>{t('chrB.menu.myFusionLibrary')}</span>
           </MenuItem>
         </div>
       ) : null}
@@ -3055,11 +3321,24 @@ export function FusionRibbon() {
             <Download size={15} /><span>{t('chrB.menu.exportEllipsis')}</span>
           </MenuItem>
           <div style={menuDividerStyle} />
+          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); usePrintStore.getState().open(); }}>
+            <PrintIcon size={15} /><span>{t('chrB.menu.print3dEllipsis')}</span>
+          </MenuItem>
+          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); usePrintProfileStore.getState().openPage(); }}>
+            <PrintProfilesIcon size={15} /><span>{t('chrB.menu.printProfilesEllipsis')}</span>
+          </MenuItem>
+          <div style={menuDividerStyle} />
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); useVariablesWindow.getState().show(); }}>
             <span style={{ display: 'inline-flex', color: cssVar('palette-analysis') }}>
               <FxMark size={15} />
             </span>
             <span>{t('chrB.menu.variables')}</span>
+          </MenuItem>
+          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); usePluginsWindow.getState().show(); }}>
+            <span style={{ display: 'inline-flex', color: cssVar('palette-plugins') }}>
+              <Puzzle size={15} />
+            </span>
+            <span>Plugins…</span>
           </MenuItem>
         </div>
       ) : null}
@@ -3197,7 +3476,76 @@ export function FusionRibbon() {
             </div>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 12 }}>
+          <div
+            className="gcad-fusion-menu"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              padding: 12,
+              maxHeight: 'min(72vh, 520px)',
+              overflowY: 'auto',
+              scrollbarWidth: 'thin',
+              scrollbarColor: `${cssVar('border-strong')} transparent`,
+            }}
+          >
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+            <span style={{ fontSize: 11.5, color: cssVar('text-muted') }}>
+              Visible Categories ({tab === 'sketch' ? t('ribbon.tab.sketch') : t('ribbon.tab.solid')})
+            </span>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+              {allTabGroups.map((group) => {
+                const visible = !hiddenGroupsSet.has(group.id);
+                const onlyVisibleLeft = visible && currentGroups.length <= 1;
+                const disabled = isLocked || onlyVisibleLeft;
+                return (
+                  <button
+                    key={group.id}
+                    type="button"
+                    aria-pressed={visible}
+                    disabled={disabled}
+                    title={
+                      isLocked
+                        ? t('ribbon.tip.locked')
+                        : onlyVisibleLeft
+                          ? 'Keep at least one category visible'
+                          : visible
+                            ? `Hide ${titleCaseGroup(group.title)}`
+                            : `Show ${titleCaseGroup(group.title)}`
+                    }
+                    onClick={() => toggleGroupHidden(group.id)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      height: 23,
+                      padding: '0 7px',
+                      borderRadius: 6,
+                      fontSize: 11,
+                      fontWeight: visible ? 600 : 500,
+                      cursor: disabled ? 'not-allowed' : 'pointer',
+                      opacity: disabled ? 0.55 : 1,
+                      border: `1px solid ${
+                        visible
+                          ? `color-mix(in srgb, ${group.color} 55%, ${cssVar('border')})`
+                          : cssVar('border')
+                      }`,
+                      background: visible
+                        ? `color-mix(in srgb, ${group.color} 15%, transparent)`
+                        : 'transparent',
+                      color: visible ? cssVar('text') : cssVar('text-muted'),
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', color: visible ? group.color : cssVar('text-faint') }}>
+                      {categoryDropdownIcon(group.id, 11)}
+                    </span>
+                    <span>{titleCaseGroup(group.title)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           <label
             style={{
