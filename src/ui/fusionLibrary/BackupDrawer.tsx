@@ -56,6 +56,7 @@ interface Props {
   counts: LibrarySummaryCounts;
   missingBackupKeys: string[];
   missingDumpKeys: string[];
+  failedKeys: string[];
   unsyncedCloudKeys: string[];
   missingFromLocalCloudKeys: string[];
   isJobRunning: boolean;
@@ -69,6 +70,7 @@ export const BackupDrawer: React.FC<Props> = ({
   counts,
   missingBackupKeys,
   missingDumpKeys,
+  failedKeys,
   unsyncedCloudKeys,
   missingFromLocalCloudKeys,
   isJobRunning,
@@ -84,8 +86,10 @@ export const BackupDrawer: React.FC<Props> = ({
   const linkedFolderActive = useFusionLibraryStore((s) => s.linkedFolderActive);
   const linkedFolderName = useFusionLibraryStore((s) => s.linkedFolderName);
   const refreshingLibrary = useFusionLibraryStore((s) => s.refreshingLibrary);
+  const hiddenFromScanKeys = useFusionLibraryStore((s) => s.hiddenFromScanKeys);
 
   const connect = useFusionLibraryStore((s) => s.connect);
+  const restoreHiddenDesigns = useFusionLibraryStore((s) => s.restoreHiddenDesigns);
   const scanAllDesigns = useFusionLibraryStore((s) => s.scanAllDesigns);
   const refreshLibrary = useFusionLibraryStore((s) => s.refreshLibrary);
   const refreshCloudLibrary = useFusionLibraryStore((s) => s.refreshCloudLibrary);
@@ -285,9 +289,13 @@ export const BackupDrawer: React.FC<Props> = ({
                 Step 1 · Fast Full Backup (Resumable & Self-Healing)
               </div>
               <div style={{ fontSize: 11, color: cssVar('text-muted'), lineHeight: 1.45 }}>
-                Grabs <strong>STEP + F3D + instant 3D previews & thumbnails</strong> atomically without rolling back timelines. Safe to stop or resume anytime — skips valid files already on disk and automatically heals any partial or interrupted designs
+                Grabs <strong>STEP + F3D + instant 3D previews & thumbnails</strong> atomically without rolling back timelines. Safe to stop or resume anytime — skips valid files already on disk, heals partial designs
                 {counts.partialBackups > 0 ? (
-                  <> (<strong style={{ color: '#f59e0b' }}>{counts.partialBackups} partial to heal</strong>)</>
+                  <> (<strong style={{ color: '#f59e0b' }}>{counts.partialBackups} partial</strong>)</>
+                ) : null}
+                , and auto-skips crashed/failed designs
+                {failedKeys.length > 0 ? (
+                  <> (<strong style={{ color: cssVar('danger') }}>{failedKeys.length} failed</strong>)</>
                 ) : null}.
               </div>
               <button
@@ -308,8 +316,26 @@ export const BackupDrawer: React.FC<Props> = ({
                   ? counts.partialBackups > 0
                     ? `Resume & Heal ${missingBackupKeys.length} Design${missingBackupKeys.length === 1 ? '' : 's'}`
                     : `Back Up ${missingBackupKeys.length} Missing Design${missingBackupKeys.length === 1 ? '' : 's'}`
-                  : 'All Designs Backed Up'}
+                  : 'All Active Designs Backed Up'}
               </button>
+              {failedKeys.length > 0 && (
+                <button
+                  type="button"
+                  style={{ ...actionBtn(false), width: '100%', height: 28, fontSize: 11.5 }}
+                  disabled={!connected || isJobRunning}
+                  onClick={() => {
+                    onClose();
+                    void exportKeys(failedKeys, {
+                      formats: activeFormats,
+                      walkTimeline: false,
+                      overwrite: false,
+                    });
+                  }}
+                >
+                  <RefreshCw size={12} />
+                  Retry {failedKeys.length} Failed Design{failedKeys.length === 1 ? '' : 's'}
+                </button>
+              )}
             </div>
 
             {/* Stage 2: Parametric Dumps */}
@@ -624,6 +650,34 @@ export const BackupDrawer: React.FC<Props> = ({
               </div>
             )}
           </div>
+
+          {hiddenFromScanKeys.length > 0 && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                padding: '9px 12px',
+                borderRadius: 10,
+                border: `1px solid ${cssVar('border')}`,
+                background: cssVar('section-bg'),
+                fontSize: 11.5,
+                color: cssVar('text-muted'),
+              }}
+            >
+              <span>
+                {hiddenFromScanKeys.length} removed/hidden design{hiddenFromScanKeys.length === 1 ? '' : 's'}
+              </span>
+              <button
+                type="button"
+                onClick={() => restoreHiddenDesigns()}
+                style={{ ...actionBtn(false), height: 26, padding: '0 9px', fontSize: 11 }}
+              >
+                Restore All
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

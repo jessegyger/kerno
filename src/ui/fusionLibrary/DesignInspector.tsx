@@ -167,6 +167,7 @@ export const DesignInspector: React.FC<Props> = ({
   const downloadKeysFromCloud = useFusionLibraryStore((s) => s.downloadKeysFromCloud);
   const resumeIncompleteImport = useFusionLibraryStore((s) => s.resumeIncompleteImport);
   const deleteDesigns = useFusionLibraryStore((s) => s.deleteDesigns);
+  const removeDesignsFromLibrary = useFusionLibraryStore((s) => s.removeDesignsFromLibrary);
 
   const cloudUser = useCloudStore((s) => s.user);
   const isProCloud = Boolean(CLOUD_SYNC_BUILD_ENABLED && cloudUser?.tier === 'pro');
@@ -1099,17 +1100,30 @@ export const DesignInspector: React.FC<Props> = ({
                   <button
                     type="button"
                     role="menuitem"
-                    style={menuItemStyle(true)}
+                    style={menuItemStyle()}
                     onClick={() => {
                       setMoreMenuOpen(false);
                       void deleteDesigns([entry.key]);
                     }}
                   >
                     <Trash2 size={13} />
-                    Delete Local Files
+                    Delete Local Files Only
                   </button>
                 </>
               )}
+              <div style={{ height: 1, background: cssVar('border'), margin: '4px 6px' }} />
+              <button
+                type="button"
+                role="menuitem"
+                style={menuItemStyle(true)}
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  void removeDesignsFromLibrary([entry.key]);
+                }}
+              >
+                <Trash2 size={13} />
+                Remove from Library
+              </button>
             </div>
           )}
         </div>
@@ -1654,16 +1668,16 @@ export const DesignInspector: React.FC<Props> = ({
                       padding: '0 5px',
                       borderRadius: 5,
                       border: `1px solid ${cssVar('border')}`,
-                      background: cssVar('surface-raised'),
-                      color: cssVar('text-muted'),
+                      background: cssVar('surface-solid'),
+                      color: cssVar('text'),
                       fontSize: 10.5,
                     }}
                   >
-                    <option value="default">Order</option>
-                    <option value="named-first">Named</option>
-                    <option value="name-asc">A–Z</option>
-                    <option value="volume-desc">Largest</option>
-                    <option value="faces-desc">Complex</option>
+                    <option value="default" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>Order</option>
+                    <option value="named-first" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>Named</option>
+                    <option value="name-asc" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>A–Z</option>
+                    <option value="volume-desc" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>Largest</option>
+                    <option value="faces-desc" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>Complex</option>
                   </select>
                 </>
               )}

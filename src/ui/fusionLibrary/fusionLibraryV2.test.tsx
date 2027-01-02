@@ -129,6 +129,8 @@ describe('FusionLibraryV2 helpers and rendering', () => {
       total: 3,
       backedUp: 2,
       partialBackups: 0,
+      failedCount: 0,
+      skippedCount: 0,
       withF3d: 2,
       withDump: 1,
       needsBackup: 1,
@@ -226,6 +228,22 @@ describe('FusionLibraryV2 helpers and rendering', () => {
     expect(getDesignStatus(stepWithKnownF3dSkip)).toMatchObject({
       backupComplete: true,
       partialBackup: false,
+      needsBackup: false,
+    });
+
+    const failedDesign = makeEntry({
+      key: 'bad-cloud',
+      name: 'Bitcoin Art',
+      lastError: 'Fusion could not open "Bitcoin Art": 3 : Failed to download file.',
+    });
+    expect(getDesignStatus(failedDesign)).toMatchObject({
+      hasError: true,
+      needsBackup: false,
+    });
+
+    const manuallySkipped = makeEntry({ key: 'skip-me', name: 'Huge Art' });
+    expect(getDesignStatus(manuallySkipped, undefined, undefined, new Set(['skip-me']))).toMatchObject({
+      skippedBackup: true,
       needsBackup: false,
     });
   });

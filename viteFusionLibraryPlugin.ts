@@ -490,7 +490,13 @@ export function localFusionLibraryPlugin(rootDir = process.cwd()): Plugin {
               res.statusCode = 200;
               res.setHeader('Content-Type', mime);
               res.setHeader('Content-Length', String(bytes.length));
-              res.setHeader('Cache-Control', 'no-store');
+              if (filename === 'thumb.png' && parsed.searchParams.get('v')) {
+                res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+              } else if (filename === 'thumb.png') {
+                res.setHeader('Cache-Control', 'public, max-age=300');
+              } else {
+                res.setHeader('Cache-Control', 'no-store');
+              }
               res.end(bytes);
               return;
             }

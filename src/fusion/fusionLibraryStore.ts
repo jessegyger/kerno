@@ -40,6 +40,7 @@ import {
   clearOpfsLibraryCache,
   deleteOpfsLibraryDesign,
   emptyLibraryIndex,
+  getLocalDiskThumbUrl,
   importLibraryFolderFiles,
   isDirectoryLinkSupported,
   pickLinkedLibraryDir,
@@ -220,6 +221,15 @@ function bytesToDataUrl(bytes: Uint8Array, mime = 'image/png'): string {
   return `data:${mime};base64,${b64}`;
 }
 
+function bytesToThumbUrl(bytes: Uint8Array, mime = 'image/png'): string {
+  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    return URL.createObjectURL(new Blob([copy], { type: mime }));
+  }
+  return bytesToDataUrl(bytes, mime);
+}
+
 async function blobToBase64(blob: Blob): Promise<{ bytes: Uint8Array; base64: string }> {
   const bytes = new Uint8Array(await blob.arrayBuffer());
   return { bytes, base64: bytesToBase64(bytes) };
@@ -395,6 +405,10 @@ export interface FusionLibraryState {
   insertBodyIntoWorkspace: (key: string, bodyIndex: number, bodyName: string) => Promise<void>;
   deleteDesigns: (keys: string[]) => Promise<void>;
   removeFromScanList: (keys: string[]) => Promise<void>;
+  /** Delete any local files AND remove/hide the design completely from the library list. */
+  removeDesignsFromLibrary: (keys: string[]) => Promise<void>;
+  /** Un-hide designs previously removed from the library list. */
+  restoreHiddenDesigns: () => void;
   importLocalFolder: (files: FileList | File[]) => Promise<void>;
   linkLocalLibraryFolder: () => Promise<void>;
   reconnectLocalLibraryFolder: () => Promise<void>;
@@ -755,21 +769,21 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
   }
 
   function scheduleThumbFlush(immediate = false): void {
-    if (immediate || Object.keys(thumbPendingBuffer).length >= 16) {
+    if (immediate || Object.keys(thumbPendingBuffer).length >= 24) {
       flushThumbBuffer();
       return;
     }
     if (thumbFlushTimer === null) {
       thumbFlushTimer = setTimeout(() => {
         flushThumbBuffer();
-      }, 35);
+      }, 45);
     }
   }
 
   function canPotentiallyHaveThumb(key: string): boolean {
     if (pendingDeletedKeys.has(key)) return false;
     const localEntry = get().library.designs[key];
-    if (localEntry && (localEntry.hasThumb || localEntry.hasStep || localEntry.hasPreviewMesh)) {
+    if (localEntry && (localEntry.hasThumb || Boolean(localEntry.files?.['thumb.png']))) {
       return true;
     }
     const cloudEntry = get().cloudDesigns[key];
@@ -791,12 +805,27 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
     const active = thumbInFlight.get(key);
     if (active) return active;
 
+    // 0. Instant zero-copy browser-cached URL when served directly from local disk.
+    const localEntry = get().library.designs[key];
+    if (localEntry && (localEntry.hasThumb || Boolean(localEntry.files?.['thumb.png']))) {
+      const versionTag =
+        localEntry.files?.['thumb.png']?.updatedAt ||
+        localEntry.exportedAt ||
+        String(localEntry.files?.['thumb.png']?.size ?? '');
+      const directUrl = getLocalDiskThumbUrl(key, versionTag);
+      if (directUrl) {
+        thumbPendingBuffer[key] = directUrl;
+        scheduleThumbFlush(false);
+        return directUrl;
+      }
+    }
+
     const task = (async (): Promise<string | null> => {
       try {
         // 1. Always read from browser OPFS first — instant & completely independent of Fusion 360.
         const bytes = await readOpfsLibraryFile(key, 'thumb.png');
         if (bytes && bytes.byteLength > 0 && !pendingDeletedKeys.has(key)) {
-          const url = bytesToDataUrl(bytes, 'image/png');
+          const url = bytesToThumbUrl(bytes, 'image/png');
           thumbPendingBuffer[key] = url;
           scheduleThumbFlush(Boolean(opts?.immediateFlush));
           return url;
@@ -806,7 +835,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
           const remote = await bridgeLibraryFile(get().bridgeUrl, key, 'thumb.png');
           if (remote && remote.byteLength > 0 && !pendingDeletedKeys.has(key)) {
             await writeOpfsLibraryFile(key, 'thumb.png', remote).catch(() => {});
-            const url = bytesToDataUrl(remote, 'image/png');
+            const url = bytesToThumbUrl(remote, 'image/png');
             thumbPendingBuffer[key] = url;
             scheduleThumbFlush(Boolean(opts?.immediateFlush));
             return url;
@@ -826,7 +855,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
             const remote = await downloadCloudFusionFile(key, 'thumb.png');
             if (remote && remote.byteLength > 0 && !pendingDeletedKeys.has(key)) {
               await writeOpfsLibraryFile(key, 'thumb.png', remote).catch(() => {});
-              const url = bytesToDataUrl(remote, 'image/png');
+              const url = bytesToThumbUrl(remote, 'image/png');
               thumbPendingBuffer[key] = url;
               scheduleThumbFlush(Boolean(opts?.immediateFlush));
               return url;
@@ -874,12 +903,13 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
   function startThumbQueueDrain(): void {
     if (thumbQueueRunning) return;
     thumbQueueRunning = true;
-    const workerCount = 6;
+    const workerCount = 16;
     const runWorker = async () => {
       while (get().open || thumbHighQueue.length > 0) {
         const next = popNextThumbTask();
         if (!next) break;
-        await syncThumbForKey(next.key, { immediateFlush: next.high });
+        // Batch-flush instead of forcing a full React re-render per single thumbnail.
+        await syncThumbForKey(next.key, { immediateFlush: false });
       }
     };
     void Promise.all(Array.from({ length: workerCount }, () => runWorker())).finally(() => {
@@ -2871,6 +2901,73 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
           set({ errorMessage: err instanceof Error ? err.message : String(err) });
         }
       }
+    },
+
+    removeDesignsFromLibrary: async (keys) => {
+      const uniqueKeys = Array.from(new Set(keys)).filter(Boolean);
+      if (uniqueKeys.length === 0) return;
+      const keySet = new Set(uniqueKeys);
+      const state = get();
+      const nextHidden = Array.from(new Set([...state.hiddenFromScanKeys, ...uniqueKeys]));
+      writeStoredKeyList(HIDDEN_SCAN_KEYS_KEY, nextHidden);
+
+      // Delete any backed-up local files first (if present)
+      const withLocalFiles = uniqueKeys.filter((k) => {
+        const entry = state.library.designs[k];
+        return Boolean(
+          entry &&
+            (entry.hasStep ||
+              entry.hasDump ||
+              entry.hasManifest ||
+              entry.hasPreviewMesh ||
+              Object.keys(entry.files ?? {}).length > 0),
+        );
+      });
+      if (withLocalFiles.length > 0) {
+        await get().deleteDesigns(withLocalFiles);
+      }
+
+      set((s) => {
+        const localCopy = { ...s.library.designs };
+        for (const k of uniqueKeys) {
+          delete localCopy[k];
+        }
+        return {
+          library: recomputeLibraryIndex({ ...s.library, designs: localCopy }),
+          hiddenFromScanKeys: nextHidden,
+          selectedKeys: s.selectedKeys.filter((k) => !keySet.has(k)),
+          ...(s.activeKey && keySet.has(s.activeKey)
+            ? { activeKey: null, activeMeta: null, activeSolids: null, activeSolidBboxes: null }
+            : {}),
+          statusMessage: `Removed ${uniqueKeys.length} design${uniqueKeys.length === 1 ? '' : 's'} from your library.`,
+        };
+      });
+
+      try {
+        let nextLibrary = get().library;
+        if (get().connected) {
+          try {
+            const res = await bridgeLibraryDelete(get().bridgeUrl, uniqueKeys, {
+              keepInCatalog: false,
+            });
+            nextLibrary = recomputeLibraryIndex(res.library);
+          } catch {
+            // Keep local removal even if Bridge is offline.
+          }
+        }
+        await writeOpfsLibraryIndex(nextLibrary).catch(() => {});
+        set({ library: nextLibrary });
+      } catch (err) {
+        set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      }
+    },
+
+    restoreHiddenDesigns: () => {
+      writeStoredKeyList(HIDDEN_SCAN_KEYS_KEY, []);
+      set({
+        hiddenFromScanKeys: [],
+        statusMessage: 'Restored hidden designs. Re-scan Fusion Hub to bring back any removed cloud entries.',
+      });
     },
 
     importLocalFolder: async (files) => {

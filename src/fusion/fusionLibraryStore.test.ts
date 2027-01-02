@@ -437,7 +437,7 @@ describe('fusionLibraryStorage & sortAndFilterLibraryDesigns', () => {
       }
       expect(useFusionLibraryStore.getState().connected).toBe(false);
       expect(useFusionLibraryStore.getState().thumbs['offline_1']).toMatch(
-        /^data:image\/png;base64,/,
+        /^(?:data:image\/png;base64,|blob:)/,
       );
     } finally {
       if (prevNavigatorDescriptor) {

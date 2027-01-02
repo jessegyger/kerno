@@ -10,6 +10,7 @@ export type V2FilterKey =
   | 'backed-up'
   | 'needs-dump'
   | 'has-dump'
+  | 'failed'
   | 'open'
   | 'cloud';
 
@@ -32,6 +33,8 @@ export interface DesignStatusSummary {
   partialBackup: boolean;
   /** True when this design should be included in "Back Up / Heal Missing". */
   needsBackup: boolean;
+  /** True when the user explicitly chose to skip this design from batch backups. */
+  skippedBackup: boolean;
   hasDump: boolean;
   dumpOutdated: boolean;
   hasCloud: boolean;
@@ -42,18 +45,20 @@ export interface DesignStatusSummary {
   incompleteActionLabel: string | null;
   walkStatus: 'clean' | 'warnings' | 'errors' | null;
   hasError: boolean;
+  errorMessage: string | null;
   /** High-level archive completeness tier. */
   tier: 'full' | 'backup-only' | 'missing';
 }
 
 const F3D_SKIPPED_WARNING_RE =
-  /F3D backup unavailable|Skipped automatic F3D backup|mesh-only|0 solid\/surface B-Rep/i;
-const MESH_ONLY_WARNING_RE = /mesh-only|0 solid\/surface B-Rep/i;
+  /F3D backup unavailable|Skipped automatic F3D backup|mesh-only|0 solid\/surface B-Rep|Skipped automatic STEP/i;
+const MESH_ONLY_WARNING_RE = /mesh-only|0 solid\/surface B-Rep|Skipped automatic STEP/i;
 
 export function getDesignStatus(
   entry: LibraryDesignEntry,
   cloudDesign?: CloudFusionDesignSummary,
   walkRecord?: LibraryWalkRecord,
+  skippedKeys?: ReadonlySet<string>,
 ): DesignStatusSummary {
   const files = entry.files ?? {};
   const warnings = entry.warnings ?? [];
@@ -72,6 +77,8 @@ export function getDesignStatus(
   const assessment = assessLibraryImport(entry, cloudDesign);
   const walkStatus = walkRecord?.status ?? null;
   const hasError = Boolean(entry.lastError);
+  const errorMessage = entry.lastError ?? null;
+  const skippedBackup = Boolean(skippedKeys?.has(entry.key));
 
   const f3dSkippedByFusion = warnings.some((w) => F3D_SKIPPED_WARNING_RE.test(w));
   const isMeshOnly = warnings.some((w) => MESH_ONLY_WARNING_RE.test(w));
@@ -91,9 +98,12 @@ export function getDesignStatus(
 
   const partialBackup =
     !backupComplete &&
-    (hasBackup || hasError || backupBlockingIncomplete);
+    !hasError &&
+    (hasBackup || backupBlockingIncomplete);
 
-  const needsBackup = !backupComplete;
+  // Failed/crashed and manually skipped designs stay out of automatic batch backups so one
+  // broken Fusion cloud file can never stall a 500-design backup run.
+  const needsBackup = !backupComplete && !hasError && !skippedBackup;
 
   let tier: DesignStatusSummary['tier'] = 'missing';
   if (backupComplete && hasDump && !dumpOutdated) {
@@ -110,6 +120,7 @@ export function getDesignStatus(
     backupComplete,
     partialBackup,
     needsBackup,
+    skippedBackup,
     hasDump,
     dumpOutdated,
     hasCloud,
@@ -120,6 +131,7 @@ export function getDesignStatus(
     incompleteActionLabel: assessment.actionLabel ?? null,
     walkStatus,
     hasError,
+    errorMessage,
     tier,
   };
 }
@@ -128,6 +140,8 @@ export interface LibrarySummaryCounts {
   total: number;
   backedUp: number;
   partialBackups: number;
+  failedCount: number;
+  skippedCount: number;
   withF3d: number;
   withDump: number;
   needsBackup: number;
@@ -139,9 +153,12 @@ export interface LibrarySummaryCounts {
 export function computeLibraryCounts(
   entries: readonly LibraryDesignEntry[],
   cloudDesigns: Record<string, CloudFusionDesignSummary>,
+  skippedKeys?: ReadonlySet<string>,
 ): LibrarySummaryCounts {
   let backedUp = 0;
   let partialBackups = 0;
+  let failedCount = 0;
+  let skippedCount = 0;
   let withF3d = 0;
   let withDump = 0;
   let needsBackup = 0;
@@ -150,13 +167,15 @@ export function computeLibraryCounts(
   let cloudCount = 0;
 
   for (const entry of entries) {
-    const st = getDesignStatus(entry, cloudDesigns[entry.key]);
+    const st = getDesignStatus(entry, cloudDesigns[entry.key], undefined, skippedKeys);
     if (st.backupComplete) backedUp += 1;
     if (st.partialBackup) partialBackups += 1;
+    if (st.hasError) failedCount += 1;
+    if (st.skippedBackup) skippedCount += 1;
     if (st.hasF3d) withF3d += 1;
     if (st.hasDump && !st.dumpOutdated) withDump += 1;
     if (st.needsBackup) needsBackup += 1;
-    if (!st.hasDump || st.dumpOutdated) needsDump += 1;
+    if ((!st.hasDump || st.dumpOutdated) && !st.hasError && !st.skippedBackup) needsDump += 1;
     if (entry.isOpen) openCount += 1;
     if (st.hasCloud) cloudCount += 1;
   }
@@ -165,6 +184,8 @@ export function computeLibraryCounts(
     total: entries.length,
     backedUp,
     partialBackups,
+    failedCount,
+    skippedCount,
     withF3d,
     withDump,
     needsBackup,
@@ -183,6 +204,7 @@ export function filterAndSortV2Designs(
     sortBy: V2SortKey;
     sortDir: 'asc' | 'desc';
     cloudDesigns: Record<string, CloudFusionDesignSummary>;
+    skippedKeys?: ReadonlySet<string>;
   },
 ): LibraryDesignEntry[] {
   const q = opts.search.trim().toLowerCase();
@@ -192,7 +214,7 @@ export function filterAndSortV2Designs(
     if (opts.projectFilter !== 'all' && (entry.project || '') !== opts.projectFilter) {
       return false;
     }
-    const st = getDesignStatus(entry, opts.cloudDesigns[entry.key]);
+    const st = getDesignStatus(entry, opts.cloudDesigns[entry.key], undefined, opts.skippedKeys);
     switch (opts.filter) {
       case 'needs-backup':
         if (!st.needsBackup) return false;
@@ -201,10 +223,13 @@ export function filterAndSortV2Designs(
         if (!st.backupComplete) return false;
         break;
       case 'needs-dump':
-        if (st.hasDump && !st.dumpOutdated) return false;
+        if ((st.hasDump && !st.dumpOutdated) || st.hasError || st.skippedBackup) return false;
         break;
       case 'has-dump':
         if (!st.hasDump) return false;
+        break;
+      case 'failed':
+        if (!st.hasError && !st.skippedBackup) return false;
         break;
       case 'open':
         if (!entry.isOpen) return false;

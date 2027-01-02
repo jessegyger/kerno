@@ -35,7 +35,7 @@ except Exception:  # pragma: no cover - Fusion ships a normal CPython
     ThreadingHTTPServer = object
 
 BRIDGE_NAME = 'Kerno Bridge'
-BRIDGE_BUILD = '2026-12-17.02 atomic-verified-exports'
+BRIDGE_BUILD = '2026-12-17.04 ultra-dense-step-guard'
 PUMP_EVENT = 'KernoBridgePump'
 DEFAULT_PORT = 8765
 # The deployed app. A page from anywhere else needs the token as well.
@@ -8925,6 +8925,65 @@ def _encode_fusion_preview_mesh(design, root, tag):
     return b''.join(chunks)
 
 
+def _export_breadcrumb_path():
+    return os.path.join(_library_dir(), 'export-in-progress.json')
+
+
+def _write_export_breadcrumb(key, name, stage):
+    try:
+        _atomic_write_json(_export_breadcrumb_path(), {
+            'key': key,
+            'name': (name or '').strip() or key,
+            'stage': stage,
+            'startedAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+        })
+    except Exception:
+        pass
+
+
+def _clear_export_breadcrumb():
+    try:
+        p = _export_breadcrumb_path()
+        if os.path.isfile(p):
+            os.remove(p)
+    except Exception:
+        pass
+
+
+def _recover_crashed_export_breadcrumb():
+    """If Fusion froze or crashed during a previous export, mark that design with lastError
+    so future batch backups skip past it automatically instead of getting stuck again."""
+    p = _export_breadcrumb_path()
+    if not os.path.isfile(p):
+        return
+    crumb = _read_json_file(p, default=None)
+    _clear_export_breadcrumb()
+    if not isinstance(crumb, dict) or not crumb.get('key'):
+        return
+    key = str(crumb['key'])
+    name = str(crumb.get('name') or key)
+    stage = str(crumb.get('stage') or 'exporting')
+    err_msg = 'Fusion froze or crashed while %s — auto-skipped in batch backup (retry individually).' % stage
+    try:
+        lib = _load_library_index()
+        designs = lib.get('designs') or {}
+        if key in designs:
+            entry = dict(designs[key])
+            entry['lastError'] = err_msg
+            designs[key] = entry
+            lib['designs'] = designs
+            _save_library_index(lib)
+        meta_path = os.path.join(_library_designs_dir(), key, 'meta.json')
+        if os.path.isfile(meta_path):
+            meta = _read_json_file(meta_path, default={})
+            if isinstance(meta, dict):
+                meta['lastError'] = err_msg
+                _atomic_write_json(meta_path, meta)
+        _log_line('recovered crashed export breadcrumb for %s (%s): %s' % (name, key, stage))
+    except Exception as err:
+        _log_line('breadcrumb recovery failed: %s' % err)
+
+
 def _export_single_library_item_on_main(design_id, formats, walk_timeline, overwrite, seed_entry, progress_cb=None):
     def _report(pct, msg):
         if progress_cb is not None:
@@ -8952,7 +9011,9 @@ def _export_single_library_item_on_main(design_id, formats, walk_timeline, overw
 
     try:
         _report(5, 'Opening in Fusion…')
-        _log_line('library export %s: opening' % seed_name)
+        clean_seed_name = (seed_name or '').strip() or key
+        _write_export_breadcrumb(key, clean_seed_name, 'opening in Fusion')
+        _log_line('library export %s: opening' % clean_seed_name)
         document, opened_by_us = _open_document_with_flag(canonical_id)
         design = adsk.fusion.Design.cast(document.products.itemByProductType('DesignProductType'))
         if design is None:
@@ -8962,24 +9023,30 @@ def _export_single_library_item_on_main(design_id, formats, walk_timeline, overw
         _report(18, 'Reading bodies & parameters…')
         # Read metadata BEFORE unhiding so `visible` preserves Fusion's real hidden/shown flags.
         info = _extract_design_info(document, design)
-        _log_line('library export %s: extracted %d body(s), %d mesh(es)' % (
-            info.get('name') or seed_name,
-            len(info.get('bodies') or []),
-            int(info.get('meshBodyCount') or 0),
-        ))
 
         brep_bodies = [b for b in (info.get('bodies') or []) if not b.get('isMesh')]
         max_single_brep_faces = max((int(b.get('faceCount') or 0) for b in brep_bodies), default=0)
         total_brep_faces = sum(int(b.get('faceCount') or 0) for b in brep_bodies)
         mesh_body_count = int(info.get('meshBodyCount') or 0)
         has_brep_bodies = len(brep_bodies) > 0
+        _log_line('library export %s: extracted %d body(s), %d mesh(es), %d total faces (max %d)' % (
+            (info.get('name') or clean_seed_name).strip() or key,
+            len(info.get('bodies') or []),
+            mesh_body_count,
+            total_brep_faces,
+            max_single_brep_faces,
+        ))
 
         # Export .f3d BEFORE altering body light bulbs so we never dirty/mutate a migrated
         # document right before Fusion serializes its native archive.
-        # On very dense converted Mesh-to-BRep designs (>10k faces in one body or >12k total),
+        # On dense artwork / converted Mesh-to-BRep designs (>4k faces in one body or >6k total),
         # auto-F3D alongside STEP frequently deadlocks Fusion's UI thread (AppHangB1), so skip
         # unless the user explicitly requested F3D alone via "Pull .f3d".
-        dense_converted_mesh = (max_single_brep_faces > 10000) or (total_brep_faces > 12000)
+        dense_converted_mesh = (max_single_brep_faces > 4000) or (total_brep_faces > 6000)
+        # On ultra-dense converted meshes (>20k faces in one body or >25k total — e.g. 1M-face STL
+        # converted to B-Rep), exporting STEP freezes Fusion for hours and produces multi-GB files.
+        # Automatically fall back to STL so the batch completes fast without hanging Fusion.
+        ultra_dense_mesh_brep = (max_single_brep_faces > 20000) or (total_brep_faces > 25000)
         ordered_formats = (['f3d'] if 'f3d' in formats else []) + [f for f in formats if f != 'f3d']
 
         visibility_unhidden = False
@@ -9012,6 +9079,15 @@ def _export_single_library_item_on_main(design_id, formats, walk_timeline, overw
                 )
                 continue
 
+            if fmt == 'step' and ultra_dense_mesh_brep:
+                warnings.append(
+                    'Skipped automatic STEP (%d BRep faces from converted high-poly mesh — exporting STEP can freeze Fusion; exported STL instead).'
+                    % total_brep_faces
+                )
+                if 'stl' not in ordered_formats:
+                    ordered_formats.append('stl')
+                continue
+
             if fmt == 'step' and not has_brep_bodies and mesh_body_count > 0:
                 warnings.append(
                     'This Fusion design contains %d Mesh body(s) and 0 solid/surface B-Rep bodies; exported STL/preview mesh instead of STEP.'
@@ -9029,6 +9105,7 @@ def _export_single_library_item_on_main(design_id, formats, walk_timeline, overw
             try:
                 fmt_idx = ordered_formats.index(fmt) if fmt in ordered_formats else 0
                 fmt_span = 45.0 / max(1, len(ordered_formats))
+                _write_export_breadcrumb(key, clean_seed_name, 'exporting %s' % fmt.upper())
                 _report(22 + fmt_idx * fmt_span, 'Exporting %s…' % fmt.upper())
                 _export_design_format(design, root, fmt, out_path)
                 _report(22 + (fmt_idx + 1) * fmt_span, 'Exported %s' % fmt.upper())
@@ -9080,7 +9157,7 @@ def _export_single_library_item_on_main(design_id, formats, walk_timeline, overw
             exported_version = info.get('version') or (seed_entry or {}).get('version') or existing_meta.get('version') or ''
             exported_updated = info.get('updated') or (seed_entry or {}).get('updated') or existing_meta.get('updated') or ''
             all_bodies_exported = bool(geometry_exported and visibility_unhidden and 'step' in formats and step_size > 0) or (
-                bool(geometry_exported) and mesh_body_count > 0 and not has_brep_bodies
+                bool(geometry_exported) and ((mesh_body_count > 0 and not has_brep_bodies) or ultra_dense_mesh_brep)
             )
         else:
             exported_at = existing_meta.get('exportedAt') or (now_iso if step_size > 0 else None)
@@ -9200,6 +9277,7 @@ def _export_single_library_item_on_main(design_id, formats, walk_timeline, overw
         _log_line('library export %s: complete' % (info.get('name') or seed_name))
         return {'ok': True, 'entry': entry, 'errors': export_errors}
     finally:
+        _clear_export_breadcrumb()
         if restore_visibility is not None:
             try:
                 restore_visibility()
@@ -10533,6 +10611,7 @@ def run(_context):
             _log_line('run() called while already running; ignored')
             return
         _log_line('run() starting')
+        _recover_crashed_export_breadcrumb()
         _bridge = Bridge()
         _bridge.start()
         _start_watchdog()

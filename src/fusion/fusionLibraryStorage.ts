@@ -97,6 +97,16 @@ export async function isLocalDiskLibraryAvailable(): Promise<boolean> {
   return Boolean(cfg?.available);
 }
 
+/**
+ * Returns a direct browser-cacheable URL for a local disk `thumb.png` when running
+ * against Kerno's local dev server — avoids JS fetch + Base64 encoding completely.
+ */
+export function getLocalDiskThumbUrl(key: string, versionTag?: string | null): string | null {
+  if (cachedLocalDiskAvailable !== true) return null;
+  const base = `/__kerno_fusion_lib/file?key=${encodeURIComponent(key)}&file=thumb.png`;
+  return versionTag ? `${base}&v=${encodeURIComponent(versionTag)}` : base;
+}
+
 export async function setLocalDiskLibraryDir(libraryDir: string): Promise<LocalDiskLibraryConfig | null> {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return null;
   const resp = await fetch('/__kerno_fusion_lib/config', {

@@ -48,7 +48,7 @@ export const StatusBadges: React.FC<{
     </span>
   );
 
-  if (!status.hasBackup && !status.hasDump && !status.hasCloud) {
+  if (!status.hasBackup && !status.hasDump && !status.hasCloud && !status.hasError && !status.skippedBackup) {
     return pill(
       cssVar('section-bg'),
       cssVar('text-faint'),
@@ -60,6 +60,23 @@ export const StatusBadges: React.FC<{
 
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+      {status.hasError &&
+        pill(
+          cssVar('danger-bg'),
+          cssVar('danger'),
+          cssVar('danger-border'),
+          'Failed',
+          status.errorMessage || 'Last export failed — auto-skipped in batch backup (retry individually)',
+          <AlertTriangle size={9} />,
+        )}
+      {status.skippedBackup &&
+        pill(
+          cssVar('section-bg'),
+          cssVar('text-muted'),
+          cssVar('border-strong'),
+          'Skipped',
+          'Excluded from batch backups (right-click to re-include)',
+        )}
       {status.hasStep &&
         pill(
           'rgba(34, 197, 94, 0.12)',
@@ -151,7 +168,7 @@ interface CardProps {
   cardRef?: (el: HTMLDivElement | null) => void;
 }
 
-export const DesignGalleryCard: React.FC<CardProps> = ({
+export const DesignGalleryCard: React.FC<CardProps> = React.memo(({
   entry,
   status,
   thumbUrl,
@@ -208,6 +225,8 @@ export const DesignGalleryCard: React.FC<CardProps> = ({
             ? '0 4px 14px rgba(0,0,0,0.16)'
             : 'none',
         opacity: isUnbacked && !hovered && !active && !selected ? 0.78 : 1,
+        contentVisibility: 'auto',
+        containIntrinsicSize: '215px 220px',
       }}
     >
       {/* Thumbnail area */}
@@ -389,9 +408,9 @@ export const DesignGalleryCard: React.FC<CardProps> = ({
       </div>
     </div>
   );
-};
+});
 
-export const DesignListRow: React.FC<CardProps> = ({
+export const DesignListRow: React.FC<CardProps> = React.memo(({
   entry,
   status,
   thumbUrl,
@@ -558,4 +577,4 @@ export const DesignListRow: React.FC<CardProps> = ({
       </div>
     </div>
   );
-};
+});

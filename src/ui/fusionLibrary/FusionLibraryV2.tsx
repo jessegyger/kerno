@@ -20,6 +20,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  SkipForward,
   Square,
   Trash2,
   Upload,
@@ -28,7 +29,10 @@ import {
 import { CLOUD_SYNC_BUILD_ENABLED, formatBytes } from '../../cloud/plans';
 import { useCloudStore } from '../../cloud/cloudStore';
 import type { LibraryDesignEntry } from '../../fusion/bridge';
-import { isDirectoryLinkSupported } from '../../fusion/fusionLibraryStorage';
+import {
+  getLocalDiskThumbUrl,
+  isDirectoryLinkSupported,
+} from '../../fusion/fusionLibraryStorage';
 import {
   buildMergedFusionDesigns,
   useFusionLibraryStore,
@@ -169,6 +173,8 @@ registerPaletteAction({
 
 export function FusionLibraryV2() {
   const open = useFusionLibraryStore((s) => s.open);
+  const ready = useFusionLibraryStore((s) => s.ready);
+  const cloudLoading = useFusionLibraryStore((s) => s.cloudLoading);
   const closePage = useFusionLibraryStore((s) => s.closePage);
   const connected = useFusionLibraryStore((s) => s.connected);
   const connecting = useFusionLibraryStore((s) => s.connecting);
@@ -212,6 +218,7 @@ export function FusionLibraryV2() {
   const createNewDesignWithVisible = useFusionLibraryStore((s) => s.createNewDesignWithVisible);
   const downloadFile = useFusionLibraryStore((s) => s.downloadFile);
   const deleteDesigns = useFusionLibraryStore((s) => s.deleteDesigns);
+  const removeDesignsFromLibrary = useFusionLibraryStore((s) => s.removeDesignsFromLibrary);
   const syncKeysToCloud = useFusionLibraryStore((s) => s.syncKeysToCloud);
   const importLocalFolder = useFusionLibraryStore((s) => s.importLocalFolder);
   const linkLocalLibraryFolder = useFusionLibraryStore((s) => s.linkLocalLibraryFolder);
@@ -250,11 +257,35 @@ export function FusionLibraryV2() {
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [backupDrawerOpen, setBackupDrawerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [jobItemStartedAt, setJobItemStartedAt] = useState<number>(() => Date.now());
+  const [elapsedNow, setElapsedNow] = useState<number>(() => Date.now());
+  const [skippedBackupKeys, setSkippedBackupKeys] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('kerno.fusionLib.skippedBackupKeys.v1');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
   const [contextMenu, setContextMenu] = useState<{
     entry: LibraryDesignEntry;
     x: number;
     y: number;
   } | null>(null);
+
+  const toggleSkipBackupKey = (key: string) => {
+    setSkippedBackupKeys((prev) => {
+      const next = prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key];
+      try {
+        window.localStorage.setItem('kerno.fusionLib.skippedBackupKeys.v1', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+  const skippedBackupSet = useMemo(() => new Set(skippedBackupKeys), [skippedBackupKeys]);
 
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const itemRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -265,6 +296,19 @@ export function FusionLibraryV2() {
   const bridgeNeedsUpdate = Boolean(
     connected && BUNDLED_BRIDGE_BUILD && bridgeBuild && bridgeBuild !== BUNDLED_BRIDGE_BUILD,
   );
+
+  // Reset per-item timer when the active exporting design changes, and tick every second while running
+  useEffect(() => {
+    if (!isJobRunning) return;
+    setJobItemStartedAt(Date.now());
+    setElapsedNow(Date.now());
+  }, [isJobRunning, job?.currentDesignId, job?.step]);
+
+  useEffect(() => {
+    if (!isJobRunning) return;
+    const id = window.setInterval(() => setElapsedNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isJobRunning]);
 
   // Persist view mode
   useEffect(() => {
@@ -301,8 +345,8 @@ export function FusionLibraryV2() {
   }, [allEntries]);
 
   const counts = useMemo(
-    () => computeLibraryCounts(allEntries, cloudDesigns),
-    [allEntries, cloudDesigns],
+    () => computeLibraryCounts(allEntries, cloudDesigns, skippedBackupSet),
+    [allEntries, cloudDesigns, skippedBackupSet],
   );
 
   const filteredEntries = useMemo(
@@ -314,17 +358,23 @@ export function FusionLibraryV2() {
         sortBy,
         sortDir,
         cloudDesigns,
+        skippedKeys: skippedBackupSet,
       }),
-    [allEntries, search, filter, projectFilter, sortBy, sortDir, cloudDesigns],
+    [allEntries, search, filter, projectFilter, sortBy, sortDir, cloudDesigns, skippedBackupSet],
   );
 
   const statusByKey = useMemo(() => {
     const map: Record<string, ReturnType<typeof getDesignStatus>> = {};
     for (const entry of allEntries) {
-      map[entry.key] = getDesignStatus(entry, cloudDesigns[entry.key], walkResults[entry.key]);
+      map[entry.key] = getDesignStatus(
+        entry,
+        cloudDesigns[entry.key],
+        walkResults[entry.key],
+        skippedBackupSet,
+      );
     }
     return map;
-  }, [allEntries, cloudDesigns, walkResults]);
+  }, [allEntries, cloudDesigns, walkResults, skippedBackupSet]);
 
   const selectedSet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
 
@@ -336,12 +386,20 @@ export function FusionLibraryV2() {
     [allEntries, statusByKey],
   );
 
+  const failedKeys = useMemo(
+    () =>
+      allEntries
+        .filter((d) => Boolean(statusByKey[d.key]?.hasError))
+        .map((d) => d.key),
+    [allEntries, statusByKey],
+  );
+
   const missingDumpKeys = useMemo(
     () =>
       allEntries
         .filter((d) => {
           const st = statusByKey[d.key];
-          return st && (!st.hasDump || st.dumpOutdated);
+          return st && (!st.hasDump || st.dumpOutdated) && !st.hasError && !st.skippedBackup;
         })
         .map((d) => d.key),
     [allEntries, statusByKey],
@@ -371,11 +429,14 @@ export function FusionLibraryV2() {
     [allEntries, activeKey],
   );
 
-  // Prioritize thumbnails for visible designs
+  // Prioritize thumbnails for all visible designs that actually have thumbnails
   useEffect(() => {
     if (!open || filteredEntries.length === 0) return;
-    prioritizeThumbs(filteredEntries.slice(0, 60).map((d) => d.key));
-  }, [open, filteredEntries, prioritizeThumbs]);
+    const withThumbs = filteredEntries
+      .filter((d) => Boolean(d.hasThumb || d.files?.['thumb.png'] || cloudDesigns[d.key]?.files?.some((f) => f.filename === 'thumb.png')))
+      .map((d) => d.key);
+    if (withThumbs.length > 0) prioritizeThumbs(withThumbs);
+  }, [open, filteredEntries, cloudDesigns, prioritizeThumbs]);
 
   // Close context menu on outside click / resize
   useEffect(() => {
@@ -1119,14 +1180,20 @@ export function FusionLibraryV2() {
                     padding: '0 8px',
                     borderRadius: 7,
                     border: `1px solid ${cssVar('border')}`,
-                    background: cssVar('surface-raised'),
+                    background: cssVar('surface-solid'),
                     color: cssVar('text'),
                     fontSize: 12,
                   }}
                 >
-                  <option value="all">All Projects ({projects.length})</option>
+                  <option value="all" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
+                    All Projects ({projects.length})
+                  </option>
                   {projects.map((p) => (
-                    <option key={p} value={p}>
+                    <option
+                      key={p}
+                      value={p}
+                      style={{ background: cssVar('surface-solid'), color: cssVar('text') }}
+                    >
                       {p}
                     </option>
                   ))}
@@ -1174,6 +1241,20 @@ export function FusionLibraryV2() {
                     Needs Dump ({counts.needsDump})
                   </button>
                 )}
+                {(counts.failedCount > 0 || counts.skippedCount > 0) && (
+                  <button
+                    type="button"
+                    style={{
+                      ...filterPill(filter === 'failed'),
+                      ...(filter !== 'failed' && counts.failedCount > 0
+                        ? { color: cssVar('danger'), borderColor: cssVar('danger-border') }
+                        : {}),
+                    }}
+                    onClick={() => setFilter('failed')}
+                  >
+                    Failed / Skipped ({counts.failedCount + counts.skippedCount})
+                  </button>
+                )}
                 {counts.openCount > 0 && (
                   <button
                     type="button"
@@ -1206,17 +1287,17 @@ export function FusionLibraryV2() {
                     padding: '0 7px',
                     borderRadius: 6,
                     border: `1px solid ${cssVar('border')}`,
-                    background: cssVar('surface-raised'),
-                    color: cssVar('text-muted'),
+                    background: cssVar('surface-solid'),
+                    color: cssVar('text'),
                     fontSize: 11.5,
                   }}
                 >
-                  <option value="updated">Updated</option>
-                  <option value="created">Created</option>
-                  <option value="name">Name</option>
-                  <option value="body-count">Bodies</option>
-                  <option value="total-size">Size</option>
-                  <option value="project">Project</option>
+                  <option value="updated" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>Updated</option>
+                  <option value="created" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>Created</option>
+                  <option value="name" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>Name</option>
+                  <option value="body-count" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>Bodies</option>
+                  <option value="total-size" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>Size</option>
+                  <option value="project" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>Project</option>
                 </select>
                 <button
                   type="button"
@@ -1252,7 +1333,32 @@ export function FusionLibraryV2() {
 
             {/* MAIN CONTENT: GALLERY VIEW OR SPLIT VIEW */}
             <div style={{ flex: 1, minHeight: 0, display: 'flex', position: 'relative', overflow: 'hidden' }}>
-              {filteredEntries.length === 0 ? (
+              {allEntries.length === 0 && (!ready || refreshingLibrary || cloudLoading) ? (
+                <div
+                  style={{
+                    flex: 1,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 12,
+                    padding: 32,
+                    textAlign: 'center',
+                    color: cssVar('text-muted'),
+                  }}
+                >
+                  <Loader2
+                    size={28}
+                    style={{ color: cssVar('accent'), animation: 'kerno-flib-spin 1s linear infinite' }}
+                  />
+                  <div style={{ fontSize: 14, fontWeight: 600, color: cssVar('text') }}>
+                    Loading your Fusion Library…
+                  </div>
+                  <div style={{ fontSize: 12, color: cssVar('text-muted') }}>
+                    Reading local archive and syncing index…
+                  </div>
+                </div>
+              ) : filteredEntries.length === 0 ? (
                 <div
                   style={{
                     flex: 1,
@@ -1345,12 +1451,20 @@ export function FusionLibraryV2() {
                       gap: 12,
                     }}
                   >
-                    {filteredEntries.map((entry) => (
+                    {filteredEntries.map((entry) => {
+                      const directThumb =
+                        entry.hasThumb || entry.files?.['thumb.png']
+                          ? getLocalDiskThumbUrl(
+                              entry.key,
+                              entry.files?.['thumb.png']?.updatedAt || entry.exportedAt,
+                            )
+                          : null;
+                      return (
                       <DesignGalleryCard
                         key={entry.key}
                         entry={entry}
                         status={statusByKey[entry.key]!}
-                        thumbUrl={thumbs[entry.key]}
+                        thumbUrl={thumbs[entry.key] ?? directThumb ?? undefined}
                         active={entry.key === activeKey}
                         selected={selectedSet.has(entry.key)}
                         anySelected={selectedKeys.length > 0}
@@ -1368,7 +1482,8 @@ export function FusionLibraryV2() {
                           itemRefs.current[entry.key] = el;
                         }}
                       />
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               ) : (
@@ -1390,12 +1505,20 @@ export function FusionLibraryV2() {
                       gap: 2,
                     }}
                   >
-                    {filteredEntries.map((entry) => (
+                    {filteredEntries.map((entry) => {
+                      const directThumb =
+                        entry.hasThumb || entry.files?.['thumb.png']
+                          ? getLocalDiskThumbUrl(
+                              entry.key,
+                              entry.files?.['thumb.png']?.updatedAt || entry.exportedAt,
+                            )
+                          : null;
+                      return (
                       <DesignListRow
                         key={entry.key}
                         entry={entry}
                         status={statusByKey[entry.key]!}
-                        thumbUrl={thumbs[entry.key]}
+                        thumbUrl={thumbs[entry.key] ?? directThumb ?? undefined}
                         active={entry.key === activeKey}
                         selected={selectedSet.has(entry.key)}
                         anySelected={selectedKeys.length > 0}
@@ -1409,7 +1532,8 @@ export function FusionLibraryV2() {
                           itemRefs.current[entry.key] = el;
                         }}
                       />
-                    ))}
+                      );
+                    })}
                   </aside>
 
                   {/* Vertical Resizer */}
@@ -1529,6 +1653,7 @@ export function FusionLibraryV2() {
                   )}
                   <button
                     type="button"
+                    title="Delete any local files and remove these designs from your library list"
                     style={{
                       ...topBtn(false),
                       borderColor: cssVar('danger-border'),
@@ -1537,11 +1662,11 @@ export function FusionLibraryV2() {
                     onClick={() => {
                       const keys = [...selectedKeys];
                       clearSelection();
-                      void deleteDesigns(keys);
+                      void removeDesignsFromLibrary(keys);
                     }}
                   >
                     <Trash2 size={13} />
-                    Delete
+                    Remove
                   </button>
                   <button
                     type="button"
@@ -1587,7 +1712,13 @@ export function FusionLibraryV2() {
                 {errorMessage
                   ? errorMessage
                   : isJobRunning && job
-                    ? `${job.currentName || 'Working…'} — ${job.message || job.state} (${job.completed ?? job.step ?? 0}/${job.total ?? 0})`
+                    ? (() => {
+                        const secs = Math.max(0, Math.floor((elapsedNow - jobItemStartedAt) / 1000));
+                        const mins = Math.floor(secs / 60);
+                        const rem = secs % 60;
+                        const elapsedLabel = mins > 0 ? `${mins}m ${rem}s` : `${secs}s`;
+                        return `${(job.currentName || '').trim() || 'Working…'} — ${job.message || job.state} (${job.completed ?? job.step ?? 0}/${job.total ?? 0}) · ${elapsedLabel}`;
+                      })()
                     : cloudSyncJob?.active
                       ? `Cloud ${cloudSyncJob.mode}: ${cloudSyncJob.currentName} (${cloudSyncJob.done}/${cloudSyncJob.total})`
                       : thumbBatchProgress
@@ -1644,6 +1775,7 @@ export function FusionLibraryV2() {
           counts={counts}
           missingBackupKeys={missingBackupKeys}
           missingDumpKeys={missingDumpKeys}
+          failedKeys={failedKeys}
           unsyncedCloudKeys={unsyncedCloudKeys}
           missingFromLocalCloudKeys={missingFromLocalCloudKeys}
           isJobRunning={isJobRunning}
@@ -1798,23 +1930,48 @@ export function FusionLibraryV2() {
                   )}
                 </>
               )}
+              <button
+                type="button"
+                role="menuitem"
+                style={ctxMenuItem()}
+                onClick={() => {
+                  setContextMenu(null);
+                  toggleSkipBackupKey(entry.key);
+                }}
+              >
+                <SkipForward size={13} />
+                {st.skippedBackup ? 'Include in Batch Backups' : 'Skip from Batch Backups'}
+              </button>
               {(st.hasBackup || st.hasDump) && (
                 <>
                   <div style={{ height: 1, background: cssVar('border'), margin: '4px 6px' }} />
                   <button
                     type="button"
                     role="menuitem"
-                    style={ctxMenuItem(true)}
+                    style={ctxMenuItem()}
                     onClick={() => {
                       setContextMenu(null);
                       void deleteDesigns([entry.key]);
                     }}
                   >
                     <Trash2 size={13} />
-                    Delete Local Files
+                    Delete Local Files Only
                   </button>
                 </>
               )}
+              <div style={{ height: 1, background: cssVar('border'), margin: '4px 6px' }} />
+              <button
+                type="button"
+                role="menuitem"
+                style={ctxMenuItem(true)}
+                onClick={() => {
+                  setContextMenu(null);
+                  void removeDesignsFromLibrary([entry.key]);
+                }}
+              >
+                <Trash2 size={13} />
+                Remove from Library
+              </button>
             </div>
           );
         })()}
