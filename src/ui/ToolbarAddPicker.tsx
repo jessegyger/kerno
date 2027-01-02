@@ -16,6 +16,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import { createPortal } from 'react-dom';
 import { ArrowBigUp, Calculator, CornerDownLeft, X } from 'lucide-react';
 import { tSection, tTool, useT } from '../i18n';
+import { usePluginStore } from '../plugins/registry';
 import { sketchSections, type SketchToolDef } from '../sketch/registry';
 import { effectiveToolShortcut } from './keybindings';
 import { TOUCH_KEY_SPECS } from './touchKeysStore';
@@ -178,7 +179,8 @@ export function ToolbarAddPicker({
     }
   };
 
-  const sections = useMemo(() => sketchSections(), []);
+  const pluginRecords = usePluginStore((s) => s.records);
+  const sections = useMemo(() => sketchSections(), [pluginRecords]);
   const extraTools = useMemo(() => buildExtraToolbarTools(), []);
 
   const { toolCategories, editTools, fileTools } = useMemo(() => {

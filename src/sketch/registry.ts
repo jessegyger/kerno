@@ -228,6 +228,9 @@ const SKETCH_TOOL_ORDER = [
   'spline',
   'polygon',
   'ellipse',
+  'sketch-slot',
+  'sketch-bolt-circle',
+  'point',
   'text',
   'trim',
   'extend',
@@ -269,15 +272,20 @@ const SOLID_TOOL_ORDER = [
   'coil',
 ];
 
+function canonicalSection(section: string): string {
+  return section === 'Sketch' ? 'Draw' : section;
+}
+
 export function sketchSections(): { section: string; tools: SketchToolDef[] }[] {
   const visible = tools.filter((tool) => !tool.hidden);
   const order: string[] = [];
   for (const tool of visible) {
-    if (!order.includes(tool.section)) order.push(tool.section);
+    const sec = canonicalSection(tool.section);
+    if (!order.includes(sec)) order.push(sec);
   }
   return order.map((section) => {
-    const sectionTools = visible.filter((tool) => tool.section === section);
-    if (section === 'Draw' || section === 'Sketch') {
+    const sectionTools = visible.filter((tool) => canonicalSection(tool.section) === section);
+    if (section === 'Draw') {
       sectionTools.sort((a, b) => {
         const ai = SKETCH_TOOL_ORDER.indexOf(a.id);
         const bi = SKETCH_TOOL_ORDER.indexOf(b.id);

@@ -668,10 +668,11 @@ function syncRegisteredToolsAndWorker(records: readonly StoredPluginRecord[]): v
       const section =
         def.category === 'Solid' ||
         def.category === 'Primitives' ||
-        def.category === 'Construction' ||
-        def.category === 'Sketch'
+        def.category === 'Construction'
           ? def.category
-          : 'Plugins';
+          : def.category === 'Sketch'
+            ? 'Draw'
+            : 'Plugins';
       registerSketchTool({
         id: tid,
         label: def.name,

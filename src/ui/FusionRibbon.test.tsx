@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
-import { FusionRibbon, loadRibbonPos, RIBBON_POS_KEY } from './FusionRibbon';
+import { usePluginStore } from '../plugins/registry';
+import { registerSketchTool, unregisterSketchTool } from '../sketch/registry';
+import { buildFusionRibbonGroups, FusionRibbon, loadRibbonPos, RIBBON_POS_KEY } from './FusionRibbon';
 import {
   exportFusionRibbonLayout,
   RIBBON_INLINE_ORDER_KEY,
@@ -170,5 +172,65 @@ describe('FusionRibbon lock option', () => {
     const res = useToolbarStore.getState().importWorkspaceProfile(exported);
     expect(res.ok).toBe(true);
     expect(exportFusionRibbonLayout()).toEqual(exported.fusionRibbonLayout);
+  });
+
+  it('keeps native Draw tools on the Sketch tab even when Sketch plugins initialize first', async () => {
+    installMockWindow();
+    // Mirror real app startup: built-in plugins (including Sketch-category Slot) register
+    // before native Draw tools are imported.
+    usePluginStore.setState({ initialized: false, records: [] });
+    await usePluginStore.getState().initPlugins();
+
+    const tempIds = ['line', 'rectangle', 'circle', 'arc', 'trim', 'offset', 'dimension.distance'];
+    registerSketchTool({ id: 'line', label: 'Line', shortcut: 'L', section: 'Draw', icon: null, start: () => {} });
+    registerSketchTool({ id: 'rectangle', label: 'Rectangle', shortcut: 'R', section: 'Draw', icon: null, start: () => {} });
+    registerSketchTool({ id: 'circle', label: 'Circle', shortcut: 'C', section: 'Draw', icon: null, start: () => {} });
+    registerSketchTool({ id: 'arc', label: 'Arc', shortcut: 'A', section: 'Draw', icon: null, start: () => {} });
+    registerSketchTool({ id: 'trim', label: 'Trim', shortcut: 'T', section: 'Draw', icon: null, start: () => {} });
+    registerSketchTool({ id: 'offset', label: 'Offset', shortcut: 'O', section: 'Draw', icon: null, start: () => {} });
+    registerSketchTool({
+      id: 'dimension.distance',
+      label: 'Distance',
+      shortcut: 'D',
+      section: 'Constraints',
+      icon: null,
+      start: () => {},
+    });
+
+    try {
+      const { solidGroups, sketchGroups } = buildFusionRibbonGroups((key) => key);
+
+      const solidSketch = solidGroups.find((g) => g.id === 'solid-sketch');
+      expect(solidSketch?.pinned.map((t) => t.id)).toEqual(['line']);
+      expect(solidSketch?.all.map((t) => t.id)).toEqual(
+        expect.arrayContaining(['line', 'rectangle', 'circle', 'arc', 'trim', 'offset', 'sketch-slot']),
+      );
+
+      const sketchCreate = sketchGroups.find((g) => g.id === 'sketch-create');
+      expect(sketchCreate?.pinned.map((t) => t.id)).toEqual([
+        'line',
+        'rectangle',
+        'circle',
+        'arc',
+        'dimension.distance',
+      ]);
+      expect(sketchCreate?.all.map((t) => t.id)).toEqual(
+        expect.arrayContaining([
+          'line',
+          'rectangle',
+          'circle',
+          'arc',
+          'sketch-slot',
+          'sketch-bolt-circle',
+          'dimension.distance',
+        ]),
+      );
+
+      const sketchModify = sketchGroups.find((g) => g.id === 'sketch-modify');
+      expect(sketchModify?.pinned.map((t) => t.id)).toEqual(['trim', 'offset']);
+      expect(sketchModify?.all.map((t) => t.id)).toEqual(['trim', 'offset']);
+    } finally {
+      for (const id of tempIds) unregisterSketchTool(id);
+    }
   });
 });

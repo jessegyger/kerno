@@ -352,9 +352,11 @@ export function SketchToolbar() {
 
   const { groups, toolsById } = useMemo(() => {
     const sections = sketchSections();
-    const sketchGroup = sections.find((s) => s.section === 'Draw' || s.section === 'Sketch') ?? {
-      section: 'Sketch',
-      tools: [],
+    const sketchGroup = {
+      section: 'Draw',
+      tools: sections
+        .filter((s) => s.section === 'Draw' || s.section === 'Sketch')
+        .flatMap((s) => s.tools),
     };
     const constraintsGroup = sections.find((s) => s.section === 'Constraints') ?? {
       section: 'Constraints',

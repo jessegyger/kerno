@@ -22,6 +22,7 @@ import { useAssetStore } from '../session/assetStore';
 import { useDesignStore } from '../session/designStore';
 import { exportGcadFile, newGcadDocument } from '../core/io/fileActions';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
+import { usePluginStore } from '../plugins/registry';
 import { sketchSections, type SketchToolDef } from '../sketch/registry';
 import { useSketchStore } from '../sketch/store';
 import { useToolCoordinator } from '../session/toolCoordinator';
@@ -75,12 +76,163 @@ import { tTool, useI18nStore, useT } from '../i18n';
 
 export { loadRibbonPos, RIBBON_POS_KEY };
 
-interface RibbonGroupDef {
+export interface RibbonGroupDef {
   id: string;
   title: string;
   color: string;
   pinned: SketchToolDef[];
   all: SketchToolDef[];
+}
+
+export function buildFusionRibbonGroups(
+  t: (key: Parameters<ReturnType<typeof useT>>[0]) => string,
+  pinnedOverrides: Record<string, string[]> = {},
+) {
+  const sections = sketchSections();
+  const sketchTools = sections
+    .filter((s) => s.section === 'Draw' || s.section === 'Sketch')
+    .flatMap((s) => s.tools);
+  const constraintTools = sections.find((s) => s.section === 'Constraints')?.tools ?? [];
+  const solidTools = sections.find((s) => s.section === 'Solid')?.tools ?? [];
+  const primitiveTools = sections.find((s) => s.section === 'Primitives')?.tools ?? [];
+  const rawConstruct = sections.find((s) => s.section === 'Construction')?.tools ?? [];
+
+  const constructPlanes = rawConstruct.filter((tool) => !INSPECT_IDS.has(tool.id));
+  const inspectTools = rawConstruct.filter((tool) => INSPECT_IDS.has(tool.id));
+
+  const allPool = [...sketchTools, ...constraintTools, ...solidTools, ...primitiveTools, ...rawConstruct];
+  const byId = new Map(allPool.map((tool) => [tool.id, tool]));
+  const colorById = new Map<string, string>();
+  for (const tool of sketchTools) colorById.set(tool.id, cssVar('palette-sketch'));
+  for (const tool of constraintTools) colorById.set(tool.id, cssVar('palette-constraints'));
+  for (const tool of solidTools) colorById.set(tool.id, cssVar('palette-solid'));
+  for (const tool of primitiveTools) colorById.set(tool.id, cssVar('palette-primitives'));
+  for (const tool of constructPlanes) colorById.set(tool.id, cssVar('palette-construction'));
+  for (const tool of inspectTools) colorById.set(tool.id, cssVar('palette-analysis'));
+
+  const solidCreateAll = solidTools.filter((tool) => SOLID_CREATE_ALL.has(tool.id));
+  const solidModifyAll = solidTools.filter((tool) => !SOLID_CREATE_ALL.has(tool.id));
+  const solidCreateDefault = pickByOrder(solidTools, SOLID_CREATE_PRIMARY);
+  const solidModifyDefault = pickByOrder(solidTools, SOLID_MODIFY_PRIMARY);
+
+  const sketchAndDimPool = [...sketchTools, ...constraintTools];
+  const sketchCreateAll = [
+    ...sketchTools.filter((tool) => SKETCH_CREATE_ALL.has(tool.id) || !SKETCH_MODIFY_ALL.has(tool.id)),
+    ...constraintTools.filter((tool) => tool.id.startsWith('dimension.')),
+  ];
+  const sketchModifyAll = sketchTools.filter((tool) => SKETCH_MODIFY_ALL.has(tool.id));
+  const sketchCreateDefault = pickByOrder(sketchAndDimPool, SKETCH_CREATE_PRIMARY);
+  const sketchModifyDefault = pickByOrder(sketchTools, SKETCH_MODIFY_PRIMARY);
+  const constraintDefault = pickByOrder(constraintTools, CONSTRAINT_PRIMARY);
+  if (constraintDefault.length === 0 && constraintTools.length > 0) {
+    constraintDefault.push(...constraintTools.slice(0, 4));
+  }
+
+  const resolvePinned = (groupId: string, fallback: SketchToolDef[]): SketchToolDef[] => {
+    const override = pinnedOverrides[groupId];
+    if (!override) return fallback;
+    return pickByOrder(allPool, override);
+  };
+
+  const firstSketchTool = sketchTools.find((tool) => tool.id === 'line') ?? sketchTools[0] ?? null;
+
+  const solid: RibbonGroupDef[] = [
+    ...(firstSketchTool
+      ? [
+          {
+            id: 'solid-sketch',
+            title: t('ribbon.group.sketch'),
+            color: cssVar('palette-sketch'),
+            pinned: resolvePinned('solid-sketch', [firstSketchTool]),
+            all: sketchTools,
+          },
+        ]
+      : []),
+    {
+      id: 'solid-create',
+      title: t('ribbon.group.create'),
+      color: cssVar('palette-solid'),
+      pinned: resolvePinned('solid-create', solidCreateDefault.length > 0 ? solidCreateDefault : solidCreateAll.slice(0, 4)),
+      all: solidCreateAll,
+    },
+    ...(primitiveTools.length > 0
+      ? [
+          {
+            id: 'solid-primitives',
+            title: t('ribbon.group.shapes'),
+            color: cssVar('palette-primitives'),
+            pinned: resolvePinned('solid-primitives', primitiveTools.slice(0, 2)),
+            all: primitiveTools,
+          },
+        ]
+      : []),
+    {
+      id: 'solid-modify',
+      title: t('ribbon.group.modify'),
+      color: cssVar('palette-solid'),
+      pinned: resolvePinned('solid-modify', solidModifyDefault.length > 0 ? solidModifyDefault : solidModifyAll.slice(0, 4)),
+      all: solidModifyAll,
+    },
+    ...(constructPlanes.length > 0
+      ? [
+          {
+            id: 'solid-construct',
+            title: t('ribbon.group.construct'),
+            color: cssVar('palette-construction'),
+            pinned: resolvePinned('solid-construct', constructPlanes.slice(0, 1)),
+            all: constructPlanes,
+          },
+        ]
+      : []),
+    ...(inspectTools.length > 0
+      ? [
+          {
+            id: 'solid-inspect',
+            title: t('ribbon.group.inspect'),
+            color: cssVar('palette-analysis'),
+            pinned: resolvePinned('solid-inspect', inspectTools.slice(0, 1)),
+            all: inspectTools,
+          },
+        ]
+      : []),
+  ];
+
+  const sketch: RibbonGroupDef[] = [
+    {
+      id: 'sketch-create',
+      title: t('ribbon.group.create'),
+      color: cssVar('palette-sketch'),
+      pinned: resolvePinned('sketch-create', sketchCreateDefault.length > 0 ? sketchCreateDefault : sketchCreateAll.slice(0, 5)),
+      all: sketchCreateAll,
+    },
+    {
+      id: 'sketch-modify',
+      title: t('ribbon.group.modify'),
+      color: cssVar('palette-sketch'),
+      pinned: resolvePinned('sketch-modify', sketchModifyDefault.length > 0 ? sketchModifyDefault : sketchModifyAll.slice(0, 3)),
+      all: sketchModifyAll,
+    },
+    {
+      id: 'sketch-constraints',
+      title: t('ribbon.group.constraints'),
+      color: cssVar('palette-constraints'),
+      pinned: resolvePinned('sketch-constraints', constraintDefault),
+      all: constraintTools,
+    },
+    ...(inspectTools.length > 0
+      ? [
+          {
+            id: 'sketch-inspect',
+            title: t('ribbon.group.inspect'),
+            color: cssVar('palette-analysis'),
+            pinned: resolvePinned('sketch-inspect', inspectTools.slice(0, 1)),
+            all: inspectTools,
+          },
+        ]
+      : []),
+  ];
+
+  return { solidGroups: solid, sketchGroups: sketch, allToolsById: byId, toolColorById: colorById };
 }
 
 interface OpenDropdownState {
@@ -130,7 +282,7 @@ const SOLID_CREATE_ALL = new Set(['extrude', 'revolve', 'sweep', 'loft', 'pipe',
 const SOLID_MODIFY_PRIMARY = ['pushPull', 'fillet', 'chamfer3d', 'shell', 'combine'];
 
 const SKETCH_CREATE_PRIMARY = ['line', 'rectangle', 'circle', 'arc', 'mirror', 'dimension.distance'];
-const SKETCH_CREATE_ALL = new Set(['line', 'rectangle', 'circle', 'arc', 'spline', 'polygon', 'ellipse', 'text', 'mirror']);
+const SKETCH_CREATE_ALL = new Set(['line', 'rectangle', 'circle', 'arc', 'spline', 'polygon', 'ellipse', 'point', 'text', 'mirror']);
 const SKETCH_MODIFY_PRIMARY = ['sketchFillet', 'trim', 'offset'];
 const SKETCH_MODIFY_ALL = new Set(['sketchFillet', 'chamfer', 'trim', 'extend', 'offset', 'mirror', 'sketchMove', 'patternRect', 'patternCirc', 'patternPath']);
 
@@ -217,6 +369,7 @@ export function FusionRibbon() {
   const t = useT();
   const locale = useI18nStore((s) => s.locale);
   const localeBundleVersion = useI18nStore((s) => s.bundleVersion);
+  const pluginRecords = usePluginStore((s) => s.records);
   const buttonSize = useToolbarStore((s) => s.buttonSize);
   const setButtonSize = useToolbarStore((s) => s.setButtonSize);
   const ribbonStyle = useToolbarStore((s) => s.fusionRibbonStyle);
@@ -235,7 +388,7 @@ export function FusionRibbon() {
   const drawerWidth = useDesignStore((s) => s.drawerWidth);
   const drawerBump = !chrome.phone && drawerOpen ? drawerWidth : 0;
 
-  const [tab, setTab] = useState<RibbonTab>('solid');
+  const [tab, setTab] = useState<RibbonTab>(() => (inSketch ? 'sketch' : 'solid'));
   const [openDropdown, setOpenDropdown] = useState<OpenDropdownState | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [stylePopover, setStylePopover] = useState<{ x: number; y: number } | null>(null);
@@ -351,151 +504,10 @@ export function FusionRibbon() {
   const isDockedTop = pos.dockedTop === true && !dragCoords;
   const isLocked = pos.locked === true;
 
-  const { solidGroups, sketchGroups, allToolsById, toolColorById } = useMemo(() => {
-    const sections = sketchSections();
-    const sketchTools = sections.find((s) => s.section === 'Draw' || s.section === 'Sketch')?.tools ?? [];
-    const constraintTools = sections.find((s) => s.section === 'Constraints')?.tools ?? [];
-    const solidTools = sections.find((s) => s.section === 'Solid')?.tools ?? [];
-    const primitiveTools = sections.find((s) => s.section === 'Primitives')?.tools ?? [];
-    const rawConstruct = sections.find((s) => s.section === 'Construction')?.tools ?? [];
-
-    const constructPlanes = rawConstruct.filter((t) => !INSPECT_IDS.has(t.id));
-    const inspectTools = rawConstruct.filter((t) => INSPECT_IDS.has(t.id));
-
-    const allPool = [...sketchTools, ...constraintTools, ...solidTools, ...primitiveTools, ...rawConstruct];
-    const byId = new Map(allPool.map((t) => [t.id, t]));
-    const colorById = new Map<string, string>();
-    for (const t of sketchTools) colorById.set(t.id, cssVar('palette-sketch'));
-    for (const t of constraintTools) colorById.set(t.id, cssVar('palette-constraints'));
-    for (const t of solidTools) colorById.set(t.id, cssVar('palette-solid'));
-    for (const t of primitiveTools) colorById.set(t.id, cssVar('palette-primitives'));
-    for (const t of constructPlanes) colorById.set(t.id, cssVar('palette-construction'));
-    for (const t of inspectTools) colorById.set(t.id, cssVar('palette-analysis'));
-
-    const solidCreateAll = solidTools.filter((t) => SOLID_CREATE_ALL.has(t.id));
-    const solidModifyAll = solidTools.filter((t) => !SOLID_CREATE_ALL.has(t.id));
-    const solidCreateDefault = pickByOrder(solidTools, SOLID_CREATE_PRIMARY);
-    const solidModifyDefault = pickByOrder(solidTools, SOLID_MODIFY_PRIMARY);
-
-    const sketchAndDimPool = [...sketchTools, ...constraintTools];
-    const sketchCreateAll = [
-      ...sketchTools.filter((t) => SKETCH_CREATE_ALL.has(t.id)),
-      ...constraintTools.filter((t) => t.id.startsWith('dimension.')),
-    ];
-    const sketchModifyAll = sketchTools.filter((t) => SKETCH_MODIFY_ALL.has(t.id));
-    const sketchCreateDefault = pickByOrder(sketchAndDimPool, SKETCH_CREATE_PRIMARY);
-    const sketchModifyDefault = pickByOrder(sketchTools, SKETCH_MODIFY_PRIMARY);
-    const constraintDefault = pickByOrder(constraintTools, CONSTRAINT_PRIMARY);
-    if (constraintDefault.length === 0 && constraintTools.length > 0) {
-      constraintDefault.push(...constraintTools.slice(0, 4));
-    }
-
-    const resolvePinned = (groupId: string, fallback: SketchToolDef[]): SketchToolDef[] => {
-      const override = pinnedOverrides[groupId];
-      if (!override) return fallback;
-      return pickByOrder(allPool, override);
-    };
-
-    const firstSketchTool = sketchTools.find((t) => t.id === 'line') ?? sketchTools[0] ?? null;
-
-    const solid: RibbonGroupDef[] = [
-      ...(firstSketchTool
-        ? [
-            {
-              id: 'solid-sketch',
-              title: t('ribbon.group.sketch'),
-              color: cssVar('palette-sketch'),
-              pinned: resolvePinned('solid-sketch', [firstSketchTool]),
-              all: sketchTools,
-            },
-          ]
-        : []),
-      {
-        id: 'solid-create',
-        title: t('ribbon.group.create'),
-        color: cssVar('palette-solid'),
-        pinned: resolvePinned('solid-create', solidCreateDefault.length > 0 ? solidCreateDefault : solidCreateAll.slice(0, 4)),
-        all: solidCreateAll,
-      },
-      ...(primitiveTools.length > 0
-        ? [
-            {
-              id: 'solid-primitives',
-              title: t('ribbon.group.shapes'),
-              color: cssVar('palette-primitives'),
-              pinned: resolvePinned('solid-primitives', primitiveTools.slice(0, 2)),
-              all: primitiveTools,
-            },
-          ]
-        : []),
-      {
-        id: 'solid-modify',
-        title: t('ribbon.group.modify'),
-        color: cssVar('palette-solid'),
-        pinned: resolvePinned('solid-modify', solidModifyDefault.length > 0 ? solidModifyDefault : solidModifyAll.slice(0, 4)),
-        all: solidModifyAll,
-      },
-      ...(constructPlanes.length > 0
-        ? [
-            {
-              id: 'solid-construct',
-              title: t('ribbon.group.construct'),
-              color: cssVar('palette-construction'),
-              pinned: resolvePinned('solid-construct', constructPlanes.slice(0, 1)),
-              all: constructPlanes,
-            },
-          ]
-        : []),
-      ...(inspectTools.length > 0
-        ? [
-            {
-              id: 'solid-inspect',
-              title: t('ribbon.group.inspect'),
-              color: cssVar('palette-analysis'),
-              pinned: resolvePinned('solid-inspect', inspectTools.slice(0, 1)),
-              all: inspectTools,
-            },
-          ]
-        : []),
-    ];
-
-    const sketch: RibbonGroupDef[] = [
-      {
-        id: 'sketch-create',
-        title: t('ribbon.group.create'),
-        color: cssVar('palette-sketch'),
-        pinned: resolvePinned('sketch-create', sketchCreateDefault.length > 0 ? sketchCreateDefault : sketchCreateAll.slice(0, 5)),
-        all: sketchCreateAll,
-      },
-      {
-        id: 'sketch-modify',
-        title: t('ribbon.group.modify'),
-        color: cssVar('palette-sketch'),
-        pinned: resolvePinned('sketch-modify', sketchModifyDefault.length > 0 ? sketchModifyDefault : sketchModifyAll.slice(0, 3)),
-        all: sketchModifyAll,
-      },
-      {
-        id: 'sketch-constraints',
-        title: t('ribbon.group.constraints'),
-        color: cssVar('palette-constraints'),
-        pinned: resolvePinned('sketch-constraints', constraintDefault),
-        all: constraintTools,
-      },
-      ...(inspectTools.length > 0
-        ? [
-            {
-              id: 'sketch-inspect',
-              title: t('ribbon.group.inspect'),
-              color: cssVar('palette-analysis'),
-              pinned: resolvePinned('sketch-inspect', inspectTools.slice(0, 1)),
-              all: inspectTools,
-            },
-          ]
-        : []),
-    ];
-
-    return { solidGroups: solid, sketchGroups: sketch, allToolsById: byId, toolColorById: colorById };
-  }, [pinnedOverrides, locale, localeBundleVersion]);
+  const { solidGroups, sketchGroups, allToolsById, toolColorById } = useMemo(
+    () => buildFusionRibbonGroups(t, pinnedOverrides),
+    [pinnedOverrides, locale, localeBundleVersion, pluginRecords],
+  );
 
   const currentGroups = tab === 'sketch' ? sketchGroups : solidGroups;
   const groupsById = useMemo(
