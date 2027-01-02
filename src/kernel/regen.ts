@@ -592,15 +592,21 @@ export function regenerateDocument(
           );
           const tess = useFastDragTess
             ? adapter.tessellateDragPreview(body.bodyId, body.shape)
-            : adapter.tessellateSolid(body.bodyId, body.shape, body.nameTable, (doneFaces, totalFaces) => {
-                const frac = (idx + doneFaces / Math.max(1, totalFaces)) / totalBodies;
-                onProgress?.(
-                  0.8 + 0.18 * frac,
-                  bodyLabel
-                    ? `${bodyLabel} · Face ${doneFaces}/${totalFaces}`
-                    : `Tessellating face ${doneFaces}/${totalFaces}`,
-                );
-              });
+            : adapter.tessellateSolid(
+                body.bodyId,
+                body.shape,
+                body.nameTable,
+                (doneFaces, totalFaces) => {
+                  const frac = (idx + doneFaces / Math.max(1, totalFaces)) / totalBodies;
+                  onProgress?.(
+                    0.8 + 0.18 * frac,
+                    bodyLabel
+                      ? `${bodyLabel} · Face ${doneFaces}/${totalFaces}`
+                      : `Tessellating face ${doneFaces}/${totalFaces}`,
+                  );
+                },
+                { assemblyBodyCount: totalBodies },
+              );
           onProgress?.(
             0.8 + 0.18 * ((idx + 1) / totalBodies),
             bodyLabel ? `Tessellating ${bodyLabel}` : 'Finalizing mesh…',

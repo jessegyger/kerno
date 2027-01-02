@@ -18,6 +18,7 @@ import {
 } from '../core/io/brepCheckpoint';
 import { currentGeometryStamp, documentFeatureTypes, geometryStaleness } from './geometryVersion';
 import { readDesignCheckpoint } from '../core/io/designLibrary';
+import { isMeshImportFilename } from '../core/io/meshImport';
 import { prewarmMeshImports } from './meshImportEval';
 import { loadCachedCheckpoint, saveCachedCheckpoint } from '../session/meshCache';
 import {
@@ -538,6 +539,57 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       let lastProgressPost = 0;
       let lastDetail: string | undefined;
       await prewarmMeshImports(data.document);
+
+      // Pre-warm B-Rep STEP/IGES/BREP imports asynchronously with an explicit event-loop
+      // yield before synchronous WASM parsing so the lower-right progress bar always paints
+      // the active filename + size instead of appearing stuck at 10% with no step detail.
+      if (!data.preview && docLimit > 0) {
+        let hitIdx = -1;
+        if (!data.bypassCache) {
+          for (let i = docPrefixKeys.length - 1; i >= 0; i -= 1) {
+            if (adapter.getPrefixCache(docPrefixKeys[i]!)) {
+              hitIdx = i;
+              break;
+            }
+          }
+        }
+        const pendingBrepImports = data.document.features
+          .slice(hitIdx + 1, docLimit)
+          .filter((f) => {
+            if (!f || f.suppressed || f.type !== 'solid.import') return false;
+            const fn = typeof f.params.filename === 'string' ? f.params.filename : '';
+            const b64 = typeof f.params.dataBase64 === 'string' ? f.params.dataBase64 : '';
+            return Boolean(fn && b64 && !isMeshImportFilename(fn) && !adapter.hasCachedImport(b64, fn));
+          });
+        for (let idx = 0; idx < pendingBrepImports.length; idx += 1) {
+          const imp = pendingBrepImports[idx]!;
+          const fn = String(imp.params.filename);
+          const b64 = String(imp.params.dataBase64);
+          const approxMb = (b64.length * 0.75) / (1024 * 1024);
+          const sizeTag = approxMb >= 1 ? ` (${approxMb.toFixed(1)} MB)` : '';
+          const parsePct = Math.min(0.45, base + 0.08 + 0.25 * (idx / Math.max(1, pendingBrepImports.length)));
+          self.postMessage({
+            type: 'REGEN_PROGRESS',
+            generation: data.generation,
+            progress: parsePct,
+            detail: `Parsing B-Rep: ${fn}${sizeTag}…`,
+          } satisfies WorkerRegenProgress);
+          await new Promise((r) => setTimeout(r, 0));
+          try {
+            const parsed = adapter.importBodiesFromBase64(b64, fn, imp.id);
+            self.postMessage({
+              type: 'REGEN_PROGRESS',
+              generation: data.generation,
+              progress: Math.min(0.62, parsePct + 0.22),
+              detail: `Parsed ${parsed.length} ${parsed.length === 1 ? 'body' : 'bodies'} — tessellating…`,
+            } satisfies WorkerRegenProgress);
+            await new Promise((r) => setTimeout(r, 0));
+          } catch {
+            // Recorded in failedImportCache or surfaced cleanly by feature evaluator.
+          }
+        }
+      }
+
       const rebuilt = regenerateDocument(
         data.document,
         adapter,

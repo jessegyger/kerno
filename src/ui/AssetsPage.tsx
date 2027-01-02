@@ -1700,6 +1700,7 @@ function StagedImportInspector({
   const setStagedName = useAssetStore((s) => s.setStagedName);
   const saveStagedToAssets = useAssetStore((s) => s.saveStagedToAssets);
   const placeStagedInWorkspace = useAssetStore((s) => s.placeStagedInWorkspace);
+  const openStagedAsNewDesign = useAssetStore((s) => s.openStagedAsNewDesign);
   const clearStaged = useAssetStore((s) => s.clearStaged);
   const savePartThumbnail = useAssetStore((s) => s.savePartThumbnail);
 
@@ -1825,6 +1826,18 @@ function StagedImportInspector({
     }
   };
 
+  const handleOpenInNewDesign = async (saveFirst: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await openStagedAsNewDesign(saveFirst);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div
       style={{
@@ -1882,6 +1895,7 @@ function StagedImportInspector({
                 progress={staged.previewProgress}
                 canInsertNow={Boolean(staged.dataBase64)}
                 onInsertNow={() => void handlePlace(false)}
+                onOpenInNewDesign={() => void handleOpenInNewDesign(false)}
                 onCancel={() => useAssetStore.getState().cancelStagedPreview()}
               />
             ) : staged.previewSkippedLarge ? (
@@ -1924,6 +1938,24 @@ function StagedImportInspector({
                     }}
                   >
                     {t('paf.assets.insertIntoWorkspace')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenInNewDesign(false)}
+                    disabled={busy}
+                    style={{
+                      padding: '6px 14px',
+                      borderRadius: 6,
+                      border: `1px solid ${cssVar('border-strong')}`,
+                      background: cssVar('section-bg'),
+                      color: cssVar('text'),
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: busy ? 'wait' : 'pointer',
+                      fontFamily: 'inherit',
+                    }}
+                  >
+                    {t('paf.assets.openInNewDesign')}
                   </button>
                   <button
                     type="button"
@@ -2073,10 +2105,20 @@ function StagedImportInspector({
               <Check size={14} /> {t('paf.assets.savedInAssets')}
             </span>
           )}
+          {staged.kind === 'part' ? (
+            <button
+              type="button"
+              disabled={busy || (Boolean(staged.loadingPreview) && !staged.dataBase64)}
+              onClick={() => void handleOpenInNewDesign(false)}
+              style={{ ...secondaryBtnStyle, width: '100%', justifyContent: 'center' }}
+            >
+              <span>{t('paf.assets.openInNewDesign')}</span>
+            </button>
+          ) : null}
           {!staged.savedAssetId ? (
             <button
               type="button"
-              disabled={busy || Boolean(staged.loadingPreview)}
+              disabled={busy || (Boolean(staged.loadingPreview) && !staged.dataBase64)}
               onClick={() => void handlePlace(false)}
               style={{ ...secondaryBtnStyle, width: '100%', justifyContent: 'center' }}
             >
@@ -2710,7 +2752,7 @@ function SavedAssetInspector({
               <span>{t('paf.assets.exportEditedSvg')}</span>
             </button>
           ) : null}
-          {asset.kind === 'part' && (asset.ext === 'krno' || asset.ext === 'gcad' || asset.ext === 'json') ? (
+          {asset.kind === 'part' ? (
             <button
               type="button"
               disabled={busy}
@@ -2723,7 +2765,11 @@ function SavedAssetInspector({
               }}
               style={{ ...secondaryBtnStyle, width: '100%', justifyContent: 'center' }}
             >
-              <span>{t('paf.assets.openAsDesign')}</span>
+              <span>
+                {asset.ext === 'krno' || asset.ext === 'gcad' || asset.ext === 'json'
+                  ? t('paf.assets.openAsDesign')
+                  : t('paf.assets.openInNewDesign')}
+              </span>
             </button>
           ) : null}
           <button
@@ -3227,6 +3273,7 @@ function StagedPartLoadingPanel({
   progress,
   canInsertNow,
   onInsertNow,
+  onOpenInNewDesign,
   onCancel,
 }: {
   filename: string;
@@ -3235,6 +3282,7 @@ function StagedPartLoadingPanel({
   progress?: PreviewProgressInfo | null;
   canInsertNow?: boolean;
   onInsertNow?: () => void;
+  onOpenInNewDesign?: () => void;
   onCancel: () => void;
 }) {
   const t = useT();
@@ -3373,6 +3421,27 @@ function StagedPartLoadingPanel({
             }}
           >
             {t('paf.assets.insertNowSkipPreview')}
+          </button>
+        ) : null}
+        {onOpenInNewDesign ? (
+          <button
+            type="button"
+            disabled={!canInsertNow}
+            onClick={onOpenInNewDesign}
+            style={{
+              padding: '5px 14px',
+              borderRadius: 6,
+              border: `1px solid ${cssVar('border-strong')}`,
+              background: cssVar('section-bg'),
+              color: cssVar('text'),
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: canInsertNow ? 'pointer' : 'not-allowed',
+              opacity: canInsertNow ? 1 : 0.55,
+              fontFamily: 'inherit',
+            }}
+          >
+            {t('paf.assets.openInNewDesign')}
           </button>
         ) : null}
         <button

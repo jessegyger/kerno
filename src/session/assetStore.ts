@@ -233,12 +233,14 @@ interface AssetStoreState {
   saveStagedToAssets: (opts?: { saveInitialVariant?: boolean }) => Promise<AssetSummary>;
   /** Place the staged asset into the workspace (optionally saving it to Assets first). */
   placeStagedInWorkspace: (saveToAssets: boolean) => Promise<void>;
+  /** Open a staged 3D part (STEP/IGES/BREP/mesh/krno) in a brand-new design tab. */
+  openStagedAsNewDesign: (saveToAssets: boolean) => Promise<void>;
   /** Place an existing saved asset from the library into the workspace. */
   placeSavedAssetInWorkspace: (
     assetId: string,
     opts?: { svgOverrideResult?: SvgSimplifyResult },
   ) => Promise<void>;
-  /** Open a saved `.gcad` part asset as its own editable design document. */
+  /** Open a saved 3D part asset (`.krno`/`.gcad` or STEP/IGES/mesh) as its own new design document. */
   openPartAssetAsDesign: (assetId: string) => Promise<void>;
   clearPendingPlacement: () => void;
 
@@ -382,7 +384,7 @@ function insertPartIntoWorkspace(
     let done = false;
     const unsub = useKernelStore.subscribe((state) => {
       if (done) return;
-      if (state.status === 'error') {
+      if (state.status === 'error' && state.generation > startGen) {
         done = true;
         unsub();
         return;
@@ -560,6 +562,7 @@ async function insertMeshBytesIntoWorkspace(
   filename: string,
   dataBase64: string,
   nameHint: string,
+  opts?: { openMoveAfterInsert?: boolean },
 ): Promise<void> {
   const parsed = await parseMeshFileBytes(bytes, filename);
   const sourceBodyNames = parsed.map((b) => b.name);
@@ -567,7 +570,7 @@ async function insertMeshBytesIntoWorkspace(
     b.colorHex ? { color: b.colorHex, material: 'paint-satin' } : null,
   );
   insertPartIntoWorkspace(filename, dataBase64, nameHint, {
-    openMoveAfterInsert: true,
+    openMoveAfterInsert: opts?.openMoveAfterInsert ?? true,
     sourceBodyNames,
     sourceAppearances,
   });
@@ -1206,6 +1209,39 @@ export const useAssetStore = create<AssetStoreState>((set, get) => ({
     });
   },
 
+  openStagedAsNewDesign: async (saveToAssets) => {
+    const staged = get().staged;
+    if (!staged || staged.kind !== 'part') return;
+    if (staged.loadingPreview) {
+      abortActivePreview('Opening directly in a new design.');
+    }
+    if (saveToAssets && !staged.savedAssetId) {
+      await get().saveStagedToAssets();
+    }
+    if (staged.ext === 'krno' || staged.ext === 'gcad' || staged.ext === 'json') {
+      const text = staged.rawText ?? new TextDecoder().decode(staged.bytes);
+      set({ open: false, staged: null });
+      const { useDesignStore } = await import('./designStore');
+      await useDesignStore.getState().importDocument(text, staged.name);
+      return;
+    }
+    if (!staged.dataBase64) {
+      throw new Error('Still reading file from disk — try again in a moment.');
+    }
+    set({ open: false, staged: null });
+    const { useDesignStore } = await import('./designStore');
+    await useDesignStore.getState().newDesign(staged.name);
+    if (isMeshImportFilename(staged.filename)) {
+      await insertMeshBytesIntoWorkspace(staged.bytes, staged.filename, staged.dataBase64, staged.name, {
+        openMoveAfterInsert: true,
+      });
+    } else {
+      insertPartIntoWorkspace(staged.filename, staged.dataBase64, staged.name, {
+        openMoveAfterInsert: true,
+      });
+    }
+  },
+
   placeSavedAssetInWorkspace: async (assetId, opts) => {
     const asset = get().index.assets.find((a) => a.id === assetId);
     if (!asset) return;
@@ -1264,13 +1300,27 @@ export const useAssetStore = create<AssetStoreState>((set, get) => ({
 
   openPartAssetAsDesign: async (assetId) => {
     const asset = get().index.assets.find((a) => a.id === assetId);
-    if (!asset || asset.kind !== 'part' || (asset.ext !== 'krno' && asset.ext !== 'gcad' && asset.ext !== 'json')) return;
+    if (!asset || asset.kind !== 'part') return;
     const bytes = await loadOriginalBytes(asset);
     if (!bytes) throw new Error('Asset file could not be read from browser storage.');
-    const text = new TextDecoder().decode(bytes);
     set({ open: false });
     const { useDesignStore } = await import('./designStore');
-    await useDesignStore.getState().importDocument(text, asset.name);
+    if (asset.ext === 'krno' || asset.ext === 'gcad' || asset.ext === 'json') {
+      const text = new TextDecoder().decode(bytes);
+      await useDesignStore.getState().importDocument(text, asset.name);
+      return;
+    }
+    const dataBase64 = bytesToBase64(bytes);
+    await useDesignStore.getState().newDesign(asset.name);
+    if (isMeshImportFilename(asset.filename)) {
+      await insertMeshBytesIntoWorkspace(bytes, asset.filename, dataBase64, asset.name, {
+        openMoveAfterInsert: true,
+      });
+    } else {
+      insertPartIntoWorkspace(asset.filename, dataBase64, asset.name, {
+        openMoveAfterInsert: true,
+      });
+    }
   },
 
   clearPendingPlacement: () => set({ pendingPlacement: null }),

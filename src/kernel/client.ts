@@ -1190,11 +1190,30 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       }, 800);
     }
 
+    const pendingImport = [...doc.features]
+      .reverse()
+      .find(
+        (f) =>
+          f &&
+          !f.suppressed &&
+          f.type === 'solid.import' &&
+          typeof f.params.filename === 'string' &&
+          typeof f.params.dataBase64 === 'string' &&
+          f.params.dataBase64.length > 512 * 1024,
+      );
+    const initialImportDetail = pendingImport
+      ? (() => {
+          const fn = String(pendingImport.params.filename);
+          const mb = (String(pendingImport.params.dataBase64).length * 0.75) / (1024 * 1024);
+          return `Preparing ${fn}${mb >= 1 ? ` (${mb.toFixed(1)} MB)` : ''}…`;
+        })()
+      : null;
+
     set({
       status: hasLoadedOnce ? 'regenerating' : 'loading_model',
       generation: gen,
       progress: hasLoadedOnce ? 0.1 : 0.12,
-      progressDetail: null,
+      progressDetail: initialImportDetail,
       ...(!keepHeldPreview
         ? { previewSolids: null, previewError: null, previewBusy: false }
         : {}),

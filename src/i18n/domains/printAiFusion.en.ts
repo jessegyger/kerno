@@ -688,6 +688,7 @@ export const PRINT_AI_FUSION_EN = {
   'paf.assets.saveAsNewTitle': 'Save this edited SVG as a brand-new standalone asset in the left list',
   'paf.assets.saveAsNew': 'Save as New',
   'paf.assets.openAsDesign': 'Open as Design',
+  'paf.assets.openInNewDesign': 'Open in New Design',
   'paf.assets.addToWorkspace': 'Add to Workspace',
   'paf.assets.placeOnFacePlane': 'Place on Face / Plane',
   'paf.assets.linesCount': '{count} lines',

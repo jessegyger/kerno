@@ -6,6 +6,13 @@ import {
   maybeDecompressSidecarBytes,
   type CheckpointSnapshotData,
 } from './brepCheckpoint';
+import {
+  computePrefixKeys,
+  documentRecipeKey,
+  fastImportDataTag,
+  recipeFeatureParams,
+} from '../document/recipe';
+import { createNewDocument } from '../document/types';
 
 function makeSnapshot(
   prefixKey: string,
@@ -79,5 +86,54 @@ describe('B-Rep checkpoint format (GCB1)', () => {
     expect(decoded).not.toBeNull();
     expect(decoded).toHaveLength(2);
     expect(decoded!.map((s) => s.prefixKey)).toEqual(['mid', 'tip']);
+  });
+
+  it('supports large tip checkpoints above the old 96 MB cap and >2000 bodies', () => {
+    const manyBodies = Array.from({ length: 2100 }, (_, i) => ({
+      bodyId: `b_${i}`,
+      smbBytes: new Uint8Array([i & 0xff, (i >> 8) & 0xff, 1, 2]),
+      faceNames: [`f_${i}`],
+    }));
+    const raw = encodeBrepCheckpoint([
+      {
+        prefixKey: 'large_assembly',
+        featureIndex: 0,
+        reports: [{ id: 'feat_0', status: 'ok', faceNames: [], edgeNames: [], bodyIds: [] }],
+        bodies: manyBodies,
+      },
+    ]);
+    expect(raw.byteLength).toBeGreaterThan(0);
+    const decoded = decodeBrepCheckpoint(raw);
+    expect(decoded).not.toBeNull();
+    expect(decoded![0]!.bodies).toHaveLength(2100);
+  });
+
+  it('fingerprints large solid.import base64 payloads without duplicating megabytes in recipe keys', () => {
+    const small = 'AAAA';
+    expect(fastImportDataTag(small)).toBe(small);
+
+    const bigA = 'A'.repeat(200_000) + 'XYZ' + 'B'.repeat(200_000);
+    const bigB = 'A'.repeat(200_000) + 'XYW' + 'B'.repeat(200_000);
+    const tagA = fastImportDataTag(bigA);
+    const tagB = fastImportDataTag(bigB);
+    expect(tagA.startsWith('#b64:400003:')).toBe(true);
+    expect(tagA.length).toBeLessThan(64);
+    expect(tagA).toBe(fastImportDataTag(bigA));
+    expect(tagA).not.toBe(tagB);
+
+    const doc = createNewDocument('BigStep');
+    doc.features.push({
+      id: 'feat_imp',
+      type: 'solid.import',
+      typeVersion: 1,
+      name: 'Import Big',
+      suppressed: false,
+      params: { filename: 'big.step', dataBase64: bigA, body: 'b_1' },
+      refs: {},
+    });
+    const sanitized = recipeFeatureParams(doc.features[0]!);
+    expect(sanitized.dataBase64).toBe(tagA);
+    expect(documentRecipeKey(doc).length).toBeLessThan(2000);
+    expect(computePrefixKeys(doc, 1)).toHaveLength(1);
   });
 });

@@ -500,4 +500,141 @@ describe('solid.move', () => {
     expect(c1.volume).toBeCloseTo(c2.volume, 2);
     expect(c1.volume).toBeLessThan(1000);
   });
+
+  it('closes without dispatching solid.move when committing a zero-delta non-copy move', async () => {
+    const { useDocumentStore } = await import('../core/commands/store');
+    const { useMoveStore } = await import('./moveSession');
+
+    useDocumentStore.getState().reset();
+    try {
+      // Zero-delta non-copy commit should close cleanly with zero features created
+      useMoveStore.getState().open();
+      useMoveStore.setState({ bodyIds: ['body_1'], tx: '0', ty: '0', tz: '0', rx: '0', ry: '0', rz: '0', copy: false });
+      useMoveStore.getState().commit();
+      expect(useMoveStore.getState().active).toBe(false);
+      expect(useDocumentStore.getState().document.features).toHaveLength(0);
+
+      // Copy with zero delta SHOULD still dispatch solid.move
+      useMoveStore.getState().open();
+      useMoveStore.setState({ bodyIds: ['body_1'], tx: '0', ty: '0', tz: '0', rx: '0', ry: '0', rz: '0', copy: true });
+      useMoveStore.getState().commit();
+      expect(useMoveStore.getState().active).toBe(false);
+      expect(useDocumentStore.getState().document.features).toHaveLength(1);
+      expect(useDocumentStore.getState().document.features[0]!.type).toBe('solid.move');
+
+      // Parametric expression evaluating to 0 SHOULD still dispatch solid.move
+      useDocumentStore.getState().reset();
+      useDocumentStore.getState().dispatch({
+        type: 'param.set',
+        version: 1,
+        params: { name: 'offset_x', expr: '0 mm', unitKind: 'length' },
+      });
+      useMoveStore.getState().open();
+      useMoveStore.setState({ bodyIds: ['body_1'], tx: 'offset_x', ty: '0', tz: '0', rx: '0', ry: '0', rz: '0', copy: false });
+      useMoveStore.getState().commit();
+      expect(useMoveStore.getState().active).toBe(false);
+      expect(useDocumentStore.getState().document.features).toHaveLength(1);
+      expect(useDocumentStore.getState().document.features[0]!.type).toBe('solid.move');
+    } finally {
+      useMoveStore.getState().close();
+    }
+  });
+
+  it('rigidly transforms cached tessellations on transformBody without re-running WASM faceMeshes', async () => {
+    const { vi } = await import('vitest');
+    const { SMLibKernelAdapter } = await import('../kernel/adapter');
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    // Create two identical cylinders (has both planar caps and a curved analytic cylinder face)
+    const makeCyl = (id: string) =>
+      adapter.createCylinder(id, [0, 0, 0], [0, 0, 1], 6, 18);
+    const warm = makeCyl('cyl_warm');
+    const cold = makeCyl('cyl_cold');
+
+    // Warm tessCache on `warm`
+    const initial = adapter.tessellateSolid('cyl_1', warm.shape, warm.nameTable);
+    expect(initial.faces.length).toBeGreaterThanOrEqual(3);
+
+    const delta = {
+      tx: 13.5,
+      ty: -7.25,
+      tz: 4.0,
+      rxDeg: 35,
+      ryDeg: -50,
+      rzDeg: 25,
+      pivot: [2, 3, -1] as [number, number, number],
+    };
+
+    const movedWarm = adapter.transformBody(warm.shape, delta);
+    const movedCold = adapter.transformBody(cold.shape, delta);
+
+    // Spy on tessellateFacesIncremental to prove `movedWarm` hits the rigidly transformed tessCache
+    const tessSpy = vi.spyOn(
+      adapter as unknown as { tessellateFacesIncremental: (...args: unknown[]) => unknown },
+      'tessellateFacesIncremental',
+    );
+    const fromCache = adapter.tessellateSolid('cyl_1', movedWarm.shape, movedWarm.nameTable);
+    expect(tessSpy).not.toHaveBeenCalled();
+    tessSpy.mockRestore();
+
+    // Cold WASM tessellation of the identically transformed cylinder for ground-truth comparison
+    const fromWasm = adapter.tessellateSolid('cyl_cold', movedCold.shape, movedCold.nameTable);
+
+    const solidBbox = (s: TessellatedSolid) => {
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      for (const f of s.faces) {
+        for (let i = 0; i + 2 < f.positions.length; i += 3) {
+          const x = f.positions[i]!, y = f.positions[i + 1]!, z = f.positions[i + 2]!;
+          if (x < minX) minX = x;
+          if (y < minY) minY = y;
+          if (z < minZ) minZ = z;
+          if (x > maxX) maxX = x;
+          if (y > maxY) maxY = y;
+          if (z > maxZ) maxZ = z;
+        }
+      }
+      return [minX, minY, minZ, maxX, maxY, maxZ];
+    };
+
+    const cacheBox = solidBbox(fromCache);
+    const wasmBox = solidBbox(fromWasm);
+    for (let i = 0; i < 6; i += 1) {
+      expect(cacheBox[i]).toBeCloseTo(wasmBox[i]!, 1);
+    }
+
+    // Verify cylinder analytic axis & origin match the cold WASM tessellation
+    const cacheCyl = fromCache.faces.find((f) => f.geomType === 'cylinder' && f.cylinder);
+    const wasmCyl = fromWasm.faces.find((f) => f.geomType === 'cylinder' && f.cylinder);
+    expect(cacheCyl?.cylinder).toBeDefined();
+    expect(wasmCyl?.cylinder).toBeDefined();
+    const axisDot = Math.abs(
+      cacheCyl!.cylinder!.axis[0] * wasmCyl!.cylinder!.axis[0] +
+        cacheCyl!.cylinder!.axis[1] * wasmCyl!.cylinder!.axis[1] +
+        cacheCyl!.cylinder!.axis[2] * wasmCyl!.cylinder!.axis[2],
+    );
+    expect(axisDot).toBeGreaterThan(0.999);
+    expect(cacheCyl!.signature!.centroid[0]).toBeCloseTo(wasmCyl!.signature!.centroid[0], 1);
+    expect(cacheCyl!.signature!.centroid[1]).toBeCloseTo(wasmCyl!.signature!.centroid[1], 1);
+    expect(cacheCyl!.signature!.centroid[2]).toBeCloseTo(wasmCyl!.signature!.centroid[2], 1);
+
+    // Verify transformed planar cap normals remain unit-length and match cold WASM
+    const cachePlanes = fromCache.faces.filter((f) => f.geomType === 'plane');
+    const wasmPlanes = fromWasm.faces.filter((f) => f.geomType === 'plane');
+    expect(cachePlanes.length).toBe(wasmPlanes.length);
+    for (const cp of cachePlanes) {
+      const len = Math.hypot(cp.normals[0]!, cp.normals[1]!, cp.normals[2]!);
+      expect(len).toBeCloseTo(1, 3);
+      const bestDot = Math.max(
+        ...wasmPlanes.map(
+          (wp) =>
+            cp.normals[0]! * wp.normals[0]! +
+            cp.normals[1]! * wp.normals[1]! +
+            cp.normals[2]! * wp.normals[2]!,
+        ),
+      );
+      expect(bestDot).toBeGreaterThan(0.999);
+    }
+  });
 });

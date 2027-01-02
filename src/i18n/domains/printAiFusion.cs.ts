@@ -690,6 +690,7 @@ export const PRINT_AI_FUSION_CS: Record<keyof typeof PRINT_AI_FUSION_EN, string>
   'paf.assets.saveAsNewTitle': 'Uložit toto upravené SVG jako zcela nový samostatný zdroj v levém seznamu',
   'paf.assets.saveAsNew': 'Uložit jako nový',
   'paf.assets.openAsDesign': 'Otevřít jako návrh',
+  'paf.assets.openInNewDesign': 'Otevřít v novém návrhu',
   'paf.assets.addToWorkspace': 'Přidat do prostoru',
   'paf.assets.placeOnFacePlane': 'Umístit na plochu / rovinu',
   'paf.assets.linesCount': '{count} čar',

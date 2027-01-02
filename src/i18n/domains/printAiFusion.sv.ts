@@ -690,6 +690,7 @@ export const PRINT_AI_FUSION_SV: Record<keyof typeof PRINT_AI_FUSION_EN, string>
   'paf.assets.saveAsNewTitle': 'Spara denna redigerade SVG som en helt ny fristående resurs i vänstra listan',
   'paf.assets.saveAsNew': 'Spara som ny',
   'paf.assets.openAsDesign': 'Öppna som design',
+  'paf.assets.openInNewDesign': 'Öppna i ny design',
   'paf.assets.addToWorkspace': 'Lägg till i arbetsytan',
   'paf.assets.placeOnFacePlane': 'Placera på yta / plan',
   'paf.assets.linesCount': '{count} linjer',

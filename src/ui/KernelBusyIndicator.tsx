@@ -47,11 +47,26 @@ export const KernelBusyIndicator: React.FC = () => {
   const cancelPreview = useKernelStore((s) => s.cancelPreview);
   const [showStop, setShowStop] = useState(false);
   const [visible, setVisible] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const label = kernelBusyLabel(status, hydratedFromCache, progressDetail, previewBusy);
   const busy = label !== null;
   const isPreviewOnly = status === 'ready' && !hydratedFromCache && previewBusy;
   const isFastRegen = (status === 'regenerating' && !hydratedFromCache) || isPreviewOnly;
   const stepDetail = !isPreviewOnly && progressDetail && !PHASE_DETAILS.has(progressDetail) ? progressDetail : null;
+  const isParsingStep = Boolean(stepDetail && (stepDetail.startsWith('Parsing') || stepDetail.startsWith('Preparing')));
+
+  useEffect(() => {
+    if (!busy) {
+      setElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setElapsedSec(0);
+    const interval = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [busy]);
 
   useEffect(() => {
     if (!busy) {
@@ -111,7 +126,7 @@ export const KernelBusyIndicator: React.FC = () => {
         fontFamily: 'system-ui, -apple-system, sans-serif',
       }}
     >
-      <style>{`@keyframes gcad-kernel-spin { to { transform: rotate(360deg); } }`}</style>
+      <style>{`@keyframes gcad-kernel-spin { to { transform: rotate(360deg); } } @keyframes gcad-kernel-shimmer { 0% { transform: translateX(-100%); } 100% { transform: translateX(350%); } }`}</style>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, whiteSpace: 'nowrap' }}>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           <span
@@ -129,6 +144,9 @@ export const KernelBusyIndicator: React.FC = () => {
           <span>{label}</span>
         </span>
         <span style={{ fontSize: 9.5, color: cssVar('text-muted'), fontVariantNumeric: 'tabular-nums', display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+          {!isPreviewOnly && elapsedSec >= 2 ? (
+            <span>{elapsedSec >= 60 ? `${Math.floor(elapsedSec / 60)}m ${String(elapsedSec % 60).padStart(2, '0')}s` : `${elapsedSec}s`}</span>
+          ) : null}
           {!isPreviewOnly && <span>{`${pct}%`}</span>}
           {showStop && (
             <button
@@ -171,6 +189,7 @@ export const KernelBusyIndicator: React.FC = () => {
         <div
           aria-hidden="true"
           style={{
+            position: 'relative',
             width: '100%',
             height: 4,
             borderRadius: 999,
@@ -187,6 +206,18 @@ export const KernelBusyIndicator: React.FC = () => {
               transition: 'width 120ms ease-out',
             }}
           />
+          {isParsingStep ? (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                width: '32%',
+                borderRadius: 999,
+                background: `linear-gradient(90deg, transparent, color-mix(in srgb, ${cssVar('accent')} 75%, white), transparent)`,
+                animation: 'gcad-kernel-shimmer 1.3s ease-in-out infinite',
+              }}
+            />
+          ) : null}
         </div>
       )}
     </div>

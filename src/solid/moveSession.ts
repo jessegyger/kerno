@@ -921,13 +921,19 @@ export const useMoveStore = create<MoveSession>((set, get) => ({
 
     const doc = useDocumentStore.getState().document;
     const ctx = parameterContext(doc);
+    let txVal = 0;
+    let tyVal = 0;
+    let tzVal = 0;
+    let rxVal = 0;
+    let ryVal = 0;
+    let rzVal = 0;
     try {
-      lengthMm(tx || '0', ctx);
-      lengthMm(ty || '0', ctx);
-      lengthMm(tz || '0', ctx);
-      angleDeg(rx || '0', ctx);
-      angleDeg(ry || '0', ctx);
-      angleDeg(rz || '0', ctx);
+      txVal = lengthMm(tx || '0', ctx);
+      tyVal = lengthMm(ty || '0', ctx);
+      tzVal = lengthMm(tz || '0', ctx);
+      rxVal = angleDeg(rx || '0', ctx);
+      ryVal = angleDeg(ry || '0', ctx);
+      rzVal = angleDeg(rz || '0', ctx);
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
       return;
@@ -935,6 +941,21 @@ export const useMoveStore = create<MoveSession>((set, get) => ({
 
     const isFaces = target === 'faces';
     const isCopy = !isFaces && copy;
+
+    // A zero-delta non-copy Move (e.g. pressing Enter to accept an imported part's default
+    // placement) is a no-op — close cleanly without adding an empty Move feature or rebuilding.
+    const hasParametricAxis = [tx, ty, tz, rx, ry, rz].some((raw) => isParametricExpr((raw || '').trim()));
+    const isZeroDelta =
+      Math.abs(txVal) < 1e-6 &&
+      Math.abs(tyVal) < 1e-6 &&
+      Math.abs(tzVal) < 1e-6 &&
+      Math.abs(rxVal) < 1e-6 &&
+      Math.abs(ryVal) < 1e-6 &&
+      Math.abs(rzVal) < 1e-6;
+    if (!editingId && !isCopy && isZeroDelta && !hasParametricAxis) {
+      get().close();
+      return;
+    }
     const nextCopyBodies = isCopy
       ? bodyIds.map((_, idx) => copyBodies[idx] || (idx === 0 && copyBody ? copyBody : mintId('body_')))
       : [];

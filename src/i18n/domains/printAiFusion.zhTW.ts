@@ -690,6 +690,7 @@ export const PRINT_AI_FUSION_ZH_TW: Record<keyof typeof PRINT_AI_FUSION_EN, stri
   'paf.assets.saveAsNewTitle': '將此編輯後的 SVG 另存為左側清單中的全新獨立素材',
   'paf.assets.saveAsNew': '另存為新素材',
   'paf.assets.openAsDesign': '以設計開啟',
+  'paf.assets.openInNewDesign': '在新設計中開啟',
   'paf.assets.addToWorkspace': '加入工作區',
   'paf.assets.placeOnFacePlane': '放置於面 / 平面',
   'paf.assets.linesCount': '{count} 條線',

@@ -18,7 +18,8 @@ const VERSION = 3;
 /** Oldest header version still read. Its files carry no geometry stamp. */
 const LEGACY_UNSTAMPED_VERSION = 2;
 const MAX_MULTI_SNAPSHOT_RAW_BYTES = 32 * 1024 * 1024;
-const MAX_CHECKPOINT_RAW_BYTES = 96 * 1024 * 1024;
+const MAX_CHECKPOINT_RAW_BYTES = 256 * 1024 * 1024;
+const MAX_CHECKPOINT_BODY_COUNT = 10_000;
 
 export interface CheckpointBodyData {
   bodyId: string;
@@ -161,7 +162,7 @@ export function readCheckpointPrefixKeys(bytes: Uint8Array): Set<string> | null 
       r.u32(); // featureIndex
       r.skipStr(); // reportsRaw
       const bodyCount = r.u32();
-      if (bodyCount > 2000) return null;
+      if (bodyCount > MAX_CHECKPOINT_BODY_COUNT) return null;
       for (let b = 0; b < bodyCount; b += 1) {
         r.skipStr(); // bodyId
         r.skipBytes(); // smbBytes
@@ -200,7 +201,7 @@ export function decodeBrepCheckpointWithStamp(bytes: Uint8Array): DecodedBrepChe
       const reports = JSON.parse(reportsRaw) as FeatureReport[];
       if (!Array.isArray(reports)) return null;
       const bodyCount = r.u32();
-      if (bodyCount > 2000) return null;
+      if (bodyCount > MAX_CHECKPOINT_BODY_COUNT) return null;
       const bodies: CheckpointBodyData[] = [];
       for (let b = 0; b < bodyCount; b += 1) {
         const bodyId = r.str();

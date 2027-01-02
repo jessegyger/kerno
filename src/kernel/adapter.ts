@@ -14,6 +14,7 @@ import { outlineLoopsFromCurves, type SketchOutlineCurve } from '../sketch/outli
 import { inflatePolygon, unionProfiles2D } from './polygonInflate';
 import { DEFAULT_RESOLVED_TESS_QUALITY, type ResolvedTessQuality } from './tessQuality';
 import { GeomSignature, type DocumentModel } from '../core/document/types';
+import { fastImportDataTag } from '../core/document/recipe';
 import type { CheckpointBodyData, CheckpointSnapshotData } from '../core/io/brepCheckpoint';
 import type { CachedStepEntry, CachedStepSpatialProbe } from './stepCache';
 import { isMeshImportFilename } from '../core/io/meshImport';
@@ -544,6 +545,214 @@ function cloneTessellatedSolid(
   };
 }
 
+/**
+ * Rigidly transforms a cached TessellatedSolid using the exact Rx -> Ry -> Rz about pivot
+ * followed by translation (tx, ty, tz) used by `transformBody`.
+ * Avoids re-tessellating unchanged NURBS faces in WASM after rigid body moves/rotations.
+ */
+function rigidTransformTessellatedSolid(
+  solid: TessellatedSolid,
+  delta: {
+    tx: number;
+    ty: number;
+    tz: number;
+    rxDeg: number;
+    ryDeg: number;
+    rzDeg: number;
+    pivot: [number, number, number];
+  },
+  nameTable: NameTable,
+): TessellatedSolid {
+  const { tx, ty, tz, rxDeg, ryDeg, rzDeg, pivot } = delta;
+  const hasRot =
+    Math.abs(rxDeg) > 1e-6 || Math.abs(ryDeg) > 1e-6 || Math.abs(rzDeg) > 1e-6;
+  const deg2rad = Math.PI / 180;
+  const rx = rxDeg * deg2rad;
+  const ry = ryDeg * deg2rad;
+  const rz = rzDeg * deg2rad;
+  const cx = Math.cos(rx), sx = Math.sin(rx);
+  const cy = Math.cos(ry), sy = Math.sin(ry);
+  const cz = Math.cos(rz), sz = Math.sin(rz);
+
+  // R = Rz * Ry * Rx
+  const r00 = cy * cz;
+  const r01 = sx * sy * cz - cx * sz;
+  const r02 = cx * sy * cz + sx * sz;
+  const r10 = cy * sz;
+  const r11 = sx * sy * sz + cx * cz;
+  const r12 = cx * sy * sz - sx * cz;
+  const r20 = -sy;
+  const r21 = sx * cy;
+  const r22 = cx * cy;
+
+  const [px, py, pz] = pivot;
+  const ox = px + tx - (r00 * px + r01 * py + r02 * pz);
+  const oy = py + ty - (r10 * px + r11 * py + r12 * pz);
+  const oz = pz + tz - (r20 * px + r21 * py + r22 * pz);
+
+  const xfPt = (p: readonly [number, number, number]): [number, number, number] => [
+    r00 * p[0] + r01 * p[1] + r02 * p[2] + ox,
+    r10 * p[0] + r11 * p[1] + r12 * p[2] + oy,
+    r20 * p[0] + r21 * p[1] + r22 * p[2] + oz,
+  ];
+  const xfVec = (v: readonly [number, number, number]): [number, number, number] => [
+    r00 * v[0] + r01 * v[1] + r02 * v[2],
+    r10 * v[0] + r11 * v[1] + r12 * v[2],
+    r20 * v[0] + r21 * v[1] + r22 * v[2],
+  ];
+
+  const faces: TessellatedFaceMesh[] = solid.faces.map((f) => {
+    const srcPos = f.positions;
+    const dstPos = new Float32Array(srcPos.length);
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    if (hasRot) {
+      for (let i = 0; i + 2 < srcPos.length; i += 3) {
+        const x = srcPos[i]!, y = srcPos[i + 1]!, z = srcPos[i + 2]!;
+        const nx = r00 * x + r01 * y + r02 * z + ox;
+        const ny = r10 * x + r11 * y + r12 * z + oy;
+        const nz = r20 * x + r21 * y + r22 * z + oz;
+        dstPos[i] = nx;
+        dstPos[i + 1] = ny;
+        dstPos[i + 2] = nz;
+        if (nx < minX) minX = nx;
+        if (ny < minY) minY = ny;
+        if (nz < minZ) minZ = nz;
+        if (nx > maxX) maxX = nx;
+        if (ny > maxY) maxY = ny;
+        if (nz > maxZ) maxZ = nz;
+      }
+    } else {
+      for (let i = 0; i + 2 < srcPos.length; i += 3) {
+        const nx = srcPos[i]! + tx;
+        const ny = srcPos[i + 1]! + ty;
+        const nz = srcPos[i + 2]! + tz;
+        dstPos[i] = nx;
+        dstPos[i + 1] = ny;
+        dstPos[i + 2] = nz;
+        if (nx < minX) minX = nx;
+        if (ny < minY) minY = ny;
+        if (nz < minZ) minZ = nz;
+        if (nx > maxX) maxX = nx;
+        if (ny > maxY) maxY = ny;
+        if (nz > maxZ) maxZ = nz;
+      }
+    }
+
+    let dstNorm: Float32Array;
+    if (hasRot) {
+      const srcNorm = f.normals;
+      dstNorm = new Float32Array(srcNorm.length);
+      for (let i = 0; i + 2 < srcNorm.length; i += 3) {
+        const x = srcNorm[i]!, y = srcNorm[i + 1]!, z = srcNorm[i + 2]!;
+        dstNorm[i] = r00 * x + r01 * y + r02 * z;
+        dstNorm[i + 1] = r10 * x + r11 * y + r12 * z;
+        dstNorm[i + 2] = r20 * x + r21 * y + r22 * z;
+      }
+    } else {
+      dstNorm = new Float32Array(f.normals);
+    }
+
+    let nextSig: GeomSignature | undefined;
+    if (f.signature) {
+      const sig = f.signature;
+      const nextCentroid = xfPt(sig.centroid);
+      let nextFrame = sig.frame;
+      if (sig.frame.length >= 6) {
+        const fp = xfPt([sig.frame[0]!, sig.frame[1]!, sig.frame[2]!]);
+        const fv = xfVec([sig.frame[3]!, sig.frame[4]!, sig.frame[5]!]);
+        nextFrame = [fp[0], fp[1], fp[2], fv[0], fv[1], fv[2]];
+      } else if (sig.frame.length >= 3) {
+        const fp = xfPt([sig.frame[0]!, sig.frame[1]!, sig.frame[2]!]);
+        nextFrame = [fp[0], fp[1], fp[2]];
+      }
+      const nextBbox: GeomSignature['bbox'] = Number.isFinite(minX)
+        ? [minX, minY, minZ, maxX, maxY, maxZ]
+        : [
+            nextCentroid[0] - 1,
+            nextCentroid[1] - 1,
+            nextCentroid[2] - 1,
+            nextCentroid[0] + 1,
+            nextCentroid[1] + 1,
+            nextCentroid[2] + 1,
+          ];
+      nextSig = {
+        ...sig,
+        centroid: nextCentroid,
+        frame: nextFrame,
+        bbox: nextBbox,
+      };
+    }
+
+    return {
+      ...f,
+      positions: dstPos,
+      normals: dstNorm,
+      indices: new Uint32Array(f.indices),
+      ...(nextSig ? { signature: nextSig } : {}),
+      ...(f.cylinder
+        ? {
+            cylinder: {
+              origin: xfPt(f.cylinder.origin),
+              axis: xfVec(f.cylinder.axis),
+              radius: f.cylinder.radius,
+            },
+          }
+        : {}),
+      ...(f.torus
+        ? {
+            torus: {
+              origin: xfPt(f.torus.origin),
+              axis: xfVec(f.torus.axis),
+              majorRadius: f.torus.majorRadius,
+              minorRadius: f.torus.minorRadius,
+            },
+          }
+        : {}),
+      ...(f.sphere
+        ? {
+            sphere: {
+              origin: xfPt(f.sphere.origin),
+              radius: f.sphere.radius,
+            },
+          }
+        : {}),
+    };
+  });
+
+  const edges: TessellatedEdgeWire[] = solid.edges.map((e) => {
+    const srcPts = e.points;
+    const dstPts = new Float32Array(srcPts.length);
+    if (hasRot) {
+      for (let i = 0; i + 2 < srcPts.length; i += 3) {
+        const x = srcPts[i]!, y = srcPts[i + 1]!, z = srcPts[i + 2]!;
+        dstPts[i] = r00 * x + r01 * y + r02 * z + ox;
+        dstPts[i + 1] = r10 * x + r11 * y + r12 * z + oy;
+        dstPts[i + 2] = r20 * x + r21 * y + r22 * z + oz;
+      }
+    } else {
+      for (let i = 0; i + 2 < srcPts.length; i += 3) {
+        dstPts[i] = srcPts[i]! + tx;
+        dstPts[i + 1] = srcPts[i + 1]! + ty;
+        dstPts[i + 2] = srcPts[i + 2]! + tz;
+      }
+    }
+    return {
+      ...e,
+      points: dstPts,
+    };
+  });
+
+  return {
+    bodyId: solid.bodyId,
+    volume: solid.volume,
+    memory: solid.memory,
+    nameTable,
+    faces,
+    edges,
+  };
+}
+
 type CachedFaceGeom = {
   positions: Float32Array;
   normals: Float32Array;
@@ -814,6 +1023,7 @@ export class SMLibKernelAdapter {
     string,
     { bodies: { shape: ShapeHandle; nameTable: NameTable }[]; lastUsed: number }
   >();
+  private failedImportCache = new Map<string, string>();
   private importCacheSeq = 0;
   private readonly maxImportCacheEntries = 6;
   private prefixCache = new Map<string, CachedPrefixEntry>();
@@ -826,6 +1036,8 @@ export class SMLibKernelAdapter {
   private tessCache = new WeakMap<object, Map<string, TessellatedSolid>>();
   private bodyIncrementalTessCache = new Map<string, BodyIncrementalTessCache>();
   private tessQuality: ResolvedTessQuality = DEFAULT_RESOLVED_TESS_QUALITY;
+  private cachedMemoryUsage: MemoryUsage | null = null;
+  private cachedMemoryUsageAt = 0;
 
   public resetForgeUsed(): void {
     const fn = (this.smlib as { resetForgeUsed?: () => void } | null)?.resetForgeUsed;
@@ -991,7 +1203,7 @@ export class SMLibKernelAdapter {
   }
 
   private evictStepCache(): void {
-    const mem = this.getMemoryUsage();
+    const mem = this.getFastMemoryUsage();
     const wasmMb = mem ? mem.used / (1024 * 1024) : 0;
     const effectiveMaxStep = wasmMb > 220 ? 12 : wasmMb > 140 ? 24 : this.maxStepCacheEntries;
     while (this.stepCache.size > effectiveMaxStep) {
@@ -1302,7 +1514,7 @@ export class SMLibKernelAdapter {
 
     // Under high WASM heap pressure (e.g. long multi-body walks with dense NURBS text faces),
     // aggressively trim unpinned cache entries so the browser tab never hits Out of Memory.
-    const mem = this.getMemoryUsage();
+    const mem = this.getFastMemoryUsage();
     const wasmMb = mem ? mem.used / (1024 * 1024) : 0;
     const effectiveMaxPrefix = wasmMb > 220 ? 6 : wasmMb > 140 ? 12 : this.maxPrefixCacheEntries;
 
@@ -1369,6 +1581,7 @@ export class SMLibKernelAdapter {
     bodyId: string,
     smbBytes: Uint8Array,
     faceNames: readonly string[],
+    fastIndex = false,
   ): CachedPrefixBody | null {
     if (!this.smlib) return null;
     try {
@@ -1414,7 +1627,7 @@ export class SMLibKernelAdapter {
           }
         }
       }
-      const nameTable = indexPart(part);
+      const nameTable = indexPart(part, fastIndex || fastIndexDepth > 0);
       return { bodyId, shape: asShape(part), nameTable };
     } catch {
       return null;
@@ -1454,8 +1667,10 @@ export class SMLibKernelAdapter {
       }
       const restoredBodies: CachedPrefixBody[] = [];
       let failed = false;
+      const largeAssemblySnap = snap.bodies.length >= 16;
       for (const body of snap.bodies) {
-        const restored = this.deserializeShapeBrep(body.bodyId, body.smbBytes, body.faceNames);
+        const useFastIdx = largeAssemblySnap || body.faceNames.length > 150;
+        const restored = this.deserializeShapeBrep(body.bodyId, body.smbBytes, body.faceNames, useFastIdx);
         if (!restored) {
           console.warn(`[gcad:checkpoint] fromSmb failed for body ${body.bodyId} (${body.smbBytes.byteLength} B)`);
           failed = true;
@@ -1558,12 +1773,22 @@ export class SMLibKernelAdapter {
       const filename = typeof feature.params.filename === 'string' ? feature.params.filename : '';
       const dataBase64 = typeof feature.params.dataBase64 === 'string' ? feature.params.dataBase64 : '';
       if (!filename || !dataBase64 || isMeshImportFilename(filename)) continue;
+      const cacheKey = `${filename}\0${fastImportDataTag(dataBase64)}`;
+      if (this.failedImportCache.has(cacheKey)) continue;
       try {
         this.importBodiesFromBase64(dataBase64, filename, feature.id);
-      } catch {
-        // Let the feature evaluator surface the import error normally.
+      } catch (err) {
+        // Remember failure so the feature evaluator reports it immediately instead of
+        // re-parsing a multi-minute 40 MB STEP file a second time.
+        this.failedImportCache.set(cacheKey, err instanceof Error ? err.message : String(err));
       }
     }
+  }
+
+  public hasCachedImport(dataBase64: string, filename: string): boolean {
+    const key = `${filename}\0${fastImportDataTag(dataBase64)}`;
+    const cached = this.importCache.get(key);
+    return Boolean(cached && cached.bodies.length > 0 && cached.bodies.every((b) => isShapeAlive(b.shape)));
   }
 
   public emptyNames(): NameTable {
@@ -1572,7 +1797,27 @@ export class SMLibKernelAdapter {
 
   public getMemoryUsage(): MemoryUsage | null {
     if (!this.smlib) return null;
-    return this.smlib.memoryUsage();
+    const mem = this.smlib.memoryUsage();
+    this.cachedMemoryUsage = mem;
+    this.cachedMemoryUsageAt = performance.now();
+    return mem;
+  }
+
+  /**
+   * Returns a recently cached WASM `memoryUsage()` snapshot (refreshed at most once per 1.5s).
+   * `smlib.memoryUsage()` walks the WASM allocator (~30-80ms per call on large heaps), so
+   * calling it per-body on a 400+ body STEP assembly wastes tens of seconds.
+   */
+  private getFastMemoryUsage(): MemoryUsage {
+    if (!this.smlib) {
+      return { used: 0, heap: 0, limit: 0, handles: 0, crashes: 0 };
+    }
+    const now = performance.now();
+    if (!this.cachedMemoryUsage || now - this.cachedMemoryUsageAt > 1500) {
+      this.cachedMemoryUsage = this.smlib.memoryUsage();
+      this.cachedMemoryUsageAt = now;
+    }
+    return this.cachedMemoryUsage;
   }
 
   public namedShape(shape: ShapeHandle, name: string): ShapeHandle {
@@ -1726,7 +1971,11 @@ export class SMLibKernelAdapter {
     featureId: string,
   ): { shape: ShapeHandle; nameTable: NameTable }[] {
     if (!this.smlib) throw new Error('Kernel is not initialized.');
-    const key = `${filename}\0${dataBase64}`;
+    const key = `${filename}\0${fastImportDataTag(dataBase64)}`;
+    const priorErr = this.failedImportCache.get(key);
+    if (priorErr !== undefined) {
+      throw new Error(priorErr);
+    }
     const cached = this.importCache.get(key);
     if (cached && cached.bodies.length > 0 && cached.bodies.every((b) => isShapeAlive(b.shape))) {
       cached.lastUsed = ++this.importCacheSeq;
@@ -1741,13 +1990,18 @@ export class SMLibKernelAdapter {
       return this.importBodiesFromData(bytes, filename, featureId);
     };
 
-    if (this.scopeDepth === 0) {
-      const bodies = this.withScope(parse);
-      this.importCache.set(key, { bodies, lastUsed: ++this.importCacheSeq });
-      this.evictImportCache();
-      return bodies;
+    try {
+      if (this.scopeDepth === 0) {
+        const bodies = this.withScope(parse);
+        this.importCache.set(key, { bodies, lastUsed: ++this.importCacheSeq });
+        this.evictImportCache();
+        return bodies;
+      }
+      return parse();
+    } catch (err) {
+      this.failedImportCache.set(key, err instanceof Error ? err.message : String(err));
+      throw err;
     }
-    return parse();
   }
 
   private evictImportCache(): void {
@@ -1785,6 +2039,7 @@ export class SMLibKernelAdapter {
       }
     }
     this.importCache.clear();
+    this.failedImportCache.clear();
   }
 
   public importBodiesFromData(
@@ -1793,7 +2048,16 @@ export class SMLibKernelAdapter {
     _featureId: string,
   ): { shape: ShapeHandle; nameTable: NameTable }[] {
     if (!this.smlib) throw new Error('Kernel is not initialized.');
-    const loaded = this.smlib.fromFile(data, filename);
+    const lowerName = filename.toLowerCase();
+    const isStepFile = lowerName.endsWith('.step') || lowerName.endsWith('.stp') || lowerName.endsWith('.p21');
+    const byteLen = typeof data === 'string' ? data.length : data.byteLength;
+    // Large (>12 MB) vendor STEP assemblies can trigger a 21-iteration stitch+heal retry
+    // loop per imperfect body inside `fromStep(..., { heal: true })`, locking WASM for
+    // 5–10+ minutes. Skip slow multi-pass healing on large STEPs; valid bodies load identically.
+    const loaded =
+      isStepFile && byteLen > 12 * 1024 * 1024 && typeof this.smlib.fromStep === 'function'
+        ? this.smlib.fromStep(data, { heal: false })
+        : this.smlib.fromFile(data, filename);
     const items: unknown[] = [];
     if (loaded && typeof loaded === 'object' && Symbol.iterator in loaded) {
       for (const item of loaded as Iterable<unknown>) {
@@ -1803,13 +2067,19 @@ export class SMLibKernelAdapter {
       items.push(loaded);
     }
 
-    const bodies: { shape: ShapeHandle; nameTable: NameTable }[] = [];
+    const validParts: SmlibPart[] = [];
     for (const item of items) {
       if (!item || typeof item !== 'object') continue;
       const candidate = item as { faces?: () => Iterable<Face> };
       if (typeof candidate.faces !== 'function') continue;
-      const part = item as SmlibPart;
-      bodies.push({ shape: asShape(part), nameTable: indexPart(part) });
+      validParts.push(item as SmlibPart);
+    }
+
+    const largeImportAssembly = validParts.length >= 16;
+    const bodies: { shape: ShapeHandle; nameTable: NameTable }[] = [];
+    for (const part of validParts) {
+      const useFastIdx = largeImportAssembly || part.faces().length > 150;
+      bodies.push({ shape: asShape(part), nameTable: indexPart(part, useFastIdx || fastIndexDepth > 0) });
     }
 
     if (bodies.length === 0) {
@@ -6836,12 +7106,13 @@ export class SMLibKernelAdapter {
       rzDeg: number;
       pivot: [number, number, number];
       copy?: boolean;
+      fastIndex?: boolean;
     },
   ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
     if (!this.smlib) throw new Error('Kernel not initialized');
     const source = asPart(part);
     let next = source;
-    const { tx, ty, tz, rxDeg, ryDeg, rzDeg, pivot, copy } = delta;
+    const { tx, ty, tz, rxDeg, ryDeg, rzDeg, pivot, copy, fastIndex } = delta;
     if (Math.abs(rxDeg) > 1e-6) {
       next = next.rotate(new this.smlib.Axis(pivot, [1, 0, 0]), rxDeg);
     }
@@ -6856,7 +7127,19 @@ export class SMLibKernelAdapter {
     } else if (copy && next === source) {
       next = next.translate(0, 0, 0);
     }
-    return { part: next, shape: asShape(next), nameTable: indexPart(next) };
+    const useFastIdx = Boolean(fastIndex) || fastIndexDepth > 0 || next.faces().length > 150;
+    const nameTable = indexPart(next, useFastIdx);
+    if (next !== source) {
+      const srcTess = this.tessCache.get(source);
+      if (srcTess && srcTess.size > 0) {
+        const dstTess = new Map<string, TessellatedSolid>();
+        for (const [key, cachedSolid] of srcTess) {
+          dstTess.set(key, rigidTransformTessellatedSolid(cachedSolid, delta, nameTable));
+        }
+        this.tessCache.set(next, dstTess);
+      }
+    }
+    return { part: next, shape: asShape(next), nameTable };
   }
 
   /**
@@ -11815,6 +12098,7 @@ export class SMLibKernelAdapter {
     part: SmlibPart | ShapeHandle,
     nameTable: NameTable,
     onFaceProgress?: (done: number, total: number) => void,
+    options?: { assemblyBodyCount?: number },
   ): TessellatedSolid {
     if (!this.smlib) throw new Error('Kernel not initialized');
 
@@ -11822,41 +12106,50 @@ export class SMLibKernelAdapter {
     const cachedMap = this.tessCache.get(solidObj);
     const exactCached = cachedMap?.get(bodyId);
     if (exactCached) {
-      return cloneTessellatedSolid(exactCached, this.smlib.memoryUsage());
+      return cloneTessellatedSolid(exactCached, this.getFastMemoryUsage(), undefined, nameTable);
     }
     const anyCached = cachedMap?.values().next().value;
     if (anyCached) {
-      const retagged = cloneTessellatedSolid(anyCached, this.smlib.memoryUsage(), bodyId, nameTable);
+      const retagged = cloneTessellatedSolid(anyCached, this.getFastMemoryUsage(), bodyId, nameTable);
       cachedMap!.set(bodyId, retagged);
       return cloneTessellatedSolid(retagged, retagged.memory);
     }
 
-    const prevBodyCache = this.bodyIncrementalTessCache.get(bodyId);
-    const nextFaceCache = new Map<string, CachedFaceGeom>();
-    const nextEdgePointsCache = new Map<string, Float32Array>();
+    const assemblyFast = (options?.assemblyBodyCount ?? 1) >= 16;
+    let nextFaceCache: Map<string, CachedFaceGeom> | undefined;
+    let nextEdgePointsCache: Map<string, Float32Array> | undefined;
 
     const built = this.withScope(() => {
       const solid = solidObj;
       const faces = solid.faces();
       const heavySolid = faces.length > 60;
       const veryHeavySolid = faces.length > 150;
-      const tolPairs: ReadonlyArray<readonly [number | null, number]> = veryHeavySolid
-        ? [
-            [0.12, 12],
-            [0.35, 18],
-            [1.0, 32],
-          ]
+      const fastCosmetics = heavySolid || assemblyFast;
+      const skipIncrementalCache = assemblyFast || faces.length > 250;
+      const prevBodyCache = skipIncrementalCache ? undefined : this.bodyIncrementalTessCache.get(bodyId);
+      nextFaceCache = skipIncrementalCache ? undefined : new Map<string, CachedFaceGeom>();
+      nextEdgePointsCache = skipIncrementalCache ? undefined : new Map<string, Float32Array>();
+      const userTol = this.tessQuality.overallTol;
+      const userAng = this.tessQuality.overallAngle;
+      const baseTol = veryHeavySolid
+        ? Math.max(userTol ?? 0.12, 0.12)
         : heavySolid
-          ? [
-              [0.06, 9],
-              [0.25, 16],
-              [0.8, 28],
-            ]
-          : [
-              [this.tessQuality.overallTol, this.tessQuality.overallAngle],
-              [Math.max(0.25, (this.tessQuality.overallTol ?? 0.05) * 2), Math.max(14, this.tessQuality.overallAngle * 2)],
-              [0.8, 28],
-            ];
+          ? Math.max(userTol ?? 0.06, 0.06)
+          : assemblyFast
+            ? Math.max(userTol ?? 0.08, 0.08)
+            : userTol;
+      const baseAng = veryHeavySolid
+        ? Math.max(userAng, 12)
+        : heavySolid
+          ? Math.max(userAng, 9)
+          : assemblyFast
+            ? Math.max(userAng, 10)
+            : userAng;
+      const tolPairs: ReadonlyArray<readonly [number | null, number]> = [
+        [baseTol, baseAng],
+        [Math.max(0.35, (baseTol ?? 0.05) * 2), Math.max(18, Math.round(baseAng * 1.6))],
+        [Math.max(1.0, (baseTol ?? 0.1) * 4), Math.max(32, Math.round(baseAng * 2.2))],
+      ];
       const faceGeoms = this.tessellateFacesIncremental(
         solid,
         faces,
@@ -11865,9 +12158,9 @@ export class SMLibKernelAdapter {
         nextFaceCache,
       );
       // B-rep blend recognition (filletFaces) and quadratic face matching are slow/can stall
-      // WASM on large imported STEPs; skip them above 60 faces so imports load cleanly.
-      const rounds = heavySolid ? [] : filletFaces(solid);
-      const skipRichFaceSig = faces.length > 120;
+      // WASM on large imported STEPs; skip them above 60 faces or on large assemblies.
+      const rounds = fastCosmetics ? [] : filletFaces(solid);
+      const skipRichFaceSig = faces.length > 120 || assemblyFast;
       const tessFaces: TessellatedFaceMesh[] = [];
 
       const faceNames = uniqueFaceLabels(faceGeoms.map((_, i) => faces[i]?.name || ''));
@@ -12004,7 +12297,7 @@ export class SMLibKernelAdapter {
           } catch {
             sphere = undefined;
           }
-        } else if (fObj && !fObj.isPlanar && fObj.geomType !== 'cylinder' && fObj.geomType !== 'cone') {
+        } else if (!fastCosmetics && fObj && !fObj.isPlanar && fObj.geomType !== 'cylinder' && fObj.geomType !== 'cone') {
           const detected = detectAnalyticTorusFromFace(fObj, fg.positions);
           if (detected) torus = detected;
         }
@@ -12046,17 +12339,32 @@ export class SMLibKernelAdapter {
         tessFaces[i].pickToken = `session:${bodyId}:${i}`;
       }
 
+      const relaxEdges = veryHeavySolid || assemblyFast;
+      const edgeAngleRad =
+        baseAng >= 20 || relaxEdges
+          ? Math.max(EDGE_ANGLE_RAD, (Math.min(baseAng, 36) * Math.PI) / 180)
+          : EDGE_ANGLE_RAD;
+      const edgeMaxSteps = baseAng >= 30 ? 20 : relaxEdges ? 32 : EDGE_MAX_CURVED_STEPS;
+      const edgeMaxDepth = baseAng >= 30 ? 3 : relaxEdges ? 4 : 5;
+
       return {
         bodyId,
         faces: tessFaces,
-        edges: tessellateEdges(solid, rounds, heavySolid, prevBodyCache?.edgePoints, nextEdgePointsCache),
-        volume: heavySolid ? computeMeshVolume(tessFaces) : solid.volume,
-        memory: this.smlib!.memoryUsage(),
+        edges: tessellateEdges(
+          solid,
+          rounds,
+          fastCosmetics,
+          prevBodyCache?.edgePoints,
+          nextEdgePointsCache,
+          { angleRad: edgeAngleRad, maxSteps: edgeMaxSteps, maxDepth: edgeMaxDepth, skipNurbsPlanarCheck: fastCosmetics },
+        ),
+        volume: fastCosmetics ? computeMeshVolume(tessFaces) : solid.volume,
+        memory: this.getFastMemoryUsage(),
         nameTable,
       };
     });
 
-    if (nextFaceCache.size > 0 || nextEdgePointsCache.size > 0) {
+    if (nextFaceCache && nextEdgePointsCache && (nextFaceCache.size > 0 || nextEdgePointsCache.size > 0)) {
       if (this.bodyIncrementalTessCache.size >= 16 && !this.bodyIncrementalTessCache.has(bodyId)) {
         const oldest = this.bodyIncrementalTessCache.keys().next().value;
         if (oldest) this.bodyIncrementalTessCache.delete(oldest);
@@ -12257,6 +12565,8 @@ export class SMLibKernelAdapter {
     const edgeMaxSteps = heavyDrag ? 40 : this.tessQuality.crispDragEdges ? 64 : 48;
     try {
       let ei = 0;
+      const planarCache = new Map<number, boolean>();
+      const normalCache = new Map<number, { x: number; y: number; z: number }>();
       for (const edge of solid.edges()) {
         let isSeam = false;
         try {
@@ -12269,7 +12579,7 @@ export class SMLibKernelAdapter {
         } catch {
           adjFaces = [];
         }
-        if (splitsCoplanarFromFaces(adjFaces, { skipNurbsPlanarCheck: true })) continue;
+        if (splitsCoplanarFromFaces(adjFaces, { skipNurbsPlanarCheck: true, planarCache, normalCache })) continue;
         let pts: Float32Array | undefined;
         if (prevEdgePoints && prevEdgePoints.size > 0) {
           const efp = edgeCurveFingerprint(edge);
@@ -12359,7 +12669,7 @@ export class SMLibKernelAdapter {
       faces: tessFaces,
       edges,
       volume: 0,
-      memory: this.smlib!.memoryUsage(),
+      memory: this.getFastMemoryUsage(),
       nameTable: createEmptyNameTable(),
     };
   }
@@ -12567,8 +12877,14 @@ function tessellateEdges(
   skipSmoothProbe = false,
   prevEdgePoints?: Map<string, Float32Array>,
   nextEdgePoints?: Map<string, Float32Array>,
+  edgeOpts?: { angleRad?: number; maxSteps?: number; maxDepth?: number; skipNurbsPlanarCheck?: boolean },
 ): TessellatedEdgeWire[] {
   const planarCache = new Map<number, boolean>();
+  const normalCache = new Map<number, { x: number; y: number; z: number }>();
+  const angleRad = edgeOpts?.angleRad ?? EDGE_ANGLE_RAD;
+  const maxSteps = edgeOpts?.maxSteps ?? EDGE_MAX_CURVED_STEPS;
+  const maxDepth = edgeOpts?.maxDepth ?? 5;
+  const skipNurbsPlanarCheck = Boolean(edgeOpts?.skipNurbsPlanarCheck);
   return clickableEdges(part).map(({ edge, edgeName }) => {
     let isSeam = false;
     let isSmooth = false;
@@ -12592,11 +12908,11 @@ function tessellateEdges(
       isSmooth &&
       adjFaces.some((face) => face.geomType !== 'plane' && rounds.some((round) => round.equals(face)));
     const boundsCurve = adjFaces.some((face) => face.geomType !== 'plane');
-    const splitsCoplanar = splitsCoplanarFromFaces(adjFaces, { planarCache });
+    const splitsCoplanar = splitsCoplanarFromFaces(adjFaces, { planarCache, normalCache, skipNurbsPlanarCheck });
     const efp = (prevEdgePoints || nextEdgePoints) ? edgeCurveFingerprint(edge) : null;
     let points = efp && prevEdgePoints ? prevEdgePoints.get(efp) : undefined;
     if (!points) {
-      points = sampleEdge(edge);
+      points = sampleEdge(edge, angleRad, maxSteps, maxDepth);
     }
     if (efp && nextEdgePoints) {
       nextEdgePoints.set(efp, points);
@@ -13765,53 +14081,88 @@ function isFacePlanarFast(
   return planar;
 }
 
+function cachedFaceNormal(
+  face: Face,
+  normalCache?: Map<number, { x: number; y: number; z: number }>,
+): { x: number; y: number; z: number } {
+  const fid = (face as unknown as { _h?: { id?: number } })._h?.id;
+  if (typeof fid === 'number' && normalCache?.has(fid)) {
+    return normalCache.get(fid)!;
+  }
+  const n = face.normalAt();
+  if (typeof fid === 'number' && normalCache) {
+    normalCache.set(fid, n);
+  }
+  return n;
+}
+
 function splitsCoplanarFromFaces(
   adjFaces: Face[],
-  options?: { skipNurbsPlanarCheck?: boolean; planarCache?: Map<number, boolean> },
+  options?: {
+    skipNurbsPlanarCheck?: boolean;
+    planarCache?: Map<number, boolean>;
+    normalCache?: Map<number, { x: number; y: number; z: number }>;
+  },
 ): boolean {
   try {
     if (adjFaces.length >= 2 && adjFaces.every((face) => face.geomType === 'cylinder')) {
       const ax0 = adjFaces[0].axis;
       const r0 = adjFaces[0].radius;
-      const p0 = adjFaces[0].interiorPoint();
-      const n0 = adjFaces[0].normalAt(p0);
-      const radialSign = (pt: { x: number; y: number; z: number }, n: { x: number; y: number; z: number }, ax: typeof ax0) => {
-        const dx = pt.x - ax.origin.x;
-        const dy = pt.y - ax.origin.y;
-        const dz = pt.z - ax.origin.z;
-        const proj = dx * ax.direction.x + dy * ax.direction.y + dz * ax.direction.z;
-        return (dx - proj * ax.direction.x) * n.x + (dy - proj * ax.direction.y) * n.y + (dz - proj * ax.direction.z) * n.z >= 0 ? 1 : -1;
-      };
-      const sign0 = radialSign(p0, n0, ax0);
-      let sameCyl = r0 > 1e-6;
-      for (const face of adjFaces.slice(1)) {
-        if (!sameCyl) break;
-        const ax = face.axis;
-        if (Math.abs(face.radius - r0) > 1e-3) { sameCyl = false; break; }
-        const dot = Math.abs(ax0.direction.x * ax.direction.x + ax0.direction.y * ax.direction.y + ax0.direction.z * ax.direction.z);
-        if (dot < 0.999) { sameCyl = false; break; }
-        const wx = ax.origin.x - ax0.origin.x;
-        const wy = ax.origin.y - ax0.origin.y;
-        const wz = ax.origin.z - ax0.origin.z;
-        const cx = wy * ax0.direction.z - wz * ax0.direction.y;
-        const cy = wz * ax0.direction.x - wx * ax0.direction.z;
-        const cz = wx * ax0.direction.y - wy * ax0.direction.x;
-        if (Math.hypot(cx, cy, cz) > 0.05) { sameCyl = false; break; }
-        const p = face.interiorPoint();
-        if (radialSign(p, face.normalAt(p), ax) !== sign0) { sameCyl = false; break; }
+      if (r0 > 1e-6) {
+        let sameAxis = true;
+        for (let i = 1; i < adjFaces.length; i += 1) {
+          const face = adjFaces[i]!;
+          if (Math.abs(face.radius - r0) > 1e-3) { sameAxis = false; break; }
+          const ax = face.axis;
+          const dot = Math.abs(ax0.direction.x * ax.direction.x + ax0.direction.y * ax.direction.y + ax0.direction.z * ax.direction.z);
+          if (dot < 0.999) { sameAxis = false; break; }
+          const wx = ax.origin.x - ax0.origin.x;
+          const wy = ax.origin.y - ax0.origin.y;
+          const wz = ax.origin.z - ax0.origin.z;
+          const cx = wy * ax0.direction.z - wz * ax0.direction.y;
+          const cy = wz * ax0.direction.x - wx * ax0.direction.z;
+          const cz = wx * ax0.direction.y - wy * ax0.direction.x;
+          if (Math.hypot(cx, cy, cz) > 0.05) { sameAxis = false; break; }
+        }
+        if (sameAxis) {
+          const radialSign = (pt: { x: number; y: number; z: number }, n: { x: number; y: number; z: number }, ax: typeof ax0) => {
+            const dx = pt.x - ax.origin.x;
+            const dy = pt.y - ax.origin.y;
+            const dz = pt.z - ax.origin.z;
+            const proj = dx * ax.direction.x + dy * ax.direction.y + dz * ax.direction.z;
+            return (dx - proj * ax.direction.x) * n.x + (dy - proj * ax.direction.y) * n.y + (dz - proj * ax.direction.z) * n.z >= 0 ? 1 : -1;
+          };
+          const p0 = adjFaces[0].interiorPoint();
+          const sign0 = radialSign(p0, adjFaces[0].normalAt(p0), ax0);
+          let sameSign = true;
+          for (let i = 1; i < adjFaces.length; i += 1) {
+            const face = adjFaces[i]!;
+            const p = face.interiorPoint();
+            if (radialSign(p, face.normalAt(p), face.axis) !== sign0) { sameSign = false; break; }
+          }
+          if (sameSign) return true;
+        }
       }
-      if (sameCyl) return true;
     }
 
     const faces = adjFaces.filter((face) => isFacePlanarFast(face, options));
     if (faces.length < 2) return false;
-    const normal = faces[0].normalAt();
-    let origin: { x: number; y: number; z: number } | null = null;
-    for (const face of faces.slice(1)) {
-      const on = face.normalAt();
+    const normal = cachedFaceNormal(faces[0], options?.normalCache);
+    let allAnalyticPlanes = faces[0].geomType === 'plane';
+    for (let i = 1; i < faces.length; i += 1) {
+      const face = faces[i]!;
+      if (face.geomType !== 'plane') allAnalyticPlanes = false;
+      const on = cachedFaceNormal(face, options?.normalCache);
       if (normal.x * on.x + normal.y * on.y + normal.z * on.z < 0.999) return false;
+    }
+    // Two analytic planar faces sharing an edge with the same unit normal are mathematically
+    // guaranteed to lie on the exact same plane — skip expensive `face.interiorPoint()` checks.
+    if (allAnalyticPlanes) return true;
+
+    let origin: { x: number; y: number; z: number } | null = null;
+    for (let i = 1; i < faces.length; i += 1) {
       if (!origin) origin = facePoint(faces[0]);
-      const point = facePoint(face);
+      const point = facePoint(faces[i]!);
       const gap = (point.x - origin.x) * normal.x + (point.y - origin.y) * normal.y + (point.z - origin.z) * normal.z;
       if (Math.abs(gap) > 0.05) return false;
     }

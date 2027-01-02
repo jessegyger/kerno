@@ -690,6 +690,7 @@ export const PRINT_AI_FUSION_JA: Record<keyof typeof PRINT_AI_FUSION_EN, string>
   'paf.assets.saveAsNewTitle': '編集済み SVG を左リストの独立した新規アセットとして保存',
   'paf.assets.saveAsNew': '新規として保存',
   'paf.assets.openAsDesign': 'デザインとして開く',
+  'paf.assets.openInNewDesign': '新しいデザインで開く',
   'paf.assets.addToWorkspace': 'ワークスペースに追加',
   'paf.assets.placeOnFacePlane': '面 / 平面に配置',
   'paf.assets.linesCount': '{count} 線分',

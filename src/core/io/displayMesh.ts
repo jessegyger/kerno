@@ -98,7 +98,7 @@ export function decodeDisplayMesh(bytes: Uint8Array, expectedHash: string): Tess
       const bodyId = reader.str();
       const volume = reader.f64();
       const faceCount = reader.u32();
-      if (faceCount > 100_000) return null;
+      if (faceCount > 250_000) return null;
       const faces: TessellatedSolid['faces'] = [];
       for (let f = 0; f < faceCount; f += 1) {
         const faceName = reader.str();

@@ -690,6 +690,7 @@ export const PRINT_AI_FUSION_TR: Record<keyof typeof PRINT_AI_FUSION_EN, string>
   'paf.assets.saveAsNewTitle': 'Bu düzenlenmiş SVG’yi sol listede yepyeni bağımsız bir varlık olarak kaydet',
   'paf.assets.saveAsNew': 'Yeni Olarak Kaydet',
   'paf.assets.openAsDesign': 'Tasarım Olarak Aç',
+  'paf.assets.openInNewDesign': 'Yeni Tasarımda Aç',
   'paf.assets.addToWorkspace': 'Çalışma Alanına Ekle',
   'paf.assets.placeOnFacePlane': 'Yüzeye / Düzleme Yerleştir',
   'paf.assets.linesCount': '{count} çizgi',

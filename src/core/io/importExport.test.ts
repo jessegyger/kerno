@@ -311,4 +311,37 @@ describe('Multi-format export & solid.import', () => {
     const missing = buildDocumentShapes(doc, adapter, ['nonexistent-body']);
     expect(missing.length).toBe(0);
   });
+
+  it('reuses pre-warmed importBodiesFromBase64 handles during regenerateDocument without double-parsing', async () => {
+    const { vi } = await import('vitest');
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    const box = adapter.extrudeProfiles(
+      { origin: [0, 0, 0], x: [1, 0, 0], normal: [0, 0, 1] },
+      [{ uv: [[0, 0], [10, 0], [10, 10], [0, 10]], holes: [] }],
+      { start: 0, end: 10, both: false },
+    );
+    const stepText = adapter.exportShapesToFile([box], 'prewarm.step', { unit: 'mm' }) as string;
+    const b64 = Buffer.from(stepText).toString('base64');
+
+    const parseSpy = vi.spyOn(adapter, 'importBodiesFromData');
+    // Simulate worker.ts pre-warm outside regenerateDocument (scopeDepth === 0)
+    const pre = adapter.importBodiesFromBase64(b64, 'prewarm.step', 'feat_pre');
+    expect(pre.length).toBe(1);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    expect(adapter.hasCachedImport(b64, 'prewarm.step')).toBe(true);
+
+    // Subsequent regenerateDocument must reuse cached handles without parsing STEP again
+    let doc = createNewDocument('PrewarmCacheTest');
+    doc = globalCommandRegistry.execute(doc, {
+      type: 'solid.import',
+      version: 1,
+      params: { filename: 'prewarm.step', dataBase64: b64 },
+    });
+    const res = regenerateDocument(doc, adapter);
+    expect(res.solids).toHaveLength(1);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    parseSpy.mockRestore();
+  });
 });

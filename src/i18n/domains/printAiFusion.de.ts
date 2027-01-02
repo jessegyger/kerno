@@ -690,6 +690,7 @@ export const PRINT_AI_FUSION_DE: Record<keyof typeof PRINT_AI_FUSION_EN, string>
   'paf.assets.saveAsNewTitle': 'Diese bearbeitete SVG als eigenständiges neues Asset in der linken Liste speichern',
   'paf.assets.saveAsNew': 'Als neu speichern',
   'paf.assets.openAsDesign': 'Als Konstruktion öffnen',
+  'paf.assets.openInNewDesign': 'In neuer Konstruktion öffnen',
   'paf.assets.addToWorkspace': 'In Arbeitsbereich einfügen',
   'paf.assets.placeOnFacePlane': 'Auf Fläche / Ebene platzieren',
   'paf.assets.linesCount': '{count} Linien',

@@ -690,6 +690,7 @@ export const PRINT_AI_FUSION_NL: Record<keyof typeof PRINT_AI_FUSION_EN, string>
   'paf.assets.saveAsNewTitle': 'Sla deze bewerkte SVG op als een gloednieuwe zelfstandige asset in de linkerlijst',
   'paf.assets.saveAsNew': 'Opslaan als nieuw',
   'paf.assets.openAsDesign': 'Openen als ontwerp',
+  'paf.assets.openInNewDesign': 'Openen in nieuw ontwerp',
   'paf.assets.addToWorkspace': 'Toevoegen aan werkruimte',
   'paf.assets.placeOnFacePlane': 'Op vlak plaatsen',
   'paf.assets.linesCount': '{count} lijnen',

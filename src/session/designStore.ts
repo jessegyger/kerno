@@ -263,12 +263,12 @@ export const useDesignStore = create<DesignState>((set, get) => ({
       ? persistedTabs
       : [...persistedTabs, opened.id];
 
-    const [draftJson, json, historyJson] = await Promise.all([
+    const [draftJson, historyJson] = await Promise.all([
       readDesignDraft(opened.id).catch(() => null),
-      readDesignJson(opened.id).catch(() => null),
       readDesignHistory(opened.id).catch(() => null),
     ]);
     const parsedDraft = draftJson ? safeParse(draftJson) : null;
+    const json = parsedDraft ? null : await readDesignJson(opened.id).catch(() => null);
     const parsedSaved = json ? safeParse(json) : null;
     const parsed = parsedDraft ?? parsedSaved;
     const doc = parsed ?? createNewDocument(opened.name);
@@ -471,12 +471,12 @@ export const useDesignStore = create<DesignState>((set, get) => ({
         cachedSolids = cachedSession.solids;
         cachedHash = cachedSession.displayRecipeHash;
       } else {
-        const [draftJson, json, historyJson] = await Promise.all([
+        const [draftJson, historyJson] = await Promise.all([
           opts?.preserveFile ? Promise.resolve(null) : readDesignDraft(id).catch(() => null),
-          readDesignJson(id),
           readDesignHistory(id).catch(() => null),
         ]);
         const parsedDraft = draftJson ? safeParse(draftJson) : null;
+        const json = parsedDraft ? null : await readDesignJson(id);
         const parsedSaved = json ? safeParse(json) : null;
         doc = parsedDraft ?? parsedSaved;
         if (parsedDraft) {
