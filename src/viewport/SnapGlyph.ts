@@ -10,6 +10,7 @@ import { worldUnitsPerPixel } from './planes';
 export class SnapGlyph {
   readonly group = new THREE.Group();
   private readonly marks = new Map<SnapKind, THREE.Group>();
+  private readonly boxedCrossMark: THREE.Group;
   private readonly materials: LineMaterial[] = [];
 
   constructor() {
@@ -21,7 +22,9 @@ export class SnapGlyph {
     this.marks.set('perpendicular', this.perpendicular());
     this.marks.set('parallel', this.parallel());
     this.marks.set('tangent', this.tangent());
+    this.boxedCrossMark = this.boxedCross();
     for (const mark of this.marks.values()) this.group.add(mark);
+    this.group.add(this.boxedCrossMark);
     this.group.visible = false;
     this.group.renderOrder = 70;
     this.applyTheme();
@@ -40,6 +43,7 @@ export class SnapGlyph {
     viewHeight: number,
     perpRotation = 0,
     color = sketchSnapColor(),
+    boxedCross = false,
   ) {
     if (kind === 'free' || kind === 'ortho') {
       this.group.visible = false;
@@ -59,8 +63,10 @@ export class SnapGlyph {
       const mat = (obj as Line2).material;
       if (mat instanceof LineMaterial) mat.resolution.copy(resolution);
     });
+    const showBoxed = kind === 'infer' && boxedCross;
     const visual = kind === 'infer' ? 'onCurve' : kind;
-    for (const [name, mark] of this.marks) mark.visible = name === visual;
+    for (const [name, mark] of this.marks) mark.visible = !showBoxed && name === visual;
+    this.boxedCrossMark.visible = showBoxed;
   }
 
   hide() {
@@ -115,6 +121,15 @@ export class SnapGlyph {
     // Same footprint as the endpoint square (side length 0.9).
     g.add(this.line([-0.32, -0.32, 0, 0.32, 0.32, 0]));
     g.add(this.line([-0.32, 0.32, 0, 0.32, -0.32, 0]));
+    return g;
+  }
+
+  /** Hard-locked guide intersection: an X inside a crisp square. */
+  private boxedCross() {
+    const g = new THREE.Group();
+    g.add(this.line([-0.46, -0.46, 0, 0.46, -0.46, 0, 0.46, 0.46, 0, -0.46, 0.46, 0, -0.46, -0.46, 0]));
+    g.add(this.line([-0.28, -0.28, 0, 0.28, 0.28, 0]));
+    g.add(this.line([-0.28, 0.28, 0, 0.28, -0.28, 0]));
     return g;
   }
 

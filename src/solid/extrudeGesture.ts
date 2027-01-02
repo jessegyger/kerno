@@ -231,6 +231,21 @@ function clickExtrude(event: ToolPointer, host: ToolGestureHost) {
     }
     return;
   }
+  // Plain-clicking an already-selected face repositions the 3D arrow handle right to the
+  // new click point when 1 face is selected, or on any same-normal selected face once
+  // dragging has started (without resetting distance, operation, or face refs).
+  if (!modifying && !chosen && faceHit && hasFace) {
+    const picked = faceFromHit(faceHit);
+    const current = tool.faces.length > 0 ? tool.faces : tool.face ? [tool.face] : [];
+    if (
+      picked &&
+      (current.length === 1 || started) &&
+      current.some((item) => samePickedFace(item, picked))
+    ) {
+      useExtrudeStore.getState().repositionFaceOrigin(picked.origin, picked);
+      return;
+    }
+  }
   // Before extruding (distance at zero), a plain click on another coplanar face on the exact
   // same plane and normal adds/toggles it. Clicking a face on a different plane (such as a
   // back wall for a cut distance) snaps distance immediately; hold Shift/Ctrl/Cmd+click to

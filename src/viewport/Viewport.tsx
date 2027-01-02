@@ -3639,6 +3639,10 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
         } else {
           const marker = snapMarker(sketchNow);
           if (marker) {
+            const lockedGuideCross =
+              marker.kind === 'infer' &&
+              (sketchNow.guides.length >= 2 ||
+                (sketchNow.guides.length >= 1 && Boolean(sketchNow.snapInferredAngle)));
             glyphRef.current.show(
               marker.kind,
               marker.point,
@@ -3647,6 +3651,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
               container.clientHeight,
               perpRotationNow(sketchNow, camera),
               snapMarkColor(marker),
+              lockedGuideCross,
             );
           } else {
             glyphRef.current.hide();

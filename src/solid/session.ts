@@ -201,6 +201,8 @@ interface ExtrudeSession {
   setLayerSnap: (on: boolean) => void;
   nudgeOperation: (signed: number, cutsMaterial?: boolean) => void;
   setFace: (face: PickedFace | null) => void;
+  /** Reposition the 3D arrow handle on a selected face without clearing distance or ref. */
+  repositionFaceOrigin: (origin: [number, number, number], targetFace?: PickedFace) => void;
   /** Shift-click adds a face, or takes it away when it is already in the pull. */
   toggleFace: (face: PickedFace) => void;
   flip: () => void;
@@ -553,6 +555,53 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
     const next = face ? [copyFace(face)] : [];
     const { faceBinding, sketchFreeToMove, bindingAtTip } = resolveFaceBindingState(doc, next);
     set({ face: next[0] ?? null, faces: next, toFace: null, faceBinding, sketchFreeToMove, bindingAtTip, editHeldUnchanged: false, error: null });
+  },
+  repositionFaceOrigin: (origin, targetFace) => {
+    const prev = get();
+    const current = sessionFaces(prev);
+    if (current.length === 0) return;
+    const projectToBasePlane = (base: PickedFace, pt: [number, number, number]): [number, number, number] => {
+      const n = base.normal;
+      const nLen = Math.hypot(n[0], n[1], n[2]);
+      if (nLen < 1e-9) return [pt[0], pt[1], pt[2]];
+      const nx = n[0] / nLen;
+      const ny = n[1] / nLen;
+      const nz = n[2] / nLen;
+      // Project onto the original (pre-extrude) face plane so clicking an already-extruded
+      // preview cap never double-adds `distance` to the 3D arrow height.
+      const along =
+        (pt[0] - base.origin[0]) * nx +
+        (pt[1] - base.origin[1]) * ny +
+        (pt[2] - base.origin[2]) * nz;
+      return [pt[0] - nx * along, pt[1] - ny * along, pt[2] - nz * along];
+    };
+    if (current.length === 1) {
+      const base = current[0]!;
+      const updated: PickedFace = {
+        ...copyFace(base),
+        origin: projectToBasePlane(base, origin),
+      };
+      set({ face: updated, faces: [updated] });
+      return;
+    }
+    const idx = targetFace ? current.findIndex((item) => samePickedFace(item, targetFace)) : 0;
+    if (idx < 0) return;
+    const primary = current[0]!;
+    const hit = current[idx]!;
+    // Keep drag sign consistent on opposite-normal multi-face pulls (only move arrow onto same-normal faces).
+    const dot =
+      primary.normal[0] * hit.normal[0] +
+      primary.normal[1] * hit.normal[1] +
+      primary.normal[2] * hit.normal[2];
+    if (dot < 0.99) return;
+    const updatedHit: PickedFace = {
+      ...copyFace(hit),
+      origin: projectToBasePlane(hit, origin),
+    };
+    const next = current.map((item) => copyFace(item));
+    next.splice(idx, 1);
+    next.unshift(updatedHit);
+    set({ face: next[0]!, faces: next });
   },
   toggleFace: (face) => {
     const prev = get();

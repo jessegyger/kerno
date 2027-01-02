@@ -909,7 +909,7 @@ export function PluginHudBody({
                   aria-label={inp.label}
                   onChange={(e) => setValue(inp.id, Number(e.target.value))}
                   style={{
-                    ...(isVertical ? { flex: 1 } : { width: 110, maxWidth: 130 }),
+                    ...(isVertical ? { flex: '1 1 0%', width: 0, minWidth: 40 } : { width: 110, maxWidth: 130 }),
                     accentColor: hudAccent(hudCategory),
                     cursor: 'pointer',
                   }}

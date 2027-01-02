@@ -60,6 +60,7 @@ function sectionColor(section: string, toolId?: string): string {
     return cssVar('palette-analysis');
   }
   if (section === 'Tools') return cssVar('palette-analysis');
+  if (section === 'Plugins') return cssVar('palette-plugins');
   if (section === 'Construction') return cssVar('palette-construction');
   if (section === 'Primitives') return cssVar('palette-primitives');
   if (section === 'Solid') return cssVar('palette-solid');
@@ -155,6 +156,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
       rawSection: tool.section,
       family: toolFamily(tool) as ToolFamily | null,
       pluginId: tool.pluginId,
+      customColor: tool.customColor,
       icon: tool.icon,
       shortcut: effectiveToolShortcut(tool, keybindings),
       keys: [
@@ -171,6 +173,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
       rawSection: action.section,
       family: null as ToolFamily | null,
       pluginId: undefined as string | undefined,
+      customColor: undefined as string | undefined,
       icon: action.icon ?? null,
       shortcut: '',
       keys: [
@@ -276,7 +279,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
           }}
         >
           {matches.map((tool, idx) => {
-            const color = sectionColor(tool.section, tool.id);
+            const color = tool.customColor ?? sectionColor(tool.rawSection, tool.id);
             const isActive = idx === clampedIndex;
             return (
               <button

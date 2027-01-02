@@ -472,7 +472,10 @@ export function ToolHudShell({
     panelMaximized,
     surfaceId,
     zIndex,
-    activeSpec,
+    activeSpec.anchorX,
+    activeSpec.anchorY,
+    activeSpec.offsetX,
+    activeSpec.offsetY,
   ]);
 
   // A resized panel pins from its stored size, so restoring from minimize/maximize does

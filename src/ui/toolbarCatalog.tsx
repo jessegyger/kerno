@@ -50,6 +50,7 @@ const ANALYSIS_TOOL_IDS = new Set([
 
 export function toolColorFor(toolId: string, section: string): string {
   if (ANALYSIS_TOOL_IDS.has(toolId)) return cssVar('palette-analysis');
+  if (section === 'Plugins') return cssVar('palette-plugins');
   if (section === 'Construction') return cssVar('palette-construction');
   if (section === 'Primitives') return cssVar('palette-primitives');
   if (section === 'Solid') return cssVar('palette-solid');
