@@ -1146,7 +1146,7 @@ function arcCenterBeside(uv: Uv, kind: SnapKind, arcs: ArcSeg[]): Uv | undefined
   }
 }
 
-/** Dashed extensions from armed references, only while the cursor stays near one. */
+/** Dashed extensions from armed references, only while the snapped cursor actually lies on one. */
 export function buildInferenceGuides(
   tracked: TrackRef[],
   from: Uv | null,
@@ -1154,7 +1154,9 @@ export function buildInferenceGuides(
   worldPerPixel: number,
 ): [Uv, Uv][] {
   if (!cursor || tracked.length === 0) return [];
-  const snapTol = Math.max(worldPerPixel * (INFER_PX * 2.2), 1e-3);
+  // Strict on-guide tolerance (~2 px): only draw a green dashed guide when the snapped
+  // point genuinely lies on it (never a wide 15 px proximity halo that looks snapped when it isn't).
+  const snapTol = Math.max(worldPerPixel * 2.05, 1e-2);
   const guides: [Uv, Uv][] = [];
   for (const ref of tracked) {
     // The stroke can start on an armed circle center. The guide still leaves that center.
