@@ -10,6 +10,8 @@
  * Use Left/Right arrow keys or the Search box to inspect any tool instantaneously.
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { createRoot } from 'react-dom/client';
 import {
   ArrowLeft,
   Camera,
@@ -53,6 +55,7 @@ import type { CircleMode } from '../sketch/circle';
 import { useSketchPatternPathStore } from '../sketch/patternPathSession';
 import { useSketchStore } from '../sketch/store';
 import { useTextSession } from '../sketch/textSession';
+import { useCalibrateStore } from '../solid/calibrateSession';
 import { useChamferStore } from '../solid/chamferSession';
 import { useFilletStore } from '../solid/filletSession';
 import { useHoleStore } from '../solid/holeSession';
@@ -63,6 +66,7 @@ import { useThreadStore } from '../solid/threadSession';
 import { AppearanceHud } from './AppearanceHud';
 import { useAppearanceStore } from './appearanceSession';
 import { AssetPlaceHud } from './AssetPlaceHud';
+import { CalibrateHud } from './CalibrateHud';
 import { ChamferHud } from './ChamferHud';
 import { ConstructionPlaneHud } from './ConstructionPlaneHud';
 import { ExtrudeHud } from './ExtrudeHud';
@@ -129,6 +133,13 @@ interface HudMutation {
   pickMode: PluginPickMode;
 }
 
+interface NativeMutation {
+  id: string;
+  label: string;
+  subtitle: string;
+  apply: () => void;
+}
+
 interface NativeToolSpec {
   id: string;
   name: string;
@@ -136,7 +147,7 @@ interface NativeToolSpec {
   hudCategory: HudCategory;
   description: string;
   widthPx: number;
-  activate: (filled: boolean) => void;
+  mutations: NativeMutation[];
   deactivate: () => void;
   render: () => React.ReactNode;
 }
@@ -260,20 +271,77 @@ const NATIVE_TOOLS: NativeToolSpec[] = [
     hudCategory: 'solid',
     description: 'Native Push / Pull / Extrude solid HUD.',
     widthPx: 256,
-    activate: (filled) => {
-      useExtrudeStore.setState({
-        active: true,
-        editingId: null,
-        pullMode: 'extrude',
-        distance: '20',
-        operation: 'new',
-        face: filled
-          ? ({ body: 'body_demo_1', faceName: 'F1', origin: [0, 0, 20], normal: [0, 0, 1] } as never)
-          : null,
-        faces: [],
-        error: null,
-      });
-    },
+    mutations: [
+      {
+        id: 'empty',
+        label: '1. Empty',
+        subtitle: 'Select profile or face',
+        apply: () =>
+          useExtrudeStore.setState({
+            active: true,
+            editingId: null,
+            pullMode: 'extrude',
+            span: 'one',
+            distance: '20',
+            operation: 'new',
+            face: null,
+            faces: [],
+            error: null,
+          }),
+      },
+      {
+        id: 'filled',
+        label: '2. Filled (1-Side)',
+        subtitle: 'Face picked · New Body',
+        apply: () =>
+          useExtrudeStore.setState({
+            active: true,
+            editingId: null,
+            pullMode: 'extrude',
+            span: 'one',
+            distance: '20',
+            operation: 'new',
+            face: { body: 'body_demo_1', faceName: 'F1', origin: [0, 0, 20], normal: [0, 0, 1] } as never,
+            faces: [],
+            error: null,
+          }),
+      },
+      {
+        id: 'two-sides',
+        label: '3. Two Sides',
+        subtitle: 'Two-sided extrude distances',
+        apply: () =>
+          useExtrudeStore.setState({
+            active: true,
+            editingId: null,
+            pullMode: 'extrude',
+            span: 'two',
+            distance: '20',
+            distance2: '10',
+            operation: 'join',
+            face: { body: 'body_demo_1', faceName: 'F1', origin: [0, 0, 20], normal: [0, 0, 1] } as never,
+            faces: [],
+            error: null,
+          }),
+      },
+      {
+        id: 'push-pull',
+        label: '4. Push / Pull',
+        subtitle: 'Direct face offset mode',
+        apply: () =>
+          useExtrudeStore.setState({
+            active: true,
+            editingId: null,
+            pullMode: 'push-pull',
+            span: 'one',
+            distance: '5',
+            operation: 'join',
+            face: { body: 'body_demo_1', faceName: 'F1', origin: [0, 0, 20], normal: [0, 0, 1] } as never,
+            faces: [],
+            error: null,
+          }),
+      },
+    ],
     deactivate: () => useExtrudeStore.setState({ active: false }),
     render: () => <ExtrudeHud />,
   },
@@ -282,16 +350,62 @@ const NATIVE_TOOLS: NativeToolSpec[] = [
     name: 'Fillet',
     category: 'Solid',
     hudCategory: 'solid',
-    description: 'Native edge Fillet HUD (Constant / Variable / Full Round).',
+    description: 'Native edge Fillet HUD (Constant / 2 Distance / Chord / Variable).',
     widthPx: 256,
-    activate: (filled) => {
-      useFilletStore.setState({
-        active: true,
-        edges: filled ? ([{ body: 'body_demo_1', edgeName: 'E1' }] as never) : [],
-        radius: '2',
-        error: null,
-      });
-    },
+    mutations: [
+      {
+        id: 'empty',
+        label: '1. Empty',
+        subtitle: 'Select edges or corners',
+        apply: () =>
+          useFilletStore.setState({
+            active: true,
+            edges: [],
+            filletType: 'constant',
+            radius: '2',
+            error: null,
+          }),
+      },
+      {
+        id: 'filled',
+        label: '2. Filled (Constant)',
+        subtitle: '1 edge picked · R 2 mm',
+        apply: () =>
+          useFilletStore.setState({
+            active: true,
+            edges: [{ body: 'body_demo_1', edgeName: 'E1' }] as never,
+            filletType: 'constant',
+            radius: '2',
+            error: null,
+          }),
+      },
+      {
+        id: 'chord',
+        label: '3. Chord',
+        subtitle: 'Constant chord width fillet',
+        apply: () =>
+          useFilletStore.setState({
+            active: true,
+            edges: [{ body: 'body_demo_1', edgeName: 'E1' }] as never,
+            filletType: 'chordLength',
+            radius: '2',
+            error: null,
+          }),
+      },
+      {
+        id: 'variable',
+        label: '4. Variable',
+        subtitle: 'Variable radius along edge',
+        apply: () =>
+          useFilletStore.setState({
+            active: true,
+            edges: [{ body: 'body_demo_1', edgeName: 'E1' }] as never,
+            filletType: 'variable',
+            radius: '2',
+            error: null,
+          }),
+      },
+    ],
     deactivate: () => useFilletStore.setState({ active: false }),
     render: () => <FilletHud />,
   },
@@ -302,17 +416,53 @@ const NATIVE_TOOLS: NativeToolSpec[] = [
     hudCategory: 'solid',
     description: 'Native edge Chamfer HUD (Equal / Two Distances / Distance & Angle).',
     widthPx: 256,
-    activate: (filled) => {
-      useChamferStore.setState({
-        active: true,
-        edges: filled ? ([{ body: 'body_demo_1', edgeName: 'E1' }] as never) : [],
-        vertices: [],
-        mode: 'equal',
-        distance1: '2',
-        distance2: '2',
-        error: null,
-      });
-    },
+    mutations: [
+      {
+        id: 'empty',
+        label: '1. Empty',
+        subtitle: 'Select edges or corners',
+        apply: () =>
+          useChamferStore.setState({
+            active: true,
+            edges: [],
+            vertices: [],
+            mode: 'equal',
+            distance1: '2',
+            distance2: '2',
+            error: null,
+          }),
+      },
+      {
+        id: 'filled',
+        label: '2. Filled (Equal)',
+        subtitle: '1 edge picked · 2 mm',
+        apply: () =>
+          useChamferStore.setState({
+            active: true,
+            edges: [{ body: 'body_demo_1', edgeName: 'E1' }] as never,
+            vertices: [],
+            mode: 'equal',
+            distance1: '2',
+            distance2: '2',
+            error: null,
+          }),
+      },
+      {
+        id: 'two-dist',
+        label: '3. Two Distances',
+        subtitle: 'Asymmetric chamfer (3 × 1.5 mm)',
+        apply: () =>
+          useChamferStore.setState({
+            active: true,
+            edges: [{ body: 'body_demo_1', edgeName: 'E1' }] as never,
+            vertices: [],
+            mode: 'twoDistance',
+            distance1: '3',
+            distance2: '1.5',
+            error: null,
+          }),
+      },
+    ],
     deactivate: () => useChamferStore.setState({ active: false }),
     render: () => <ChamferHud />,
   },
@@ -321,21 +471,72 @@ const NATIVE_TOOLS: NativeToolSpec[] = [
     name: 'Hole',
     category: 'Solid',
     hudCategory: 'solid',
-    description: 'Native parametric Hole HUD (Simple / Counterbore / Countersink).',
+    description: 'Native parametric Hole HUD (Clearance / Counterbore / Countersink / Threaded).',
     widthPx: 256,
-    activate: (filled) => {
-      useHoleStore.setState({
-        active: true,
-        editingId: null,
-        placement: filled
-          ? ({ bodyId: 'body_demo_1', faceName: 'F1', origin: [0, 0, 20], normal: [0, 0, 1], x: [1, 0, 0], y: [0, 1, 0] } as never)
-          : null,
-        spots: filled ? ([{ u: 0, v: 0, point: [0, 0, 20] }] as never) : [],
-        purpose: 'clearance',
-        depthMode: 'through',
-        error: null,
-      });
-    },
+    mutations: [
+      {
+        id: 'empty',
+        label: '1. Empty',
+        subtitle: 'Click a face or point',
+        apply: () =>
+          useHoleStore.setState({
+            active: true,
+            editingId: null,
+            placement: null,
+            spots: [],
+            purpose: 'clearance',
+            depthMode: 'through',
+            error: null,
+          }),
+      },
+      {
+        id: 'clearance',
+        label: '2. Filled (Clearance)',
+        subtitle: 'Through clearance hole',
+        apply: () =>
+          useHoleStore.setState({
+            active: true,
+            editingId: null,
+            placement: { bodyId: 'body_demo_1', faceName: 'F1', origin: [0, 0, 20], normal: [0, 0, 1], x: [1, 0, 0], y: [0, 1, 0] } as never,
+            spots: [{ u: 0, v: 0, point: [0, 0, 20] }] as never,
+            purpose: 'clearance',
+            depthMode: 'through',
+            error: null,
+          }),
+      },
+      {
+        id: 'counterbore',
+        label: '3. Counterbore',
+        subtitle: 'Blind counterbored bolt hole',
+        apply: () =>
+          useHoleStore.setState({
+            active: true,
+            editingId: null,
+            placement: { bodyId: 'body_demo_1', faceName: 'F1', origin: [0, 0, 20], normal: [0, 0, 1], x: [1, 0, 0], y: [0, 1, 0] } as never,
+            spots: [{ u: 0, v: 0, point: [0, 0, 20] }] as never,
+            purpose: 'clearance',
+            kind: 'counterbore',
+            depthMode: 'blind',
+            error: null,
+          }),
+      },
+      {
+        id: 'countersink',
+        label: '4. Countersink',
+        subtitle: 'Countersunk flat-head hole',
+        apply: () =>
+          useHoleStore.setState({
+            active: true,
+            editingId: null,
+            placement: { bodyId: 'body_demo_1', faceName: 'F1', origin: [0, 0, 20], normal: [0, 0, 1], x: [1, 0, 0], y: [0, 1, 0] } as never,
+            spots: [{ u: 0, v: 0, point: [0, 0, 20] }] as never,
+            purpose: 'clearance',
+            kind: 'countersink',
+            depthMode: 'through',
+            error: null,
+          }),
+      },
+    ],
     deactivate: () => useHoleStore.setState({ active: false }),
     render: () => <HoleHud />,
   },
@@ -346,20 +547,56 @@ const NATIVE_TOOLS: NativeToolSpec[] = [
     hudCategory: 'solid',
     description: 'Native cylindrical Thread HUD (ISO Metric / UTS / Pipe).',
     widthPx: 256,
-    activate: (filled) => {
-      useThreadStore.setState({
-        active: true,
-        editingId: null,
-        series: 'metric',
-        size: 'M8',
-        face: filled
-          ? ({ body: 'body_demo_1', faceName: 'F1', radius: 5, axisOrigin: [0, 0, 0], axisDir: [0, 0, 1], height: 20, external: true } as never)
-          : null,
-        faces: [],
-        mateFace: null,
-        error: null,
-      });
-    },
+    mutations: [
+      {
+        id: 'empty',
+        label: '1. Empty',
+        subtitle: 'Pick a cylinder face',
+        apply: () =>
+          useThreadStore.setState({
+            active: true,
+            editingId: null,
+            series: 'metric',
+            size: 'M8',
+            face: null,
+            faces: [],
+            mateFace: null,
+            error: null,
+          }),
+      },
+      {
+        id: 'metric',
+        label: '2. Filled (ISO Metric)',
+        subtitle: 'Cylinder picked · M8',
+        apply: () =>
+          useThreadStore.setState({
+            active: true,
+            editingId: null,
+            series: 'metric',
+            size: 'M8',
+            face: { body: 'body_demo_1', faceName: 'F1', radius: 4, axisOrigin: [0, 0, 0], axisDir: [0, 0, 1], height: 20, external: true } as never,
+            faces: [],
+            mateFace: null,
+            error: null,
+          }),
+      },
+      {
+        id: 'unc',
+        label: '3. Filled (UNC)',
+        subtitle: 'Unified Coarse thread',
+        apply: () =>
+          useThreadStore.setState({
+            active: true,
+            editingId: null,
+            series: 'unc',
+            size: '1/4-20',
+            face: { body: 'body_demo_1', faceName: 'F1', radius: 3.175, axisOrigin: [0, 0, 0], axisDir: [0, 0, 1], height: 20, external: true } as never,
+            faces: [],
+            mateFace: null,
+            error: null,
+          }),
+      },
+    ],
     deactivate: () => useThreadStore.setState({ active: false }),
     render: () => <ThreadHud />,
   },
@@ -370,15 +607,82 @@ const NATIVE_TOOLS: NativeToolSpec[] = [
     hudCategory: 'solid',
     description: 'Native Move / Copy solid transform HUD.',
     widthPx: 256,
-    activate: (filled) => {
-      useMoveStore.setState({
-        active: true,
-        bodyIds: filled ? ['body_demo_1'] : [],
-        error: null,
-      });
-    },
+    mutations: [
+      {
+        id: 'empty',
+        label: '1. Empty',
+        subtitle: 'Pick bodies to move',
+        apply: () => useMoveStore.setState({ active: true, bodyIds: [], moveType: 'free', error: null }),
+      },
+      {
+        id: 'free',
+        label: '2. Filled (Free Move)',
+        subtitle: 'Body1 picked · Free Move',
+        apply: () => useMoveStore.setState({ active: true, bodyIds: ['body_demo_1'], moveType: 'free', error: null }),
+      },
+      {
+        id: 'p2p',
+        label: '3. Point to Point',
+        subtitle: 'Body1 picked · Point-to-Point',
+        apply: () => useMoveStore.setState({ active: true, bodyIds: ['body_demo_1'], moveType: 'pointToPoint', error: null }),
+      },
+    ],
     deactivate: () => useMoveStore.setState({ active: false }),
     render: () => <MoveHud />,
+  },
+  {
+    id: 'native-calibrate',
+    name: 'Calibrate',
+    category: 'Solid',
+    hudCategory: 'solid',
+    description: 'Native 2-point scale calibration HUD for Images, SVGs, Sketches, and Bodies.',
+    widthPx: 256,
+    mutations: [
+      {
+        id: 'empty',
+        label: '1. Empty',
+        subtitle: 'Pick target',
+        apply: () =>
+          useCalibrateStore.setState({
+            active: true,
+            target: null,
+            point1: null,
+            point2: null,
+            distanceText: '',
+            error: null,
+          }),
+      },
+      {
+        id: 'target',
+        label: '2. Target Picked',
+        subtitle: 'Image selected -> Click Point 1',
+        apply: () =>
+          useCalibrateStore.setState({
+            active: true,
+            target: { kind: 'canvas', sketchId: 'sk1', canvasId: 'cv1', label: 'Reference.png' },
+            point1: null,
+            point2: null,
+            distanceText: '',
+            error: null,
+          }),
+      },
+      {
+        id: 'points',
+        label: '3. Points Picked',
+        subtitle: 'Both points picked -> Enter distance',
+        apply: () =>
+          useCalibrateStore.setState({
+            active: true,
+            target: { kind: 'canvas', sketchId: 'sk1', canvasId: 'cv1', label: 'Reference.png' },
+            point1: { world: [0, 0, 0], snapped: 'Corner' },
+            point2: { world: [42.5, 0, 0], snapped: 'Corner' },
+            distanceText: '50',
+            error: null,
+          }),
+      },
+    ],
+    deactivate: () => useCalibrateStore.setState({ active: false }),
+    render: () => <CalibrateHud />,
   },
   {
     id: 'native-text',
@@ -387,17 +691,38 @@ const NATIVE_TOOLS: NativeToolSpec[] = [
     hudCategory: 'solid',
     description: 'Native 3D emboss / deboss Text HUD.',
     widthPx: 256,
-    activate: (filled) => {
-      useTextSession.setState({
-        active: true,
-        mode: 'solid',
-        fontId: 'inter',
-        solidTarget: filled ? ({ bodyId: 'body_demo_1', faceName: 'F1' } as never) : null,
-        solidText: null,
-        liveText: null,
-        error: null,
-      });
-    },
+    mutations: [
+      {
+        id: 'empty',
+        label: '1. Empty',
+        subtitle: 'Pick face -> Drag box',
+        apply: () =>
+          useTextSession.setState({
+            active: true,
+            mode: 'solid',
+            fontId: 'inter',
+            solidTarget: null,
+            solidText: null,
+            liveText: null,
+            error: null,
+          }),
+      },
+      {
+        id: 'target',
+        label: '2. Face Picked',
+        subtitle: 'Face picked · ready to drag box',
+        apply: () =>
+          useTextSession.setState({
+            active: true,
+            mode: 'solid',
+            fontId: 'inter',
+            solidTarget: { bodyId: 'body_demo_1', faceName: 'F1' } as never,
+            solidText: null,
+            liveText: null,
+            error: null,
+          }),
+      },
+    ],
     deactivate: () => useTextSession.setState({ active: false }),
     render: () => <TextHud />,
   },
@@ -408,18 +733,40 @@ const NATIVE_TOOLS: NativeToolSpec[] = [
     hudCategory: 'construction',
     description: 'Native Construction Plane HUD (Offset / Midplane / Angle / Path / Tangent).',
     widthPx: 256,
-    activate: (filled) => {
-      useConstructionPlaneStore.setState({
-        active: true,
-        tool: 'offset',
-        editingId: null,
-        returnTo: null,
-        offsetBase: filled ? { kind: 'datum', id: 'dat_plane_xy' } : null,
-        offsetDistance: '15 mm',
-        offsetFlipped: false,
-        error: null,
-      });
-    },
+    mutations: [
+      {
+        id: 'empty',
+        label: '1. Empty',
+        subtitle: 'Pick base plane or face',
+        apply: () =>
+          useConstructionPlaneStore.setState({
+            active: true,
+            tool: 'offset',
+            editingId: null,
+            returnTo: null,
+            offsetBase: null,
+            offsetDistance: '15 mm',
+            offsetFlipped: false,
+            error: null,
+          }),
+      },
+      {
+        id: 'filled',
+        label: '2. Filled (XY + 15 mm)',
+        subtitle: 'XY Plane offset by 15 mm',
+        apply: () =>
+          useConstructionPlaneStore.setState({
+            active: true,
+            tool: 'offset',
+            editingId: null,
+            returnTo: null,
+            offsetBase: { kind: 'datum', id: 'dat_plane_xy' },
+            offsetDistance: '15 mm',
+            offsetFlipped: false,
+            error: null,
+          }),
+      },
+    ],
     deactivate: () => useConstructionPlaneStore.setState({ active: false }),
     render: () => <ConstructionPlaneHud />,
   },
@@ -430,18 +777,56 @@ const NATIVE_TOOLS: NativeToolSpec[] = [
     hudCategory: 'construction',
     description: 'Native Construction Midplane HUD.',
     widthPx: 256,
-    activate: (filled) => {
-      useConstructionPlaneStore.setState({
-        active: true,
-        tool: 'midplane',
-        editingId: null,
-        returnTo: null,
-        midplane1: filled ? { kind: 'datum', id: 'dat_plane_xy' } : null,
-        midplane2: null,
-        midplanePick: filled ? 2 : 1,
-        error: null,
-      });
-    },
+    mutations: [
+      {
+        id: 'empty',
+        label: '1. Empty',
+        subtitle: 'Pick Plane 1',
+        apply: () =>
+          useConstructionPlaneStore.setState({
+            active: true,
+            tool: 'midplane',
+            editingId: null,
+            returnTo: null,
+            midplane1: null,
+            midplane2: null,
+            midplanePick: 1,
+            error: null,
+          }),
+      },
+      {
+        id: 'mid',
+        label: '2. Mid-Pick',
+        subtitle: 'Plane 1 picked -> picking Plane 2',
+        apply: () =>
+          useConstructionPlaneStore.setState({
+            active: true,
+            tool: 'midplane',
+            editingId: null,
+            returnTo: null,
+            midplane1: { kind: 'datum', id: 'dat_plane_xy' },
+            midplane2: null,
+            midplanePick: 2,
+            error: null,
+          }),
+      },
+      {
+        id: 'filled',
+        label: '3. Filled',
+        subtitle: 'Both planes picked',
+        apply: () =>
+          useConstructionPlaneStore.setState({
+            active: true,
+            tool: 'midplane',
+            editingId: null,
+            returnTo: null,
+            midplane1: { kind: 'datum', id: 'dat_plane_xy' },
+            midplane2: { kind: 'datum', id: 'dat_plane_xz' },
+            midplanePick: 2,
+            error: null,
+          }),
+      },
+    ],
     deactivate: () => useConstructionPlaneStore.setState({ active: false }),
     render: () => <ConstructionPlaneHud />,
   },
@@ -471,14 +856,20 @@ const NATIVE_TOOLS: NativeToolSpec[] = [
       hudCategory: 'sketch',
       description: desc,
       widthPx: 256,
-      activate: () => {
-        useSketchStore.setState({
-          mode: 'draw',
-          tool: toolKey,
-          sketchId: 'sk_gallery_1',
-          plane: 'xy',
-        });
-      },
+      mutations: [
+        {
+          id: 'active',
+          label: '1. Active',
+          subtitle: `${label} draw mode`,
+          apply: () =>
+            useSketchStore.setState({
+              mode: 'draw',
+              tool: toolKey,
+              sketchId: 'sk_gallery_1',
+              plane: 'xy',
+            }),
+        },
+      ],
       deactivate: () => useSketchStore.setState({ mode: 'idle', sketchId: null }),
       render: () => <LineToolHud />,
     }),
@@ -490,10 +881,17 @@ const NATIVE_TOOLS: NativeToolSpec[] = [
     hudCategory: 'sketch',
     description: 'Native 2D Sketch Pattern Along Path HUD.',
     widthPx: 256,
-    activate: () => {
-      useSketchStore.setState({ mode: 'sketch', sketchId: 'sk_gallery_1', plane: 'xy' });
-      useSketchPatternPathStore.setState({ active: true });
-    },
+    mutations: [
+      {
+        id: 'empty',
+        label: '1. Empty',
+        subtitle: 'Pick sketch entities & path',
+        apply: () => {
+          useSketchStore.setState({ mode: 'sketch', sketchId: 'sk_gallery_1', plane: 'xy' });
+          useSketchPatternPathStore.setState({ active: true });
+        },
+      },
+    ],
     deactivate: () => {
       useSketchPatternPathStore.setState({ active: false });
       useSketchStore.setState({ mode: 'idle', sketchId: null });
@@ -507,17 +905,24 @@ const NATIVE_TOOLS: NativeToolSpec[] = [
     hudCategory: 'sketch',
     description: 'Native 2D Sketch Text HUD.',
     widthPx: 256,
-    activate: () => {
-      useSketchStore.setState({ mode: 'sketch', sketchId: 'sk_gallery_1', plane: 'xy' });
-      useTextSession.setState({
-        active: true,
-        mode: 'sketch',
-        fontId: 'inter',
-        activeTextId: null,
-        liveText: null,
-        error: null,
-      });
-    },
+    mutations: [
+      {
+        id: 'active',
+        label: '1. Active',
+        subtitle: 'Drag box on sketch',
+        apply: () => {
+          useSketchStore.setState({ mode: 'sketch', sketchId: 'sk_gallery_1', plane: 'xy' });
+          useTextSession.setState({
+            active: true,
+            mode: 'sketch',
+            fontId: 'inter',
+            activeTextId: null,
+            liveText: null,
+            error: null,
+          });
+        },
+      },
+    ],
     deactivate: () => {
       useTextSession.setState({ active: false });
       useSketchStore.setState({ mode: 'idle', sketchId: null });
@@ -532,18 +937,40 @@ const NATIVE_TOOLS: NativeToolSpec[] = [
     hudCategory: 'analysis',
     description: 'Native live 3D Section Analysis HUD.',
     widthPx: 256,
-    activate: (filled) => {
-      useSectionAnalysisStore.setState({
-        active: true,
-        editingId: null,
-        origin: [0, 0, 0],
-        normal: [0, 0, 1],
-        offset: filled ? '10' : '0',
-        offsetTyped: filled,
-        flipped: false,
-        error: null,
-      });
-    },
+    mutations: [
+      {
+        id: 'empty',
+        label: '1. Default (XY)',
+        subtitle: 'Offset 0 mm',
+        apply: () =>
+          useSectionAnalysisStore.setState({
+            active: true,
+            editingId: null,
+            origin: [0, 0, 0],
+            normal: [0, 0, 1],
+            offset: '0',
+            offsetTyped: false,
+            flipped: false,
+            error: null,
+          }),
+      },
+      {
+        id: 'offset',
+        label: '2. Offset 10 mm',
+        subtitle: 'XY Plane offset 10 mm',
+        apply: () =>
+          useSectionAnalysisStore.setState({
+            active: true,
+            editingId: null,
+            origin: [0, 0, 0],
+            normal: [0, 0, 1],
+            offset: '10',
+            offsetTyped: true,
+            flipped: false,
+            error: null,
+          }),
+      },
+    ],
     deactivate: () => useSectionAnalysisStore.setState({ active: false }),
     render: () => <SectionAnalysisHud />,
   },
@@ -554,14 +981,20 @@ const NATIVE_TOOLS: NativeToolSpec[] = [
     hudCategory: 'analysis',
     description: 'Native 3D Measure HUD.',
     widthPx: 256,
-    activate: () => {
-      useMeasureStore.setState({
-        active: true,
-        selections: [],
-        result: null,
-        copiedHint: null,
-      });
-    },
+    mutations: [
+      {
+        id: 'empty',
+        label: '1. Empty',
+        subtitle: 'Pick Entity 1 & Entity 2',
+        apply: () =>
+          useMeasureStore.setState({
+            active: true,
+            selections: [],
+            result: null,
+            copiedHint: null,
+          }),
+      },
+    ],
     deactivate: () => useMeasureStore.setState({ active: false }),
     render: () => <MeasureHud />,
   },
@@ -572,20 +1005,35 @@ const NATIVE_TOOLS: NativeToolSpec[] = [
     hudCategory: 'analysis',
     description: 'Native 3D-Print Overhang Analysis HUD.',
     widthPx: 256,
-    activate: (filled) => {
-      useOverhangStore.setState({
-        active: true,
-        thresholdOverrideDeg: 45,
-        stats: filled
-          ? {
+    mutations: [
+      {
+        id: 'empty',
+        label: '1. Clean (0 overhangs)',
+        subtitle: 'No overhangs detected',
+        apply: () =>
+          useOverhangStore.setState({
+            active: true,
+            thresholdOverrideDeg: 45,
+            stats: null,
+          }),
+      },
+      {
+        id: 'warnings',
+        label: '2. Overhangs Found',
+        subtitle: '16.7 mm² overhangs (62° max)',
+        apply: () =>
+          useOverhangStore.setState({
+            active: true,
+            thresholdOverrideDeg: 45,
+            stats: {
               marginalAreaMm2: 12.5,
               criticalAreaMm2: 4.2,
               maxAngleDeg: 62,
               effectiveThresholdDeg: 45,
-            }
-          : null,
-      });
-    },
+            },
+          }),
+      },
+    ],
     deactivate: () => useOverhangStore.setState({ active: false }),
     render: () => <OverhangHud />,
   },
@@ -596,9 +1044,14 @@ const NATIVE_TOOLS: NativeToolSpec[] = [
     hudCategory: 'analysis',
     description: 'Native 3D-Print Orientation HUD.',
     widthPx: 256,
-    activate: () => {
-      usePrintOrientationStore.setState({ active: true });
-    },
+    mutations: [
+      {
+        id: 'active',
+        label: '1. Active',
+        subtitle: 'Pick bottom face on build plate',
+        apply: () => usePrintOrientationStore.setState({ active: true }),
+      },
+    ],
     deactivate: () => usePrintOrientationStore.setState({ active: false }),
     render: () => <PrintOrientationHud />,
   },
@@ -608,13 +1061,27 @@ const NATIVE_TOOLS: NativeToolSpec[] = [
     category: 'Inspect',
     hudCategory: 'analysis',
     description: 'Native 3D-Print Filament & Material Appearance panel.',
-    widthPx: 320,
-    activate: (filled) => {
-      useAppearanceStore.setState({
-        active: true,
-        activeBodyId: filled ? 'body_demo_1' : null,
-      });
-    },
+    widthPx: 286,
+    mutations: [
+      {
+        id: 'empty',
+        label: '1. No Body Picked',
+        subtitle: 'Whole Body mode',
+        apply: () => useAppearanceStore.setState({ active: true, activeBodyId: null, targetMode: 'body' }),
+      },
+      {
+        id: 'body',
+        label: '2. Body Selected',
+        subtitle: 'Painting Body1',
+        apply: () => useAppearanceStore.setState({ active: true, activeBodyId: 'body_demo_1', targetMode: 'body' }),
+      },
+      {
+        id: 'face',
+        label: '3. Faces Mode',
+        subtitle: 'Per-face paint mode',
+        apply: () => useAppearanceStore.setState({ active: true, activeBodyId: 'body_demo_1', targetMode: 'face' }),
+      },
+    ],
     deactivate: () => useAppearanceStore.setState({ active: false }),
     render: () => <AppearanceHud />,
   },
@@ -625,10 +1092,21 @@ const NATIVE_TOOLS: NativeToolSpec[] = [
     hudCategory: 'analysis',
     description: 'Native Rigid-Body Physics Simulation HUD.',
     widthPx: 268,
-    activate: () => {
-      usePhysicsStore.setState({ active: true });
-    },
-    deactivate: () => usePhysicsStore.setState({ active: false }),
+    mutations: [
+      {
+        id: 'idle',
+        label: '1. Setup',
+        subtitle: 'Ready to simulate',
+        apply: () => usePhysicsStore.setState({ active: true, running: false }),
+      },
+      {
+        id: 'running',
+        label: '2. Running',
+        subtitle: 'Simulation playing',
+        apply: () => usePhysicsStore.setState({ active: true, running: true }),
+      },
+    ],
+    deactivate: () => usePhysicsStore.setState({ active: false, running: false }),
     render: () => <PhysicsHud />,
   },
   {
@@ -638,9 +1116,14 @@ const NATIVE_TOOLS: NativeToolSpec[] = [
     hudCategory: 'primitives',
     description: 'Native 3D Asset Placement HUD.',
     widthPx: 256,
-    activate: () => {
-      useAssetPlaceStore.setState({ active: true });
-    },
+    mutations: [
+      {
+        id: 'active',
+        label: '1. Active',
+        subtitle: 'Place 3D asset on plane',
+        apply: () => useAssetPlaceStore.setState({ active: true }),
+      },
+    ],
     deactivate: () => useAssetPlaceStore.setState({ active: false }),
     render: () => <AssetPlaceHud />,
   },
@@ -886,14 +1369,13 @@ function CardCaptionBar({
   subtitle,
   identifyText,
   fileSlug,
-  widthPx,
   captureRef,
 }: {
   label: string;
   subtitle: string;
   identifyText: string;
   fileSlug: string;
-  widthPx: number;
+  widthPx?: number;
   captureRef: React.RefObject<HTMLDivElement | null>;
 }) {
   const [copiedId, setCopiedId] = useState(false);
@@ -942,26 +1424,14 @@ function CardCaptionBar({
         justifyContent: 'space-between',
         gap: 6,
         width: '100%',
-        maxWidth: widthPx,
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, minWidth: 0, overflow: 'hidden' }}>
-        <span style={{ fontSize: 11, fontWeight: 700, color: cssVar('text'), whiteSpace: 'nowrap' }}>
-          {label}
-        </span>
-        <span
-          style={{
-            fontSize: 10.5,
-            color: cssVar('text-muted'),
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-          }}
-          title={subtitle}
-        >
-          {subtitle}
-        </span>
-      </div>
+      <span
+        style={{ fontSize: 11, fontWeight: 700, color: cssVar('text'), whiteSpace: 'nowrap' }}
+        title={subtitle}
+      >
+        {label}
+      </span>
       <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
         <button type="button" onClick={handleCopyId} title={`Copy: ${identifyText}`} style={galleryMicroBtnStyle}>
           {copiedId ? <Check size={11} /> : <Copy size={11} />}
@@ -1095,7 +1565,7 @@ function RealPluginHudCard({
   );
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 5, flexShrink: 0, width: 'fit-content', maxWidth: override.widthPx }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 5, flexShrink: 0, width: 'fit-content' }}>
       <CardCaptionBar
         label={mutation.label}
         subtitle={mutation.subtitle}
@@ -1114,36 +1584,64 @@ function RealPluginHudCard({
   );
 }
 
-/** Renders a 100% REAL Native HUD component (`ChamferHud`, `FilletHud`, etc.) inside `<HudGalleryOverrideProvider>`. */
+/** Renders a 100% REAL Native HUD mutation side-by-side using browser-native createRoot + flushSync. */
 function RealNativeHudCard({
   spec,
-  filled,
+  mutation,
   override,
   layoutLabel,
 }: {
   spec: NativeToolSpec;
-  filled: boolean;
+  mutation: NativeMutation;
   override: HudGalleryOverride;
   layoutLabel: string;
 }) {
   const captureRef = useRef<HTMLDivElement | null>(null);
-  const stateLabel = filled ? 'Filled' : 'Empty';
-  const identifyText = `[HUD Gallery] ${spec.name} (${spec.id}) | ${layoutLabel} | ${stateLabel}`;
-  const slug = `${spec.id}-${layoutLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${stateLabel.toLowerCase()}`;
+  const [html, setHtml] = useState<string>('');
+  const identifyText = `[HUD Gallery] ${spec.name} (${spec.id}) | ${layoutLabel} | ${mutation.label} (${mutation.subtitle})`;
+  const slug = `${spec.id}-${layoutLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${mutation.id}`;
+
+  useEffect(() => {
+    let cancelled = false;
+    // Run outside React 19's commit lifecycle so `flushSync` flushes synchronously into
+    // the detached host and each card gets its own atomic store snapshot turn.
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      const host = document.createElement('div');
+      const root = createRoot(host);
+      try {
+        mutation.apply();
+        flushSync(() => {
+          root.render(
+            <HudGalleryOverrideProvider value={override}>{spec.render()}</HudGalleryOverrideProvider>,
+          );
+        });
+        if (!cancelled) setHtml(host.innerHTML);
+      } catch (err) {
+        console.error('[HudGallery] failed to snapshot native HUD:', spec.id, mutation.id, err);
+        if (!cancelled) setHtml('');
+      } finally {
+        root.unmount();
+        spec.deactivate();
+      }
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [spec, mutation, override.layout, override.deviceKind, override.isPhoneHorizontal, override.widthPx]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 5, flexShrink: 0, width: 'fit-content', maxWidth: override.widthPx }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 5, flexShrink: 0, width: 'fit-content' }}>
       <CardCaptionBar
-        label={layoutLabel}
-        subtitle={`${stateLabel} state (real native HUD)`}
+        label={mutation.label}
+        subtitle={mutation.subtitle}
         identifyText={identifyText}
         fileSlug={slug}
         widthPx={override.widthPx}
         captureRef={captureRef}
       />
-      <div ref={captureRef}>
-        <HudGalleryOverrideProvider value={override}>{spec.render()}</HudGalleryOverrideProvider>
-      </div>
+      <div ref={captureRef} dangerouslySetInnerHTML={{ __html: html }} />
     </div>
   );
 }
@@ -1159,7 +1657,6 @@ export function HudGallery() {
   const [categoryFilter, setCategoryFilter] = useState<string>(initialSaved.categoryFilter ?? 'All');
   const [layoutFilter, setLayoutFilter] = useState<GalleryLayoutFilter>(initialSaved.layoutFilter ?? 'all');
   const [searchQuery, setSearchQuery] = useState<string>(initialSaved.searchQuery ?? '');
-  const [nativeFilled, setNativeFilled] = useState<boolean>(initialSaved.nativeFilled ?? false);
   const [selectedToolId, setSelectedToolId] = useState<string>(initialSaved.selectedToolId ?? '');
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const restoredScrollRef = useRef<boolean>(false);
@@ -1243,10 +1740,9 @@ export function HudGallery() {
       categoryFilter,
       layoutFilter,
       searchQuery,
-      nativeFilled,
       ...(activeEntry ? { selectedToolId: activeEntry.id } : {}),
     });
-  }, [sourceFilter, categoryFilter, layoutFilter, searchQuery, nativeFilled, activeEntry]);
+  }, [sourceFilter, categoryFilter, layoutFilter, searchQuery, activeEntry]);
 
   // Preserve scroll position when switching between tools in the switcher
   useEffect(() => {
@@ -1273,16 +1769,12 @@ export function HudGallery() {
     }
   }, [initialized, initialSaved.scrollTop]);
 
-  // Activate the currently selected native HUD store (and deactivate all others)
+  // Ensure all native stores stay clean on unmount
   useEffect(() => {
-    for (const n of NATIVE_TOOLS) n.deactivate();
-    if (activeEntry?.kind === 'native') {
-      activeEntry.native.activate(nativeFilled);
-    }
     return () => {
       for (const n of NATIVE_TOOLS) n.deactivate();
     };
-  }, [activeEntry, nativeFilled]);
+  }, []);
 
   const pluginMutations = useMemo(
     () => (activeEntry?.kind === 'plugin' ? buildToolMutations(activeEntry.def) : []),
@@ -1294,7 +1786,7 @@ export function HudGallery() {
     if (activeEntry.kind === 'native') return activeEntry.native.widthPx;
     const def = activeEntry.def;
     const needsWider =
-      def.inputs.filter((i) => i.type === 'plane' || i.type === 'point').length >= 2 ||
+      def.inputs.filter((i) => isPickInput(i)).length >= 2 ||
       def.inputs.some((i) => i.type === 'select' && i.options.length >= 3 && i.options.length <= 4);
     return needsWider ? 256 : 216;
   }, [activeEntry]);
@@ -1635,36 +2127,6 @@ export function HudGallery() {
               </span>
               <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>{activeEntry.name}</h2>
               <span style={{ fontSize: 12, color: cssVar('text-muted') }}>{activeEntry.description}</span>
-
-              {activeEntry.kind === 'native' ? (
-                <div style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <span style={{ fontSize: 11, color: cssVar('text-muted'), marginRight: 4 }}>State:</span>
-                  {(['Empty', 'Filled'] as const).map((st) => {
-                    const active = (st === 'Filled') === nativeFilled;
-                    return (
-                      <button
-                        key={st}
-                        type="button"
-                        onClick={() => setNativeFilled(st === 'Filled')}
-                        style={{
-                          padding: '4px 10px',
-                          borderRadius: 6,
-                          border: `1px solid ${active ? cssVar('accent') : cssVar('border')}`,
-                          background: active
-                            ? `color-mix(in srgb, ${cssVar('accent')} 18%, transparent)`
-                            : cssVar('surface-subtle'),
-                          color: active ? cssVar('text') : cssVar('text-muted'),
-                          fontSize: 11,
-                          fontWeight: active ? 650 : 500,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {st}
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : null}
             </div>
 
             {activeEntry.kind === 'plugin' ? (
@@ -1727,42 +2189,63 @@ export function HudGallery() {
                 )}
               </>
             ) : (
-              /* Native HUD: real component rendered across all 3 orientations */
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+              /* Native HUD: all mutations side-by-side across all 3 orientations */
+              <>
                 {(layoutFilter === 'all' || layoutFilter === 'desktop') && (
                   <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    <div style={sectionTitleStyle}>Desktop Floating Panel ({desktopWidthPx}px vertical)</div>
-                    <RealNativeHudCard
-                      spec={activeEntry.native}
-                      filled={nativeFilled}
-                      override={desktopOverride}
-                      layoutLabel={`Desktop ${desktopWidthPx}px`}
-                    />
+                    <div style={sectionTitleStyle}>
+                      Desktop Floating Panel ({desktopWidthPx}px vertical) — {activeEntry.native.mutations.length} mutations side-by-side
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
+                      {activeEntry.native.mutations.map((m) => (
+                        <RealNativeHudCard
+                          key={m.id}
+                          spec={activeEntry.native}
+                          mutation={m}
+                          override={desktopOverride}
+                          layoutLabel={`Desktop ${desktopWidthPx}px`}
+                        />
+                      ))}
+                    </div>
                   </section>
                 )}
                 {(layoutFilter === 'all' || layoutFilter === 'phone') && (
                   <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    <div style={sectionTitleStyle}>Mobile Portrait Bottom Bar (390px)</div>
-                    <RealNativeHudCard
-                      spec={activeEntry.native}
-                      filled={nativeFilled}
-                      override={phoneOverride}
-                      layoutLabel="Mobile Portrait 390px"
-                    />
+                    <div style={sectionTitleStyle}>
+                      Mobile Portrait Bottom Bar (390px) — {activeEntry.native.mutations.length} mutations side-by-side
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'flex-end', gap: 16, flexWrap: 'wrap' }}>
+                      {activeEntry.native.mutations.map((m) => (
+                        <RealNativeHudCard
+                          key={m.id}
+                          spec={activeEntry.native}
+                          mutation={m}
+                          override={phoneOverride}
+                          layoutLabel="Mobile Portrait 390px"
+                        />
+                      ))}
+                    </div>
                   </section>
                 )}
                 {(layoutFilter === 'all' || layoutFilter === 'landscape') && (
                   <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    <div style={sectionTitleStyle}>Long Across the Bottom (natural width, max 960px)</div>
-                    <RealNativeHudCard
-                      spec={activeEntry.native}
-                      filled={nativeFilled}
-                      override={landscapeOverride}
-                      layoutLabel="Bottom Landscape ≤960px"
-                    />
+                    <div style={sectionTitleStyle}>
+                      Long Across the Bottom (natural width, max 960px)
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                      {activeEntry.native.mutations.map((m) => (
+                        <RealNativeHudCard
+                          key={m.id}
+                          spec={activeEntry.native}
+                          mutation={m}
+                          override={landscapeOverride}
+                          layoutLabel="Bottom Landscape ≤960px"
+                        />
+                      ))}
+                    </div>
                   </section>
                 )}
-              </div>
+              </>
             )}
           </>
         )}

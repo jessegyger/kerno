@@ -878,7 +878,7 @@ export function ToolHudShell({
         position: !isVertical && !explicitHeight && needsYScroll ? 'sticky' : 'relative',
         top: !isVertical && !explicitHeight && needsYScroll ? 0 : undefined,
         zIndex: !isVertical && !explicitHeight && needsYScroll ? 3 : 1,
-        background: cssVar('chrome-inset'),
+        backgroundColor: cssVar('chrome-inset'),
         backgroundImage: `linear-gradient(${cssVar('section-bg')}, ${cssVar('section-bg')})`,
         display: 'flex',
         alignItems: 'center',
@@ -1578,7 +1578,7 @@ export function HudTabs({
                 borderRight: `1px solid ${active ? cssVar('border') : 'transparent'}`,
                 borderBottom: active ? `1px solid ${cssVar('chrome-inset')}` : '1px solid transparent',
                 marginBottom: active ? -1 : 0,
-                background: active ? cssVar('chrome-inset') : 'transparent',
+                backgroundColor: active ? cssVar('chrome-inset') : 'transparent',
                 backgroundImage: active
                   ? `linear-gradient(${cssVar('section-bg')}, ${cssVar('section-bg')})`
                   : undefined,
@@ -1647,7 +1647,7 @@ export function HudTabs({
               gap: 4,
               border: 'none',
               borderLeft: idx > 0 ? `1px solid ${cssVar('border')}` : 'none',
-              background: active ? cssVar('chrome-inset') : 'transparent',
+              backgroundColor: active ? cssVar('chrome-inset') : 'transparent',
               backgroundImage: active
                 ? `linear-gradient(${cssVar('section-bg')}, ${cssVar('section-bg')})`
                 : undefined,
@@ -1858,7 +1858,7 @@ export function HudActions({ children }: { children: React.ReactNode }) {
           position: 'sticky',
           bottom: 0,
           zIndex: 2,
-          background: cssVar('chrome-inset'),
+          backgroundColor: cssVar('chrome-inset'),
           backgroundImage: `linear-gradient(${cssVar('section-bg')}, ${cssVar('section-bg')})`,
           display: 'flex',
           alignItems: 'center',
@@ -1911,7 +1911,9 @@ export function HudActions({ children }: { children: React.ReactNode }) {
 
 /**
  * Target/step pill strip wrapper (`hudStepsGroupStyle`).
- * - Vertical card: stretches cleanly across row without clipping segment text.
+ * - Vertical card (1 step): stretches cleanly across row without clipping segment text.
+ * - Vertical card (2+ steps): automatically stacks each step as its own full-width rounded
+ *   pill row (matching PluginHud) so multi-step native HUDs never cram labels side-by-side.
  * - Horizontal bar: compact inline step group.
  */
 export function HudSteps({
@@ -1922,6 +1924,46 @@ export function HudSteps({
   children: React.ReactNode;
 }) {
   const layout = useHudLayout();
+  const items = React.Children.toArray(children).filter(Boolean);
+
+  if (layout === 'vertical' && items.length > 1) {
+    return (
+      <div
+        className="gcad-hud-steps gcad-hud-steps-stacked"
+        role={ariaLabel ? 'group' : undefined}
+        aria-label={ariaLabel}
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 5,
+          width: '100%',
+          boxSizing: 'border-box',
+        }}
+      >
+        {items.map((child, idx) => {
+          if (!React.isValidElement<{ style?: React.CSSProperties }>(child)) return child;
+          const prevStyle = child.props.style ?? {};
+          return React.cloneElement(child, {
+            key: child.key ?? idx,
+            style: {
+              ...prevStyle,
+              flex: '0 0 auto',
+              width: '100%',
+              height: 30,
+              borderTop: `1px solid ${cssVar('border')}`,
+              borderRight: `1px solid ${cssVar('border')}`,
+              borderLeft: `1px solid ${cssVar('border')}`,
+              borderBottom: prevStyle.borderBottom ?? `1px solid ${cssVar('border')}`,
+              borderRadius: 6,
+              overflow: 'hidden',
+              boxSizing: 'border-box',
+            },
+          });
+        })}
+      </div>
+    );
+  }
+
   return (
     <div
       className="gcad-hud-steps"

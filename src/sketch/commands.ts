@@ -3707,3 +3707,137 @@ globalCommandRegistry.register({
 
 
 
+
+globalCommandRegistry.register({
+  type: 'sketch.scaleSketch',
+  version: 1,
+  description: 'Uniformly scales all geometry, canvases, SVGs, and length dimensions in a sketch around a 2D anchor point.',
+  schema: z.object({
+    sketch: z.string(),
+    factor: z.number().positive(),
+    anchor: z.tuple([z.number(), z.number()]).optional(),
+  }),
+  execute: (doc, params) => {
+    const found = findSketch(doc, params.sketch);
+    if (!found) throw new Error(`No sketch named '${params.sketch}'.`);
+    const factor = params.factor;
+    if (!Number.isFinite(factor) || factor <= 1e-6 || factor > 1e6) {
+      throw new Error('Scale factor must be a positive finite number.');
+    }
+    const anchor: [number, number] = params.anchor ?? [0, 0];
+    const ctx = parameterContext(doc);
+    const round6 = (n: number) => {
+      const r = Math.round(n * 1e6) / 1e6;
+      return Object.is(r, -0) ? 0 : r;
+    };
+    const scalePt = ([x, y]: [number, number]): [number, number] => [
+      round6(anchor[0] + (x - anchor[0]) * factor),
+      round6(anchor[1] + (y - anchor[1]) * factor),
+    ];
+
+    const nextLines = found.sketch.lines.map((line) => {
+      const p1 = scalePt(line.start);
+      const len = lengthMm(line.length, ctx) * factor;
+      return {
+        ...line,
+        start: p1,
+        length: { expr: `${round6(len)} mm`, unit: 'length' as const },
+      };
+    });
+
+    const nextCircles = found.sketch.circles.map((cir) => ({
+      ...cir,
+      center: scalePt(cir.center),
+      radius: { expr: `${round6(lengthMm(cir.radius, ctx) * factor)} mm`, unit: 'length' as const },
+    }));
+
+    const nextArcs = found.sketch.arcs.map((arc) => ({
+      ...arc,
+      start: scalePt(arc.start),
+      end: scalePt(arc.end),
+      mid: scalePt(arc.mid),
+    }));
+
+    const nextSplines = found.sketch.splines.map((sp) => ({
+      ...sp,
+      points: sp.points.map((pt) => scalePt(pt)),
+      ...(sp.handles
+        ? {
+            handles: sp.handles.map((h) =>
+              h ? ([round6(h[0] * factor), round6(h[1] * factor)] as [number, number]) : null,
+            ),
+          }
+        : {}),
+    }));
+
+    const nextEllipses = found.sketch.ellipses.map((el) => ({
+      ...el,
+      start: scalePt(el.start),
+      end: scalePt(el.end),
+      minor: { expr: `${round6(lengthMm(el.minor, ctx) * factor)} mm`, unit: 'length' as const },
+    }));
+
+    const nextCanvases = found.sketch.canvases?.map((c) => ({
+      ...c,
+      center: scalePt(c.center),
+      widthMm: round6(Math.max(0.05, c.widthMm * factor)),
+      heightMm: round6(Math.max(0.05, c.heightMm * factor)),
+    }));
+
+    const nextSvgs = found.sketch.svgs?.map((g) => ({
+      ...g,
+      center: scalePt(g.center),
+      widthMm: round6(Math.max(0.05, g.widthMm * factor)),
+      heightMm: round6(Math.max(0.05, g.heightMm * factor)),
+    }));
+
+    const nextEntities: typeof found.sketch.entities = {};
+    for (const [id, ent] of Object.entries(found.sketch.entities)) {
+      if (ent.kind === 'point') {
+        const [sx, sy] = scalePt([ent.x, ent.y]);
+        nextEntities[id] = { ...ent, x: sx, y: sy };
+      } else if (ent.kind === 'circle') {
+        nextEntities[id] = { ...ent, radius: round6(ent.radius * factor) };
+      } else {
+        nextEntities[id] = ent;
+      }
+    }
+
+    const nextDimensions: typeof found.sketch.dimensions = {};
+    for (const [id, dim] of Object.entries(found.sketch.dimensions)) {
+      if (dim.kind !== 'angle' && dim.expr) {
+        try {
+          const val = lengthMm(dim.expr, ctx) * factor;
+          nextDimensions[id] = {
+            ...dim,
+            expr: { expr: `${round6(val)} mm`, unit: 'length' as const },
+          };
+          continue;
+        } catch {
+          // Keep original dimension if expression cannot be evaluated.
+        }
+      }
+      nextDimensions[id] = dim;
+    }
+
+    const rawParams: SketchParams = {
+      plane: found.sketch.plane,
+      lines: nextLines,
+      circles: nextCircles,
+      arcs: nextArcs,
+      splines: nextSplines,
+      ellipses: nextEllipses,
+      entities: nextEntities,
+      constraints: found.sketch.constraints,
+      dimensions: nextDimensions,
+      ...(found.sketch.placement ? { placement: found.sketch.placement } : {}),
+      ...(found.sketch.outline.length > 0 ? { outline: found.sketch.outline } : {}),
+      ...(found.sketch.outlineState ? { outlineState: found.sketch.outlineState } : {}),
+      ...(found.sketch.offsets ? { offsets: found.sketch.offsets } : {}),
+      ...(found.sketch.texts ? { texts: found.sketch.texts } : {}),
+      ...(nextCanvases ? { canvases: nextCanvases } : {}),
+      ...(nextSvgs ? { svgs: nextSvgs } : {}),
+    };
+    return updateSketchFeatureWithSolve(doc, found.feature, rawParams);
+  },
+});

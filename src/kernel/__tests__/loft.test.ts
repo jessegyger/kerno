@@ -246,6 +246,20 @@ describe('loft does not twist', () => {
     expect(twisted.report?.status).toBe('ok');
     expect(twisted.res.solids[0].volume).toBeLessThan(straight - 3000);
   });
+
+  it('connects different-aspect-ratio rectangles corner-to-corner with 6 clean faces (no corner slivers)', () => {
+    const part = loftParts(
+      k,
+      [
+        section(k.Rectangle(60, 20).on(plane(0))),
+        section(k.Rectangle(20, 20).on(plane(30))),
+      ],
+      opts,
+    );
+    // 2 caps + 4 flat trapezoidal side faces = exactly 6 faces (never split into 10 faces with corner slivers)
+    expect([...part.faces()]).toHaveLength(6);
+    expect(part.volume).toBeGreaterThan(20000);
+  });
 });
 
 describe('loft refuses what it cannot do, with a sentence', () => {

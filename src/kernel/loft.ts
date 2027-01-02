@@ -288,33 +288,19 @@ export function alignedSections(
     return bestContinuousOffset(info, wantUniform);
   });
 
-  // Check if all sections are multi-edge and need common arc-length splitting
+  // Check if all sections are multi-edge and need common arc-length splitting.
+  // When every section already has the exact same number of edges and zero twist
+  // (e.g. wide rectangle -> square, hexagon -> hexagon), pair edges 1-to-1 corner-to-corner
+  // via `bestStart` instead of splitting by arc-length (which would split corners into
+  // diagonal slivers whenever aspect ratios differ).
   const allMulti = edgesOf.every((e) => e.length > 1);
   if (allMulti) {
     const infos = sections.map((sec, i) => buildOrientedWireInfo(edgesOf[i], sec.center, sec.normal));
     const sameCount = edgesOf.every((e) => e.length === edgesOf[0].length);
     const anyTwist = sections.some((s) => Math.abs(s.twistDeg ?? 0) > 1e-6);
-    // Check if edge length distributions differ significantly (e.g. filleted rect vs hexagon)
-    let unevenDistribution = !sameCount || anyTwist;
-    if (!unevenDistribution) {
-      for (let i = 1; i < infos.length; i += 1) {
-        const shift = bestStart(edgesOf[i], sections[i].center, sections[i].normal, refUniform);
-        const f0 = infos[0].cumFrac;
-        const fi = infos[i].cumFrac;
-        const base = fi[shift];
-        for (let k = 0; k < edgesOf[0].length; k += 1) {
-          const fk = (((fi[(shift + k) % edgesOf[i].length] - base) % 1) + 1) % 1;
-          const diff = Math.min(Math.abs(fk - f0[k]), 1 - Math.abs(fk - f0[k]));
-          if (diff > 0.04) {
-            unevenDistribution = true;
-            break;
-          }
-        }
-        if (unevenDistribution) break;
-      }
-    }
+    const needsArcSplit = !sameCount || anyTwist;
 
-    if (unevenDistribution) {
+    if (needsArcSplit) {
       try {
         // Collect normalized arc-length vertex fractions from all sections (shifted by each section's s0)
         const rawFracs: number[] = [0];

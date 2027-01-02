@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { DocumentModel } from '../core/document/types';
+import { sameCanvas, selectedCanvasOf, useSelectionStore } from '../session/selection';
 import { localToUv } from '../sketch/assetPlaceGesture';
 import { useAssetPlaceStore } from '../sketch/assetPlaceSession';
 import { readSketch } from '../sketch/model';
@@ -21,7 +22,7 @@ function getCanvasTexture(dataUrl: string, onLoad: () => void): THREE.Texture {
 function disposeGroup(group: THREE.Group): void {
   while (group.children.length > 0) {
     const child = group.children.pop()!;
-    if (child instanceof THREE.Mesh) {
+    if (child instanceof THREE.Mesh || child instanceof THREE.Line || child instanceof THREE.LineLoop) {
       child.geometry.dispose();
       const mats = Array.isArray(child.material) ? child.material : [child.material];
       for (const m of mats) {
@@ -43,6 +44,9 @@ export function syncSketchCanvasesOverlay(
   const hiddenCanvasId =
     placeState.active && placeState.step === 'adjust' ? placeState.editingCanvasId : null;
   const hiddenSketchId = hiddenCanvasId ? placeState.sketchId : null;
+  const selState = useSelectionStore.getState();
+  const selectedCanvas = selectedCanvasOf(selState.items);
+  const hoveredCanvas = selState.hoveredCanvas;
 
   for (let i = 0; i < doc.features.length; i += 1) {
     const feature = doc.features[i];
@@ -92,7 +96,39 @@ export function syncSketchCanvasesOverlay(
       });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.renderOrder = 25;
+      mesh.userData = { canvasSketchId: feature.id, canvasId: canvas.id };
       group.add(mesh);
+
+      const ref = { sketchId: feature.id, canvasId: canvas.id };
+      const isSelected = sameCanvas(selectedCanvas, ref);
+      const isHovered = sameCanvas(hoveredCanvas, ref);
+      if (isSelected || isHovered) {
+        // Subtle translucent highlight wash + crisp amber border frame matching sketch highlights.
+        const hlGeo = geo.clone();
+        const hlMat = new THREE.MeshBasicMaterial({
+          color: 0xf3dca2,
+          transparent: true,
+          opacity: isSelected ? 0.14 : 0.09,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        const hlMesh = new THREE.Mesh(hlGeo, hlMat);
+        hlMesh.position.addScaledVector(n, 0.008);
+        hlMesh.renderOrder = 26;
+        group.add(hlMesh);
+
+        const borderPts = [bl, br, tr, tl].map((p) => p.clone().addScaledVector(n, 0.012));
+        const borderGeo = new THREE.BufferGeometry().setFromPoints(borderPts);
+        const borderMat = new THREE.LineBasicMaterial({
+          color: isSelected ? 0xf3dca2 : 0xffe6a8,
+          transparent: true,
+          opacity: isSelected ? 0.95 : 0.85,
+          depthTest: false,
+        });
+        const border = new THREE.LineLoop(borderGeo, borderMat);
+        border.renderOrder = 27;
+        group.add(border);
+      }
     }
   }
 }

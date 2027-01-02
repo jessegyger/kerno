@@ -42,6 +42,26 @@ export interface ConstraintRef {
   constraintId: string;
 }
 
+export interface CanvasRef {
+  sketchId: string;
+  canvasId: string;
+}
+
+export interface SvgGroupRef {
+  sketchId: string;
+  groupId: string;
+}
+
+export function sameCanvas(a: CanvasRef | null, b: CanvasRef | null): boolean {
+  if (!a || !b) return false;
+  return a.sketchId === b.sketchId && a.canvasId === b.canvasId;
+}
+
+export function sameSvgGroup(a: SvgGroupRef | null, b: SvgGroupRef | null): boolean {
+  if (!a || !b) return false;
+  return a.sketchId === b.sketchId && a.groupId === b.groupId;
+}
+
 export function sameConstraint(a: ConstraintRef | null, b: ConstraintRef | null): boolean {
   if (!a || !b) return false;
   return a.sketchId === b.sketchId && a.constraintId === b.constraintId;
@@ -50,6 +70,8 @@ export function sameConstraint(a: ConstraintRef | null, b: ConstraintRef | null)
 export type SelectionItem =
   | { kind: 'feature'; id: string }
   | { kind: 'body'; bodyId: string }
+  | { kind: 'canvas'; sketchId: string; canvasId: string }
+  | { kind: 'svgGroup'; sketchId: string; groupId: string }
   | { kind: 'sketchEntity'; sketch: string; entity: string }
   | { kind: 'sketchConstraint'; sketch: string; constraint: string }
   | { kind: 'region'; key: string }
@@ -100,11 +122,17 @@ interface SelectionState {
   hoveredCurve: CurveRef | null;
   hoveredConstraint: ConstraintRef | null;
   hoveredRegion: string | null;
+  hoveredCanvas: CanvasRef | null;
+  hoveredSvgGroup: SvgGroupRef | null;
   selectFeature: (id: string | null) => void;
   clickFeature: (id: string, additive: boolean) => void;
   setFeatures: (ids: string[], additive?: boolean) => void;
   hoverFeature: (id: string | null) => void;
   hoverFaceBody: (bodyId: string | null) => void;
+  hoverCanvas: (ref: CanvasRef | null) => void;
+  selectCanvas: (ref: CanvasRef | null) => void;
+  hoverSvgGroup: (ref: SvgGroupRef | null) => void;
+  selectSvgGroup: (ref: SvgGroupRef | null, lineIds?: readonly string[]) => void;
   /** Drops the feature highlight only. A selected face stays. */
   clearFeature: () => void;
   setFace: (face: PickedFace | null) => void;
@@ -259,6 +287,16 @@ export function featureIdOf(items: SelectionItem[]): string | null {
   return feature?.kind === 'feature' ? feature.id : null;
 }
 
+export function selectedCanvasOf(items: SelectionItem[]): CanvasRef | null {
+  const item = items.find((entry) => entry.kind === 'canvas');
+  return item?.kind === 'canvas' ? { sketchId: item.sketchId, canvasId: item.canvasId } : null;
+}
+
+export function selectedSvgGroupOf(items: SelectionItem[]): SvgGroupRef | null {
+  const item = items.find((entry) => entry.kind === 'svgGroup');
+  return item?.kind === 'svgGroup' ? { sketchId: item.sketchId, groupId: item.groupId } : null;
+}
+
 function pickedFaceFrom(item: Extract<SelectionItem, { kind: 'topo' }>): PickedFace {
   return {
     bodyId: item.ref.body,
@@ -334,7 +372,15 @@ function boxedCurves(items: SelectionItem[], incoming: SelectionItem[], additive
   return next;
 }
 
-const emptyHover = { hoveredFeature: null, hoveredFaceBody: null, hoveredCurve: null, hoveredConstraint: null, hoveredRegion: null };
+const emptyHover = {
+  hoveredFeature: null,
+  hoveredFaceBody: null,
+  hoveredCurve: null,
+  hoveredConstraint: null,
+  hoveredRegion: null,
+  hoveredCanvas: null,
+  hoveredSvgGroup: null,
+};
 
 export const useSelectionStore = create<SelectionState>((set) => ({
   items: [],
@@ -354,11 +400,16 @@ export const useSelectionStore = create<SelectionState>((set) => ({
   hoveredCurve: null,
   hoveredConstraint: null,
   hoveredRegion: null,
+  hoveredCanvas: null,
+  hoveredSvgGroup: null,
 
   selectFeature: (id) =>
     set((state) => ({
       items: id
-        ? [...state.items.filter((item) => item.kind !== 'feature'), { kind: 'feature', id }]
+        ? [
+            ...state.items.filter((item) => item.kind !== 'feature' && item.kind !== 'canvas' && item.kind !== 'svgGroup'),
+            { kind: 'feature', id },
+          ]
         : state.items.filter((item) => item.kind !== 'feature'),
     })),
 
@@ -396,6 +447,44 @@ export const useSelectionStore = create<SelectionState>((set) => ({
 
   hoverFaceBody: (hoveredFaceBody) =>
     set((state) => (state.hoveredFaceBody === hoveredFaceBody ? state : { hoveredFaceBody })),
+
+  hoverCanvas: (hoveredCanvas) =>
+    set((state) => (sameCanvas(state.hoveredCanvas, hoveredCanvas) ? state : { hoveredCanvas })),
+
+  selectCanvas: (ref) =>
+    set((state) => {
+      const cleaned = state.items.filter((item) => item.kind !== 'canvas' && item.kind !== 'svgGroup');
+      if (!ref) return { items: cleaned };
+      return {
+        items: [
+          ...cleaned.filter((item) => item.kind !== 'feature'),
+          { kind: 'feature', id: ref.sketchId },
+          { kind: 'canvas', sketchId: ref.sketchId, canvasId: ref.canvasId },
+        ],
+      };
+    }),
+
+  hoverSvgGroup: (hoveredSvgGroup) =>
+    set((state) => (sameSvgGroup(state.hoveredSvgGroup, hoveredSvgGroup) ? state : { hoveredSvgGroup })),
+
+  selectSvgGroup: (ref, lineIds) =>
+    set((state) => {
+      const cleaned = state.items.filter((item) => item.kind !== 'canvas' && item.kind !== 'svgGroup');
+      if (!ref) return { items: cleaned };
+      const withoutPrevCurves = lineIds && lineIds.length > 0 ? withoutCurves(cleaned) : cleaned;
+      const curveItems: SelectionItem[] =
+        lineIds && lineIds.length > 0
+          ? lineIds.map((entity) => ({ kind: 'sketchEntity' as const, sketch: ref.sketchId, entity }))
+          : [];
+      return {
+        items: [
+          ...withoutPrevCurves.filter((item) => item.kind !== 'feature'),
+          { kind: 'feature', id: ref.sketchId },
+          { kind: 'svgGroup', sketchId: ref.sketchId, groupId: ref.groupId },
+          ...curveItems,
+        ],
+      };
+    }),
 
   clearFeature: () =>
     set((state) => ({

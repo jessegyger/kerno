@@ -40,6 +40,7 @@ import { SectionAnalysisHud } from './ui/SectionAnalysisHud';
 import { PhysicsHud } from './ui/PhysicsHud';
 import { ConstructionPlaneHud } from './ui/ConstructionPlaneHud';
 import { MeasureHud } from './ui/MeasureHud';
+import { CalibrateHud } from './ui/CalibrateHud';
 import { ErrorCopy } from './ui/ErrorCopy';
 import { AiChat } from './ui/ai/AiChat';
 import { useMcpStore } from './ui/ai/mcpBridge';
@@ -112,6 +113,7 @@ import './solid/sectionAnalysisTool';
 import './print/printOrientationTool';
 import './physics/physicsTool';
 import './measure/measureTool';
+import './solid/calibrateTool';
 import './measure/comparatorTool';
 import './solid/import';
 import { ensureSketchSolver } from './sketch/solver';
@@ -763,6 +765,7 @@ export const App: React.FC = () => {
       <PhysicsHud />
       <ConstructionPlaneHud />
       <MeasureHud />
+      <CalibrateHud />
       <ErrorCopy />
       <AiChat />
       <CommandPalette

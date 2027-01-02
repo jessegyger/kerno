@@ -138,6 +138,8 @@ import { poseTextOverlayHandles, syncTextOverlay } from './textOverlay';
 import { textDepthArrowGeometry } from '../sketch/textGesture';
 import { syncAssetPlaceOverlay } from './assetPlaceOverlay';
 import { syncSketchCanvasesOverlay } from './sketchCanvasOverlay';
+import { syncCalibrateOverlay } from './calibrateOverlay';
+import { useCalibrateStore } from '../solid/calibrateSession';
 import { effectiveFaceBinding, featureTouchesBody, useExtrudeStore } from '../solid/session';
 import { ExtrudeProfile, loopsForProfiles } from '../solid/extrude';
 import {
@@ -2019,6 +2021,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const sketchMoveGroupRef = useRef<THREE.Group>(new THREE.Group());
   const textOverlayGroupRef = useRef<THREE.Group>(new THREE.Group());
   const assetPlaceOverlayGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const calibrateOverlayGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sketchCanvasGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sketchMoveGizmoRef = useRef<MoveGizmoHandle | null>(null);
   const patternCircAngleGroupRef = useRef<THREE.Group>(new THREE.Group());
@@ -2901,6 +2904,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     scene.add(solidPatternCircAngleGroupRef.current);
     scene.add(textOverlayGroupRef.current);
     scene.add(assetPlaceOverlayGroupRef.current);
+    scene.add(calibrateOverlayGroupRef.current);
     scene.add(sketchCanvasGroupRef.current);
     scene.add(moveCopyGroupRef.current);
     scene.add(alignOverlayGroupRef.current);
@@ -10360,6 +10364,22 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
   }, [cameraController]);
 
   useEffect(() => {
+    const syncCalibrate = () => {
+      if (!cameraController || !rendererRef.current) return;
+      syncCalibrateOverlay(
+        calibrateOverlayGroupRef.current,
+        cameraController.camera,
+        rendererRef.current.domElement.clientHeight,
+      );
+    };
+    syncCalibrate();
+    const unsubCal = useCalibrateStore.subscribe(syncCalibrate);
+    return () => {
+      unsubCal();
+    };
+  }, [cameraController]);
+
+  useEffect(() => {
     const syncAssets = () => {
       if (!cameraController || !rendererRef.current) return;
       syncAssetPlaceOverlay(
@@ -10377,9 +10397,21 @@ function disposeThreeObject(obj: THREE.Object3D, deferMaterials?: THREE.Material
     syncAssets();
     const unsubPlace = useAssetPlaceStore.subscribe(syncAssets);
     const unsubDoc = useDocumentStore.subscribe(syncAssets);
+    let prevCanvasHover = useSelectionStore.getState().hoveredCanvas;
+    let prevCanvasSel = useSelectionStore.getState().items.find((i) => i.kind === 'canvas') ?? null;
+    const unsubSel = useSelectionStore.subscribe((state) => {
+      const nextHover = state.hoveredCanvas;
+      const nextSel = state.items.find((i) => i.kind === 'canvas') ?? null;
+      if (nextHover !== prevCanvasHover || nextSel !== prevCanvasSel) {
+        prevCanvasHover = nextHover;
+        prevCanvasSel = nextSel;
+        syncAssets();
+      }
+    });
     return () => {
       unsubPlace();
       unsubDoc();
+      unsubSel();
     };
   }, [cameraController]);
 

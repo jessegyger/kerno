@@ -294,7 +294,13 @@ function MoveHudBody({
       )}
 
       {target === 'body' && moveType === 'pointToPoint' ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, width: '100%', minWidth: 0 }}>
+        <div
+          style={
+            isVertical
+              ? { display: 'flex', flexDirection: 'column', gap: 4, width: '100%', minWidth: 0 }
+              : { display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }
+          }
+        >
           <HudStatusPill filled={!!p2pOrigin} active={hasPick && !p2pOrigin}>
             <span style={p2pPillLabelStyle}>
               <HudStepBadge step={2} active={hasPick && !p2pOrigin} done={!!p2pOrigin} />

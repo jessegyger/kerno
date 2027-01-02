@@ -293,10 +293,13 @@ function guideLines(ref: TrackRef): { origin: Uv; dir: Uv }[] {
   if (ref.line) {
     const len = dist(ref.line.a, ref.line.b);
     if (len > 1e-6) {
-      lines.push({
-        origin: ref.at,
-        dir: [(ref.line.b[0] - ref.line.a[0]) / len, (ref.line.b[1] - ref.line.a[1]) / len],
-      });
+      const ux = (ref.line.b[0] - ref.line.a[0]) / len;
+      const uy = (ref.line.b[1] - ref.line.a[1]) / len;
+      // Only add angled collinear + perpendicular guides when the line is not already axis-aligned.
+      if (Math.abs(ux) >= 1e-3 && Math.abs(uy) >= 1e-3) {
+        lines.push({ origin: ref.at, dir: [ux, uy] });
+        lines.push({ origin: ref.at, dir: [-uy, ux] });
+      }
     }
   }
   return lines;
@@ -849,7 +852,7 @@ export function snapSketchUv(
     const rel: Uv = [base[0] - from[0], base[1] - from[1]];
     const relLen = Math.hypot(rel[0], rel[1]);
     const draftDir: Uv | null =
-      orthoDir ?? (relLen > 1e-6 ? [rel[0] / relLen, rel[1] / relLen] : null);
+      lockedDir ?? orthoDir ?? inferredDir ?? (relLen > 1e-6 ? [rel[0] / relLen, rel[1] / relLen] : null);
     for (const ref of tracked) {
       // A circle center is not an alignment axis. Its only snap is the quadrant.
       if (ref.circleRadius != null) continue;
@@ -874,6 +877,18 @@ export function snapSketchUv(
       if (Math.abs(base[1] - ref.at[1]) <= inferTol) {
         const uv: Uv = [base[0], ref.at[1]];
         candidates.push({ uv, score: 78, d: Math.abs(base[1] - ref.at[1]), kind: 'infer', target: refTarget });
+      }
+      // Also allow riding angled collinear & perpendicular guides from `ref.line`.
+      for (const line of guideLines(ref).slice(2)) {
+        const relx = base[0] - line.origin[0];
+        const rely = base[1] - line.origin[1];
+        const t = relx * line.dir[0] + rely * line.dir[1];
+        if (Math.abs(t) < 1e-4) continue;
+        const foot: Uv = [line.origin[0] + line.dir[0] * t, line.origin[1] + line.dir[1] * t];
+        const lateral = dist(base, foot);
+        if (lateral <= inferTol) {
+          candidates.push({ uv: foot, score: 78, d: lateral, kind: 'infer', target: refTarget });
+        }
       }
       if (draftDir) {
         for (const line of guideLines(ref)) {
@@ -990,18 +1005,21 @@ export function snapSketchUv(
   }
 
   // Before the first point there is no draft direction, but an armed node still pulls
-  // the cursor onto the horizontal and vertical through it.
+  // the cursor onto the horizontal, vertical, and angled collinear/perpendicular guides through it.
   if (!from && tracked.length) {
     for (const ref of tracked) {
       if (ref.circleRadius != null) continue;
       const refTarget = ref.line ? targetOfSeg(ref.line) : undefined;
-      const dx = raw[0] - ref.at[0];
-      if (Math.abs(dx) <= inferTol) {
-        candidates.push({ uv: [ref.at[0], raw[1]], score: 78, d: Math.abs(dx), kind: 'infer', target: refTarget });
-      }
-      const dy = raw[1] - ref.at[1];
-      if (Math.abs(dy) <= inferTol) {
-        candidates.push({ uv: [raw[0], ref.at[1]], score: 78, d: Math.abs(dy), kind: 'infer', target: refTarget });
+      for (const line of guideLines(ref)) {
+        const relx = raw[0] - line.origin[0];
+        const rely = raw[1] - line.origin[1];
+        const t = relx * line.dir[0] + rely * line.dir[1];
+        if (Math.abs(t) < 1e-4) continue;
+        const foot: Uv = [line.origin[0] + line.dir[0] * t, line.origin[1] + line.dir[1] * t];
+        const lateral = dist(raw, foot);
+        if (lateral <= inferTol) {
+          candidates.push({ uv: foot, score: 78, d: lateral, kind: 'infer', target: refTarget });
+        }
       }
     }
   }
@@ -1141,13 +1159,8 @@ export function buildInferenceGuides(
   for (const ref of tracked) {
     // The stroke can start on an armed circle center. The guide still leaves that center.
     if (from && dist(ref.at, from) < 1e-5 && ref.circleRadius == null) continue;
-    const axes: Uv[] = [[1, 0], [0, 1]];
-    if (ref.line) {
-      const len = dist(ref.line.a, ref.line.b);
-      if (len > 1e-6) axes.push([(ref.line.b[0] - ref.line.a[0]) / len, (ref.line.b[1] - ref.line.a[1]) / len]);
-    }
     let best: { foot: Uv; lateral: number } | null = null;
-    for (const dir of axes) {
+    for (const { dir } of guideLines(ref)) {
       const relx = cursor[0] - ref.at[0];
       const rely = cursor[1] - ref.at[1];
       const t = relx * dir[0] + rely * dir[1];

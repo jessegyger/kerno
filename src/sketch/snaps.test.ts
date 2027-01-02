@@ -965,6 +965,54 @@ describe('armed tracking guide intersections with edges and arcs', () => {
     expect(snap.kind).toBe('endpoint');
     expect(snap.uv).toEqual([10, 50]);
   });
+
+  it('extends a perpendicular tracking guide from an angled line to close an angled rectangle', () => {
+    // 3-4-5 angled rectangle:
+    // Line 1: (0, 0) -> (40, -30), dir = (0.8, -0.6), perp = (0.6, 0.8)
+    // Line 2: (40, -30) -> (25, -50), dir = (-0.6, -0.8)
+    // Exact 4th corner: (-15, -20)
+    const line1 = { a: [0, 0] as [number, number], b: [40, -30] as [number, number] };
+    const line2 = { a: [40, -30] as [number, number], b: [25, -50] as [number, number] };
+    const tracked = [{ at: [0, 0] as [number, number], line: line1 }];
+
+    // Drawing Line 3 from (25, -50) perpendicular to Line 2 (parallel to Line 1) near (-15, -20)
+    const snap = snapSketchUv(
+      [-14.6, -20.5],
+      [[0, 0], [40, -30], [25, -50]],
+      wpp,
+      [25, -50],
+      [],
+      [line1, line2],
+      tracked,
+    );
+    expect(snap.kind).toBe('infer');
+    expect(snap.uv[0]).toBeCloseTo(-15, 4);
+    expect(snap.uv[1]).toBeCloseTo(-20, 4);
+    expect(snap.inferredAngle?.kind).toBe('perpendicular');
+
+    // The green dashed inference guide runs perpendicular to Line 1 from (0, 0) to (-15, -20)
+    const guides = buildInferenceGuides(tracked, [25, -50], snap.uv, wpp);
+    expect(guides).toHaveLength(1);
+    expect(guides[0][0]).toEqual([0, 0]);
+    expect(guides[0][1][0]).toBeCloseTo(-15, 4);
+    expect(guides[0][1][1]).toBeCloseTo(-20, 4);
+  });
+
+  it('rides an angled line perpendicular guide even before the first click', () => {
+    const line1 = { a: [0, 0] as [number, number], b: [40, -30] as [number, number] };
+    const tracked = [{ at: [0, 0] as [number, number], line: line1 }];
+    // Point (-12, -16) lies exactly on the perpendicular (-0.6, -0.8) * 20 from (0, 0)
+    const snap = snapSketchUv([-12.3, -15.7], [], wpp, null, [], [line1], tracked);
+    expect(snap.kind).toBe('infer');
+    expect(snap.uv[0]).toBeCloseTo(-12, 3);
+    expect(snap.uv[1]).toBeCloseTo(-16, 3);
+
+    const guides = buildInferenceGuides(tracked, null, snap.uv, wpp);
+    expect(guides).toHaveLength(1);
+    expect(guides[0][0]).toEqual([0, 0]);
+    expect(guides[0][1][0]).toBeCloseTo(-12, 3);
+    expect(guides[0][1][1]).toBeCloseTo(-16, 3);
+  });
 });
 
 

@@ -230,24 +230,68 @@ export function buildLoftPreviewGeometry(
     };
   });
 
-  // Resample every section to RING_SAMPLES uniform arc-length points, align minimum-twist, and apply twistDeg
+  // If every section is a polygon with the exact same corner count (e.g. rectangle -> rectangle,
+  // hexagon -> hexagon), match corners 1-to-1 by edge index so corners connect cleanly to corners
+  // even when aspect ratios differ. Otherwise resample uniformly by arc length.
+  const firstN = oriented[0]!.pts3D.length;
+  const sameVertexCount =
+    firstN >= 3 &&
+    firstN <= 16 &&
+    oriented.every((s) => s.pts3D.length === firstN);
+
   const alignedRings: Vec3[][] = [];
   const baseRings: Vec3[][] = [];
-  for (let i = 0; i < oriented.length; i += 1) {
-    const sec = oriented[i]!;
-    let ring = resampleClosedLoop(sec.pts3D, RING_SAMPLES);
-    if (i > 0) {
-      const shift = bestRingShift(baseRings[i - 1]!, ring);
-      if (shift !== 0) {
-        ring = [...ring.slice(shift), ...ring.slice(0, shift)];
+  if (sameVertexCount) {
+    const perEdge = Math.max(1, Math.round(RING_SAMPLES / firstN));
+    const sampleByCorners = (verts: readonly Vec3[]): Vec3[] => {
+      const out: Vec3[] = [];
+      for (let e = 0; e < verts.length; e += 1) {
+        const a = verts[e]!;
+        const b = verts[(e + 1) % verts.length]!;
+        for (let s = 0; s < perEdge; s += 1) {
+          const t = s / perEdge;
+          out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
+        }
+      }
+      return out;
+    };
+    let prevVerts = oriented[0]!.pts3D;
+    for (let i = 0; i < oriented.length; i += 1) {
+      const sec = oriented[i]!;
+      let verts = sec.pts3D;
+      if (i > 0) {
+        const shift = bestRingShift(prevVerts, verts);
+        if (shift !== 0) {
+          verts = [...verts.slice(shift), ...verts.slice(0, shift)];
+        }
+      }
+      prevVerts = verts;
+      const ring = sampleByCorners(verts);
+      baseRings.push(ring);
+      const twistRad = (sec.twistDeg * Math.PI) / 180;
+      if (Math.abs(twistRad) > 1e-6) {
+        alignedRings.push(ring.map((p) => rotateAboutAxis(p, sec.center, sec.normal, twistRad)));
+      } else {
+        alignedRings.push(ring);
       }
     }
-    baseRings.push(ring);
-    const twistRad = (sec.twistDeg * Math.PI) / 180;
-    if (Math.abs(twistRad) > 1e-6) {
-      alignedRings.push(ring.map((p) => rotateAboutAxis(p, sec.center, sec.normal, twistRad)));
-    } else {
-      alignedRings.push(ring);
+  } else {
+    for (let i = 0; i < oriented.length; i += 1) {
+      const sec = oriented[i]!;
+      let ring = resampleClosedLoop(sec.pts3D, RING_SAMPLES);
+      if (i > 0) {
+        const shift = bestRingShift(baseRings[i - 1]!, ring);
+        if (shift !== 0) {
+          ring = [...ring.slice(shift), ...ring.slice(0, shift)];
+        }
+      }
+      baseRings.push(ring);
+      const twistRad = (sec.twistDeg * Math.PI) / 180;
+      if (Math.abs(twistRad) > 1e-6) {
+        alignedRings.push(ring.map((p) => rotateAboutAxis(p, sec.center, sec.normal, twistRad)));
+      } else {
+        alignedRings.push(ring);
+      }
     }
   }
 

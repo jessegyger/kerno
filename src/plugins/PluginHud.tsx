@@ -16,6 +16,7 @@ import { useKernelStore } from '../kernel/client';
 import { formatSketchMm } from '../sketch/snaps';
 import { useSketchStore } from '../sketch/store';
 import type { CircleMode } from '../sketch/circle';
+import { useCalibrateStore } from '../solid/calibrateSession';
 import { CircleModeIcon } from '../ui/LineToolHud';
 import { OriginPickerMark } from '../ui/marks';
 import { BedOverflowBanner } from '../ui/BedOverflowBanner';
@@ -69,6 +70,22 @@ import type {
   PluginPointValue,
   PluginProfileValue,
 } from './types';
+
+const SCALE_CALIBRATE_TABS = [
+  { id: 'scale', label: 'Scale' },
+  { id: 'calibrate', label: 'Calibrate' },
+];
+
+function switchScaleToCalibrate(values: Record<string, unknown>) {
+  const bodies = Array.isArray(values.bodies) ? (values.bodies as string[]) : [];
+  const firstBodyId = bodies[0] ?? null;
+  const docNow = useDocumentStore.getState().document;
+  const bodyLabel = firstBodyId ? (docNow.bodies[firstBodyId]?.name || firstBodyId) : null;
+  usePluginToolStore.getState().close();
+  useCalibrateStore
+    .getState()
+    .open(firstBodyId ? { kind: 'body', bodyId: firstBodyId, label: bodyLabel ?? firstBodyId } : undefined);
+}
 
 function roundStepValue(val: number, step: number): number {
   const decimals = Math.max(0, (String(step).split('.')[1] ?? '').length);
@@ -801,7 +818,11 @@ export function PluginHudBody({
                 onFocus={() => setHotField(inp.id)}
                 onBlur={() => setHotField(null)}
                 onChange={(e) => setValue(inp.id, e.target.value)}
-                style={adaptiveInputStyle(layout, 48, val)}
+                style={{
+                  ...adaptiveInputStyle(layout, 36, val),
+                  width: 36,
+                  minWidth: 32,
+                }}
               />
               <span style={{ ...hudUnitStyle, paddingRight: 3 }}>°</span>
               <div
@@ -1277,7 +1298,7 @@ export function PluginHudBody({
             const trimmed = String(values.angle ?? '90').trim();
             const numeric = parseFloat(trimmed);
             const accent = hudAccent(hudCategory);
-            const presetSize = isVertical ? 28 : 26;
+            const presetSize = 26;
             return (
               <React.Fragment key={inp.id}>
                 {flipBtn}
@@ -1566,7 +1587,7 @@ export function PluginHudBody({
                     alignItems: 'center',
                     flexWrap: isVertical ? 'nowrap' : 'wrap',
                     flexShrink: 0,
-                    gap: 6,
+                    gap: isVertical && chunk.items.length >= 2 ? 4 : 6,
                     width: isVertical ? '100%' : 'auto',
                     minWidth: 0,
                   }}
@@ -1588,6 +1609,17 @@ export function PluginHudBody({
 
   return (
     <>
+      {def.id === 'scale' && !usePluginToolStore.getState().editingId && !isPhoneHorizontal ? (
+        <HudTabs
+          ariaLabel="Scale or Calibrate"
+          activeId="scale"
+          tabs={SCALE_CALIBRATE_TABS}
+          onChange={(id) => {
+            if (id === 'calibrate') switchScaleToCalibrate(values);
+          }}
+        />
+      ) : null}
+
       {!isPhoneHorizontal &&
         tabSelectInputs.map((inp) => {
           if (inp.type !== 'select') return null;
@@ -1732,13 +1764,16 @@ export function PluginHudBody({
                     <span
                       key={inp.id}
                       data-step-state={has ? 'done' : 'active'}
-                      style={hudStepSegmentStateStyle(
-                        hudCategory,
-                        isActive,
-                        has,
-                        idx > 0,
-                        isVertical,
-                      )}
+                      style={{
+                        ...hudStepSegmentStateStyle(
+                          hudCategory,
+                          isActive,
+                          has,
+                          segBorder,
+                          isVertical,
+                        ),
+                        ...wrapStyle,
+                      }}
                     >
                       <button
                         type="button"
@@ -1775,13 +1810,16 @@ export function PluginHudBody({
                     <span
                       key={inp.id}
                       data-step-state={has ? 'done' : 'active'}
-                      style={hudStepSegmentStateStyle(
-                        def.category === 'Solid' ? 'solid' : 'primitives',
-                        isActive,
-                        has,
-                        idx > 0,
-                        isVertical,
-                      )}
+                      style={{
+                        ...hudStepSegmentStateStyle(
+                          def.category === 'Solid' ? 'solid' : 'primitives',
+                          isActive,
+                          has,
+                          segBorder,
+                          isVertical,
+                        ),
+                        ...wrapStyle,
+                      }}
                     >
                       <button
                         type="button"
@@ -1973,7 +2011,7 @@ export function PluginHudBody({
                     <span
                       key={inp.id}
                       data-step-state={has ? 'done' : isActive ? 'active' : 'missing'}
-                      style={hudStepSegmentStateStyle(hudCategory, isActive, has, idx > 0, isVertical)}
+                      style={{ ...hudStepSegmentStateStyle(hudCategory, isActive, has, segBorder, isVertical), ...wrapStyle }}
                     >
                       <button
                         type="button"
@@ -2013,7 +2051,7 @@ export function PluginHudBody({
                     <span
                       key={inp.id}
                       data-step-state={has ? 'done' : isActive ? 'active' : 'missing'}
-                      style={hudStepSegmentStateStyle(hudCategory, isActive, has, segBorder, isVertical)}
+                      style={{ ...hudStepSegmentStateStyle(hudCategory, isActive, has, segBorder, isVertical), ...wrapStyle }}
                     >
                       <button
                         type="button"
@@ -2069,7 +2107,7 @@ export function PluginHudBody({
                     <span
                       key={inp.id}
                       data-step-state={has ? 'done' : isActive ? 'active' : 'missing'}
-                      style={hudStepSegmentStateStyle(hudCategory, isActive, has, idx > 0, isVertical)}
+                      style={{ ...hudStepSegmentStateStyle(hudCategory, isActive, has, segBorder, isVertical), ...wrapStyle }}
                     >
                       <button
                         type="button"
@@ -2154,7 +2192,7 @@ export function PluginHudBody({
               return <HudSteps ariaLabel={`${def.name} placement steps`}>{stepItems}</HudSteps>;
             })()}
           </div>
-          {firstPlaneInput ? <QuickPlaneButton toolLabel={def.name} onLaunch={handleQuickPlane} /> : null}
+          {firstPlaneInput && def.kind !== 'sketch' ? <QuickPlaneButton toolLabel={def.name} onLaunch={handleQuickPlane} /> : null}
           {(firstPlaneInput && def.inputs[0]?.type !== 'plane') || firstAxisInput ? (
             <button
               type="button"
@@ -2730,7 +2768,20 @@ export function PluginHud() {
   if (!active || !def) return null;
 
   const needsWiderHud =
-    def.inputs.filter((i) => i.type === 'plane' || i.type === 'point').length >= 2 ||
+    def.inputs.filter(
+      (i) =>
+        i.type === 'plane' ||
+        i.type === 'point' ||
+        i.type === 'bodies' ||
+        i.type === 'body' ||
+        i.type === 'faces' ||
+        i.type === 'face' ||
+        i.type === 'edges' ||
+        i.type === 'profile' ||
+        i.type === 'axis' ||
+        i.type === 'path' ||
+        i.type === 'alignPick',
+    ).length >= 2 ||
     def.inputs.some((i) => i.type === 'select' && i.options.length >= 3 && i.options.length <= 4);
 
   const isTopInputVisible = (i: PluginInputDef) =>
@@ -2749,15 +2800,27 @@ export function PluginHud() {
     def.inputs.find(
       (i) => i.type === 'select' && i.options.length >= 2 && i.options.length <= 4 && isTopInputVisible(i),
     );
+  const scaleCalibratePhoneTabs =
+    def.id === 'scale' && !editingId ? (
+      <HudTabs
+        ariaLabel="Scale or Calibrate"
+        activeId="scale"
+        tabs={SCALE_CALIBRATE_TABS}
+        onChange={(id) => {
+          if (id === 'calibrate') switchScaleToCalibrate(values);
+        }}
+      />
+    ) : undefined;
   const phoneHeaderSlot =
-    primaryTabInput && primaryTabInput.type === 'select' ? (
+    scaleCalibratePhoneTabs ??
+    (primaryTabInput && primaryTabInput.type === 'select' ? (
       <HudTabs
         ariaLabel={primaryTabInput.label}
         activeId={String(values[primaryTabInput.id] ?? primaryTabInput.default ?? primaryTabInput.options[0]?.value ?? '')}
         onChange={(id) => setValue(primaryTabInput.id, id)}
         tabs={primaryTabInput.options.map((o) => ({ id: o.value, label: o.label }))}
       />
-    ) : undefined;
+    ) : undefined);
 
   const displayError = error ?? previewError;
   const copyErrorBtn = displayError ? (

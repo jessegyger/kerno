@@ -46,7 +46,17 @@ import {
 import { usePrintProfileStore } from '../session/printProfileStore';
 import { usePrintOrientationStore } from '../print/printOrientationSession';
 import { PrintProfileQuickAdd } from './PrintProfileQuickAdd';
-import { bodyIdsOf, curvesOf, featureIdOf, featureIdsOf, pickedFaceOf, useSelectionStore } from '../session/selection';
+import {
+  bodyIdsOf,
+  curvesOf,
+  featureIdOf,
+  featureIdsOf,
+  pickedFaceOf,
+  selectedCanvasOf,
+  selectedSvgGroupOf,
+  useSelectionStore,
+} from '../session/selection';
+import { useCalibrateStore } from '../solid/calibrateSession';
 import '../solid/move';
 import { useMoveStore } from '../solid/moveSession';
 import { bodyValueForSolidId, getActivePluginDef, usePluginToolStore } from '../plugins/session';
@@ -369,6 +379,8 @@ export function Browser() {
   const selectionItems = useSelectionStore((s) => s.items);
   const selectedBodyIds = useMemo(() => bodyIdsOf(selectionItems), [selectionItems]);
   const selectedFeatureIds = useMemo(() => featureIdsOf(selectionItems), [selectionItems]);
+  const selectedCanvas = useMemo(() => selectedCanvasOf(selectionItems), [selectionItems]);
+  const selectedSvgGroup = useMemo(() => selectedSvgGroupOf(selectionItems), [selectionItems]);
   const clickBody = useSelectionStore((s) => s.clickBody);
   const setBodies = useSelectionStore((s) => s.setBodies);
   const clickFeature = useSelectionStore((s) => s.clickFeature);
@@ -1824,17 +1836,23 @@ export function Browser() {
                           </div>
                         );
                       })}
-                      {svgs.map((svgGroup) => (
+                      {svgs.map((svgGroup) => {
+                        const svgSelected =
+                          selectedSvgGroup?.sketchId === sketch.id &&
+                          selectedSvgGroup?.groupId === svgGroup.id;
+                        return (
                         <div
                           key={svgGroup.id}
                           style={{
-                            ...chip(false, sketch.visible === false),
+                            ...chip(svgSelected, sketch.visible === false),
                             marginLeft: 19,
                           }}
                           onContextMenu={(e) => {
                             e.preventDefault();
                             e.stopPropagation();
-                            select(sketch.id);
+                            useSelectionStore
+                              .getState()
+                              .selectSvgGroup({ sketchId: sketch.id, groupId: svgGroup.id }, svgGroup.lineIds);
                             setMenu({
                               kind: 'svgGroup',
                               sketchId: sketch.id,
@@ -1848,21 +1866,45 @@ export function Browser() {
                             type="button"
                             aria-label={svgGroup.name}
                             title={t('chrA.browser.svgTitle', { name: svgGroup.name, count: svgGroup.lineIds.length })}
-                            onClick={() => select(sketch.id)}
+                            onClick={() => {
+                              const cal = useCalibrateStore.getState();
+                              if (cal.active && !cal.target) {
+                                cal.setTarget({
+                                  kind: 'svgGroup',
+                                  sketchId: sketch.id,
+                                  groupId: svgGroup.id,
+                                  label: svgGroup.name,
+                                });
+                              }
+                              useSelectionStore
+                                .getState()
+                                .selectSvgGroup({ sketchId: sketch.id, groupId: svgGroup.id }, svgGroup.lineIds);
+                            }}
                             onDoubleClick={() => {
                               if (!kernelAcceptsModelEdits()) return;
-                              select(sketch.id);
+                              useSelectionStore
+                                .getState()
+                                .selectSvgGroup({ sketchId: sketch.id, groupId: svgGroup.id }, svgGroup.lineIds);
                               useAssetPlaceStore.getState().editExistingSvgGroup(sketch.id, svgGroup);
                             }}
-                            onMouseEnter={() => hover(sketch.id)}
-                            onMouseLeave={() => hover(null)}
-                            style={{ ...nameBtn(false), paddingLeft: 6 }}
+                            onMouseEnter={() => {
+                              useSelectionStore
+                                .getState()
+                                .hoverSvgGroup({ sketchId: sketch.id, groupId: svgGroup.id });
+                              hover(sketch.id);
+                            }}
+                            onMouseLeave={() => {
+                              useSelectionStore.getState().hoverSvgGroup(null);
+                              hover(null);
+                            }}
+                            style={{ ...nameBtn(svgSelected), paddingLeft: 6 }}
                           >
                             <FileCode2 size={12} color={cssVar('accent')} style={{ flex: 'none' }} />
                             <span style={label}>{svgGroup.name}</span>
                           </button>
                         </div>
-                      ))}
+                        );
+                      })}
                       {patterns.map((pattern) => {
                         const title = patternDisplayTitle(
                           pattern.kind,
@@ -2039,17 +2081,23 @@ export function Browser() {
                           />
                         );
                       })}
-                      {canvases.map((canvas) => (
+                      {canvases.map((canvas) => {
+                        const canvasSelected =
+                          selectedCanvas?.sketchId === sketch.id &&
+                          selectedCanvas?.canvasId === canvas.id;
+                        return (
                         <div
                           key={canvas.id}
                           style={{
-                            ...chip(false, sketch.visible === false),
+                            ...chip(canvasSelected, sketch.visible === false),
                             marginLeft: 19,
                           }}
                           onContextMenu={(e) => {
                             e.preventDefault();
                             e.stopPropagation();
-                            select(sketch.id);
+                            useSelectionStore
+                              .getState()
+                              .selectCanvas({ sketchId: sketch.id, canvasId: canvas.id });
                             setMenu({
                               kind: 'canvas',
                               sketchId: sketch.id,
@@ -2063,21 +2111,45 @@ export function Browser() {
                             type="button"
                             aria-label={canvas.name}
                             title={t('chrA.browser.imageTitle', { name: canvas.name })}
-                            onClick={() => select(sketch.id)}
+                            onClick={() => {
+                              const cal = useCalibrateStore.getState();
+                              if (cal.active && !cal.target) {
+                                cal.setTarget({
+                                  kind: 'canvas',
+                                  sketchId: sketch.id,
+                                  canvasId: canvas.id,
+                                  label: canvas.name,
+                                });
+                              }
+                              useSelectionStore
+                                .getState()
+                                .selectCanvas({ sketchId: sketch.id, canvasId: canvas.id });
+                            }}
                             onDoubleClick={() => {
                               if (!kernelAcceptsModelEdits()) return;
-                              select(sketch.id);
+                              useSelectionStore
+                                .getState()
+                                .selectCanvas({ sketchId: sketch.id, canvasId: canvas.id });
                               useAssetPlaceStore.getState().editExistingCanvas(sketch.id, canvas);
                             }}
-                            onMouseEnter={() => hover(sketch.id)}
-                            onMouseLeave={() => hover(null)}
-                            style={{ ...nameBtn(false), paddingLeft: 6 }}
+                            onMouseEnter={() => {
+                              useSelectionStore
+                                .getState()
+                                .hoverCanvas({ sketchId: sketch.id, canvasId: canvas.id });
+                              hover(sketch.id);
+                            }}
+                            onMouseLeave={() => {
+                              useSelectionStore.getState().hoverCanvas(null);
+                              hover(null);
+                            }}
+                            style={{ ...nameBtn(canvasSelected), paddingLeft: 6 }}
                           >
                             <ImageIcon size={12} color={cssVar('accent')} style={{ flex: 'none' }} />
                             <span style={label}>{canvas.name}</span>
                           </button>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   ) : null}
                   {showSketchDropAfter ? <DropInsertionLine /> : null}
@@ -3608,6 +3680,16 @@ export function Browser() {
               >
                 {t('ws.featureMenu.editSketch')}
               </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  const { id, name } = menu;
+                  setMenu(null);
+                  useCalibrateStore.getState().open({ kind: 'sketch', sketchId: id, label: name });
+                }}
+              >
+                Calibrate
+              </MenuItem>
               <MenuItem onClick={() => startSketchRename(menu.id, menu.name)}>{t('common.rename')}</MenuItem>
               {(() => {
                 const selectedSketchIds = selectedFeatureIds.filter((fid) =>
@@ -3696,6 +3778,18 @@ export function Browser() {
               >
                 {t('chrA.browser.menu.editPlacement')}
               </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  const { sketchId, group } = menu;
+                  setMenu(null);
+                  useCalibrateStore
+                    .getState()
+                    .open({ kind: 'svgGroup', sketchId, groupId: group.id, label: group.name });
+                }}
+              >
+                Calibrate
+              </MenuItem>
               {(menu.group.initialPolylines && menu.group.initialPolylines.length > 0) ||
               menu.group.assetId ? (
                 <MenuItem
@@ -3751,6 +3845,18 @@ export function Browser() {
                 }}
               >
                 {t('chrA.browser.menu.editPlacement')}
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  const { sketchId, canvas } = menu;
+                  setMenu(null);
+                  useCalibrateStore
+                    .getState()
+                    .open({ kind: 'canvas', sketchId, canvasId: canvas.id, label: canvas.name });
+                }}
+              >
+                Calibrate
               </MenuItem>
               <MenuItem
                 onClick={() => {
@@ -3876,6 +3982,16 @@ export function Browser() {
             </>
           ) : (
             <>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  const { id, name } = menu;
+                  setMenu(null);
+                  useCalibrateStore.getState().open({ kind: 'body', bodyId: id, label: name });
+                }}
+              >
+                Calibrate
+              </MenuItem>
               <MenuItem
                 onClick={() => {
                   window.dispatchEvent(new CustomEvent('gcad:center-orbit', { detail: { bodyId: menu.id } }));
