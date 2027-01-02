@@ -684,8 +684,7 @@ export function FusionLibraryV2() {
         ref={folderInputRef}
         type="file"
         multiple
-        // @ts-expect-error webkitdirectory is supported in Chromium/Safari
-        webkitdirectory=""
+        {...({ webkitdirectory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
         style={{ display: 'none' }}
         onChange={(e) => {
           const fl = e.target.files;
